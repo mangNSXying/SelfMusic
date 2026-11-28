@@ -532,7 +532,10 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
   }) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: EdgeInsets.only(top: first ? 4 : 14, bottom: kSpace4),
+      padding: EdgeInsets.only(
+        top: first ? kSpace4 : kSpace16,
+        bottom: kSpace4,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

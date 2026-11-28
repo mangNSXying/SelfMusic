@@ -40,7 +40,10 @@ class CornerAddButton extends StatelessWidget {
           message: tooltip,
           child: Padding(
             padding:
-                const EdgeInsets.symmetric(horizontal: 18, vertical: kSpace12),
+                const EdgeInsets.symmetric(
+                  horizontal: kSpace16,
+                  vertical: kSpace12,
+                ),
             child: text == null
                 ? Icon(icon, color: scheme.onPrimary, size: 26)
                 : Row(
