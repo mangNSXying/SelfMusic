@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_spacing.dart';
+
 /// 对话框动作按钮组：用 [Wrap] 承载 [actions]，保持全局按钮主题样式不变。
 ///
 /// `AlertDialog.actions` 默认走 `OverflowBar`：一行放不下时整体切换成竖排，
@@ -13,8 +15,8 @@ List<Widget> appDialogActionGroup(List<Widget> actions) {
   return [
     Wrap(
       alignment: WrapAlignment.end,
-      spacing: 8,
-      runSpacing: 8,
+      spacing: kSpace8,
+      runSpacing: kSpace8,
       children: actions,
     ),
   ];

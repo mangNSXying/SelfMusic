@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/haptics.dart';
 import '../theme/app_metrics.dart';
+import '../theme/app_spacing.dart';
 
 /// 列表行、设置行、单选行右侧的紧凑图标按钮。
 ///
@@ -74,7 +75,7 @@ class RowActionTextButton extends StatelessWidget {
             },
       style: TextButton.styleFrom(
         minimumSize: const Size(0, kRowActionTextButtonHeight),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.symmetric(horizontal: kSpace8),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         foregroundColor: color,
         textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
