@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../../data/sources/music_source.dart';
+import '../../../theme/app_spacing.dart';
 import '../../../widgets/single_choice_group.dart';
+import '../../../widgets/status_chip.dart';
 
 import 'source_form_fields.dart';
 import 'source_form_model.dart';
@@ -98,42 +100,26 @@ class SourceFallbackPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return SourceFormSection(
+      title: '备用源',
+      trailing: Text(
+        '${slots.length} / $kMaxFallbacks',
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: cs.onSurface.withValues(alpha: 0.45),
+            ),
+      ),
       children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 14, bottom: 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '备用源',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: cs.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-              ),
-              Text(
-                '${slots.length} / $kMaxFallbacks',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: cs.onSurface.withValues(alpha: 0.45),
-                    ),
-              ),
-            ],
-          ),
-        ),
         Text(
           '主源失败自动按相对路径切备用；本地只可做主源，不可做备用',
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: cs.onSurface.withValues(alpha: 0.6),
               ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: kSpace8),
         for (var i = 0; i < slots.length; i++) _card(context, i),
         if (slots.length < kMaxFallbacks)
           Padding(
-            padding: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.only(top: kSpace8),
             child: OutlinedButton.icon(
               onPressed: enabled ? onAdd : null,
               icon: const Icon(Icons.add, size: 18),
@@ -142,7 +128,7 @@ class SourceFallbackPanel extends StatelessWidget {
           )
         else
           Padding(
-            padding: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.only(top: kSpace8),
             child: Text(
               '已达上限（$kMaxFallbacks 个备用源）',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -175,7 +161,10 @@ class SourceFallbackPanel extends StatelessWidget {
             onTap: () => _toggle(slot),
             trailing: [
               if (slot.testStatus == ConnectionStatus.ok)
-                const _MiniChip(text: '已验证', ok: true),
+                StatusChip(
+                  text: '已验证',
+                  foreground: Theme.of(context).colorScheme.primary,
+                ),
               IconButton(
                 icon: const Icon(Icons.close, size: 18),
                 tooltip: '删除$label',
@@ -257,33 +246,5 @@ class SourceFallbackPanel extends StatelessWidget {
         result.ok ? ConnectionStatus.ok : ConnectionStatus.failed;
     slot.testResult = result;
     onChanged();
-  }
-}
-
-/// 卡头的小状态标签。
-class _MiniChip extends StatelessWidget {
-  const _MiniChip({required this.text, this.ok = false});
-
-  final String text;
-  final bool ok;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final fg = ok ? cs.primary : cs.error;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: fg.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        text,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: fg,
-              fontWeight: FontWeight.w600,
-            ),
-      ),
-    );
   }
 }

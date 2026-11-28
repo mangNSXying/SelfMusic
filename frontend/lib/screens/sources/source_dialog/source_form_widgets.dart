@@ -3,7 +3,10 @@ import 'package:flutter/services.dart';
 
 import '../../../data/sources/music_source.dart';
 import '../../../platform/harmonyos/ohos_bootstrap.dart';
+import '../../../theme/app_spacing.dart';
 import '../../../widgets/inline_spinner.dart';
+import '../../../widgets/section_title.dart';
+import '../../../widgets/status_chip.dart';
 
 import 'source_form_ops.dart';
 
@@ -44,17 +47,11 @@ class SourceFormSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.only(top: 14, bottom: 8),
+          padding: const EdgeInsets.only(top: kSpace16, bottom: kSpace8),
           child: Row(
             children: [
               Expanded(
-                child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: cs.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
+                child: Text(title, style: groupTitleStyle(context)),
               ),
               if (trailing != null) trailing!,
             ],
@@ -89,7 +86,7 @@ class SourceFieldLabel extends StatelessWidget {
         );
     final noteText = note;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: kSpace8),
       child: Row(
         children: [
           Expanded(
@@ -101,7 +98,7 @@ class SourceFieldLabel extends StatelessWidget {
             ),
           ),
           if (noteText != null) ...[
-            const SizedBox(width: 12),
+            const SizedBox(width: kSpace12),
             Text(
               noteText,
               maxLines: 1,
@@ -299,14 +296,14 @@ class SourceFieldRow extends StatelessWidget {
     if (compact) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [left, const SizedBox(height: 12), right],
+        children: [left, const SizedBox(height: kSpace12), right],
       );
     }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(child: left),
-        const SizedBox(width: 12),
+        const SizedBox(width: kSpace12),
         Expanded(child: right),
       ],
     );
@@ -347,7 +344,7 @@ class SourceSettingRow extends StatelessWidget {
                     ),
               ),
               if (description != null) ...[
-                const SizedBox(height: 2),
+                const SizedBox(height: kSpace4),
                 Text(
                   description!,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -358,7 +355,7 @@ class SourceSettingRow extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: kSpace12),
         trailing,
       ],
     );
@@ -396,13 +393,13 @@ class ConnectionTestRow extends StatelessWidget {
       children: [
         if (status != ConnectionStatus.idle) ...[
           _statusChip(context),
-          const SizedBox(width: 8),
+          const SizedBox(width: kSpace8),
         ],
         TextButton.icon(
           onPressed: (!enabled || busy) ? null : onTest,
           style: TextButton.styleFrom(
             minimumSize: const Size(0, 30),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: kSpace8),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             textStyle: Theme.of(context)
                 .textTheme
@@ -440,31 +437,12 @@ class ConnectionTestRow extends StatelessWidget {
           result?.message ?? '失败',
         ),
     };
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 168),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: fg),
-          const SizedBox(width: 4),
-          Flexible(
-            child: Text(
-              text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: fg,
-                    fontWeight: FontWeight.w600,
-                  ),
-            ),
-          ),
-        ],
-      ),
+    return StatusChip(
+      text: text,
+      foreground: fg,
+      background: bg,
+      icon: icon,
+      maxWidth: 168,
     );
   }
 }
