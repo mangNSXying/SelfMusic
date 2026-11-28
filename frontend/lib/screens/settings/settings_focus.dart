@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
+import '../../theme/app_spacing.dart';
 
 /// 设置项定位锚点 ID：分区名 + 条目名，搜索索引与锚点共用同一口径。
 String settingsAnchorId(SettingsItem section, String label) =>
@@ -156,7 +157,7 @@ class _SettingsFocusAnchorState extends State<SettingsFocusAnchor> {
                       .primary
                       .withValues(alpha: 0.14)
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(kRadius8),
             ),
             child: child,
           );

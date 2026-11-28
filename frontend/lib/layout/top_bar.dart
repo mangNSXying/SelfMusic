@@ -5,6 +5,7 @@ import '../providers/navigation_provider.dart';
 import '../services/haptics.dart';
 import '../theme/app_theme.dart';
 import '../utils/motion.dart';
+import '../theme/app_spacing.dart';
 
 /// 顶栏：上层 = 汉堡 + 搜索框（提示语随当前区域变化）；下层 = 导航（歌单/喜欢/播放源/歌曲/专辑/歌手）。
 ///
@@ -157,14 +158,15 @@ class _UpperRowState extends State<_UpperRow> {
     final hint =
         context.select<NavigationProvider, String>((n) => n.searchHint);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      padding:
+          const EdgeInsets.symmetric(horizontal: kSpace8, vertical: kSpace8),
       child: Row(
         children: [
           IconButton(
               icon: const Icon(Icons.menu),
               tooltip: '伸缩侧边栏',
               onPressed: widget.onSidebarToggle),
-          const SizedBox(width: 4),
+          const SizedBox(width: kSpace4),
           Expanded(
             child: TextField(
               controller: _searchCtrl,
@@ -300,9 +302,9 @@ class _NavBarState extends State<_NavBar> with SingleTickerProviderStateMixin {
           return ListView.separated(
             controller: _scroll,
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: kSpace12),
             itemCount: NavSection.values.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 4),
+            separatorBuilder: (_, __) => const SizedBox(width: kSpace4),
             itemBuilder: (c, i) {
               final s = NavSection.values[i];
               // 跟手高亮：按与实时页码的距离在相邻两项间插值。
@@ -313,7 +315,7 @@ class _NavBarState extends State<_NavBar> with SingleTickerProviderStateMixin {
                   colorScheme.primary,
                   w)!;
               return InkWell(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(kRadius8),
                 onTap: () {
                   Haptics.fire(HapticStrength.selection);
                   widget.nav.select(s);
@@ -322,7 +324,7 @@ class _NavBarState extends State<_NavBar> with SingleTickerProviderStateMixin {
                   alignment: Alignment.center,
                   children: [
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      padding: const EdgeInsets.symmetric(horizontal: kSpace16),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -332,7 +334,7 @@ class _NavBarState extends State<_NavBar> with SingleTickerProviderStateMixin {
                                   colorScheme.onSurface.withValues(alpha: 0.6),
                                   colorScheme.primary,
                                   w)),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: kSpace8),
                           Text(
                             s.label,
                             style: TextStyle(
@@ -356,7 +358,7 @@ class _NavBarState extends State<_NavBar> with SingleTickerProviderStateMixin {
                           height: 3,
                           decoration: BoxDecoration(
                             color: colorScheme.primary,
-                            borderRadius: BorderRadius.circular(2),
+                            borderRadius: BorderRadius.circular(kRadius4),
                           ),
                         ),
                       ),
@@ -382,19 +384,20 @@ class _SettingsTopBar extends StatelessWidget {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          padding: const EdgeInsets.symmetric(
+              horizontal: kSpace8, vertical: kSpace8),
           child: Row(
             children: [
               IconButton(
                   icon: const Icon(Icons.menu),
                   tooltip: '伸缩侧边栏',
                   onPressed: onSidebarToggle),
-              const SizedBox(width: 4),
+              const SizedBox(width: kSpace4),
               IconButton(
                   icon: const Icon(Icons.arrow_back),
                   tooltip: '返回',
                   onPressed: nav.closeSettings),
-              const SizedBox(width: 8),
+              const SizedBox(width: kSpace8),
               Text(nav.settings?.label ?? '设置',
                   style: Theme.of(context).textTheme.titleMedium),
             ],
@@ -422,19 +425,20 @@ class _ToolTopBar extends StatelessWidget {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          padding: const EdgeInsets.symmetric(
+              horizontal: kSpace8, vertical: kSpace8),
           child: Row(
             children: [
               IconButton(
                   icon: const Icon(Icons.menu),
                   tooltip: '伸缩侧边栏',
                   onPressed: onSidebarToggle),
-              const SizedBox(width: 4),
+              const SizedBox(width: kSpace4),
               IconButton(
                   icon: const Icon(Icons.arrow_back),
                   tooltip: '返回',
                   onPressed: () => nav.backToPrevious(keepSearch: true)),
-              const SizedBox(width: 8),
+              const SizedBox(width: kSpace8),
               Text(title, style: Theme.of(context).textTheme.titleMedium),
             ],
           ),

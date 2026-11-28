@@ -12,6 +12,7 @@ import 'app_toast.dart';
 import 'embed_progress_dialog.dart';
 import 'online_meta_dialog.dart';
 import 'song_media_edit_dialog.dart';
+import '../theme/app_spacing.dart';
 
 /// 修改信息弹窗（全源）：标题/歌手/专辑/年份可编辑，封面/歌词进子窗口。
 ///
@@ -173,9 +174,7 @@ class _EditSongMetaDialogState extends State<EditSongMetaDialog> {
       final embed = await embedAfterSaveIfEnabled(context, widget.song);
       if (!mounted) return;
       Navigator.of(context).pop();
-      final base = widget.song.isDirect
-          ? '已保存歌曲信息（扫描不再覆盖）'
-          : '已保存歌曲信息（本地覆盖）';
+      final base = widget.song.isDirect ? '已保存歌曲信息（扫描不再覆盖）' : '已保存歌曲信息（本地覆盖）';
       AppToast.show(
         switch (embed?.status) {
           EmbedOutcomeStatus.embedded => '$base，并已将歌词/封面内嵌到歌曲文件',
@@ -265,31 +264,27 @@ class _EditSongMetaDialogState extends State<EditSongMetaDialog> {
               ),
               TextField(
                 controller: _artist,
-                decoration:
-                    const InputDecoration(labelText: '歌手（留空为未知）'),
+                decoration: const InputDecoration(labelText: '歌手（留空为未知）'),
               ),
               TextField(
                 controller: _albumArtist,
-                decoration:
-                    const InputDecoration(labelText: '专辑歌手（留空为未知）'),
+                decoration: const InputDecoration(labelText: '专辑歌手（留空为未知）'),
               ),
               TextField(
                 controller: _album,
-                decoration:
-                    const InputDecoration(labelText: '专辑（留空为未知）'),
+                decoration: const InputDecoration(labelText: '专辑（留空为未知）'),
               ),
               TextField(
                 controller: _year,
                 keyboardType: TextInputType.number,
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration:
-                    const InputDecoration(labelText: '年份（留空为未知）'),
+                decoration: const InputDecoration(labelText: '年份（留空为未知）'),
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: hasCover
                     ? ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: BorderRadius.circular(kRadius8),
                         child: Image.file(
                           File(_coverPath!),
                           width: 44,
@@ -318,7 +313,7 @@ class _EditSongMetaDialogState extends State<EditSongMetaDialog> {
               Align(
                 alignment: Alignment.centerLeft,
                 child: Wrap(
-                  spacing: 4,
+                  spacing: kSpace4,
                   children: [
                     TextButton.icon(
                       onPressed: _openOnline,

@@ -144,9 +144,8 @@ class SourceFormBuilder extends StatelessWidget {
         for (final section in sections)
           SourceFormSection(
             title: section.title,
-            trailing: section.trailing
-                ? sectionTrailing?.call(section.title)
-                : null,
+            trailing:
+                section.trailing ? sectionTrailing?.call(section.title) : null,
             children: _buildRows(context, section.rows),
           ),
       ],
@@ -288,25 +287,29 @@ class SourceFormBuilder extends StatelessWidget {
             : '已保存密钥 · ${pem.length} 字符';
 
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(kRadius12),
       side: BorderSide(
-        color: hasKey ? cs.outlineVariant : cs.outlineVariant.withValues(alpha: 0.7),
+        color: hasKey
+            ? cs.outlineVariant
+            : cs.outlineVariant.withValues(alpha: 0.7),
       ),
     );
     return Material(
-      color: hasKey ? cs.surface : cs.surfaceContainerHighest.withValues(alpha: 0.35),
+      color: hasKey
+          ? cs.surface
+          : cs.surfaceContainerHighest.withValues(alpha: 0.35),
       shape: shape,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         customBorder: shape,
         onTap: enabled ? onImportKeyFile : null,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(kSpace12, kSpace12, kSpace8, kSpace12),
+          padding:
+              const EdgeInsets.fromLTRB(kSpace12, kSpace12, kSpace8, kSpace12),
           child: Row(
             children: [
               Icon(Icons.key_outlined,
-                  size: 16,
-                  color: hasKey ? cs.primary : cs.onSurfaceVariant),
+                  size: 16, color: hasKey ? cs.primary : cs.onSurfaceVariant),
               const SizedBox(width: kSpace8),
               Expanded(
                 child: Text(
@@ -438,9 +441,7 @@ class SourceFormBuilder extends StatelessWidget {
               child: TextButton.icon(
                 onPressed: onExpandLocalFiles,
                 icon: Icon(
-                  localFilesExpanded
-                      ? Icons.expand_less
-                      : Icons.expand_more,
+                  localFilesExpanded ? Icons.expand_less : Icons.expand_more,
                   size: 18,
                 ),
                 label: Text(localFilesExpanded ? '收起文件清单' : '展开文件清单'),
@@ -550,11 +551,10 @@ class _InlineChoiceButton extends StatelessWidget {
             ? onAccent
             : idleFg;
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(9),
+      borderRadius: BorderRadius.circular(kRadius8),
       side: BorderSide(
-        color: selected
-            ? accent.withValues(alpha: enabled ? 1 : 0.4)
-            : idleBorder,
+        color:
+            selected ? accent.withValues(alpha: enabled ? 1 : 0.4) : idleBorder,
       ),
     );
     return Semantics(
@@ -572,7 +572,8 @@ class _InlineChoiceButton extends StatelessWidget {
           customBorder: shape,
           onTap: enabled ? onTap : null,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: kSpace8, vertical: kSpace8),
+            padding: const EdgeInsets.symmetric(
+                horizontal: kSpace8, vertical: kSpace8),
             child: Text(
               label,
               style: TextStyle(

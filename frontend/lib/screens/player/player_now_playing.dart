@@ -24,6 +24,7 @@ import '../../widgets/player_controls.dart';
 import '../../widgets/pressable.dart';
 import '../../widgets/sleep_timer_dialog.dart';
 import 'player_cover.dart';
+import '../../theme/app_spacing.dart';
 
 TextStyle? _scaleTextStyle(TextStyle? style, double scale) {
   final size = style?.fontSize;
@@ -79,8 +80,8 @@ class LyricsPage extends StatelessWidget {
               children: [
                 if (s != null)
                   Padding(
-                    padding: EdgeInsets.fromLTRB(24 * scale,
-                        (showCover ? 16 : 28) * scale, 24 * scale, 0),
+                    padding: EdgeInsets.fromLTRB(kSpace24 * scale,
+                        (showCover ? 16 : 28) * scale, kSpace24 * scale, 0),
                     child: Column(
                       children: [
                         if (showCover) ...[
@@ -91,7 +92,7 @@ class LyricsPage extends StatelessWidget {
                             size: coverSize,
                             scale: scale,
                           ),
-                          SizedBox(height: 12 * scale),
+                          SizedBox(height: kSpace12 * scale),
                         ],
                         TitleBlock(
                             player: player,
@@ -101,18 +102,18 @@ class LyricsPage extends StatelessWidget {
                       ],
                     ),
                   ),
-                SizedBox(height: 6 * scale),
+                SizedBox(height: kSpace8 * scale),
                 Expanded(
                   child: s == null
                       ? Center(
                           child: Text('暂无歌曲',
                               style: TextStyle(
-                                  fontSize: 14 * scale,
+                                  fontSize: kSpace16 * scale,
                                   color: cs.onSurface.withValues(alpha: 0.5))),
                         )
                       : LyricsView(player: player, scale: scale, align: 0.42),
                 ),
-                SizedBox(height: 8 * scale),
+                SizedBox(height: kSpace8 * scale),
               ],
             );
           },
@@ -140,7 +141,7 @@ class PlayerEmptyState extends StatelessWidget {
           height: coverSize,
           decoration: BoxDecoration(
             color: cs.primary.withValues(alpha: 0.10),
-            borderRadius: BorderRadius.circular(24 * scale),
+            borderRadius: BorderRadius.circular(kSpace24 * scale),
           ),
           child: Icon(Icons.music_note,
               size: coverSize * 0.5, color: cs.primary.withValues(alpha: 0.55)),
@@ -149,11 +150,11 @@ class PlayerEmptyState extends StatelessWidget {
         Text('未在播放',
             style: _scaleTextStyle(
                 Theme.of(context).textTheme.headlineMedium, scale)),
-        SizedBox(height: 8 * scale),
+        SizedBox(height: kSpace8 * scale),
         Text(
           '从左侧导航选择歌曲开始播放',
           style: TextStyle(
-            fontSize: 14 * scale,
+            fontSize: kSpace16 * scale,
             color: cs.onSurface.withValues(alpha: 0.6),
           ),
         ),
@@ -195,11 +196,11 @@ class NowPlaying extends StatelessWidget {
         ),
         SizedBox(height: 20 * scale),
         TitleBlock(player: player, direct: direct, scale: scale),
-        SizedBox(height: 8 * scale),
+        SizedBox(height: kSpace8 * scale),
         MetaLine(player: player, direct: direct, cs: cs, song: s, scale: scale),
         ToolRow(player: player, direct: direct, cs: cs, song: s, scale: scale),
         PlayerSeek(player: player, cs: cs, scale: scale),
-        SizedBox(height: 6 * scale),
+        SizedBox(height: kSpace8 * scale),
         ControlRow(player: player, cs: cs, scale: scale),
       ],
     );
@@ -281,8 +282,8 @@ class MetaLine extends StatelessWidget {
     return Wrap(
       alignment: WrapAlignment.center,
       crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 10 * scale,
-      runSpacing: 6 * scale,
+      spacing: kSpace12 * scale,
+      runSpacing: kSpace8 * scale,
       children: [
         Text(
           [
@@ -303,11 +304,13 @@ class MetaLine extends StatelessWidget {
             message: '当前播放线路（主源失败会自动切到备用）',
             child: Container(
               padding: EdgeInsets.symmetric(
-                  horizontal: 8 * scale, vertical: 2 * scale),
+                  horizontal: kSpace8 * scale, vertical: kSpace4 * scale),
               decoration: BoxDecoration(
-                color: (player.curLine == 0 ? cs.surfaceContainerHighest : cs.tertiary)
+                color: (player.curLine == 0
+                        ? cs.surfaceContainerHighest
+                        : cs.tertiary)
                     .withValues(alpha: player.curLine == 0 ? 0.7 : 0.16),
-                borderRadius: BorderRadius.circular(8 * scale),
+                borderRadius: BorderRadius.circular(kSpace8 * scale),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -316,12 +319,12 @@ class MetaLine extends StatelessWidget {
                     player.curLine == 0
                         ? Icons.check_circle_outline
                         : Icons.swap_horiz,
-                    size: 12 * scale,
+                    size: kSpace12 * scale,
                     color: player.curLine == 0
                         ? cs.onSurface.withValues(alpha: 0.6)
                         : cs.tertiary,
                   ),
-                  SizedBox(width: 4 * scale),
+                  SizedBox(width: kSpace4 * scale),
                   Text(
                     lineText,
                     style: _scaleTextStyle(
@@ -338,22 +341,22 @@ class MetaLine extends StatelessWidget {
           ),
         if (direct.settings.playerShowWeight)
           InkWell(
-            borderRadius: BorderRadius.circular(8 * scale),
+            borderRadius: BorderRadius.circular(kSpace8 * scale),
             onTap: () => AppToast.show('当前曲目的播放权重', isError: false),
             child: Container(
               padding: EdgeInsets.symmetric(
-                  horizontal: 8 * scale, vertical: 2 * scale),
+                  horizontal: kSpace8 * scale, vertical: kSpace4 * scale),
               decoration: BoxDecoration(
                 color: cs.surfaceContainerHighest.withValues(alpha: 0.7),
-                borderRadius: BorderRadius.circular(8 * scale),
+                borderRadius: BorderRadius.circular(kSpace8 * scale),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(Icons.speed,
-                      size: 12 * scale,
+                      size: kSpace12 * scale,
                       color: cs.onSurface.withValues(alpha: 0.6)),
-                  SizedBox(width: 4 * scale),
+                  SizedBox(width: kSpace4 * scale),
                   Text(
                     '权重 ${player.currentWeightFactor?.toStringAsFixed(1) ?? '—'}',
                     style: _scaleTextStyle(
@@ -480,7 +483,7 @@ class ToolRow extends StatelessWidget {
     ];
     final gap = kPlayerToolGap * scale;
     return Padding(
-      padding: EdgeInsets.symmetric(vertical: 12 * scale),
+      padding: EdgeInsets.symmetric(vertical: kSpace12 * scale),
       // 与主控制行同构：内容定宽、居中，宽度随按钮与间距自然得出
       // （[kPlayerToolRowWidth] × scale），窗口再宽也不外扩。
       // 放不下时（手机横屏左列等）等比收缩，同 [ControlRow]。
@@ -557,7 +560,7 @@ class ControlRow extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         SleepButton(player: player, cs: cs, scale: scale),
-        SizedBox(width: 8 * scale),
+        SizedBox(width: kSpace8 * scale),
         Pressable(
           onPressed: player.prev,
           tooltip: '上一首',
@@ -590,7 +593,7 @@ class ControlRow extends StatelessWidget {
             ),
           ),
         ),
-        SizedBox(width: 8 * scale),
+        SizedBox(width: kSpace8 * scale),
         ModeButton(
             player: player,
             cs: cs,

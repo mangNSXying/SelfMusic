@@ -8,6 +8,7 @@ import '../theme/app_theme.dart';
 import '../theme/theme_provider.dart';
 import '../utils/app_exit.dart';
 import 'screen_metrics.dart';
+import '../theme/app_spacing.dart';
 
 /// 侧边导航栏：主要承载设置分区 + 底部明暗切换/退出。
 class Sidebar extends StatelessWidget {
@@ -78,11 +79,13 @@ class _Header extends StatelessWidget {
     return InkWell(
       onTap: () => _backToContent(context),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        padding: const EdgeInsets.symmetric(
+            horizontal: kSpace16, vertical: kSpace16),
         child: Row(
           children: [
-            ClipRRect(borderRadius: BorderRadius.circular(8), child: logo),
-            const SizedBox(width: 10),
+            ClipRRect(
+                borderRadius: BorderRadius.circular(kRadius8), child: logo),
+            const SizedBox(width: kSpace12),
             // 大字号下标题不撑破 260 宽的侧栏
             Expanded(child: title),
           ],
@@ -145,7 +148,8 @@ class _SettingsListState extends State<_SettingsList> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          padding:
+              const EdgeInsets.fromLTRB(kSpace12, kSpace8, kSpace12, kSpace4),
           child: TextField(
             controller: _searchCtrl,
             onChanged: _onQueryChanged,
@@ -161,19 +165,19 @@ class _SettingsListState extends State<_SettingsList> {
                       onPressed: _clearSearch,
                     ),
               isDense: true,
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              contentPadding: const EdgeInsets.symmetric(
+                  horizontal: kSpace12, vertical: kSpace12),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(kRadius8),
               ),
             ),
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: kSpace4),
         Expanded(
           child: _query.isEmpty
               ? ListView(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  padding: const EdgeInsets.symmetric(vertical: kSpace4),
                   children: [
                     for (final item in SettingsItem.values)
                       ListTile(
@@ -202,7 +206,7 @@ class _SettingsListState extends State<_SettingsList> {
       BuildContext context, List<SettingsSearchEntry> results) {
     if (results.isEmpty) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+        padding: const EdgeInsets.fromLTRB(kSpace16, kSpace16, kSpace16, 0),
         child: Text(
           '没有匹配设置',
           style: TextStyle(
@@ -214,7 +218,7 @@ class _SettingsListState extends State<_SettingsList> {
       );
     }
     return ListView(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: kSpace4),
       children: [
         for (final entry in results)
           ListTile(

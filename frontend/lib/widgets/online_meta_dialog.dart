@@ -15,6 +15,7 @@ import '../utils/zh_variant.dart';
 import 'app_dialog_actions.dart';
 import 'app_toast.dart';
 import 'online_meta_detail_dialog.dart';
+import '../theme/app_spacing.dart';
 
 enum _TagSource { lyrics, cover }
 
@@ -79,8 +80,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
       context.read<DirectSourceManager>().settings.onlineMetaLyricSource;
   OnlineMetaCoverSource get _coverSource =>
       context.read<DirectSourceManager>().settings.onlineMetaCoverSource;
-  bool get _coverIsMb =>
-      _coverSource == OnlineMetaCoverSource.mbCaa;
+  bool get _coverIsMb => _coverSource == OnlineMetaCoverSource.mbCaa;
 
   bool get _hasLyricCands => _lyrics.isNotEmpty;
   bool get _hasCoverCands =>
@@ -104,9 +104,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
     _artist = TextEditingController(text: widget.song.artist ?? '');
     _album = TextEditingController(text: widget.song.albumName ?? '');
     _tabs = TabController(
-        length: 3,
-        vsync: this,
-        initialIndex: widget.initialTab.clamp(0, 2));
+        length: 3, vsync: this, initialIndex: widget.initialTab.clamp(0, 2));
     _tabIndex = _tabs.index;
     _tabs.addListener(_onTabChanged);
     final direct = context.read<DirectSourceManager>();
@@ -160,8 +158,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
         _lyrics = list;
         _lyricSel = 0;
         if (list.isEmpty) {
-          _lyricError =
-              '无结果：${_lyricSource.label}找不到（换关键词重搜，或去设置换源）';
+          _lyricError = '无结果：${_lyricSource.label}找不到（换关键词重搜，或去设置换源）';
         }
       });
       // QQ/网易搜索不带正文：预取最佳匹配正文（列表徽标与保存即用）。
@@ -235,8 +232,8 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
         _recSel = 0;
         if (list.isEmpty) {
           _coverError = '无结果：MusicBrainz 找不到录音（换关键词重搜）';
-        } else if (list.every((r) =>
-            r.releaseId == null || r.releaseId!.isEmpty)) {
+        } else if (list
+            .every((r) => r.releaseId == null || r.releaseId!.isEmpty)) {
           _coverError = '找到录音但均无 release（CAA 需 release MBID，无图可下）';
         }
       });
@@ -298,8 +295,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
         _trackCands = list;
         _trackSel = 0;
         if (list.isEmpty) {
-          _coverError =
-              '无结果：${_coverSource.label}找不到（换关键词重搜，或去设置换源）';
+          _coverError = '无结果：${_coverSource.label}找不到（换关键词重搜，或去设置换源）';
         }
       });
     } on DioException catch (e) {
@@ -459,7 +455,8 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
     );
   }
 
-  Future<void> _applyTags({String? title, String? artist, String? album}) async {
+  Future<void> _applyTags(
+      {String? title, String? artist, String? album}) async {
     setState(() => _tagSaving = true);
     final direct = context.read<DirectSourceManager>();
     final player = context.read<PlayerProvider>();
@@ -521,14 +518,14 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
 
   @override
   Widget build(BuildContext context) {
-    final saveMode = context
-        .select<DirectSourceManager, OnlineMetaSaveMode>((d) => d.settings.onlineMetaSaveMode);
-    final lyricSource = context.select<DirectSourceManager,
-            OnlineMetaLyricSource>(
-        (d) => d.settings.onlineMetaLyricSource);
-    final coverSource = context.select<DirectSourceManager,
-            OnlineMetaCoverSource>(
-        (d) => d.settings.onlineMetaCoverSource);
+    final saveMode = context.select<DirectSourceManager, OnlineMetaSaveMode>(
+        (d) => d.settings.onlineMetaSaveMode);
+    final lyricSource =
+        context.select<DirectSourceManager, OnlineMetaLyricSource>(
+            (d) => d.settings.onlineMetaLyricSource);
+    final coverSource =
+        context.select<DirectSourceManager, OnlineMetaCoverSource>(
+            (d) => d.settings.onlineMetaCoverSource);
     return AlertDialog(
       title: const Text('在线获取元数据'),
       content: SizedBox(
@@ -547,7 +544,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: kSpace8),
                 Expanded(
                   child: TextField(
                     controller: _artist,
@@ -559,7 +556,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: kSpace8),
             Row(
               children: [
                 Expanded(
@@ -571,7 +568,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: kSpace8),
                 FilledButton.tonal(
                   onPressed: () {
                     if (_tabs.index == 2) {
@@ -585,19 +582,20 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                 ),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: kSpace4),
             Text(
               '歌词：${lyricSource.label} · 封面：${coverSource.label}（设置可换源，无自动串源） · 保存：${switch (saveMode) {
                 OnlineMetaSaveMode.sidecar => '应用缓存＋写回源目录（同名覆盖）',
                 OnlineMetaSaveMode.embed => '应用缓存（需在“歌曲信息”窗口保存时内嵌）',
                 OnlineMetaSaveMode.appCache => '仅应用缓存',
               }}',
-              style: Theme.of(context)
-                  .textTheme
-                  .bodySmall
-                  ?.copyWith(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6)),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .onSurface
+                      .withValues(alpha: 0.6)),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: kSpace8),
             TabBar(
               controller: _tabs,
               tabs: const [
@@ -615,7 +613,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                 }
               },
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: kSpace8),
             Expanded(
               child: TabBarView(
                 controller: _tabs,
@@ -821,7 +819,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
   Widget _statusLine(String text, ColorScheme cs) {
     if (text.isEmpty) return const SizedBox.shrink();
     return Padding(
-      padding: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.only(top: kSpace4),
       child: Text(text,
           style: TextStyle(color: cs.error, fontSize: 12),
           maxLines: 2,
@@ -877,8 +875,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  secondary:
-                      _detailButton(() => _openLyricDetail(i), '查看歌词详情'),
+                  secondary: _detailButton(() => _openLyricDetail(i), '查看歌词详情'),
                 );
               },
             ),
@@ -981,8 +978,8 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  secondary: _detailButton(
-                      () => _openTrackCoverDetail(i), '查看封面详情'),
+                  secondary:
+                      _detailButton(() => _openTrackCoverDetail(i), '查看封面详情'),
                 );
               },
             ),
@@ -1017,7 +1014,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
       child: ListView(
         children: [
           const Text('选择回填来源（点选后底部保存；空值不覆盖本地，扫描不再覆盖已回填行）。'),
-          const SizedBox(height: 4),
+          const SizedBox(height: kSpace4),
           RadioListTile<_TagSource>(
             dense: true,
             value: _TagSource.lyrics,

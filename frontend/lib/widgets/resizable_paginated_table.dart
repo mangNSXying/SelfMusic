@@ -8,6 +8,7 @@ import '../data/local/table_column_weights.dart';
 import '../providers/direct_source_manager.dart';
 import 'resizable_table_header.dart';
 import 'table_columns.dart';
+import '../theme/app_spacing.dart';
 
 /// 通用「可拖拽列宽 + 分页」表格（播放数据 / 元数据详情共用）。
 ///
@@ -45,7 +46,7 @@ class ResizablePaginatedTable<T> extends StatefulWidget {
     required this.onSortColumn,
     required this.cellBuilder,
     this.rowHeight = 48,
-    this.padding = const EdgeInsets.symmetric(horizontal: 16),
+    this.padding = const EdgeInsets.symmetric(horizontal: kSpace16),
     this.initialRowsPerPage = 25,
     this.rowsPerPageOptions = const [15, 25, 50, 100],
   });
@@ -108,8 +109,7 @@ class _ResizablePaginatedTableState<T>
     if (_page > maxPage) _page = maxPage;
   }
 
-  int _maxPage(int total) =>
-      total == 0 ? 0 : (total - 1) ~/ _rowsPerPage;
+  int _maxPage(int total) => total == 0 ? 0 : (total - 1) ~/ _rowsPerPage;
 
   void _persist(List<double> weights) {
     context
@@ -159,8 +159,7 @@ class _ResizablePaginatedTableState<T>
           child: pageRows.isEmpty
               ? const Center(child: Text('无匹配歌曲'))
               : ListView.builder(
-                  key: ValueKey(
-                      '${widget.resetToken}|$page|$_rowsPerPage'),
+                  key: ValueKey('${widget.resetToken}|$page|$_rowsPerPage'),
                   itemExtent: widget.rowHeight,
                   itemCount: pageRows.length,
                   itemBuilder: (context, i) {
@@ -187,11 +186,12 @@ class _ResizablePaginatedTableState<T>
                 ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
+          padding:
+              const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace8, kSpace8),
           child: Row(
             children: [
               const Text('每页'),
-              const SizedBox(width: 6),
+              const SizedBox(width: kSpace8),
               DropdownButton<int>(
                 value: _rowsPerPage,
                 underline: const SizedBox.shrink(),
@@ -213,7 +213,8 @@ class _ResizablePaginatedTableState<T>
               IconButton(
                 tooltip: '上一页',
                 icon: const Icon(Icons.chevron_left),
-                onPressed: page > 0 ? () => setState(() => _page = page - 1) : null,
+                onPressed:
+                    page > 0 ? () => setState(() => _page = page - 1) : null,
               ),
               IconButton(
                 tooltip: '下一页',

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../providers/player_provider.dart';
+import '../theme/app_spacing.dart';
 
 /// 音量声波档位（0~3）：0=静音（无声波，带斜杠），1~3=声波数量。
 ///
@@ -128,7 +129,7 @@ class AppVolumeButton extends StatelessWidget {
     this.scale = 1.0,
     this.iconSize = 22,
     this.buttonSize = 48,
-    this.padding = const EdgeInsets.all(8),
+    this.padding = const EdgeInsets.all(kSpace8),
     this.inactiveColor,
   });
 
@@ -186,7 +187,7 @@ class _AppVolumeSheet extends StatelessWidget {
         return Padding(
           padding: EdgeInsets.fromLTRB(
             20,
-            16,
+            kSpace16,
             20,
             16 + MediaQuery.viewPaddingOf(context).bottom,
           ),
@@ -204,7 +205,7 @@ class _AppVolumeSheet extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: kSpace8),
               Row(
                 children: [
                   IconButton(

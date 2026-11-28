@@ -19,6 +19,7 @@ import '../../widgets/view_mode_toggle.dart';
 import 'album_detail.dart';
 import 'shared.dart';
 import '../content/detail_pages.dart';
+import '../../theme/app_spacing.dart';
 
 class AlbumsView extends StatefulWidget {
   const AlbumsView();
@@ -155,7 +156,7 @@ class _AlbumsViewState extends State<AlbumsView>
         if (lib.loading) const LinearProgressIndicator(minHeight: 2),
         if (lib.error != null)
           Padding(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.all(kSpace8),
               child:
                   Text(lib.error!, style: const TextStyle(color: Colors.red))),
         Expanded(

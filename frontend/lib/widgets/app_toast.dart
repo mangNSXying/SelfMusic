@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../theme/app_spacing.dart';
 
 /// 全局 toast 顶层钥匙：挂到 `MaterialApp.scaffoldMessengerKey`，
 /// 供任意页面/Provider 弹 toast，无需持有 BuildContext。（自顶向下经
@@ -131,11 +132,11 @@ class _ToastBubble extends StatelessWidget {
         ? const Color(0xE6C62828) // 错误保留红色，仅加透明度
         : cs.primary.withValues(alpha: 0.85); // 强调色半透明
     Widget bubble = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: kSpace12),
       constraints: const BoxConstraints(maxWidth: 420),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(kRadius8),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -147,7 +148,7 @@ class _ToastBubble extends StatelessWidget {
           ),
           if (onTap != null)
             const Padding(
-              padding: EdgeInsets.only(top: 4),
+              padding: EdgeInsets.only(top: kSpace4),
               child: Text(
                 '点击复制',
                 style: TextStyle(color: Colors.white70, fontSize: 11),
@@ -168,7 +169,7 @@ class _ToastBubble extends StatelessWidget {
       child: Align(
         alignment: Alignment.bottomCenter,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 76),
+          padding: const EdgeInsets.fromLTRB(kSpace12, 0, kSpace12, 76),
           child: bubble,
         ),
       ),

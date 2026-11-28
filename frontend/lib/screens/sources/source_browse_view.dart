@@ -25,6 +25,7 @@ import '../../widgets/song_collection_view.dart';
 import '../../widgets/song_selection_actions.dart';
 import '../../widgets/text_input_dialog.dart';
 import '../../widgets/toolbar_icon_button.dart';
+import '../../theme/app_spacing.dart';
 
 /// 源内浏览组件：在 AppContent 内容区原地渲染。
 ///
@@ -356,7 +357,7 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
       Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(8, 8, 16, 0),
+            padding: const EdgeInsets.fromLTRB(kSpace8, kSpace8, kSpace16, 0),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 // 窄屏：上传/新建文件夹收进三点菜单，把宽度留给标题与
@@ -398,7 +399,7 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
                                   child: Row(
                                     children: [
                                       Icon(Icons.upload_file_outlined),
-                                      SizedBox(width: 12),
+                                      SizedBox(width: kSpace12),
                                       Text('上传音频到当前文件夹'),
                                     ],
                                   ),
@@ -408,7 +409,7 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
                                   child: Row(
                                     children: [
                                       Icon(Icons.create_new_folder_outlined),
-                                      SizedBox(width: 12),
+                                      SizedBox(width: kSpace12),
                                       Text('在当前文件夹新建'),
                                     ],
                                   ),
@@ -443,10 +444,10 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
                               ? () => nav.exitSource(keepSearch: true)
                               : nav.exitSource,
                     ),
-                    const SizedBox(width: 4),
+                    const SizedBox(width: kSpace4),
                     Icon(Icons.folder_outlined,
                         size: 20, color: Theme.of(context).colorScheme.primary),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: kSpace8),
                     Expanded(
                       child: Text(
                         titleText,
@@ -462,10 +463,10 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
                         label: '播放',
                         onPressed: () => _playAll(context, source, songs),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: kSpace8),
                     ],
                     scanButton,
-                    const SizedBox(width: 4),
+                    const SizedBox(width: kSpace4),
                     ...writeActions,
                     if (_scanning)
                       ToolbarIconButton(
@@ -481,13 +482,14 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
           // 扫描进度：枚举阶段为不确定进度条；探测阶段显示比例与数字。
           if (_scanning)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+              padding:
+                  const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, 0),
               child: Column(
                 children: [
                   LinearProgressIndicator(value: _progress?.value),
                   if (_progress != null && !_progress!.listing)
                     Padding(
-                      padding: const EdgeInsets.only(top: 4),
+                      padding: const EdgeInsets.only(top: kSpace4),
                       child: Text(
                         '已处理 ${_progress!.done}/${_progress!.total}',
                         style: Theme.of(context).textTheme.bodySmall,
@@ -499,17 +501,18 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
           if (inFolder) ...[
             const Divider(height: 16),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              padding:
+                  const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, 0),
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
                     InkWell(
                       onTap: () => _go(''),
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(kRadius4),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 4, vertical: 2),
+                            horizontal: kSpace4, vertical: kSpace4),
                         child: Text(source.name,
                             style: TextStyle(
                                 color: Theme.of(context).colorScheme.primary)),
@@ -523,10 +526,10 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
                             : () => _go(splitSourceRef(dir)
                                 .sublist(0, i + 1)
                                 .join('/')),
-                        borderRadius: BorderRadius.circular(4),
+                        borderRadius: BorderRadius.circular(kRadius4),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 4, vertical: 2),
+                              horizontal: kSpace4, vertical: kSpace4),
                           child: Text(
                             splitSourceRef(dir)[i],
                             style: i == splitSourceRef(dir).length - 1
@@ -546,7 +549,7 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
           const Divider(height: 16),
           if (direct.error != null)
             Padding(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.all(kSpace8),
               child: Text(direct.error!,
                   style: const TextStyle(color: Colors.red),
                   textAlign: TextAlign.center),

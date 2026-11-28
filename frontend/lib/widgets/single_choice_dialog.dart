@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/haptics.dart';
+import '../theme/app_spacing.dart';
 
 /// 单选列表弹窗（设置页各选项共用）。
 ///
@@ -56,7 +57,7 @@ Future<T?> showSingleChoiceDialog<T>({
                 Navigator.of(c).pop(v);
               },
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
+                padding: const EdgeInsets.symmetric(vertical: kSpace8),
                 child: Row(
                   children: [
                     Expanded(child: _label(c, v, labelOf, hintOf, subtitleOf)),
@@ -91,7 +92,7 @@ Widget _label<T>(
     children: [
       label,
       if (hint != null) ...[
-        const SizedBox(height: 2),
+        const SizedBox(height: kSpace4),
         Text(hint, style: Theme.of(c).textTheme.bodySmall),
       ],
       if (subtitle != null) Text(subtitle, style: muted),

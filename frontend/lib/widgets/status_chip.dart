@@ -66,7 +66,8 @@ class StatusChip extends StatelessWidget {
           );
 
     return Container(
-      constraints: maxWidth == null ? null : BoxConstraints(maxWidth: maxWidth!),
+      constraints:
+          maxWidth == null ? null : BoxConstraints(maxWidth: maxWidth!),
       padding: kChipInset,
       decoration: BoxDecoration(
         color: bg,

@@ -20,6 +20,7 @@ import 'artist_albums_strip.dart';
 import 'artist_entries.dart';
 import 'entry_songs_view.dart';
 import 'shared.dart';
+import '../../theme/app_spacing.dart';
 
 class ArtistSongsSheet extends StatelessWidget {
   final Artist artist;
@@ -224,14 +225,15 @@ class _ArtistDetailBlockState extends State<_ArtistDetailBlock> {
         InkWell(
           onTap: () => setState(() => _open = !_open),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            padding:
+                const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, kSpace8),
             child: Row(
               children: [
                 Icon(_open ? Icons.expand_less : Icons.expand_more,
                     size: 20, color: Theme.of(context).colorScheme.primary),
-                const SizedBox(width: 4),
+                const SizedBox(width: kSpace4),
                 const Text('详情', style: TextStyle(fontWeight: FontWeight.w600)),
-                const SizedBox(width: 8),
+                const SizedBox(width: kSpace8),
                 Text('($n)',
                     style: TextStyle(
                         color: Theme.of(context).colorScheme.primary)),
@@ -241,7 +243,7 @@ class _ArtistDetailBlockState extends State<_ArtistDetailBlock> {
         ),
         if (_open)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, kSpace8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -263,7 +265,7 @@ class _ArtistDetailBlockState extends State<_ArtistDetailBlock> {
     if (refs.isEmpty) return null;
     final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: kSpace8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -272,7 +274,7 @@ class _ArtistDetailBlockState extends State<_ArtistDetailBlock> {
                   fontSize: 12,
                   color: cs.primary,
                   fontWeight: FontWeight.w600)),
-          const SizedBox(height: 2),
+          const SizedBox(height: kSpace4),
           for (final r in refs) _refRow(context, r, icon),
         ],
       ),
@@ -285,11 +287,11 @@ class _ArtistDetailBlockState extends State<_ArtistDetailBlock> {
       // 本地没这条身份的行只能看，不能点进去。
       onTap: r.artistKey == null ? null : () => _openArtistByKey(context, r),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
+        padding: const EdgeInsets.symmetric(vertical: kSpace4),
         child: Row(
           children: [
             Icon(icon, size: 16, color: Theme.of(context).disabledColor),
-            const SizedBox(width: 8),
+            const SizedBox(width: kSpace8),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

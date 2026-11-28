@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'app_metrics.dart';
+import '../theme/app_spacing.dart';
 
 /// 模块化主题核心：基于语义化颜色 token 生成 ThemeData。
 ///
@@ -166,7 +167,7 @@ class AppTheme {
     final buttonShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(kButtonRadius),
     );
-    const buttonPadding = EdgeInsets.symmetric(horizontal: 16);
+    const buttonPadding = EdgeInsets.symmetric(horizontal: kSpace16);
     const buttonSize = Size(64, kButtonHeight);
     final outlinedButtonStyle = OutlinedButton.styleFrom(
       minimumSize: buttonSize,
@@ -217,15 +218,15 @@ class AppTheme {
         filled: true,
         fillColor: pal.surface,
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(kRadius12),
           borderSide: BorderSide(color: pal.divider),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(kRadius12),
           borderSide: BorderSide(color: pal.divider),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(kRadius12),
           borderSide: BorderSide(color: pal.accent, width: 1.5),
         ),
       ),

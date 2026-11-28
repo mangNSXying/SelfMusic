@@ -18,6 +18,7 @@ import '../utils/duration_format.dart';
 import '../utils/lrc_parser.dart';
 import '../utils/zh_variant.dart';
 import 'app_dialog_actions.dart';
+import '../theme/app_spacing.dart';
 
 class LyricDetailDialog extends StatefulWidget {
   final OnlineLyricCandidate candidate;
@@ -148,7 +149,7 @@ class _LyricDetailDialogState extends State<LyricDetailDialog> {
                 style: theme.textTheme.titleMedium,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis),
-            const SizedBox(height: 4),
+            const SizedBox(height: kSpace4),
             Text(
               '${c.source} · ${c.albumName.isEmpty ? '未知专辑' : zhDisplay(c.albumName)}'
               '${c.durationSec != null ? ' · ${_fmtDur(c.durationSec!)}' : ''}'
@@ -297,7 +298,7 @@ class _CoverDetailDialogState extends State<CoverDetailDialog> {
                 style: theme.textTheme.titleMedium,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis),
-            const SizedBox(height: 4),
+            const SizedBox(height: kSpace4),
             for (final line in widget.metaLines)
               Text(line,
                   style: theme.textTheme.bodySmall?.copyWith(
@@ -328,14 +329,13 @@ class _CoverDetailDialogState extends State<CoverDetailDialog> {
         child: Image.memory(_bytes!,
             fit: BoxFit.contain,
             gaplessPlayback: true,
-            errorBuilder: (_, __, ___) => const Text('图片无法解码（换一个候选）',
-                textAlign: TextAlign.center)),
+            errorBuilder: (_, __, ___) =>
+                const Text('图片无法解码（换一个候选）', textAlign: TextAlign.center)),
       );
     }
     if (_loading) return const Center(child: CircularProgressIndicator());
     return Center(
-      child: Text(_error.isEmpty ? '无预览' : _error,
-          textAlign: TextAlign.center),
+      child: Text(_error.isEmpty ? '无预览' : _error, textAlign: TextAlign.center),
     );
   }
 }
@@ -379,9 +379,9 @@ class TagDetailDialog extends StatelessWidget {
             ),
             const Divider(height: 20),
             _tagRow(context, '标题', zhDisplay(title)),
-            const SizedBox(height: 8),
+            const SizedBox(height: kSpace8),
             _tagRow(context, '歌手', zhDisplay(artist)),
-            const SizedBox(height: 8),
+            const SizedBox(height: kSpace8),
             _tagRow(context, '专辑', zhDisplay(album)),
             if (metaLines.isNotEmpty) ...[
               const Divider(height: 20),
@@ -417,8 +417,7 @@ class TagDetailDialog extends StatelessWidget {
             empty ? '（在线为空，不覆盖本地）' : value,
             style: empty
                 ? theme.textTheme.bodyMedium?.copyWith(
-                    color:
-                        theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
                     fontStyle: FontStyle.italic)
                 : theme.textTheme.bodyMedium,
           ),

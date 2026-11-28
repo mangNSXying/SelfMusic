@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../providers/navigation_provider.dart';
 import '../../layout/screen_metrics.dart';
 import '../../models/song.dart';
+import '../../theme/app_spacing.dart';
 
 /// 过滤/排序结果快照（raw = 未过滤全集，用于空态提示）。
 class SortedResult {
@@ -44,9 +45,9 @@ class EmptyHint extends StatelessWidget {
               size: 72,
               color:
                   Theme.of(context).colorScheme.primary.withValues(alpha: 0.4)),
-          const SizedBox(height: 16),
+          const SizedBox(height: kSpace16),
           const Text('暂无内容'),
-          const SizedBox(height: 8),
+          const SizedBox(height: kSpace8),
           TextButton.icon(
               icon: const Icon(Icons.refresh),
               label: const Text('刷新/扫描'),

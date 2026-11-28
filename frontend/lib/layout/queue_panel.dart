@@ -15,6 +15,7 @@ import '../widgets/row_list.dart';
 import '../widgets/song_list.dart';
 import '../widgets/queue_song_tile.dart';
 import '../widgets/song_row_view.dart';
+import '../theme/app_spacing.dart';
 
 /// 宽屏右侧常驻面板宽度（[AppShell] 横排传入；窄屏走统一拖拽式窗口，不用宽）。
 ///
@@ -311,7 +312,8 @@ class _QueuePanelState extends State<QueuePanel> {
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 4, 4),
+                padding: const EdgeInsets.fromLTRB(
+                    kSpace16, kSpace12, kSpace4, kSpace4),
                 child: Row(
                   children: [
                     Text('播放队列',

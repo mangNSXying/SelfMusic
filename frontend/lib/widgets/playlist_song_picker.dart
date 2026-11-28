@@ -18,6 +18,7 @@ import 'row_list.dart';
 import 'search_field.dart';
 import 'song_row_view.dart';
 import 'song_tile.dart';
+import '../theme/app_spacing.dart';
 
 /// 从曲库挑歌加进指定歌单。返回选中的歌曲（按曲库顺序），取消返回 null。
 ///
@@ -236,7 +237,8 @@ class _PlaylistSongPickerState extends State<_PlaylistSongPicker> {
           SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              padding: const EdgeInsets.fromLTRB(
+                  kSpace12, kSpace8, kSpace12, kSpace8),
               child: Row(
                 children: [
                   TextButton.icon(
@@ -264,7 +266,7 @@ class _PlaylistSongPickerState extends State<_PlaylistSongPicker> {
     if (lib.songs.isEmpty) {
       return Center(
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(kSpace24),
           child: lib.loading
               ? const CircularProgressIndicator()
               : Text(

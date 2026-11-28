@@ -12,6 +12,7 @@ import '../../widgets/inline_spinner.dart';
 import '../../widgets/settings_tile.dart';
 import 'devices_screen.dart';
 import 'settings_focus.dart';
+import '../../theme/app_spacing.dart';
 
 /// 网络 → 多设备同步（阶段5，DEVELOPER.md「播放算法与同步协议」）：总开关 + 立即同步 + 设备管理入口。
 class SyncSection extends StatefulWidget {
@@ -205,7 +206,7 @@ class _SettingsSyncDialogState extends State<SettingsSyncDialog> {
               children: [
                 if (!_settings.syncEnabled)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.only(bottom: kSpace8),
                     child: Text('多设备同步未开启',
                         style: TextStyle(
                             fontSize: 12,

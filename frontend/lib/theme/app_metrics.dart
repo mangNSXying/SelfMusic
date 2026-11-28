@@ -106,9 +106,8 @@ const double kPlayerPrimaryButtonPadding = 8;
 /// 全部由上方 token 派生，工具行据此比对宽度口径，不再各写一个孤立的魔数。
 /// 内边距也必须随 scale（[kPlayerPrimaryButtonPadding] × scale），否则本行
 /// 是 `298×scale + 16` 而非纯正比，与工具行的比值会随缩放漂移。
-const double kPlayerControlsRowWidth =
-    kPlayerSecondaryButtonSize * 2 +
-        kPlayerSkipButtonSize * 2 +
-        kPlayerPrimaryButtonSize +
-        kPlayerPrimaryButtonPadding * 2 +
-        8 * 2;
+const double kPlayerControlsRowWidth = kPlayerSecondaryButtonSize * 2 +
+    kPlayerSkipButtonSize * 2 +
+    kPlayerPrimaryButtonSize +
+    kPlayerPrimaryButtonPadding * 2 +
+    8 * 2;

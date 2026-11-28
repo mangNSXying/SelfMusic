@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/haptics.dart';
 import '../theme/app_metrics.dart';
+import '../theme/app_spacing.dart';
 
 /// 页面右下角圆角矩形悬浮按钮（歌单/喜欢/播放源的新建入口，歌手页的重新解析入口）。
 ///
@@ -38,14 +39,15 @@ class CornerAddButton extends StatelessWidget {
         child: Tooltip(
           message: tooltip,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+            padding:
+                const EdgeInsets.symmetric(horizontal: 18, vertical: kSpace12),
             child: text == null
                 ? Icon(icon, color: scheme.onPrimary, size: 26)
                 : Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(icon, color: scheme.onPrimary, size: 22),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: kSpace8),
                       Text(text,
                           style: TextStyle(
                               color: scheme.onPrimary,

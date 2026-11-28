@@ -11,6 +11,7 @@ import '../services/haptics.dart';
 import '../utils/lrc_parser.dart';
 import '../utils/lyric_scale.dart';
 import '../utils/zh_variant.dart';
+import '../theme/app_spacing.dart';
 
 /// 歌词视图：LRC 时间轴同步滚动 + 当前行高亮（点击行跳转播放位置）；
 /// 纯文本歌词居中滚动展示；无歌词时显示空态。
@@ -267,14 +268,14 @@ class _LyricsViewState extends State<LyricsView> {
                   final near = (i - _current).abs() <= 1;
                   return InkWell(
                     key: _keys[i],
-                    borderRadius: BorderRadius.circular(10 * scale),
+                    borderRadius: BorderRadius.circular(kSpace12 * scale),
                     onTap: () {
                       Haptics.fire(HapticStrength.light);
                       p.seek(lines[i].time);
                     },
                     child: Padding(
                       padding: EdgeInsets.symmetric(
-                          horizontal: 24 * scale,
+                          horizontal: kSpace24 * scale,
                           vertical: kLyricRowVerticalPadding * scale),
                       child: _LyricRowText(
                         text: zhDisplay(lines[i].text),
@@ -518,7 +519,7 @@ class _LyricRowText extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         main,
-        SizedBox(height: 2 * scale),
+        SizedBox(height: kSpace4 * scale),
         _FadingText(text: translation!, style: sub),
       ],
     );

@@ -8,6 +8,7 @@ import '../providers/playlists_provider.dart';
 import '../utils/song_title_format.dart';
 import 'app_dialog_actions.dart';
 import 'app_toast.dart';
+import '../theme/app_spacing.dart';
 
 /// 弹出「加入歌单」选择器（stage2.md §5）：底部弹层列出歌单，无歌单可现场新建。
 Future<void> showAddToPlaylistSheet(BuildContext context, Song song) =>
@@ -122,7 +123,8 @@ class _AddToPlaylistSheet extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            padding: const EdgeInsets.fromLTRB(
+                kSpace16, kSpace16, kSpace16, kSpace8),
             child: Text(
               songs.isEmpty
                   ? '编辑歌单'
@@ -141,12 +143,12 @@ class _AddToPlaylistSheet extends StatelessWidget {
           Flexible(
             child: playlists.isEmpty
                 ? Padding(
-                    padding: const EdgeInsets.all(24),
+                    padding: const EdgeInsets.all(kSpace24),
                     child: Column(
                       children: [
                         Text('还没有歌单',
                             style: Theme.of(context).textTheme.bodyMedium),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: kSpace12),
                         FilledButton.icon(
                           icon: const Icon(Icons.add),
                           label: const Text('新建歌单'),

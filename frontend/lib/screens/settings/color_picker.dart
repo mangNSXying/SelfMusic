@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../widgets/app_dialog_actions.dart';
+import '../../theme/app_spacing.dart';
 
 class ColorDot extends StatelessWidget {
   final Color color;
@@ -21,7 +22,7 @@ class ColorDot extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return InkWell(
-      borderRadius: BorderRadius.circular(24),
+      borderRadius: BorderRadius.circular(kRadiusPill),
       onTap: onTap,
       child: Container(
         width: 44,
@@ -179,15 +180,15 @@ class _ColorPickerDialogState extends State<ColorPickerDialog> {
                 children: [
                   for (final col in row)
                     InkWell(
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(kRadius4),
                       onTap: () => widget.onPicked(col),
                       child: Container(
                         width: 32,
                         height: 32,
-                        margin: const EdgeInsets.all(3),
+                        margin: const EdgeInsets.all(kSpace4),
                         decoration: BoxDecoration(
                           color: col,
-                          borderRadius: BorderRadius.circular(4),
+                          borderRadius: BorderRadius.circular(kRadius4),
                           border: Border.all(
                               color: Theme.of(context).colorScheme.outline),
                         ),

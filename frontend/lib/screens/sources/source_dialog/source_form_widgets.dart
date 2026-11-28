@@ -471,9 +471,10 @@ class SourceCollapsibleHeader extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return InkWell(
       onTap: enabled ? onTap : null,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(kRadius12),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(
+            horizontal: kSpace12, vertical: kSpace12),
         child: Row(
           children: [
             Icon(
@@ -481,7 +482,7 @@ class SourceCollapsibleHeader extends StatelessWidget {
               size: 18,
               color: cs.onSurfaceVariant,
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: kSpace8),
             Text(
               title,
               style: Theme.of(context)
@@ -490,7 +491,7 @@ class SourceCollapsibleHeader extends StatelessWidget {
                   ?.copyWith(fontWeight: FontWeight.w600),
             ),
             if (summary != null && summary!.isNotEmpty) ...[
-              const SizedBox(width: 8),
+              const SizedBox(width: kSpace8),
               Expanded(
                 child: Text(
                   summary!,
@@ -503,7 +504,7 @@ class SourceCollapsibleHeader extends StatelessWidget {
               ),
             ] else
               const Spacer(),
-            for (final w in trailing) ...[const SizedBox(width: 4), w],
+            for (final w in trailing) ...[const SizedBox(width: kSpace4), w],
           ],
         ),
       ),
@@ -512,6 +513,5 @@ class SourceCollapsibleHeader extends StatelessWidget {
 }
 
 /// 播放链路单选的说明文字（主源/备用源共用同一句）。
-String playbackRouteNote(SourceRoute route) => route == SourceRoute.direct
-    ? '强制走原生直连'
-    : '设置开代理后才生效';
+String playbackRouteNote(SourceRoute route) =>
+    route == SourceRoute.direct ? '强制走原生直连' : '设置开代理后才生效';

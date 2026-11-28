@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/bluetooth_service.dart';
 import '../../widgets/app_dialog_actions.dart';
+import '../../theme/app_spacing.dart';
 
 /// 常亮限定蓝牙设备多选弹窗：复选框支持选多个设备；
 /// 所选设备任一处于连接状态即保持常亮；一个都不勾 = 不限定。
@@ -34,7 +35,7 @@ class _KeepAwakeDeviceDialogState extends State<KeepAwakeDeviceDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Padding(
-                padding: EdgeInsets.only(bottom: 8),
+                padding: EdgeInsets.only(bottom: kSpace8),
                 child: Text('可多选：所选设备任一处于连接状态时保持常亮；都不勾 = 不限定',
                     style: TextStyle(fontSize: 12)),
               ),

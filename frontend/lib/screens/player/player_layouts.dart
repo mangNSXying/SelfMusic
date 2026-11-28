@@ -18,6 +18,7 @@ import 'player_band.dart';
 import 'player_cover.dart';
 import 'player_now_playing.dart';
 import 'queue_page.dart';
+import '../../theme/app_spacing.dart';
 
 /// 横竖屏切换时把旧布局按原尺寸等比缩放后淡出，避免直接吃新约束被拉伸。
 ///
@@ -136,8 +137,8 @@ class LandscapePlayer extends StatelessWidget {
             // 布局里歌词内嵌在播放页，高亮行居中。
             Expanded(
               child: EdgeFade(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 20, vertical: kSpace12),
                 child: LyricsView(player: player, align: 0.47),
               ),
             ),
@@ -188,7 +189,9 @@ class LandscapePlayerMain extends StatelessWidget {
       onVerticalDragUpdate: onVerticalDragUpdate,
       onVerticalDragEnd: onVerticalDragEnd,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        // 上下 10 不归并到 4pt 网格：横屏三列的垂直空间是精确算过的，
+        // player_landscape_test 断言进度条贴底 350±1（改 12 会变 348）。
+        padding: const EdgeInsets.symmetric(horizontal: kSpace12, vertical: 10),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -206,10 +209,10 @@ class LandscapePlayerMain extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: kSpace8),
             TitleBlock(
                 player: player, direct: direct, compact: true, dense: true),
-            const SizedBox(height: 4),
+            const SizedBox(height: kSpace4),
             ToolRow(
                 player: player, direct: direct, cs: cs, song: s, scale: 1.0),
             PlayerSeek(player: player, cs: cs, showTime: false),
@@ -242,7 +245,7 @@ class LandscapePlayerSide extends StatelessWidget {
       onVerticalDragUpdate: onVerticalDragUpdate,
       onVerticalDragEnd: onVerticalDragEnd,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12),
+        padding: const EdgeInsets.symmetric(vertical: kSpace12),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
@@ -404,7 +407,7 @@ class DesktopPlayerColumn extends StatelessWidget {
     final s = song;
     final scale = metrics.uiScale;
     final horizontal = metrics.columnPadding;
-    final vertical = 16 * scale;
+    final vertical = kSpace16 * scale;
     return SizedBox(
       width: width,
       child: LayoutBuilder(
@@ -437,13 +440,13 @@ class DesktopPlayerColumn extends StatelessWidget {
                         size: cover,
                         scale: scale),
                   ),
-                  SizedBox(height: 16 * scale),
+                  SizedBox(height: kSpace16 * scale),
                   TitleBlock(
                       player: player,
                       direct: direct,
                       compact: true,
                       scale: scale),
-                  SizedBox(height: 6 * scale),
+                  SizedBox(height: kSpace8 * scale),
                   MetaLine(
                       player: player,
                       direct: direct,
@@ -583,9 +586,9 @@ class VerticalControls extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: kSpace8),
         PlayPauseButton(player: player, cs: cs, size: 56),
-        const SizedBox(height: 6),
+        const SizedBox(height: kSpace8),
         Pressable(
           onPressed: player.next,
           tooltip: '下一首',

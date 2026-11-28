@@ -15,6 +15,7 @@ import '../../widgets/context_menu.dart';
 import '../../widgets/song_info_dialog.dart';
 
 import 'player_now_playing.dart';
+import '../../theme/app_spacing.dart';
 
 /// 专辑封面图像本体（不含右上「更多」入口）：播放页与歌词页共用。
 class CoverArt extends StatelessWidget {
@@ -39,7 +40,7 @@ class CoverArt extends StatelessWidget {
       width: size,
       height: size,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(24 * scale),
+        borderRadius: BorderRadius.circular(kSpace24 * scale),
         child: Container(
           color: cs.primary.withValues(alpha: 0.10),
           child: coverPath != null

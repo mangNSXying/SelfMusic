@@ -5,6 +5,7 @@ import '../theme/app_metrics.dart';
 import '../utils/toggle_cycle.dart';
 import 'row_list.dart';
 import 'toolbar_icon_button.dart';
+import '../theme/app_spacing.dart';
 
 /// 批量操作项：统一收进多选栏右侧的纵向三点菜单。
 class SelectionAction {
@@ -68,7 +69,7 @@ class SelectionBar extends StatelessWidget {
           children: [
             IconButton(
               icon: const Icon(Icons.close),
-              iconSize: 24 * scale,
+              iconSize: kSpace24 * scale,
               tooltip: '取消选择',
               onPressed: onCancel == null
                   ? null
@@ -95,7 +96,7 @@ class SelectionBar extends StatelessWidget {
               PopupMenuButton<int>(
                 tooltip: '更多操作',
                 icon: const Icon(Icons.more_vert),
-                iconSize: 24 * scale,
+                iconSize: kSpace24 * scale,
                 onOpened: () => Haptics.fire(HapticStrength.light),
                 onSelected: (i) {
                   Haptics.fire(HapticStrength.light);
@@ -109,7 +110,7 @@ class SelectionBar extends StatelessWidget {
                       child: Row(
                         children: [
                           Icon(actions[i].icon),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: kSpace12),
                           Text(actions[i].label),
                         ],
                       ),
@@ -117,7 +118,7 @@ class SelectionBar extends StatelessWidget {
                 ],
               )
             else
-              SizedBox(width: 8 * scale),
+              SizedBox(width: kSpace8 * scale),
           ],
         ),
       ),

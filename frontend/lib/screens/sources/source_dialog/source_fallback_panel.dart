@@ -145,10 +145,10 @@ class SourceFallbackPanel extends StatelessWidget {
     final slot = slots[i];
     final label = fallbackLabel(i);
     return Container(
-      margin: const EdgeInsets.only(top: 8),
+      margin: const EdgeInsets.only(top: kSpace8),
       decoration: BoxDecoration(
         border: Border.all(color: cs.outlineVariant),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(kRadius12),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -175,12 +175,13 @@ class SourceFallbackPanel extends StatelessWidget {
           ),
           if (slot.expanded)
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              padding:
+                  const EdgeInsets.fromLTRB(kSpace12, 0, kSpace12, kSpace12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const Divider(height: 1),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: kSpace12),
                   SingleChoiceGroup<SourceKind>(
                     options: remoteKindOptions,
                     value: slot.form.kind,
@@ -193,7 +194,7 @@ class SourceFallbackPanel extends StatelessWidget {
                           }
                         : null,
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: kSpace12),
                   SourceFormBuilder(
                     model: slot.form,
                     isFallback: true,
@@ -242,8 +243,7 @@ class SourceFallbackPanel extends StatelessWidget {
   Future<void> _test(BuildContext context, int i) async {
     final slot = slots[i];
     final result = await testSource(slot.form, allowSelfSigned: true);
-    slot.testStatus =
-        result.ok ? ConnectionStatus.ok : ConnectionStatus.failed;
+    slot.testStatus = result.ok ? ConnectionStatus.ok : ConnectionStatus.failed;
     slot.testResult = result;
     onChanged();
   }

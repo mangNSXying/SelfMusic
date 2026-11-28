@@ -22,6 +22,7 @@ import 'selection_badge.dart';
 import 'song_info_dialog.dart';
 import 'song_row_view.dart';
 import 'song_table.dart';
+import '../theme/app_spacing.dart';
 
 /// SongTile 行宽达到该值时，在时长左侧补充技术信息（播放源 · 格式 · 码率 · 大小）。
 ///
@@ -104,12 +105,12 @@ class SongTile extends StatelessWidget {
   List<Widget> _stateIcons(bool favorite, bool disliked) => [
         if (favorite)
           const Padding(
-            padding: EdgeInsets.only(right: 6),
+            padding: EdgeInsets.only(right: kSpace8),
             child: Icon(Icons.favorite, size: 15, color: Colors.pink),
           ),
         if (disliked)
           const Padding(
-            padding: EdgeInsets.only(right: 6),
+            padding: EdgeInsets.only(right: kSpace8),
             child: Icon(Icons.thumb_down, size: 15, color: Colors.orange),
           ),
       ];
@@ -230,7 +231,7 @@ class SongTile extends StatelessWidget {
         child: Row(
           children: [
             Icon(Icons.playlist_play),
-            SizedBox(width: 12),
+            SizedBox(width: kSpace12),
             Text('下一首播放'),
           ],
         ),
@@ -240,7 +241,7 @@ class SongTile extends StatelessWidget {
         child: Row(
           children: [
             Icon(Icons.playlist_add),
-            SizedBox(width: 12),
+            SizedBox(width: kSpace12),
             Text('加入歌单'),
           ],
         ),
@@ -253,7 +254,7 @@ class SongTile extends StatelessWidget {
               favorite ? Icons.favorite : Icons.favorite_border,
               color: favorite ? Colors.pink : null,
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: kSpace12),
             Text(favorite ? '取消喜欢' : '喜欢'),
           ],
         ),
@@ -266,7 +267,7 @@ class SongTile extends StatelessWidget {
               disliked ? Icons.thumb_down : Icons.thumb_down_outlined,
               color: disliked ? Colors.orange : null,
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: kSpace12),
             Text(disliked ? '取消不喜欢' : '不喜欢'),
           ],
         ),
@@ -277,7 +278,7 @@ class SongTile extends StatelessWidget {
           child: Row(
             children: [
               Icon(Icons.download),
-              SizedBox(width: 12),
+              SizedBox(width: kSpace12),
               Text('缓存'),
             ],
           ),
@@ -287,7 +288,7 @@ class SongTile extends StatelessWidget {
         child: Row(
           children: [
             Icon(Icons.info_outline),
-            SizedBox(width: 12),
+            SizedBox(width: kSpace12),
             Text('歌曲信息'),
           ],
         ),
@@ -298,7 +299,7 @@ class SongTile extends StatelessWidget {
           child: Row(
             children: [
               Icon(Icons.delete_outline, color: Colors.red),
-              SizedBox(width: 12),
+              SizedBox(width: kSpace12),
               Text('删除', style: TextStyle(color: Colors.red)),
             ],
           ),
@@ -327,8 +328,7 @@ class SongTile extends StatelessWidget {
         AppToast.show(!favorite ? '已加入喜欢' : '已取消喜欢', isError: false);
       case 'dislike':
         direct.setDisliked(song, !disliked);
-        AppToast.show(!disliked ? '已标记不喜欢，权重降到 0.1' : '已取消不喜欢',
-            isError: false);
+        AppToast.show(!disliked ? '已标记不喜欢，权重降到 0.1' : '已取消不喜欢', isError: false);
       case 'cache':
         unawaited(_cacheSong(context, direct));
       case 'delete':
@@ -346,8 +346,11 @@ class SongTile extends StatelessWidget {
   }
 
   /// 右键：在指针位置弹出与三点按钮相同的菜单（多选态由调用方禁用）。
-  Future<void> _openContextMenu(BuildContext context,
-      DirectSourceManager direct, bool favorite, bool disliked,
+  Future<void> _openContextMenu(
+      BuildContext context,
+      DirectSourceManager direct,
+      bool favorite,
+      bool disliked,
       TapDownDetails details) async {
     final picked = await showContextMenuAt<String>(
       context,
@@ -443,7 +446,7 @@ class SongTile extends StatelessWidget {
             ),
           ),
           if (playing) ...[
-            const SizedBox(width: 4),
+            const SizedBox(width: kSpace4),
             Icon(Icons.graphic_eq, size: 15, color: cs.primary),
           ],
         ],
@@ -464,7 +467,7 @@ class SongTile extends StatelessWidget {
                   .bodySmall
                   ?.copyWith(color: cs.onSurfaceVariant),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: kSpace12),
           ],
           ..._stateIcons(view.favorite, view.disliked),
           Text(formatDuration(song.duration)),
@@ -513,7 +516,7 @@ class SongTile extends StatelessWidget {
               ),
             ),
             if (playing) ...[
-              const SizedBox(width: 4),
+              const SizedBox(width: kSpace4),
               Icon(Icons.graphic_eq, size: 15, color: cs.primary),
             ],
           ],
@@ -566,7 +569,7 @@ class SongTile extends StatelessWidget {
       children: [
         if (view.favorite)
           const Icon(Icons.favorite, size: 14, color: Colors.pink),
-        if (view.favorite && view.disliked) const SizedBox(width: 4),
+        if (view.favorite && view.disliked) const SizedBox(width: kSpace4),
         if (view.disliked)
           const Icon(Icons.thumb_down, size: 14, color: Colors.orange),
       ],
@@ -629,7 +632,7 @@ class SongTile extends StatelessWidget {
               ),
             ),
             if (playing) ...[
-              const SizedBox(width: 4),
+              const SizedBox(width: kSpace4),
               Icon(Icons.graphic_eq,
                   size: 15, color: Theme.of(context).colorScheme.primary),
             ],
@@ -645,7 +648,7 @@ class SongTile extends StatelessWidget {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (info != null) ...[info, const SizedBox(width: 12)],
+            if (info != null) ...[info, const SizedBox(width: kSpace12)],
             ..._stateIcons(favorite, disliked),
             Text(formatDuration(song.duration)),
             if (!selectionMode) _menu(context, direct, favorite, disliked),
@@ -701,7 +704,8 @@ class CoverThumb extends StatelessWidget {
         color: color.withValues(alpha: 0.10),
         shape: circle
             ? const CircleBorder()
-            : RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+            : RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(kRadius8)),
       ),
       child: Icon(fallbackIcon, color: color, size: circle ? 24 : 22),
     );
@@ -721,7 +725,7 @@ class CoverThumb extends StatelessWidget {
     return circle
         ? ClipOval(child: image)
         : ClipRRect(
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(kRadius8),
             child: image,
           );
   }

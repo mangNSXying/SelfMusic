@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_metrics.dart';
 import '../utils/motion.dart';
+import '../theme/app_spacing.dart';
 
 /// 内容页共用计数头（改进 B6-U5 / 效果修复）：图标 + 「共 N …」一行。
 ///
@@ -72,7 +73,7 @@ class CountHeader extends StatelessWidget {
     Widget leading = Row(
       children: [
         Icon(_icon, size: 17 * scale, color: muted),
-        SizedBox(width: 6 * scale),
+        SizedBox(width: kSpace8 * scale),
         Expanded(
           child: Text(
             _label,
@@ -93,10 +94,12 @@ class CountHeader extends StatelessWidget {
       );
     }
     return Padding(
+      // 上下 6 不归并到 4pt 网格：计数头与多选栏必须等高，
+      // content_layout_test 断言了这个几何（改 8 会高 4px）。
       padding: EdgeInsets.fromLTRB(
-        16 * scale,
+        kSpace16 * scale,
         6 * scale,
-        trailing == null ? 16 * scale : 8 * scale,
+        trailing == null ? kSpace16 * scale : kSpace8 * scale,
         6 * scale,
       ),
       child: SizedBox(

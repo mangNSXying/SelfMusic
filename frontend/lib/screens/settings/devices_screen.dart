@@ -8,6 +8,7 @@ import '../../widgets/confirm_dialog.dart';
 import '../../widgets/context_menu.dart';
 import '../../widgets/row_action_button.dart';
 import '../../widgets/text_input_dialog.dart';
+import '../../theme/app_spacing.dart';
 
 /// 已配对设备管理（阶段5）：按状态分组（本机 / 正常设备 / 已吊销）的卡片列表。
 ///
@@ -297,7 +298,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
             Text('加载失败：$_error',
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 13)),
-            const SizedBox(height: 12),
+            const SizedBox(height: kSpace12),
             OutlinedButton(onPressed: _load, child: const Text('重试')),
           ],
         ),
@@ -314,7 +315,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     .colorScheme
                     .onSurfaceVariant
                     .withValues(alpha: 0.5)),
-            const SizedBox(height: 8),
+            const SizedBox(height: kSpace8),
             const Text('暂无已配对设备'),
           ],
         ),
@@ -327,7 +328,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     final revokedDevices = _group(revoked: true);
 
     return ListView(
-      padding: const EdgeInsets.only(bottom: 24),
+      padding: const EdgeInsets.only(bottom: kSpace24),
       children: [
         if (selfDevices.isNotEmpty)
           _Group(
@@ -374,7 +375,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     ? 3
                     : 4;
         return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: kSpace16),
           child: GridView.builder(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
@@ -416,7 +417,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
           side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.6)),
         ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 4, 12),
+          padding:
+              const EdgeInsets.fromLTRB(kSpace16, kSpace12, kSpace4, kSpace12),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -425,12 +427,12 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 height: 40,
                 decoration: BoxDecoration(
                   color: accent.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(kRadius8),
                 ),
                 child: Icon(_iconFor(d['platform'] as String?),
                     size: 22, color: accent),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: kSpace12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -453,7 +455,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                         if (revoked) _Badge('已吊销', scheme.error),
                       ],
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: kSpace4),
                     Text(
                       meta,
                       maxLines: 2,
@@ -512,7 +514,8 @@ class _Group extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          padding:
+              const EdgeInsets.fromLTRB(kSpace16, kSpace16, kSpace16, kSpace8),
           child: Row(
             children: [
               Text(
@@ -522,12 +525,13 @@ class _Group extends StatelessWidget {
                       fontWeight: FontWeight.w600,
                     ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: kSpace8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: kSpace8, vertical: 1),
                 decoration: BoxDecoration(
                   color: color.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(kRadius8),
                 ),
                 child: Text(
                   '${devices.length}',
@@ -558,11 +562,11 @@ class _Badge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      margin: const EdgeInsets.only(left: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      margin: const EdgeInsets.only(left: kSpace8),
+      padding: const EdgeInsets.symmetric(horizontal: kSpace8, vertical: 1),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(kRadius8),
       ),
       child: Text(
         text,

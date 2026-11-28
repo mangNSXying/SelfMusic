@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/haptics.dart';
 import 'table_columns.dart';
+import '../theme/app_spacing.dart';
 
 /// 通用表头：标题、排序箭头、可拖拽的列分隔线。
 ///
@@ -62,7 +63,8 @@ class ResizableTableHeader extends StatelessWidget {
     Widget cell(int i) {
       final spec = columns[i];
       final active = sortIndex == i;
-      final label = active ? '${spec.label} ${sortDescending ? '↓' : '↑'}' : spec.label;
+      final label =
+          active ? '${spec.label} ${sortDescending ? '↓' : '↑'}' : spec.label;
       final content = Text(
         label,
         maxLines: 1,
@@ -75,9 +77,9 @@ class ResizableTableHeader extends StatelessWidget {
       final body = spec.sortable && onSortColumn != null
           ? InkWell(
               onTap: () => onSortColumn!(i),
-              borderRadius: BorderRadius.circular(4),
+              borderRadius: BorderRadius.circular(kRadius4),
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
+                padding: const EdgeInsets.symmetric(vertical: kSpace8),
                 child: content,
               ),
             )
@@ -103,7 +105,8 @@ class ResizableTableHeader extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final contentWidth = constraints.maxWidth;
-          final row = Row(children: [for (var i = 0; i < columns.length; i++) cell(i)]);
+          final row =
+              Row(children: [for (var i = 0; i < columns.length; i++) cell(i)]);
           if (!draggable || contentWidth <= 0) return row;
           final total = weights.fold<double>(0, (a, b) => a + b);
           if (total <= 0) return row;

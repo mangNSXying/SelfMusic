@@ -27,6 +27,7 @@ import '../../widgets/wheel_picker_dialog.dart';
 
 import 'color_picker.dart';
 import 'settings_focus.dart';
+import '../../theme/app_spacing.dart';
 
 /// 界面设置：强调色/背景色/明暗/恢复默认，实时生效并持久化。
 class AppearanceSection extends StatefulWidget {
@@ -100,8 +101,8 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
           '强调色',
           SettingsControlBlock(
             child: Wrap(
-              spacing: 12,
-              runSpacing: 12,
+              spacing: kSpace12,
+              runSpacing: kSpace12,
               children: [
                 for (final col in AppTheme.accentPalette)
                   ColorDot(
@@ -126,8 +127,8 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
           '背景色',
           SettingsControlBlock(
             child: Wrap(
-              spacing: 12,
-              runSpacing: 12,
+              spacing: kSpace12,
+              runSpacing: kSpace12,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 OutlinedButton.icon(
@@ -149,7 +150,7 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
             child: Row(
               children: [
                 SwatchPreview(color: theme.background!),
-                const SizedBox(width: 12),
+                const SizedBox(width: kSpace12),
                 Expanded(
                   child: Text('当前自定义背景 ${_rgb(theme.background!)}',
                       maxLines: 1,

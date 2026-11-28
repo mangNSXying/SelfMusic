@@ -14,6 +14,7 @@ import '../../widgets/row_action_button.dart';
 import '../../widgets/song_tile.dart';
 import '../../widgets/square_card.dart';
 import 'artist_detail.dart';
+import '../../theme/app_spacing.dart';
 
 /// 打开歌手（卡片/列表两种形态共用，唯一分流入口）。
 ///
@@ -70,7 +71,8 @@ Future<void> _showAmbiguousPicker(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            padding: const EdgeInsets.fromLTRB(
+                kSpace16, kSpace16, kSpace16, kSpace8),
             child: Text('选择「${zhDisplay(artist.name)}」对应的真人',
                 style: Theme.of(c)
                     .textTheme
@@ -78,7 +80,7 @@ Future<void> _showAmbiguousPicker(
                     ?.copyWith(fontWeight: FontWeight.bold)),
           ),
           const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
+            padding: EdgeInsets.symmetric(horizontal: kSpace16),
             child: Text('本地多个不同写法的歌手指向同名的可能身份，请选择其一；'
                 '未列出的可稍后重试。'),
           ),
@@ -145,10 +147,10 @@ class _AmbiguousEmptyState extends StatelessWidget {
         children: [
           Icon(offline ? Icons.wifi_off : Icons.search_off,
               size: 40, color: cs.onSurfaceVariant),
-          const SizedBox(height: 12),
+          const SizedBox(height: kSpace12),
           Text(offline ? '网络不可用，可稍后再试' : '暂无可选候选，稍后自动重试',
               style: TextStyle(color: cs.onSurfaceVariant)),
-          const SizedBox(height: 16),
+          const SizedBox(height: kSpace16),
           FilledButton.icon(
             icon: const Icon(Icons.refresh, size: 18),
             label: const Text('重试解析'),
@@ -240,12 +242,12 @@ class ArtistListTile extends StatelessWidget {
 
 /// 身份状态小徽标（歧义/未匹配在地图右侧展示）。
 List<Widget> _statusChip(BuildContext context) => [
-      const SizedBox(width: 8),
+      const SizedBox(width: kSpace8),
       Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        padding: const EdgeInsets.symmetric(horizontal: kSpace8, vertical: 1),
         decoration: BoxDecoration(
           color: Colors.orange.withValues(alpha: 0.15),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(kRadius8),
         ),
         child: const Text('需确认',
             style: TextStyle(fontSize: 11, color: Colors.orange)),
@@ -285,14 +287,14 @@ class _StatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.all(4),
+        padding: const EdgeInsets.all(kSpace4),
         child: DecoratedBox(
           decoration: const BoxDecoration(
             color: Colors.black45,
             shape: BoxShape.circle,
           ),
           child: Padding(
-            padding: const EdgeInsets.all(4),
+            padding: const EdgeInsets.all(kSpace4),
             child: Icon(icon, size: 16, color: color),
           ),
         ),

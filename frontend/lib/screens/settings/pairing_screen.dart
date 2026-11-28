@@ -20,6 +20,7 @@ import '../../widgets/settings_layout.dart';
 import '../../widgets/settings_section_header.dart';
 import '../../widgets/settings_tile.dart';
 import 'devices_screen.dart';
+import '../../theme/app_spacing.dart';
 
 /// 服务端配对页：
 /// - 「本机配对」：状态 + 地址入口 + 配对/重新配对表单 + 取消配对；
@@ -202,7 +203,7 @@ class _PairingScreenState extends State<PairingScreen> {
             child: SizedBox(
               width: double.infinity,
               child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(vertical: 12),
+                padding: const EdgeInsets.symmetric(vertical: kSpace12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -313,7 +314,7 @@ class _PairingScreenState extends State<PairingScreen> {
     final canPair =
         hasAddress && _tokenCtrl.text.trim().isNotEmpty && !auth.loading;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -337,7 +338,7 @@ class _PairingScreenState extends State<PairingScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: kSpace12),
           TextField(
             controller: _nameCtrl,
             enabled: hasAddress && !auth.loading,
@@ -354,8 +355,9 @@ class _PairingScreenState extends State<PairingScreen> {
           if (auth.error != null)
             Container(
               width: double.infinity,
-              margin: const EdgeInsets.only(top: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              margin: const EdgeInsets.only(top: kSpace12),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: kSpace12, vertical: kSpace12),
               decoration: BoxDecoration(
                 color: scheme.error.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(kButtonRadius),
@@ -364,7 +366,7 @@ class _PairingScreenState extends State<PairingScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Icon(Icons.error_outline, size: 18, color: scheme.error),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: kSpace8),
                   Expanded(
                     child: Text(
                       auth.error!,
@@ -374,7 +376,7 @@ class _PairingScreenState extends State<PairingScreen> {
                 ],
               ),
             ),
-          const SizedBox(height: 16),
+          const SizedBox(height: kSpace16),
           SizedBox(
             width: double.infinity,
             height: kButtonHeight,
@@ -386,7 +388,7 @@ class _PairingScreenState extends State<PairingScreen> {
             ),
           ),
           const Padding(
-            padding: EdgeInsets.only(top: 8),
+            padding: EdgeInsets.only(top: kSpace8),
             child: Text(
               '令牌可在后端 .env 的 PAIRING_TOKEN_INIT 或 settings 表查看。',
               style: TextStyle(fontSize: 12, color: Colors.grey),
@@ -407,11 +409,12 @@ class _PairingScreenState extends State<PairingScreen> {
             _unpair(auth);
           },
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            padding: const EdgeInsets.symmetric(
+                horizontal: kSpace16, vertical: kSpace12),
             child: Row(
               children: [
                 Icon(Icons.link_off, size: 22, color: scheme.error),
-                const SizedBox(width: 12),
+                const SizedBox(width: kSpace12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -424,7 +427,7 @@ class _PairingScreenState extends State<PairingScreen> {
                           fontWeight: FontWeight.w500,
                         ),
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: kSpace4),
                       Text(
                         '服务端功能将不可用；直连模式不受影响',
                         style: TextStyle(

@@ -11,6 +11,7 @@ import '../../utils/zh_variant.dart';
 import '../../widgets/song_collection_view.dart';
 import '../../widgets/song_selection_actions.dart';
 import 'shared.dart';
+import '../../theme/app_spacing.dart';
 
 class SongsView extends StatefulWidget {
   const SongsView();
@@ -79,7 +80,7 @@ class _SongsViewState extends State<SongsView>
         if (lib.loading) const LinearProgressIndicator(minHeight: 2),
         if (lib.error != null)
           Padding(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.all(kSpace8),
               child:
                   Text(lib.error!, style: const TextStyle(color: Colors.red))),
         Expanded(

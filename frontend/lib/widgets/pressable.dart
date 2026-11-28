@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/haptics.dart';
+import '../theme/app_spacing.dart';
 
 /// 全 APP 统一按压反馈（改进 B6-U2）：水波纹 + 轻微缩放。
 ///
@@ -24,7 +25,7 @@ class Pressable extends StatefulWidget {
     required this.child,
     required this.onPressed,
     this.borderRadius = const BorderRadius.all(Radius.circular(999)),
-    this.padding = const EdgeInsets.all(8),
+    this.padding = const EdgeInsets.all(kSpace8),
     this.pressedScale = 0.9,
     this.tooltip,
   });

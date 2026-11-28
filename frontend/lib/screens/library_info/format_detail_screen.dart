@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../providers/direct_source_manager.dart';
 import 'detail_shared.dart';
+import '../../theme/app_spacing.dart';
 
 /// 歌曲信息 → 格式详情：放大版统计，可按格式名 / 数量排序。
 class FormatDetailScreen extends StatefulWidget {
@@ -58,7 +59,7 @@ class _FormatDetailScreenState extends State<FormatDetailScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: kSpace4),
         Expanded(
           child: entries.isEmpty
               ? const Center(child: Text('暂无格式数据'))
@@ -67,7 +68,8 @@ class _FormatDetailScreenState extends State<FormatDetailScreen> {
                     constraints:
                         const BoxConstraints(maxWidth: kInfoContentMaxWidth),
                     child: ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                      padding: const EdgeInsets.fromLTRB(
+                          kSpace16, kSpace8, kSpace16, kSpace24),
                       itemCount: entries.length,
                       itemBuilder: (context, i) {
                         final entry = entries[i];
@@ -75,7 +77,8 @@ class _FormatDetailScreenState extends State<FormatDetailScreen> {
                             ? 0.0
                             : (entry.value / total).clamp(0.0, 1.0);
                         return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          padding:
+                              const EdgeInsets.symmetric(vertical: kSpace8),
                           child: Row(
                             children: [
                               SizedBox(
@@ -89,7 +92,7 @@ class _FormatDetailScreenState extends State<FormatDetailScreen> {
                               ),
                               Expanded(
                                 child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(4),
+                                  borderRadius: BorderRadius.circular(kRadius4),
                                   child: LinearProgressIndicator(
                                     value: pct,
                                     minHeight: 8,
@@ -98,7 +101,7 @@ class _FormatDetailScreenState extends State<FormatDetailScreen> {
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 12),
+                              const SizedBox(width: kSpace12),
                               SizedBox(
                                 width: 140,
                                 child: Text(

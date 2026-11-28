@@ -7,6 +7,7 @@ import '../services/haptics.dart';
 import '../utils/cover_thumb.dart';
 import '../utils/motion.dart';
 import 'selection_badge.dart';
+import '../theme/app_spacing.dart';
 
 /// 内容页共用方形卡片（改进 B6-U6）：封面恒为正方形 + 标题 + 副标题，
 /// 专辑 / 歌手 / 播放源 / 歌单卡片共用（列表行继续用 SongTile / ListTile）。
@@ -72,10 +73,10 @@ class SquareCard extends StatelessWidget {
     // 尺寸由网格层一次性下发（R-3）：卡片自身不再做逐行 LayoutBuilder。
     // 独立使用（无网格）时退回最大卡宽估算，不影响几何（封面恒 1:1）。
     final decodeWidth = _SquareCardMetrics.maybeOf(context)?.decodeWidth ??
-        squareCardDecodeWidth(
-            SquareCardGrid.maxItemWidth, MediaQuery.devicePixelRatioOf(context));
+        squareCardDecodeWidth(SquareCardGrid.maxItemWidth,
+            MediaQuery.devicePixelRatioOf(context));
     return InkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(kRadius12),
       onTap: () {
         Haptics.fire(HapticStrength.light);
         onTap();
@@ -103,7 +104,7 @@ class SquareCard extends StatelessWidget {
                   width: double.infinity,
                   decoration: BoxDecoration(
                     color: colorScheme.primary.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(kRadius12),
                     // 未选中态不描边（与既有卡片外观一致），选中时才套 2px 主色环。
                     border: Border.all(
                       color: colorScheme.primary,
@@ -112,8 +113,7 @@ class SquareCard extends StatelessWidget {
                   ),
                   clipBehavior: Clip.antiAlias,
                   child: coverPath != null
-                      ? Image.file(
-                          File(coverDisplayPath(coverPath!)),
+                      ? Image.file(File(coverDisplayPath(coverPath!)),
                           fit: BoxFit.cover,
                           // 缩略图 + 降解码：网格滑动不再逐卡解大图。
                           cacheWidth: decodeWidth.round(),
@@ -147,7 +147,7 @@ class SquareCard extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: kSpace8),
           Text(title,
               maxLines: titleMaxLines,
               overflow: TextOverflow.ellipsis,
@@ -161,8 +161,7 @@ class SquareCard extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 text: TextSpan(
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color:
-                            colorScheme.onSurface.withValues(alpha: 0.6)),
+                        color: colorScheme.onSurface.withValues(alpha: 0.6)),
                     children: [subSpan])),
           if (subSpan == null && sub != null)
             Text(sub,
@@ -345,7 +344,8 @@ class _SquareCardGridState extends State<SquareCardGrid>
 
   /// 补间中的卡宽（曲线与槽的 `AnimatedContainer` 一致）。
   double get _animatedItemW =>
-      _fromItemW + (_toItemW - _fromItemW) * kPageMotionCurve.transform(_ctrl.value);
+      _fromItemW +
+      (_toItemW - _fromItemW) * kPageMotionCurve.transform(_ctrl.value);
 
   /// 卡片底部文本区高度（间距 + 标题 + 副标题），带少量余量防溢出。
   double _textHeight(BuildContext context) {
@@ -398,11 +398,8 @@ class _SquareCardGridState extends State<SquareCardGrid>
                     itemW, MediaQuery.devicePixelRatioOf(context)),
                 child: GridView.builder(
                   controller: widget.controller,
-                  padding: const EdgeInsets.fromLTRB(
-                      SquareCardGrid.sidePadding,
-                      0,
-                      SquareCardGrid.sidePadding,
-                      16),
+                  padding: const EdgeInsets.fromLTRB(SquareCardGrid.sidePadding,
+                      0, SquareCardGrid.sidePadding, kSpace16),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: cols,
                     mainAxisSpacing: SquareCardGrid.gap,

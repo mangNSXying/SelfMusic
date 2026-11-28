@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../providers/direct_source_manager.dart';
 import 'detail_shared.dart';
+import '../../theme/app_spacing.dart';
 
 /// 歌曲信息 → 歌手详情：解析状态 + 关系/展开进度（与总览同口径）。
 class ArtistDetailScreen extends StatelessWidget {
@@ -56,7 +57,7 @@ class ArtistDetailScreen extends StatelessWidget {
             total: total,
             lowIsBad: false,
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: kSpace12),
           CoverageCell(
             label: '歌曲映射',
             got: mapped,
@@ -103,7 +104,8 @@ class ArtistDetailScreen extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: kInfoContentMaxWidth),
             child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+              padding: const EdgeInsets.fromLTRB(
+                  kSpace16, kSpace12, kSpace16, kSpace24),
               child: twoCol
                   ? Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -152,7 +154,7 @@ class _MetricRow extends StatelessWidget {
             children: [
               Text(label, style: text.bodyMedium),
               if (hint != null) ...[
-                const SizedBox(height: 2),
+                const SizedBox(height: kSpace4),
                 Text(
                   hint!,
                   style: text.bodySmall?.copyWith(
@@ -163,7 +165,7 @@ class _MetricRow extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: kSpace12),
         Text(
           value,
           style: text.titleMedium?.copyWith(

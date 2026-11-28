@@ -29,6 +29,7 @@ import 'song_tile.dart';
 import 'sort_menu_button.dart';
 import 'table_columns.dart';
 import 'toolbar_icon_button.dart';
+import '../theme/app_spacing.dart';
 
 /// 文件夹模式下的导航方式：
 /// - [flat]：按「直接父级文件夹」平铺分组（歌单详情 / 喜欢 / 歌曲）；
@@ -856,7 +857,7 @@ class _SongCollectionViewState extends State<SongCollectionView> {
                 ? (widget.emptyPlaceholder ??
                     Center(
                       child: Padding(
-                        padding: const EdgeInsets.all(24),
+                        padding: const EdgeInsets.all(kSpace24),
                         child:
                             Text(widget.emptyText, textAlign: TextAlign.center),
                       ),
@@ -999,7 +1000,8 @@ class _SongCollectionViewState extends State<SongCollectionView> {
     final selectable = f.total > 0;
     final expanded = _expandedFolders.contains(f.path);
     return ListTile(
-      contentPadding: EdgeInsets.only(left: 16 + _treeIndent(depth), right: 16),
+      contentPadding:
+          EdgeInsets.only(left: 16 + _treeIndent(depth), right: kSpace16),
       leading: _selectableLeading(
         _leadingIcon(Icons.folder, scheme),
         enabled: selectable,
@@ -1230,7 +1232,8 @@ class _SongCollectionViewState extends State<SongCollectionView> {
         height: 44,
         decoration: ShapeDecoration(
           color: scheme.primary.withValues(alpha: 0.10),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(kRadius8)),
         ),
         child: Icon(icon, color: scheme.primary, size: 24),
       );

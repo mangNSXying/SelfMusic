@@ -20,6 +20,7 @@ import '../widgets/player_sheet_anim.dart';
 import '../widgets/pressable.dart';
 import 'queue_panel.dart';
 import 'screen_metrics.dart';
+import '../theme/app_spacing.dart';
 
 /// 迷你条高度始终固定为 72：三列与回退同高，不随内容/进度行变化。
 /// 三列内容列 48，上下各留 12 安全区。
@@ -87,7 +88,7 @@ const double kMiniToolGap = 2;
     queueIcon: 28,
     queueHit: 48,
     horizontalPadding: 14,
-    playPadding: const EdgeInsets.all(8),
+    playPadding: const EdgeInsets.all(kSpace8),
   );
 }
 
@@ -259,14 +260,14 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
         },
         child: Container(
           height: kMiniPlayerBarHeight,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
+          padding: const EdgeInsets.symmetric(horizontal: kSpace16),
           decoration: BoxDecoration(
             border: Border(top: BorderSide(color: cs.outlineVariant)),
           ),
           child: Row(
             children: [
               _coverPlaceholder(cs, kMiniBarCoverSize),
-              const SizedBox(width: 12),
+              const SizedBox(width: kSpace12),
               Expanded(
                 child: Text(
                   '还没有播放队列，去播放源页添加歌曲',
@@ -352,7 +353,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     final toolColor = cs.onSurface.withValues(alpha: 0.62);
     return Container(
       height: kMiniPlayerBarHeight,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      padding: const EdgeInsets.symmetric(horizontal: kSpace16),
       decoration: BoxDecoration(
         border: Border(top: BorderSide(color: cs.outlineVariant)),
       ),
@@ -522,7 +523,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     final row = Row(
       children: [
         _cover(context, song, cs, coverSize),
-        const SizedBox(width: 11),
+        const SizedBox(width: kSpace12),
         Expanded(child: _trackText(context, song, titleFormat, cs)),
       ],
     );
@@ -532,7 +533,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
         Haptics.fire(HapticStrength.light);
         onTap();
       },
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(kRadius8),
       child: row,
     );
   }
@@ -552,7 +553,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
               .bodyLarge
               ?.copyWith(fontWeight: FontWeight.w600),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: kSpace4),
         Text(
           zhDisplay(song.artist ?? 'Unknown'),
           maxLines: 1,

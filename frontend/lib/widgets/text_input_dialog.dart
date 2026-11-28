@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_dialog_actions.dart';
+import '../theme/app_spacing.dart';
 
 /// 单值文本输入弹窗（设置项 / 歌单名 / 设备名 / 新建文件夹共用）。
 ///
@@ -31,7 +32,7 @@ Future<String?> showTextInputDialog({
         children: [
           if (description != null) ...[
             Text(description, style: Theme.of(c).textTheme.bodySmall),
-            const SizedBox(height: 8),
+            const SizedBox(height: kSpace8),
           ],
           TextField(
             controller: controller,
@@ -53,7 +54,7 @@ Future<String?> showTextInputDialog({
             ),
           ),
           if (footer != null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: kSpace8),
             Text(footer, style: Theme.of(c).textTheme.bodySmall),
           ],
         ],
