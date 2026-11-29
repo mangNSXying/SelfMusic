@@ -1,0 +1,29 @@
+name: desktop_lyrics
+description: "Desktop floating lyrics overlay for Flutter (Windows/Linux only)."
+version: 0.0.8+selfmusic.1
+publish_to: 'none'
+homepage: https://github.com/587626/desktop_lyrics
+repository: https://github.com/587626/desktop_lyrics
+
+# 本目录是 SelfMusic 的 vendored fork（见 PATCHES.md）：
+# - 只保留 Windows/Linux 平台（本项目不构建 macOS/iOS/Web）；
+# - 增加双行渲染（当前句 + 译文 + 下一句）与高亮模式（整行/伪逐字）。
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+  flutter: '>=3.3.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      linux:
+        pluginClass: DesktopLyricsPlugin
+      windows:
+        pluginClass: DesktopLyricsPluginCApi

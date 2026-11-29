@@ -3,6 +3,7 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  desktop_lyrics
   file_selector_windows
   flutter_secure_storage_windows
   hotkey_manager_windows
