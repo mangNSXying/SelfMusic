@@ -77,6 +77,29 @@ List<TtcFaceInfo> readTtcFaces(Uint8List data) {
   ];
 }
 
+/// 读取**单个** sfnt 字体（非 TTC）的家族名（name 表 ID 16，回退 ID 1）。
+///
+/// 供原生自绘层使用：Flutter 的 `FontLoader` 家族名是虚拟名（`SelfMusic...`），
+/// DirectWrite / pango 不认，必须拿文件内的真实家族名。
+///
+/// 复用与 TTC 同一套 name 表解析（[_parseFace] + [_readNames]），不另写一份。
+/// 解析失败返回 null。
+String? readSingleFaceFamily(Uint8List data) {
+  if (data.length < 12) return null;
+  if (isTtcBytes(data)) return null; // 调用方应先分流
+  try {
+    final bd = ByteData.sublistView(data);
+    final face = _parseFace(bd, data.length, 0, 0, 0);
+    final parsed = _ParsedTtc(data, bd, [face]);
+    final names = _readNames(parsed, face);
+    final family = names[16] ?? names[1];
+    final trimmed = family?.trim();
+    return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+  } catch (_) {
+    return null;
+  }
+}
+
 /// 把集合内第 [faceIndex] 个字面重建为独立 sfnt 字体。
 ///
 /// 重建时复制该字面引用的表（TTC 内表偏移以集合文件起点为基准），重新计算
@@ -250,7 +273,11 @@ _TtcFace _parseFace(
   return _TtcFace(index, sfntVersion, tables);
 }
 
-String _readFaceLabel(_ParsedTtc parsed, _TtcFace face) {
+/// 解析字面 name 表，返回 nameId → 最佳文本（每个 ID 取平台/编码得分最高者）。
+///
+/// 只收集 [_wantedNameIds]；解析失败返回空表。供显示名（[_readFaceLabel]）
+/// 与原生家族名（[readSingleFaceFamily]）共用。
+Map<int, String> _readNames(_ParsedTtc parsed, _TtcFace face) {
   _TableRecord? name;
   for (final t in face.tables) {
     if (t.tag == _tagName) {
@@ -258,25 +285,25 @@ String _readFaceLabel(_ParsedTtc parsed, _TtcFace face) {
       break;
     }
   }
-  if (name == null || name.length < 6) return '';
+  if (name == null || name.length < 6) return const {};
 
   final bd = parsed.bd;
   final base = name.offset;
   final nameEnd = base + name.length;
-  if (nameEnd > parsed.data.length) return '';
+  if (nameEnd > parsed.data.length) return const {};
   final count = bd.getUint16(base + 2);
   final stringOffset = bd.getUint16(base + 4);
   if (6 + 12 * count > name.length || stringOffset > name.length) {
-    return '';
+    return const {};
   }
   final stringBase = base + stringOffset;
-  if (stringBase > nameEnd) return '';
+  if (stringBase > nameEnd) return const {};
 
   final best = <int, String>{};
   final bestScore = <int, int>{};
   for (var i = 0; i < count; i++) {
     final record = base + 6 + 12 * i;
-    if (record + 12 > nameEnd) return '';
+    if (record + 12 > nameEnd) break;
     final platform = bd.getUint16(record);
     final encoding = bd.getUint16(record + 2);
     final language = bd.getUint16(record + 4);
@@ -296,7 +323,11 @@ String _readFaceLabel(_ParsedTtc parsed, _TtcFace face) {
       best[nameId] = text;
     }
   }
+  return best;
+}
 
+String _readFaceLabel(_ParsedTtc parsed, _TtcFace face) {
+  final best = _readNames(parsed, face);
   final family = best[16] ?? best[1];
   final subfamily = best[17] ?? best[2];
   if (family == null) return best[4] ?? '';
