@@ -73,6 +73,11 @@ export default class AvSessionBridge implements MethodCallHandler {
   /** 封面任务票据（快速切歌竞态：仅最新任务可生效）。 */
   private coverJob: number = 0;
 
+  /** 桌面歌词待应用状态（会话未建时暂存，start 成功后补应用）。 */
+  private pendingDesktopLyricEnabled: boolean = false;
+  private pendingDesktopLyricVisible: boolean = true;
+  private pendingDesktopLyricLocked: boolean = false;
+
   constructor(context: common.UIAbilityContext) {
     this.context = context;
     AvSessionBridge.instance = this;
@@ -167,6 +172,12 @@ export default class AvSessionBridge implements MethodCallHandler {
         this.shutdown();
         result.success(null);
         break;
+      case 'isDesktopLyricSupported':
+        this.handleIsDesktopLyricSupported(result);
+        break;
+      case 'setDesktopLyric':
+        this.handleSetDesktopLyric(call, result);
+        break;
       default:
         result.notImplemented();
         break;
@@ -210,6 +221,15 @@ export default class AvSessionBridge implements MethodCallHandler {
         }
         await this.startBackgroundTask();
         Log.i(TAG, `AVSession 已激活（assetId=${AvSessionBridge.argString(call, 'assetId') ?? ''}）`);
+        // 桌面歌词：注册系统侧状态回调，并补应用会话建立前暂存的开关意图。
+        this.registerDesktopLyricCallbacks(session);
+        if (this.pendingDesktopLyricEnabled) {
+          this.applyDesktopLyric(session, this.pendingDesktopLyricEnabled,
+              this.pendingDesktopLyricVisible, this.pendingDesktopLyricLocked)
+            .catch((): void => {
+              // applyDesktopLyric 内部已记录失败，此处仅为满足 Promise 必须处理。
+            });
+        }
         result.success(null);
         this.updateCover(call).catch((): void => {
           // updateCover 内部全量兜底，此处仅为满足 Promise 必须处理。
@@ -256,6 +276,116 @@ export default class AvSessionBridge implements MethodCallHandler {
         Log.w(TAG, `更新播放态失败：${err.code} ${err.message}`);
         result.error(`${err.code}`, err.message, null);
       });
+  }
+
+  /**
+   * 探测系统是否支持桌面歌词组件（API 23+）。
+   *
+   * 必须用运行时接口判断，不能用版本号硬编码：低版本设备上调
+   * `enableDesktopLyric` 会直接抛错甚至崩溃。失败一律回 false，
+   * 让 Dart 侧隐藏相关设置（不影响播放）。
+   */
+  private handleIsDesktopLyricSupported(result: MethodResult): void {
+    try {
+      avSession.isDesktopLyricSupported()
+        .then((supported: boolean): void => {
+          Log.i(TAG, `桌面歌词支持：${supported}`);
+          result.success(supported);
+        })
+        .catch((err: BusinessError): void => {
+          Log.w(TAG, `探测桌面歌词失败：${err.code} ${err.message}`);
+          result.success(false);
+        });
+    } catch (err) {
+      const e = err as BusinessError;
+      Log.w(TAG, `探测桌面歌词异常：${e.code} ${e.message}`);
+      result.success(false);
+    }
+  }
+
+  /**
+   * 桌面歌词三态下发（开关/可见性/锁定）。
+   *
+   * 系统自己承载悬浮窗并解析 metadata.lyric（已在 buildMetadata 中下发），
+   * 应用侧只控制使能与显示，不做任何渲染。
+   */
+  private handleSetDesktopLyric(call: MethodCall, result: MethodResult): void {
+    const session = this.session;
+    if (!session) {
+      // 会话未建（未开始播放/已销毁）：记录意图，待下次 start 时应用。
+      this.pendingDesktopLyricEnabled =
+          AvSessionBridge.argBool(call, 'enabled') ?? false;
+      this.pendingDesktopLyricVisible =
+          AvSessionBridge.argBool(call, 'visible') ?? true;
+      this.pendingDesktopLyricLocked =
+          AvSessionBridge.argBool(call, 'locked') ?? false;
+      result.success(null);
+      return;
+    }
+    this.applyDesktopLyric(session,
+        AvSessionBridge.argBool(call, 'enabled') ?? false,
+        AvSessionBridge.argBool(call, 'visible') ?? true,
+        AvSessionBridge.argBool(call, 'locked') ?? false)
+      .then((): void => {
+        result.success(null);
+      })
+      .catch((err: BusinessError): void => {
+        Log.w(TAG, `设置桌面歌词失败：${err.code} ${err.message}`);
+        result.success(null);
+      });
+  }
+
+  /** 实际调用系统接口；任何一步失败都只记日志（歌词不应影响播放）。 */
+  private async applyDesktopLyric(session: avSession.AVSession,
+      enabled: boolean, visible: boolean, locked: boolean): Promise<void> {
+    try {
+      // 使能返回 Promise；失败（低版本 6600111）后后续可见性调用也会失败，
+      // 因此这里失败即返回。
+      await session.enableDesktopLyric(enabled);
+    } catch (err) {
+      const e = err as BusinessError;
+      Log.w(TAG, `enableDesktopLyric 失败：${e.code} ${e.message}`);
+      return;
+    }
+    try {
+      await session.setDesktopLyricVisible(enabled && visible);
+    } catch (err) {
+      const e = err as BusinessError;
+      Log.w(TAG, `setDesktopLyricVisible 失败：${e.code} ${e.message}`);
+    }
+    try {
+      await session.setDesktopLyricState({ isLocked: locked });
+    } catch (err) {
+      const e = err as BusinessError;
+      Log.w(TAG, `setDesktopLyricState 失败：${e.code} ${e.message}`);
+    }
+  }
+
+  /**
+   * 注册系统侧桌面歌词状态回调。
+   *
+   * 必须响应：用户在系统设置/歌词组件里关掉或锁定歌词时，应用内开关要
+   * 跟着变，否则两边状态不一致（方案硬性要求）。
+   */
+  private registerDesktopLyricCallbacks(session: avSession.AVSession): void {
+    try {
+      session.onDesktopLyricVisibilityChanged((isVisible: boolean): void => {
+        Log.i(TAG, `桌面歌词可见性变化：${isVisible}`);
+        this.channel?.invokeMethod('desktopLyricVisibilityChanged', isVisible);
+      });
+    } catch (err) {
+      const e = err as BusinessError;
+      Log.w(TAG, `注册可见性回调失败：${e.code} ${e.message}`);
+    }
+    try {
+      session.onDesktopLyricStateChanged((state: avSession.DesktopLyricState): void => {
+        Log.i(TAG, `桌面歌词锁定状态变化：${state.isLocked}`);
+        this.channel?.invokeMethod('desktopLyricStateChanged', state.isLocked);
+      });
+    } catch (err) {
+      const e = err as BusinessError;
+      Log.w(TAG, `注册锁定回调失败：${e.code} ${e.message}`);
+    }
   }
 
   /**
