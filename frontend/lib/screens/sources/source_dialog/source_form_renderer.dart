@@ -168,7 +168,7 @@ class SourceFormBuilder extends StatelessWidget {
         } else {
           out.add(pair.removeAt(0));
         }
-        out.add(const SizedBox(height: kSpace12));
+        out.add(const SizedBox(height: kSpace4));
       }
     }
 
@@ -182,16 +182,16 @@ class SourceFormBuilder extends StatelessWidget {
           } else {
             flushPair();
             out.add(w);
-            out.add(const SizedBox(height: kSpace12));
+            out.add(const SizedBox(height: kSpace4));
           }
         case SourceKeyImportRow():
           flushPair();
           out.add(_keyImport(context));
-          out.add(const SizedBox(height: kSpace12));
+          out.add(const SizedBox(height: kSpace4));
         case SourceLocalFilesRow():
           flushPair();
           out.add(_localFiles(context));
-          out.add(const SizedBox(height: kSpace12));
+          out.add(const SizedBox(height: kSpace4));
         case SourceRouteRow():
           flushPair();
           // 行化：左「标题 + 说明」/ 右「当前值按钮组」，省掉独占一行的小节标题。
@@ -209,7 +209,7 @@ class SourceFormBuilder extends StatelessWidget {
                   : null,
             ),
           ));
-          out.add(const SizedBox(height: kSpace12));
+          out.add(const SizedBox(height: kSpace4));
       }
     }
     flushPair();
@@ -305,7 +305,7 @@ class SourceFormBuilder extends StatelessWidget {
         onTap: enabled ? onImportKeyFile : null,
         child: Padding(
           padding:
-              const EdgeInsets.fromLTRB(kSpace12, kSpace12, kSpace8, kSpace12),
+              const EdgeInsets.fromLTRB(kSpace12, kSpace8, kSpace8, kSpace8),
           child: Row(
             children: [
               Icon(Icons.key_outlined,
@@ -384,7 +384,7 @@ class SourceFormBuilder extends StatelessWidget {
         ),
         if (files.isEmpty)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: kSpace8),
+            padding: const EdgeInsets.symmetric(vertical: kSpace4),
             child: Text(
               '还没有选择文件。支持 mp3 / flac / m4a / aac / ogg / wav / aiff，单次最多 500 个。',
               style: Theme.of(context)
@@ -426,7 +426,7 @@ class SourceFormBuilder extends StatelessWidget {
             )
           else
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: kSpace8),
+              padding: const EdgeInsets.symmetric(vertical: kSpace4),
               child: Text(
                 '文件清单已收起',
                 style: Theme.of(context)
@@ -572,8 +572,11 @@ class _InlineChoiceButton extends StatelessWidget {
           customBorder: shape,
           onTap: enabled ? onTap : null,
           child: Padding(
+            // 纵向 4 而非 8：这个按钮塞在 TextField 的 suffixIcon 里，
+            // 撑高 2px 就会把整个输入框顶高，密码/口令字段的标签看起来
+            // 就比邻居离框更远。
             padding: const EdgeInsets.symmetric(
-                horizontal: kSpace8, vertical: kSpace8),
+                horizontal: kSpace8, vertical: kSpace4),
             child: Text(
               label,
               style: TextStyle(

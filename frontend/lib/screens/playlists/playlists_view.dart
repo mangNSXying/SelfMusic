@@ -192,7 +192,6 @@ class _PlaylistsViewState extends State<PlaylistsView>
                     ? SquareCardGrid(
                         controller: _scroll,
                         itemCount: playlists.length,
-                        titleMaxLines: 2,
                         // 终态宽：开合队列/侧栏时卡宽走补间，不逐帧锯齿。
                         targetWidth: ScreenMetrics.of(context).contentWidth,
                         itemBuilder: (c, i) =>
@@ -289,7 +288,6 @@ class _PlaylistsViewState extends State<PlaylistsView>
   Widget _playlistCard(PlaylistsProvider provider, PlaylistRow p) {
     return SquareCard(
       title: p.name,
-      titleMaxLines: 2,
       subtitle: '${provider.countOf(p.id)} 首',
       fallbackIcon: Icons.queue_music,
       onTap: _sel.active

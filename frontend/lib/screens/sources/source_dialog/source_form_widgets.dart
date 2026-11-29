@@ -47,7 +47,7 @@ class SourceFormSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.only(top: kSpace16, bottom: kSpace8),
+          padding: const EdgeInsets.only(top: kSpace12, bottom: kSpace4),
           child: Row(
             children: [
               Expanded(
@@ -86,7 +86,7 @@ class SourceFieldLabel extends StatelessWidget {
         );
     final noteText = note;
     return Padding(
-      padding: const EdgeInsets.only(bottom: kSpace8),
+      padding: const EdgeInsets.only(bottom: kSpace4),
       child: Row(
         children: [
           Expanded(
@@ -294,9 +294,12 @@ class SourceFieldRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (compact) {
+      // 上下排列时的纵向间隔必须与 _buildRows 的字段间隔一致（4）：
+      // 半宽字段在窄屏折成上下两行，若这里沿用 12 会在密码/端口等
+      // half 字段前多出一截空隙，看起来「标签离上一个框更远」。
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [left, const SizedBox(height: kSpace12), right],
+        children: [left, const SizedBox(height: kSpace4), right],
       );
     }
     return Row(
