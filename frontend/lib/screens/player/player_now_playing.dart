@@ -8,6 +8,8 @@ import 'package:provider/provider.dart';
 
 import '../../layout/player_metrics.dart';
 import '../../models/song.dart';
+import '../../platform/desktop_lyrics/lyrics_controller.dart';
+import '../../platform/desktop_lyrics/lyrics_toggle.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../services/haptics.dart';
@@ -477,6 +479,29 @@ class ToolRow extends StatelessWidget {
         buttonSize: kPlayerSecondaryButtonSize * scale,
         padding: EdgeInsets.zero,
       ),
+      // 桌面歌词开关（仅具备能力的平台显示）。Controller 是 ChangeNotifier，
+      // 但没进 Provider 树（全局单例），这里用 ListenableBuilder 只重建这一个
+      // 按钮，避免整行工具条跟着重建。
+      if (DesktopLyricsController.instance.isSupported)
+        ListenableBuilder(
+          listenable: DesktopLyricsController.instance,
+          builder: (context, _) {
+            final lyrics = DesktopLyricsController.instance;
+            final on = lyrics.enabled;
+            return _toolButton(
+              context,
+              icon: on ? Icons.lyrics : Icons.lyrics_outlined,
+              iconSize: icon,
+              color: on ? cs.primary : cs.onSurface.withValues(alpha: 0.55),
+              tooltip: on ? '关闭桌面歌词' : '开启桌面歌词',
+              onPressed: () {
+                Haptics.fire(HapticStrength.light);
+                // 与托盘/快捷键同一入口（权限处理收口在 toggleDesktopLyrics）。
+                toggleDesktopLyrics();
+              },
+            );
+          },
+        ),
     ];
     final gap = kPlayerToolGap * scale;
     return Padding(

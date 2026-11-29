@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 
 import '../layout/queue_panel.dart';
 import '../layout/screen_metrics.dart';
+import '../platform/desktop_lyrics/lyrics_toggle.dart';
 import '../platform/desktop_tray.dart';
 import '../platform/harmonyos/ohos_global_hotkeys.dart';
 import '../providers/direct_source_manager.dart';
@@ -409,6 +410,9 @@ class _AppShortcutsState extends State<AppShortcuts> {
         await showShortcutHelpDialog(context);
       case ShortcutAction.removeFromQueue:
         await _removeFromQueue(player);
+      case ShortcutAction.toggleDesktopLyrics:
+        // 统一入口：内部处理「未启用时先要权限」，并给出 toast 反馈。
+        await toggleDesktopLyrics();
     }
   }
 

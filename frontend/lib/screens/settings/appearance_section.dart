@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/local/app_settings.dart';
+import '../../platform/desktop_lyrics/lyrics_controller.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../providers/player_provider.dart';
 import '../../services/custom_font_service.dart';
@@ -26,6 +27,7 @@ import '../../widgets/single_choice_group.dart';
 import '../../widgets/wheel_picker_dialog.dart';
 
 import 'color_picker.dart';
+import 'desktop_lyrics_style_group.dart';
 import 'settings_focus.dart';
 
 /// 界面设置：强调色/背景色/明暗/恢复默认，实时生效并持久化。
@@ -277,6 +279,7 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
             onTap: () => _pickPlayerAutoHide(context),
           ),
         ),
+        // 桌面歌词样式已独立成一级分区（见下方「桌面歌词」），此处不再内嵌。
         const SettingsGroupDivider(),
 
         // 动效
@@ -290,6 +293,10 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
             onTap: () => _pickTransition(context),
           ),
         ),
+        const SettingsGroupDivider(),
+
+        // 桌面歌词（独立分区：样式 / 高亮 / 工具栏）
+        DesktopLyricsStyleGroup(anchor: _anchor),
         const SettingsGroupDivider(),
 
         // 交互
@@ -404,6 +411,8 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
         faceIndex: faceIndex,
       );
       await theme.setFontFamily(service.family);
+      // 悬浮层按路径+真实家族名加载字体，字体换了要重新解析并重发配置。
+      await DesktopLyricsController.instance.refreshFont();
       if (!mounted) return;
       setState(() {});
       AppToast.show('已应用字体：$label', isError: false);
@@ -471,6 +480,8 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
     try {
       await CustomFontService(_settings).clear();
       await theme.setFontFamily(null);
+      // 恢复系统字体：悬浮层同步回退（清掉路径与家族名）。
+      await DesktopLyricsController.instance.refreshFont();
       if (!mounted) return;
       setState(() {});
       AppToast.show('已恢复系统字体', isError: false);
@@ -532,6 +543,8 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
       await context.read<DirectSourceManager>().applyZhVariantSetting();
       if (!context.mounted) return;
       context.read<PlayerProvider>().refreshSystemMedia();
+      // 悬浮歌词同样按简繁设置展示，需重推一帧（否则语音与播放页不一致）。
+      await DesktopLyricsController.instance.refreshFrame();
       setState(() {});
       return;
     }
@@ -540,6 +553,8 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
         await context.read<DirectSourceManager>().applyZhVariantSetting();
     if (!context.mounted) return;
     context.read<PlayerProvider>().refreshSystemMedia();
+    // 悬浮歌词重推一帧（词库刚加载完，转换才能生效）。
+    await DesktopLyricsController.instance.refreshFrame();
     setState(() => _zhBusy = false);
     if (!ok) {
       AppToast.show('简繁词库加载失败，已保持原文', isError: true);

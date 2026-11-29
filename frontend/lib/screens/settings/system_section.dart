@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import 'package:provider/provider.dart';
 
 import '../../data/local/app_settings.dart';
+import '../../platform/desktop_lyrics/lyrics_controller.dart';
 import '../../platform/desktop_tray.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../theme/app_theme.dart';
@@ -93,8 +96,81 @@ class _DesktopAndBackgroundSectionState
           ),
         ),
         const SettingsGroupNote('仅安卓；关闭不影响后台播放'),
+        const SettingsGroupDivider(),
+        const _DesktopLyricsGroup(),
       ],
     );
+  }
+}
+
+/// 桌面悬浮歌词：总开关 + 锁定（仅具备能力的平台显示）。
+///
+/// 安卓首次开启需申请 SYSTEM_ALERT_WINDOW：与通知权限同策略，只在用户
+/// 主动打开开关时请求，不在启动时集中申请。
+class _DesktopLyricsGroup extends StatefulWidget {
+  const _DesktopLyricsGroup();
+
+  @override
+  State<_DesktopLyricsGroup> createState() => _DesktopLyricsGroupState();
+}
+
+class _DesktopLyricsGroupState extends State<_DesktopLyricsGroup> {
+  bool _busy = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final lyrics = DesktopLyricsController.instance;
+    if (!lyrics.isSupported) return const SizedBox.shrink();
+    // 鸿蒙由系统渲染，无锁定概念（系统组件自己提供锁定 UI）。
+    final showLock = lyrics.supportsHighlightSetting;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SettingsSectionHeader('桌面歌词'),
+        _systemAnchor(
+          '桌面歌词',
+          SettingsTile.toggle(
+            title: '桌面歌词',
+            description: lyrics.enabled
+                ? '在桌面上显示当前歌词，切到其它应用时仍可见'
+                : '关闭后不显示桌面歌词',
+            value: lyrics.enabled,
+            onChanged: _busy ? null : _toggle,
+          ),
+        ),
+        if (showLock)
+          _systemAnchor(
+            '锁定桌面歌词',
+            SettingsTile.toggle(
+              title: '锁定桌面歌词',
+              description: lyrics.locked
+                  ? '已锁定：不可拖动，点击穿透'
+                  : '可拖动调整位置',
+              value: lyrics.locked,
+              onChanged: (v) => lyrics.setLocked(v),
+            ),
+          ),
+        SettingsGroupNote(
+          Platform.isAndroid ? '首次开启需在系统设置中允许显示在其他应用上层' : '可在托盘菜单或快捷键快速开关',
+        ),
+      ],
+    );
+  }
+
+  Future<void> _toggle(bool value) async {
+    final lyrics = DesktopLyricsController.instance;
+    if (value) {
+      setState(() => _busy = true);
+      final ok = await lyrics.ensurePermission();
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (!ok) {
+        AppToast.show('未获得悬浮窗权限，无法显示桌面歌词', isError: true);
+        return;
+      }
+    }
+    await lyrics.setEnabled(value);
+    if (mounted) setState(() {});
   }
 }
 

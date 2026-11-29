@@ -42,7 +42,8 @@ enum ShortcutAction {
   cycleTheme('切换主题'),
   quit('退出应用'),
   help('快捷键帮助'),
-  removeFromQueue('从队列移除当前曲');
+  removeFromQueue('从队列移除当前曲'),
+  toggleDesktopLyrics('桌面歌词');
 
   const ShortcutAction(this.label);
   final String label;
@@ -79,7 +80,8 @@ enum ShortcutAction {
         openSettingsNetwork ||
         openSettingsSystem =>
           ShortcutGroup.navigation,
-        cycleTheme || quit || help || removeFromQueue => ShortcutGroup.system,
+        cycleTheme || quit || help || removeFromQueue || toggleDesktopLyrics =>
+          ShortcutGroup.system,
       };
 }
 
@@ -305,6 +307,8 @@ Map<ShortcutAction, ShortcutBinding?> defaultWindowBindings({
     ShortcutAction.quit: p(LogicalKeyboardKey.keyQ),
     ShortcutAction.help: _binding(LogicalKeyboardKey.f1),
     ShortcutAction.removeFromQueue: _binding(LogicalKeyboardKey.delete),
+    // Ctrl+L 已给「喜欢」，桌面歌词用 Ctrl+Shift+L。
+    ShortcutAction.toggleDesktopLyrics: p(LogicalKeyboardKey.keyL, shift: true),
   };
 }
 

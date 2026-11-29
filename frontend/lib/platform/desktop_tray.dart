@@ -6,6 +6,8 @@ import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app_background.dart';
+import 'desktop_lyrics/lyrics_controller.dart';
+import 'desktop_lyrics/lyrics_toggle.dart';
 
 /// 桌面端（Windows/Linux）系统托盘驻留。
 ///
@@ -252,6 +254,8 @@ class DesktopTray with TrayListener, WindowListener {
         _runPlaybackAction(_onNext);
       case 'addSongs':
         unawaited(_runWindowAction(_onAddSongs));
+      case 'toggleDesktopLyrics':
+        unawaited(_toggleDesktopLyrics());
       case 'settings':
         unawaited(_runWindowAction(_onOpenSettings));
       case 'quit':
@@ -274,6 +278,19 @@ class DesktopTray with TrayListener, WindowListener {
       await action();
     } catch (e) {
       debugPrint('托盘菜单动作失败：$e');
+    }
+  }
+
+  /// 托盘切换桌面歌词：不弹主窗口，切完立即刷新菜单文案。
+  ///
+  /// 走公共入口（权限处理统一），托盘不弹 toast（菜单文案本身就是反馈）。
+  Future<void> _toggleDesktopLyrics() async {
+    try {
+      final enabled = await toggleDesktopLyrics(notify: false);
+      if (enabled == null) return;
+      _queueMenuUpdate();
+    } catch (e) {
+      debugPrint('托盘切换桌面歌词失败：$e');
     }
   }
 
@@ -308,6 +325,12 @@ class DesktopTray with TrayListener, WindowListener {
       MenuItem(key: 'next', label: '下一首', disabled: !hasCurrent),
       MenuItem.separator(),
       MenuItem(key: 'addSongs', label: '添加歌曲…'),
+      // 桌面歌词开关（勾选态表示当前开启）。
+      if (DesktopLyricsController.instance.isSupported)
+        MenuItem(
+          key: 'toggleDesktopLyrics',
+          label: DesktopLyricsController.instance.enabled ? '关闭桌面歌词' : '开启桌面歌词',
+        ),
       MenuItem(key: 'show', label: '显示主窗口'),
       MenuItem(key: 'settings', label: '打开设置'),
       MenuItem.separator(),

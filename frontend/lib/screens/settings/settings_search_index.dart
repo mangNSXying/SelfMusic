@@ -1,6 +1,7 @@
 // 声明式索引：大量 const 可省，但条件项/目标函数调用使整表无法 const。
 // ignore_for_file: prefer_const_constructors
 
+import '../../platform/desktop_lyrics/lyrics_controller.dart';
 import '../../platform/desktop_tray.dart';
 import '../../services/haptics.dart';
 import '../../theme/app_theme.dart';
@@ -110,6 +111,98 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     group: '显示',
     label: '播放页控件隐藏',
     aliases: ['播放页控件自动隐藏', '自动隐藏', '控件'],
+  ),
+  // ── 桌面歌词（独立分区；样式只作用于悬浮层）────────────────────────────
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词字号',
+    aliases: ['桌面歌词字号', '悬浮歌词字号', '歌词大小'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词字重',
+    aliases: ['桌面歌词字重', '字体粗细', '加粗', '粗细'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词高亮',
+    aliases: ['桌面歌词高亮', '整行高亮', '逐字高亮', '卡拉OK', '歌词高亮'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词颜色',
+    aliases: ['桌面歌词颜色', '歌词颜色', '已唱颜色'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词未唱颜色',
+    aliases: ['桌面歌词未唱', '未播放颜色', '伪逐字颜色'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词背景色',
+    aliases: ['桌面歌词背景', '歌词背景颜色'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词背景透明度',
+    aliases: ['桌面歌词透明度', '透明', '不透明度'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词宽度',
+    aliases: ['桌面歌词宽度', '悬浮窗宽度', '歌词宽度'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词显示译文',
+    aliases: ['桌面歌词译文', '翻译', '双语'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词显示下一句',
+    aliases: ['桌面歌词下一句', '预告', '双行'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词描边',
+    aliases: ['桌面歌词描边', '文字描边', '轮廓'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词工具栏按钮',
+    aliases: ['桌面歌词工具栏', '悬浮层按钮', '播控按钮'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词工具栏隐藏',
+    aliases: ['桌面歌词工具栏自动隐藏', '自动收起'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
   ),
   SettingsSearchEntry(
     section: SettingsItem.appearance,
@@ -471,6 +564,13 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     label: '驻留托盘',
     aliases: ['关闭窗口', '托盘', '最小化到托盘', '关闭驻留'],
     visible: () => DesktopTray.isSupported,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.system,
+    group: '桌面和后台',
+    label: '桌面歌词',
+    aliases: ['悬浮歌词', '桌面悬浮', '歌词窗口', '悬浮窗'],
+    visible: () => DesktopLyricsController.instance.isSupported,
   ),
   SettingsSearchEntry(
     section: SettingsItem.system,
