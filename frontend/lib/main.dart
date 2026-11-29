@@ -9,6 +9,10 @@ import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:provider/provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'platform/app_background.dart';
+import 'platform/desktop_lyrics/desktop_lyrics_factory.dart';
+import 'platform/desktop_lyrics/lyrics_controller.dart';
+import 'platform/desktop_lyrics/lyrics_platform.dart';
+import 'platform/desktop_lyrics/ohos_lyrics_platform.dart';
 import 'platform/desktop_tray.dart';
 import 'platform/desktop_window_state.dart';
 import 'platform/harmonyos/ohos_bootstrap.dart';
@@ -230,6 +234,34 @@ Future<void> main() async {
       beforeExitHook = () => ohosMediaSession!.destroy();
     }
 
+    // 桌面悬浮歌词：控制器在此创建（runApp 前），attach(player) 在
+    // SelfMusicApp.build 里 player 就绪后调用。未创建的端走 stub，不影响启动。
+    //
+    // 鸿蒙：系统 AVSession 桌面歌词组件（API 23+），能力与开关都由播控桥
+    // 承载（不新建通道）。探测结果是异步的，设置页按 isSupported 条件显示。
+    DesktopLyricsPlatform lyricsPlatform;
+    if (!kIsWeb && isOhos && ohosMediaSession != null) {
+      final bridge = ohosMediaSession;
+      lyricsPlatform = OhosLyricsPlatform(
+        probeSupport: bridge.probeDesktopLyricSupport,
+        applyToSession: (enabled, visible, locked) => bridge.setDesktopLyric(
+          enabled: enabled,
+          visible: visible,
+          locked: locked,
+        ),
+        eventSource: bridge.desktopLyricEvents.stream,
+      );
+      unawaited((lyricsPlatform as OhosLyricsPlatform).probe());
+    } else {
+      lyricsPlatform = createDesktopLyricsPlatform();
+    }
+    final desktopLyrics = DesktopLyricsController(
+      platform: lyricsPlatform,
+      settings: direct.settings,
+    );
+    // 恢复持久化状态（开关/锁定/样式）；失败仅记日志，不影响启动。
+    unawaited(desktopLyrics.restore());
+
     // 阶段5 多设备同步引擎：首帧后启动（见下方首帧后启动块），回前台追一次。
     // 落库回调一律经 [scheduleAfterFrame] 推迟到帧末：拉取完成当帧不做整库
     // 重建/源重载，避免同步与渲染抢同一轮事件循环（同步后台化）。
@@ -269,7 +301,8 @@ Future<void> main() async {
         interactionGate: interactionGate,
         shortcutSettings: shortcutSettings,
         settingsFocus: SettingsFocusController(),
-        themeProvider: themeProvider));
+        themeProvider: themeProvider,
+        desktopLyrics: desktopLyrics));
     perfLog('boot.runApp dispatched');
     // 首帧轻量化：源补推 / 歌手解析 / 同步引擎都不参与首帧渲染，统一推迟到
     // 首帧渲染完成后启动——此前它们在 runApp 前就发起网络请求与同步 DB 读，
@@ -350,6 +383,7 @@ class SelfMusicApp extends StatelessWidget {
   final ShortcutSettings shortcutSettings;
   final SettingsFocusController settingsFocus;
   final ThemeProvider themeProvider;
+  final DesktopLyricsController desktopLyrics;
   const SelfMusicApp({
     super.key,
     required this.direct,
@@ -363,6 +397,7 @@ class SelfMusicApp extends StatelessWidget {
     required this.shortcutSettings,
     required this.settingsFocus,
     required this.themeProvider,
+    required this.desktopLyrics,
   });
 
   @override
@@ -427,6 +462,27 @@ class SelfMusicApp extends StatelessWidget {
     // 鸿蒙 AVSession 桥接线：attach 注册回推钩子与 direct 监听，
     // 此后播放/暂停/切歌/seek/模式/收藏变化自动同步系统播控卡。
     ohosMediaSession?.attach(player);
+    // 桌面悬浮歌词：订阅位置流 + 平台事件（拖动位置/系统侧开关变化）。
+    // 这里在 player 就绪后接入，与播控卡桥同一时机。
+    desktopLyrics.attach(player);
+    // 悬浮层工具栏的动作回调：平台层不能依赖 DirectSourceManager / 导航，
+    // 在这里注入具体实现（收藏、打开歌词设置）。
+    desktopLyrics.favoriteToggler = (song) async {
+      await direct.setFavorite(song, !direct.weight.isFavorite(song));
+    };
+    // 悬浮层字体：原生自绘层不继承 Flutter 主题，需要「文件路径 + 文件内
+    // 真实家族名」（FontLoader 的虚拟家族名原生认不出）。
+    desktopLyrics.fontSourceReader =
+        () => CustomFontService(direct.settings).nativeFontSource();
+    desktopLyrics.settingsOpener = () async {
+      // 桌面端先把主窗口拉回前台（悬浮层可能盖在别的应用上）。
+      await DesktopTray.instance.showWindow();
+      nav.openSettings(SettingsItem.appearance);
+      // 跳到「显示 → 桌面歌词」首个样式项（锚点口径与设置页一致）。
+      settingsFocus.request(
+          settingsAnchorId(SettingsItem.appearance, '桌面歌词字号'));
+    };
+    desktopLyrics.listenPlatformEvents();
 
     // 设置同步落库后的副作用：随机算法失效重算、扫描过滤重查、在线元数据刷新。
     sync.onSettingsApplied = (keys) {

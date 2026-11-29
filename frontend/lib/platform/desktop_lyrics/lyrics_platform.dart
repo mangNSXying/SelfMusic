@@ -1,0 +1,57 @@
+import 'lyrics_frame.dart';
+import 'lyrics_style.dart';
+
+export 'lyrics_style.dart';
+
+/// 桌面悬浮歌词的平台实现接口。
+///
+/// 语义在四端必须一致：`enabled`（是否启用）/ `visible`（用户是否让窗口
+/// 可见）/ `locked`（锁定后不可拖动或关闭）。差异只在承载方式：
+/// - Windows/Linux：原生分层窗口自绘
+/// - Android：SYSTEM_ALERT_WINDOW 悬浮层（独立 Flutter 引擎）
+/// - HarmonyOS：系统 AVSession 桌面歌词组件（不可自绘）
+///
+/// 约定：
+/// - 所有方法都必须**幂等**，重复调用不报错；
+/// - 任何平台异常都不应向上抛（音画不同步的歌词不该有能力影响播放），
+///   失败只记日志；
+/// - [renderFrame] 在鸿蒙是 no-op（系统自己解析 LRC 并跟进度）。
+abstract class DesktopLyricsPlatform {
+  /// 当前平台是否具备桌面歌词能力。
+  ///
+  /// 注意：鸿蒙必须**运行时探测**（API 23+ 才有系统组件），不能用版本号
+  /// 硬判断。
+  bool get isSupported;
+
+  /// 是否支持「高亮方式」设置项。
+  ///
+  /// 鸿蒙由系统渲染、不吃样式，返回 false 以便设置页隐藏该项。
+  bool get supportsHighlightSetting;
+
+  /// 是否需要（以及是否已获得）跨应用悬浮权限。
+  ///
+  /// 桌面端恒为 true（无需权限）；Android 需 SYSTEM_ALERT_WINDOW。
+  Future<bool> hasPermission();
+
+  /// 请求悬浮权限。返回用户是否授予。
+  ///
+  /// 桌面端直接返回 true；鸿蒙走系统组件无需权限，返回 true。
+  Future<bool> requestPermission();
+
+  /// 同步完整配置：启用态 + 可见性 + 锁定 + 样式。
+  Future<void> apply({
+    required bool enabled,
+    required bool visible,
+    required bool locked,
+    required LyricsStyle style,
+  });
+
+  /// 下发一帧歌词。
+  Future<void> renderFrame(LyricsFrame frame);
+
+  /// 平台侧事件（拖动位置、系统开关变化）。
+  Stream<LyricsPlatformEvent> get events;
+
+  /// 释放原生资源（窗口销毁、服务停止）。
+  Future<void> dispose();
+}

@@ -10,6 +10,7 @@ import '../../models/song.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../providers/player_provider.dart';
 import '../../utils/cover_thumb.dart';
+import '../desktop_lyrics/lyrics_style.dart';
 
 /// 鸿蒙 AVSession 媒体播控桥（Dart 侧，2026-09-29 设计）。
 ///
@@ -366,10 +367,57 @@ class OhosMediaSessionBridge {
           await _direct.setFavorite(s, !_direct.weight.isFavorite(s));
         }
         break;
+      case 'desktopLyricVisibilityChanged':
+        // 用户在系统侧（设置/歌词组件）改变了可见性：同步应用内开关。
+        desktopLyricEvents.add(
+            LyricsPlatformEvent(visible: call.arguments as bool? ?? false));
+        break;
+      case 'desktopLyricStateChanged':
+        // 系统侧锁定状态变化（组件被拖动锁定/解锁）。
+        desktopLyricEvents
+            .add(LyricsPlatformEvent(locked: call.arguments as bool? ?? false));
+        break;
       default:
         break;
     }
     return null;
+  }
+
+  /// 桌面歌词系统状态回传（可见性/锁定变化）。
+  ///
+  /// 由 `platform/desktop_lyrics/ohos_lyrics_platform.dart` 订阅，用于把系统
+  /// 侧的操作同步回应用内 UI（方案要求：必须响应，否则开关状态与系统不一致）。
+  final StreamController<LyricsPlatformEvent> desktopLyricEvents =
+      StreamController<LyricsPlatformEvent>.broadcast();
+
+  /// 运行时探测系统是否支持桌面歌词组件（API 23+）。
+  ///
+  /// 结果由 ArkTS 侧回填（`desktopLyricSupported` 通道方法）。
+  Future<bool> probeDesktopLyricSupport() async {
+    try {
+      final v = await _channel.invokeMethod<bool>('isDesktopLyricSupported');
+      return v ?? false;
+    } catch (e) {
+      debugPrint('[ohos_media_session] 探测桌面歌词失败（忽略）：$e');
+      return false;
+    }
+  }
+
+  /// 启用/关闭桌面歌词（`enableDesktopLyric` + `setDesktopLyricVisible`）。
+  Future<void> setDesktopLyric({
+    required bool enabled,
+    required bool visible,
+    required bool locked,
+  }) async {
+    try {
+      await _channel.invokeMethod<void>('setDesktopLyric', {
+        'enabled': enabled,
+        'visible': visible,
+        'locked': locked,
+      });
+    } catch (e) {
+      debugPrint('[ohos_media_session] 设置桌面歌词失败（忽略）：$e');
+    }
   }
 
   /// 收卡：通知 ArkTS 销毁会话并复位本地状态（下次播放重新 start）。

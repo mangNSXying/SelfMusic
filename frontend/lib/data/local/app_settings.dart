@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../services/equalizer/equalizer_types.dart';
+import '../../platform/desktop_lyrics/lyrics_style.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/enum_parse.dart';
 import '../../utils/song_groups.dart';
@@ -21,6 +22,21 @@ enum PlayerTransition {
 
   static PlayerTransition parse(String? v) =>
       enumByNameOr(PlayerTransition.values, v, PlayerTransition.slide);
+}
+
+/// 桌面悬浮歌词的高亮方式（设置→界面→动效）。
+///
+/// LRC 只有行级时间轴，没有逐字时间，因此「伪逐字」是按本行进度做整行
+/// 渐变填充，视觉上接近卡拉 OK，但不是真正的逐字同步。
+enum DesktopLyricHighlight {
+  line('整行高亮'),
+  karaoke('伪逐字高亮');
+
+  const DesktopLyricHighlight(this.label);
+  final String label;
+
+  static DesktopLyricHighlight parse(String? v) =>
+      enumByNameOr(DesktopLyricHighlight.values, v, DesktopLyricHighlight.line);
 }
 
 /// 歌曲标题显示格式（设置→歌曲，默认「歌手 - 歌名」）。
@@ -392,6 +408,36 @@ class AppSettings {
   /// 只放大字号，使屏幕最多约显示 N 行。
   static const String kLyricMaxLines = 'lyric_max_lines';
 
+  /// 桌面悬浮歌词总开关（设置 → 系统 → 桌面和后台）。
+  /// 纯偏好、无设备几何，随设置导出/同步，故进 [knownKeys]。
+  static const String kDesktopLyricsEnabled = 'desktop_lyrics_enabled';
+
+  /// 桌面悬浮歌词高亮方式（设置 → 界面 → 动效，[DesktopLyricHighlight] 名称）。
+  /// 纯偏好，随设置导出/同步，故进 [knownKeys]。
+  static const String kDesktopLyricHighlight = 'desktop_lyric_highlight';
+
+  /// 悬浮歌词窗口是否可见（设备本地 UI 记忆，不进 [knownKeys]）。
+  static const String kDesktopLyricsVisible = 'desktop_lyrics_visible';
+
+  /// 悬浮歌词是否锁定（设备本地 UI 记忆，不进 [knownKeys]）。
+  static const String kDesktopLyricsLocked = 'desktop_lyrics_locked';
+
+  /// 悬浮歌词窗口位置与宽度（设备本地 UI 记忆，`x,y,width` 逻辑像素；
+  /// 涉及具体显示器几何，不随设置导出/同步，故不进 [knownKeys]）。
+  static const String kDesktopLyricsBounds = 'desktop_lyrics_bounds';
+
+  /// 悬浮歌词视觉样式（设备本地 UI 记忆，JSON；同上不进 [knownKeys]）。
+  static const String kDesktopLyricsStyle = 'desktop_lyrics_style';
+
+  /// 悬浮层工具栏显示哪些按钮（逗号分隔的 [LyricsToolbarAction.id]）。
+  /// 设备本地：不同端可显示能力不同（鸿蒙无工具栏），故不进 [knownKeys]。
+  static const String kDesktopLyricsToolbarActions =
+      'desktop_lyrics_toolbar_actions';
+
+  /// 悬浮层工具栏自动隐藏秒数（0=不自动隐藏；设备本地）。
+  static const String kDesktopLyricsToolbarAutoHideSec =
+      'desktop_lyrics_toolbar_auto_hide_sec';
+
   /// 播放页屏幕常亮（打开播放页期间不熄屏）。
   static const String kPlayerKeepScreenOn = 'player_keep_screen_on';
 
@@ -544,6 +590,12 @@ class AppSettings {
         final v = _enumByName(PlayerTransition.values, value);
         if (v == null) return false;
         playerTransition = v;
+      } else if (key == kDesktopLyricsEnabled) {
+        desktopLyricsEnabled = value == '1';
+      } else if (key == kDesktopLyricHighlight) {
+        final v = _enumByName(DesktopLyricHighlight.values, value);
+        if (v == null) return false;
+        desktopLyricHighlight = v;
       } else if (key == kPlayerShowWeight) {
         playerShowWeight = value == '1';
       } else if (key == kLyricsShowCover) {
@@ -820,6 +872,111 @@ class AppSettings {
     final n = v <= 0 ? 0 : v.clamp(lyricMaxLinesMin, lyricMaxLinesMax).toInt();
     index.settingsSet(kLyricMaxLines, n.toString());
   }
+
+  // ---------- 桌面悬浮歌词 ----------
+
+  /// 桌面悬浮歌词总开关（默认关）。
+  bool get desktopLyricsEnabled =>
+      (index.settingsGet(kDesktopLyricsEnabled) ?? '0') == '1';
+
+  set desktopLyricsEnabled(bool v) =>
+      index.settingsSet(kDesktopLyricsEnabled, v ? '1' : '0');
+
+  /// 悬浮歌词高亮方式（默认整行高亮）。
+  DesktopLyricHighlight get desktopLyricHighlight => DesktopLyricHighlight.parse(
+      index.settingsGet(kDesktopLyricHighlight));
+
+  set desktopLyricHighlight(DesktopLyricHighlight v) =>
+      index.settingsSet(kDesktopLyricHighlight, v.name);
+
+  /// 悬浮歌词窗口可见性（设备本地，默认可见）。
+  bool get desktopLyricsVisible =>
+      (index.settingsGet(kDesktopLyricsVisible) ?? '1') == '1';
+
+  set desktopLyricsVisible(bool v) =>
+      index.settingsSet(kDesktopLyricsVisible, v ? '1' : '0');
+
+  /// 悬浮歌词是否锁定（设备本地，默认不锁）。
+  bool get desktopLyricsLocked =>
+      (index.settingsGet(kDesktopLyricsLocked) ?? '0') == '1';
+
+  set desktopLyricsLocked(bool v) =>
+      index.settingsSet(kDesktopLyricsLocked, v ? '1' : '0');
+
+  /// 悬浮歌词窗口位置/宽度（设备本地，`x,y,width`；空=由平台决定默认位置）。
+  String get desktopLyricsBounds => index.settingsGet(kDesktopLyricsBounds) ?? '';
+
+  set desktopLyricsBounds(String v) => index.settingsSet(kDesktopLyricsBounds, v);
+
+  /// 悬浮歌词视觉样式（设备本地 JSON；空=用默认样式）。
+  LyricsStyle get desktopLyricsStyle {
+    final raw = index.settingsGet(kDesktopLyricsStyle);
+    if (raw == null || raw.isEmpty) return const LyricsStyle();
+    try {
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      return LyricsStyle(
+        fontSize: (m['fontSize'] as num?)?.toDouble() ?? 30,
+        fontWeight: (m['fontWeight'] as num?)?.toInt() ?? 600,
+        textColor: (m['textColorArgb'] as num?)?.toInt() ?? 0xFFF6F7FF,
+        inactiveColor: (m['inactiveColorArgb'] as num?)?.toInt() ?? 0x88F6F7FF,
+        strokeColor: (m['strokeColorArgb'] as num?)?.toInt() ?? 0x00000000,
+        strokeWidth: (m['strokeWidth'] as num?)?.toDouble() ?? 0,
+        backgroundColor:
+            (m['backgroundColorArgb'] as num?)?.toInt() ?? 0x7A220A35,
+        opacity: (m['opacity'] as num?)?.toDouble() ?? 0.96,
+        backgroundRadius: (m['backgroundRadius'] as num?)?.toDouble() ?? 14,
+        backgroundPadding: (m['backgroundPadding'] as num?)?.toDouble() ?? 14,
+        fontFamily: m['fontFamily'] as String?,
+        overlayWidth: (m['overlayWidth'] as num?)?.toDouble() ?? 980,
+        highlightMode: (m['highlightMode'] as num?)?.toInt() ?? 0,
+        showTranslation: (m['showTranslation'] as bool?) ?? true,
+        showNextLine: (m['showNextLine'] as bool?) ?? true,
+        lineGap: (m['lineGap'] as num?)?.toDouble() ?? 4,
+        nextLineGap: (m['nextLineGap'] as num?)?.toDouble() ?? 8,
+        translationScale: (m['translationScale'] as num?)?.toDouble() ?? 0.60,
+        nextLineScale: (m['nextLineScale'] as num?)?.toDouble() ?? 0.58,
+        nextLineOpacity:
+            (m['nextLineOpacity'] as num?)?.toDouble() ?? 0.45,
+        toolbarActions: LyricsToolbarAction.parseList(
+            m['toolbarActions'] as String?),
+        toolbarAutoHideSec: (m['toolbarAutoHideSec'] as num?)?.toInt() ?? 3,
+      );
+    } catch (_) {
+      return const LyricsStyle();
+    }
+  }
+
+  set desktopLyricsStyle(LyricsStyle v) {
+    index.settingsSet(kDesktopLyricsStyle, jsonEncode(v.toMap()));
+  }
+
+  /// 悬浮层工具栏按钮列表（设备本地）。
+  ///
+  /// 与样式 JSON 里的同名字段是「同源两写法」：设置页改按钮配置时只写这个
+  /// 独立键（无需重写整个样式 JSON），读取时以独立键为准。
+  List<LyricsToolbarAction> get desktopLyricsToolbarActions {
+    final raw = index.settingsGet(kDesktopLyricsToolbarActions);
+    if (raw == null || raw.isEmpty) {
+      return desktopLyricsStyle.toolbarActions;
+    }
+    return LyricsToolbarAction.parseList(raw);
+  }
+
+  set desktopLyricsToolbarActions(List<LyricsToolbarAction> v) =>
+      index.settingsSet(
+          kDesktopLyricsToolbarActions, LyricsToolbarAction.encodeList(v));
+
+  /// 悬浮层工具栏自动隐藏秒数（0=不自动隐藏，默认 3 秒）。
+  int get desktopLyricsToolbarAutoHideSec {
+    final raw = index.settingsGet(kDesktopLyricsToolbarAutoHideSec);
+    if (raw == null || raw.isEmpty) {
+      return desktopLyricsStyle.toolbarAutoHideSec;
+    }
+    return (int.tryParse(raw) ?? 3).clamp(0, 30);
+  }
+
+  set desktopLyricsToolbarAutoHideSec(int v) =>
+      index.settingsSet(kDesktopLyricsToolbarAutoHideSec, '${v.clamp(0, 30)}');
 
   /// 播放页屏幕常亮：打开播放页期间不熄屏（默认关）。
   bool get playerKeepScreenOn =>
@@ -1449,6 +1606,8 @@ class AppSettings {
     kPreloadNext,
     kLyricFocusIdleSec,
     kLyricMaxLines,
+    kDesktopLyricsEnabled,
+    kDesktopLyricHighlight,
     kPlayerKeepScreenOn,
     kKeepScreenOnDevice,
     kArtistResolveAuto,

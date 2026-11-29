@@ -19,6 +19,11 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- 桌面悬浮歌词（跨应用悬浮层，flutter_overlay_window）：
+         首次开启时走 requestPermission 跳系统设置页授权，不在启动时申请。
+         FOREGROUND_SERVICE_SPECIAL_USE 供 OverlayService 常驻前台运行。 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <application
         android:label="SelfMusic"
         android:name="${applicationName}"
@@ -61,6 +66,16 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </receiver>
+        <!-- 桌面悬浮歌词的悬浮层服务（flutter_overlay_window）：
+             独立 Flutter 引擎承载悬浮歌词 UI，属于 special use 前台服务。 -->
+        <service
+            android:name="flutter.overlay.window.flutter_overlay_window.OverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="desktop_lyrics_overlay" />
+        </service>
         <!-- 反馈附件：FileProvider 把缓存目录 selfmusic_logs/ 下的日志文件
              授权给邮件应用读取（content:// URI，无需存储权限；只授权该子目录） -->
         <provider

@@ -1,0 +1,107 @@
+import 'dart:async';
+
+import 'lyrics_frame.dart';
+import 'lyrics_platform.dart';
+
+/// HarmonyOS 悬浮歌词：系统 AVSession 桌面歌词组件（API 23+）。
+///
+/// 与三端自绘完全不同：系统自己承载悬浮窗、自己解析 LRC、自己跟进度。
+/// 因此：
+/// - [renderFrame] / [apply] 的样式部分都是 no-op；
+/// - [supportsHighlightSetting] 为 false（设置页据此隐藏「桌面歌词高亮」项）；
+/// - 开关通过 AVSession 桥（`selfmusic/avsession`）下发，不新建通道。
+///
+/// 能力探测必须**运行时**进行（`isDesktopLyricSupported`），不能用版本号
+/// 硬判断。
+class OhosLyricsPlatform implements DesktopLyricsPlatform {
+  OhosLyricsPlatform({
+    this.probeSupport,
+    this.applyToSession,
+    this.eventSource,
+  });
+
+  /// 运行时探测系统是否支持桌面歌词组件（由 `OhosMediaSessionBridge` 提供）。
+  final Future<bool> Function()? probeSupport;
+
+  /// 下发开关到系统会话（由 `OhosMediaSessionBridge` 提供）。
+  final Future<void> Function(bool enabled, bool visible, bool locked)?
+      applyToSession;
+
+  /// 系统侧状态回传（可见性/锁定变化），由桥的事件流注入。
+  final Stream<LyricsPlatformEvent>? eventSource;
+
+  bool _supported = false;
+  bool _probed = false;
+
+  final _events = StreamController<LyricsPlatformEvent>.broadcast();
+  StreamSubscription<LyricsPlatformEvent>? _eventSub;
+
+  /// 供 ArkTS → Dart 回推系统侧状态变化（也可经 [eventSource] 注入）。
+  void emitEvent(LyricsPlatformEvent event) {
+    if (!_events.isClosed) _events.add(event);
+  }
+
+  @override
+  bool get isSupported => _supported;
+
+  @override
+  bool get supportsHighlightSetting => false;
+
+  @override
+  Future<bool> hasPermission() async => true;
+
+  @override
+  Future<bool> requestPermission() async => true;
+
+  /// 运行时探测（幂等）。
+  ///
+  /// 探测失败或系统不支持时保持 false，设置页随之隐藏相关项。
+  Future<bool> probe() async {
+    if (_probed) return _supported;
+    _probed = true;
+    final probe = probeSupport;
+    if (probe == null) return _supported = false;
+    try {
+      _supported = await probe();
+    } catch (_) {
+      _supported = false;
+    }
+    final source = eventSource;
+    if (source != null && _eventSub == null) {
+      _eventSub = source.listen(emitEvent);
+    }
+    return _supported;
+  }
+
+  @override
+  Future<void> apply({
+    required bool enabled,
+    required bool visible,
+    required bool locked,
+    required LyricsStyle style,
+  }) async {
+    // 样式由系统决定，只下发三态。
+    final apply = applyToSession;
+    if (apply == null) return;
+    try {
+      await apply(enabled, visible, locked);
+    } catch (_) {
+      // 系统组件不可用（低版本/系统侧限制）时静默降级。
+    }
+  }
+
+  @override
+  Future<void> renderFrame(LyricsFrame frame) async {
+    // 系统自己解析 metadata.lyric 并跟进度，此处无需下发。
+  }
+
+  @override
+  Stream<LyricsPlatformEvent> get events => _events.stream;
+
+  @override
+  Future<void> dispose() async {
+    await _eventSub?.cancel();
+    _eventSub = null;
+    await _events.close();
+  }
+}
