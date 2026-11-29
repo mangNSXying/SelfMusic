@@ -8,6 +8,8 @@
 /// 枚举定义；控制器负责把枚举转换成 int。
 library;
 
+import 'package:flutter/painting.dart' show Color;
+
 import '../../theme/app_spacing.dart';
 
 /// 悬浮层工具栏按钮。
@@ -55,20 +57,49 @@ enum LyricsToolbarAction {
     return out.isEmpty ? defaultActions : out;
   }
 
-  /// 默认显示的按钮：播控三键 + 设置 + 关闭。
-  ///
-  /// 喜欢与锁定是低频操作，默认不占位（可在设置里开启）。
+  /// 默认显示的按钮：全选（与设置页多选框的默认勾选一致）。
   static const List<LyricsToolbarAction> defaultActions = [
     previous,
     playPause,
     next,
+    favorite,
     settings,
+    lock,
     close,
   ];
 
   /// 序列化为配置串。
   static String encodeList(List<LyricsToolbarAction> actions) =>
       actions.map((e) => e.id).join(',');
+}
+
+/// 双句左右布局里，当前句固定在哪侧。
+///
+/// 歌词是「左右两栏各一组原文 + 译文」，当前句不一定在左：
+/// - [left] / [right]：当前句固定在指定侧（另一侧是下一句）；
+/// - [auto]：每换一句就左右互换（当前句总落在上一句不在的那侧）。
+///
+/// 单句场景（末句之后没有下一句）不适用左右布局，始终居中单列。
+enum LyricsCurrentSide {
+  left('left', '当前句在左'),
+  right('right', '当前句在右'),
+  auto('auto', '自动交替');
+
+  const LyricsCurrentSide(this.id, this.label);
+
+  /// 通道上的稳定标识。
+  final String id;
+
+  /// 设置页展示名。
+  final String label;
+
+  static LyricsCurrentSide parse(String? v) {
+    if (v == null || v.isEmpty) return LyricsCurrentSide.auto;
+    for (final s in values) {
+      if (s.id == v) return s;
+    }
+    return LyricsCurrentSide.auto;
+  }
 }
 
 /// 悬浮歌词的视觉样式（桌面自绘层用；Android 悬浮层部分字段生效）。
@@ -87,11 +118,23 @@ class LyricsStyle {
   /// 靠字号与透明度拉开层级，不跟着变粗。
   final int fontWeight;
 
-  /// 主句已唱/整行高亮色（ARGB 整数，原生层直接用）。
+  /// 主句已唱/整行高亮色（ARGB 整数）。
+  ///
+  /// 默认值只是「跟随强调色」的兜底；真正生效的颜色见
+  /// [textColorCustom] 与 `LyricsStyle.resolveColors()`。
   final int textColor;
 
   /// 未唱部分颜色（伪逐字模式的淡化色；也是译文/下一句的基色）。
   final int inactiveColor;
+
+  /// 用户是否手动指定过主句颜色。
+  ///
+  /// false 时主句色跟随全局强调色（强调色改了歌词也跟着变）；
+  /// true 时锁定用户选的颜色，调强调色不再覆盖。
+  final bool textColorCustom;
+
+  /// 用户是否手动指定过未唱颜色（语义同 [textColorCustom]）。
+  final bool inactiveColorCustom;
 
   final int strokeColor;
   final double strokeWidth;
@@ -115,7 +158,14 @@ class LyricsStyle {
   /// 原生按路径加载后用 [fontFamily]（文件内真实家族名）排版。
   final String? fontFilePath;
 
-  final double? overlayWidth;
+  /// 悬浮层宽度占屏幕可用宽度的比例（0.30–1.00）。
+  ///
+  /// 早期是固定像素（980），换成百分比后能自适应不同分辨率——左右双栏
+  /// 布局在 1080p 与 4K 上都需要「相对屏幕」的宽度才合理。
+  final double widthPercent;
+
+  /// 双句左右布局里当前句固定在哪侧。
+  final LyricsCurrentSide currentSide;
 
   /// 高亮模式（渲染分叉用；鸿蒙忽略）。
   final int highlightMode;
@@ -133,10 +183,9 @@ class LyricsStyle {
   /// 译文相对主句的字号比例。
   final double translationScale;
 
-  /// 下一句相对主句的字号比例（比译文更小，拉开层级）。
-  final double nextLineScale;
-
   /// 下一句相对 [inactiveColor] 的额外淡化比例（0..1，越小越淡）。
+  ///
+  /// 左右双栏下下一句与当前句同字号同字重，只靠这个淡化色区分主次。
   final double nextLineOpacity;
 
   /// 工具栏要显示哪些按钮（空 = 不显示工具栏）。
@@ -147,9 +196,11 @@ class LyricsStyle {
 
   const LyricsStyle({
     this.fontSize = 30,
-    this.fontWeight = 600,
+    this.fontWeight = 400,
     this.textColor = 0xFFF6F7FF,
     this.inactiveColor = 0x88F6F7FF,
+    this.textColorCustom = false,
+    this.inactiveColorCustom = false,
     this.strokeColor = 0x00000000,
     this.strokeWidth = 0,
     this.backgroundColor = 0x7A220A35,
@@ -158,24 +209,45 @@ class LyricsStyle {
     this.backgroundPadding = kSpace16,
     this.fontFamily,
     this.fontFilePath,
-    this.overlayWidth = 980,
+    this.widthPercent = 0.70,
+    this.currentSide = LyricsCurrentSide.auto,
     this.highlightMode = 0,
     this.showTranslation = true,
     this.showNextLine = true,
     this.lineGap = kSpace4,
     this.nextLineGap = kSpace8,
     this.translationScale = 0.60,
-    this.nextLineScale = 0.58,
     this.nextLineOpacity = 0.45,
     this.toolbarActions = LyricsToolbarAction.defaultActions,
-    this.toolbarAutoHideSec = 3,
+    this.toolbarAutoHideSec = 1,
   });
+
+  /// 把「跟随强调色」的默认色代入实际颜色。
+  ///
+  /// - 未手动设置过主句色：[accent] 本身；
+  /// - 未手动设置过未唱色：强调色的淡化版（约 55% 不透明度）。
+  ///
+  /// 用户手动选过的那一项保持原值，所以调全局强调色不会覆盖自定义。
+  LyricsStyle resolveColors(Color accent) {
+    final accentArgb = accent.toARGB32();
+    return copyWith(
+      textColor: textColorCustom ? textColor : accentArgb,
+      inactiveColor: inactiveColorCustom
+          ? inactiveColor
+          : _withAlpha(accentArgb, (0x88 * 255 / 0xFF).round()),
+    );
+  }
+
+  static int _withAlpha(int argb, int alpha) =>
+      ((alpha & 0xFF) << 24) | (argb & 0x00FFFFFF);
 
   Map<String, Object?> toMap() => {
         'fontSize': fontSize,
-        'fontWeightValue': fontWeight,
+        'fontWeight': fontWeight,
         'textColorArgb': textColor,
         'inactiveColorArgb': inactiveColor,
+        'textColorCustom': textColorCustom,
+        'inactiveColorCustom': inactiveColorCustom,
         'strokeColorArgb': strokeColor,
         'strokeWidth': strokeWidth,
         'backgroundColorArgb': backgroundColor,
@@ -184,14 +256,14 @@ class LyricsStyle {
         'backgroundPadding': backgroundPadding,
         'fontFamily': fontFamily,
         'fontFilePath': fontFilePath,
-        'overlayWidth': overlayWidth,
+        'widthPercent': widthPercent,
+        'currentSide': currentSide.id,
         'highlightMode': highlightMode,
         'showTranslation': showTranslation,
         'showNextLine': showNextLine,
         'lineGap': lineGap,
         'nextLineGap': nextLineGap,
         'translationScale': translationScale,
-        'nextLineScale': nextLineScale,
         'nextLineOpacity': nextLineOpacity,
         'toolbarActions':
             LyricsToolbarAction.encodeList(toolbarActions),
@@ -203,6 +275,8 @@ class LyricsStyle {
     int? fontWeight,
     int? textColor,
     int? inactiveColor,
+    bool? textColorCustom,
+    bool? inactiveColorCustom,
     int? strokeColor,
     double? strokeWidth,
     int? backgroundColor,
@@ -211,14 +285,14 @@ class LyricsStyle {
     double? backgroundPadding,
     String? fontFamily,
     String? fontFilePath,
-    double? overlayWidth,
+    double? widthPercent,
+    LyricsCurrentSide? currentSide,
     int? highlightMode,
     bool? showTranslation,
     bool? showNextLine,
     double? lineGap,
     double? nextLineGap,
     double? translationScale,
-    double? nextLineScale,
     double? nextLineOpacity,
     List<LyricsToolbarAction>? toolbarActions,
     int? toolbarAutoHideSec,
@@ -228,6 +302,8 @@ class LyricsStyle {
       fontWeight: fontWeight ?? this.fontWeight,
       textColor: textColor ?? this.textColor,
       inactiveColor: inactiveColor ?? this.inactiveColor,
+      textColorCustom: textColorCustom ?? this.textColorCustom,
+      inactiveColorCustom: inactiveColorCustom ?? this.inactiveColorCustom,
       strokeColor: strokeColor ?? this.strokeColor,
       strokeWidth: strokeWidth ?? this.strokeWidth,
       backgroundColor: backgroundColor ?? this.backgroundColor,
@@ -236,14 +312,14 @@ class LyricsStyle {
       backgroundPadding: backgroundPadding ?? this.backgroundPadding,
       fontFamily: fontFamily ?? this.fontFamily,
       fontFilePath: fontFilePath ?? this.fontFilePath,
-      overlayWidth: overlayWidth ?? this.overlayWidth,
+      widthPercent: widthPercent ?? this.widthPercent,
+      currentSide: currentSide ?? this.currentSide,
       highlightMode: highlightMode ?? this.highlightMode,
       showTranslation: showTranslation ?? this.showTranslation,
       showNextLine: showNextLine ?? this.showNextLine,
       lineGap: lineGap ?? this.lineGap,
       nextLineGap: nextLineGap ?? this.nextLineGap,
       translationScale: translationScale ?? this.translationScale,
-      nextLineScale: nextLineScale ?? this.nextLineScale,
       nextLineOpacity: nextLineOpacity ?? this.nextLineOpacity,
       toolbarActions: toolbarActions ?? this.toolbarActions,
       toolbarAutoHideSec: toolbarAutoHideSec ?? this.toolbarAutoHideSec,

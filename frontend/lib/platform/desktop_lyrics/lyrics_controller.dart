@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show Color;
 
 import '../../data/local/app_settings.dart';
 import '../../models/song.dart';
@@ -96,15 +97,57 @@ class DesktopLyricsController extends ChangeNotifier {
   void attach(PlayerProvider player) {
     _player = player;
     _posSub?.cancel();
+    // 播放器状态也要听：**暂停后位置流会停发**，仅靠帧推送无法得知
+    // 「刚刚暂停」，那样「暂停时隐藏」永远不触发。
+    _player?.removeListener(_onPlayerChanged);
+    player.addListener(_onPlayerChanged);
     _lastIndex = -2;
     _lastFrame = null;
     _lastSongKey = null;
+    _lastPlaying = null;
     _posSub = player.lyricPositionStream.listen(
       _onPosition,
       onError: (Object e) => debugPrint('[desktop-lyrics] 位置流错误: $e'),
     );
     unawaited(_push());
   }
+
+  /// 上帧的播放态（用于识别「暂停/继续」这个边沿）。
+  bool? _lastPlaying;
+
+  /// 播放器状态变化：只在播放态真的翻转时处理。
+  ///
+  /// 位置流在暂停期间不产生事件，所以这是唯一能及时感知暂停的信号。
+  void _onPlayerChanged() {
+    if (_disposed) return;
+    final player = _player;
+    if (player == null) return;
+    final playing = player.playing;
+    if (playing == _lastPlaying) return;
+    _lastPlaying = playing;
+    if (!_enabled) return;
+    // 必须先下发可见性、再推帧：反过来会让平台在窗口仍隐藏时收到帧
+    // （桌面端 renderFrame 隐含 show 语义，顺序错了会出现「先显示旧帧
+    // 再更新」的闪动）。
+    unawaited(_handlePlaybackEdge(playing));
+  }
+
+  Future<void> _handlePlaybackEdge(bool playing) async {
+    await _applyConfig();
+    if (!playing || _disposed) return;
+    _lastFrame = null;
+    await _push();
+  }
+
+  /// 暂停时是否隐藏（来自设置，随时可变）。
+  ///
+  /// `hideWhenPausedOverride` 仅用于测试注入；生产读设置（默认开）。
+  bool get hideWhenPaused =>
+      hideWhenPausedOverride ?? _settings?.desktopLyricsHideWhenPaused ?? true;
+
+  /// 测试用：强制覆盖「暂停时隐藏」开关。
+  @visibleForTesting
+  bool? hideWhenPausedOverride;
 
   /// 高亮模式（来自设置，随时可变）。
   DesktopLyricHighlight get highlight =>
@@ -117,6 +160,35 @@ class DesktopLyricsController extends ChangeNotifier {
   /// 进度合并阈值：随高亮模式变化。
   double get _progressEpsilon =>
       highlight == DesktopLyricHighlight.karaoke ? 0.005 : 0.05;
+
+  /// 「自动交替」档的状态：上一句的文本 + 它当时的侧位。
+  ///
+  /// 原生层拿不到句子边界，所以翻转必须在这里做，再把结果放进帧里。
+  String? _autoLastLine;
+  bool _autoCurrentOnLeft = true;
+
+  /// 本帧当前句应落在哪侧。`left`/`right` 固定，`auto` 每换一句翻转。
+  bool _resolveCurrentOnLeft(String current) {
+    switch (_settings?.desktopLyricsStyle.currentSide ??
+        _style.currentSide) {
+      case LyricsCurrentSide.right:
+        return false;
+      case LyricsCurrentSide.auto:
+        // 首句不翻转（保持左侧），之后每换一句才换边。否则刚开桌面歌词
+        // 第一句就跳到右边，像是位置设置错了。
+        if (_autoLastLine == null) {
+          _autoLastLine = current;
+          return _autoCurrentOnLeft;
+        }
+        if (current != _autoLastLine) {
+          _autoLastLine = current;
+          _autoCurrentOnLeft = !_autoCurrentOnLeft;
+        }
+        return _autoCurrentOnLeft;
+      default:
+        return true;
+    }
+  }
 
   void _onPosition(Duration pos) {
     if (_disposed) return;
@@ -165,6 +237,9 @@ class DesktopLyricsController extends ChangeNotifier {
     final player = _player;
     if (player == null) return;
     if (!_enabled) return;
+    // 「暂停时隐藏」生效期间不推帧：渲染层收到帧会重新显示窗口
+    // （`renderFrame` 走 show 语义），暂停时应该保持隐藏。
+    if (!_effectiveVisible) return;
 
     final lines = player.lyricLines;
     final frame = _buildFrame(player, lines, pos ?? player.position);
@@ -264,11 +339,19 @@ class DesktopLyricsController extends ChangeNotifier {
     );
     // 简繁转换与播放页歌词口径一致（lyrics_view 每处都套 zhDisplay）。
     // 存储侧永远是原文，只在展示时转换；不做这一步悬浮层会与播放页不一致。
-    return frame.copyWith(
+    final converted = frame.copyWith(
       current: zhDisplay(frame.current),
       translation:
           frame.translation == null ? null : zhDisplay(frame.translation!),
       next: frame.next == null ? null : zhDisplay(frame.next!),
+      nextTranslation: frame.nextTranslation == null
+          ? null
+          : zhDisplay(frame.nextTranslation!),
+    );
+    // 「自动交替」必须在这里定侧：原生层拿不到句子边界，只能照帧里的值画。
+    // 不注入的话 Windows/Linux 会把 auto 当成「永远在左」。
+    return converted.copyWith(
+      currentOnLeft: _resolveCurrentOnLeft(converted.current),
     );
   }
 
@@ -313,65 +396,96 @@ class DesktopLyricsController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 应用新样式并**立即重绘**。
+  ///
+  /// 只发配置是不够的：桌面端的画面由 [DesktopLyricsPlatform.renderFrame]
+  /// 驱动（Dart 出图 → 原生贴图），不重推帧的话样式改了画面不动
+  /// （曾表现为「字重/颜色改了没反应」）。
   Future<void> applyStyle(LyricsStyle style) async {
     _style = style;
     _settings?.desktopLyricsStyle = style;
     await _applyConfig();
+    if (_enabled) {
+      _lastFrame = null;
+      await _push();
+    }
     notifyListeners();
   }
 
   /// 请求悬浮权限（Android 需要；其余端直接 true）。
   Future<bool> ensurePermission() => _platform.requestPermission();
 
-  /// 原生字体的缓存（路径 + 文件内真实家族名）。
+  /// 全局界面字体家族名（Flutter 侧名字）。
   ///
-  /// `nativeFontSource()` 要读字体文件+解析 name 表，不能每次 apply 都做；
-  /// 缓存到设置变化时再失效（见 [refreshFont]）。
-  ({String path, String family})? _nativeFont;
-  bool _nativeFontLoaded = false;
+  /// 方案 B 后歌词由 Dart 绘制，所以直接用 `FontLoader` 注册的家族名即可
+  /// ——不再需要「文件路径 + 文件内真实家族名」那条给原生用的链路。
+  /// 由 main.dart 注入（平台层不直接依赖 CustomFontService）。
+  String? Function()? fontFamilyReader;
 
-  /// 读取并缓存原生字体信息。自定义字体变更后调用一次。
+  /// 字体变更后调用：把新字体重推给平台（桌面会整帧重绘）。
   Future<void> refreshFont() async {
-    _nativeFontLoaded = true;
-    _nativeFont = await _fontSourceReader?.call();
     await _applyConfig();
+    _lastFrame = null;
+    await _push();
   }
 
-  /// 注入字体解析（由 main.dart 提供，避免平台层依赖 CustomFontService）。
-  Future<({String path, String family})?> Function()? _fontSourceReader;
+  /// 当前生效的绘制字体家族名（null = Flutter 默认字体）。
+  String? get _renderFontFamily => fontFamilyReader?.call();
 
-  set fontSourceReader(
-      Future<({String path, String family})?> Function()? reader) {
-    _fontSourceReader = reader;
-    _nativeFontLoaded = false;
+  /// 全局强调色来源（用于「未手动设置颜色时跟随强调色」）。
+  ///
+  /// 由 main.dart 注入（平台层不依赖 ThemeProvider）。
+  Color? Function()? accentReader;
+
+  /// 把「跟随强调色」的默认色代入样式。
+  LyricsStyle _withResolvedColors(LyricsStyle style) {
+    final accent = accentReader?.call();
+    return accent == null ? style : style.resolveColors(accent);
   }
 
-  Future<void> _applyConfig() async {
-    // 首次下发前先解析一次字体（懒加载，避免构造期做文件 IO）。
-    if (!_nativeFontLoaded && _fontSourceReader != null) {
-      _nativeFontLoaded = true;
-      _nativeFont = await _fontSourceReader!();
-    }
-    // 高亮模式属于渲染配置，随样式一起下发（切换后原生层才能换渲染分支）。
-    // 工具栏按钮/隐藏时长有独立设置键（设置页可单独改），读取时以键为准。
+  /// 全局强调色变化：只有「未手动指定颜色」的项会跟着变，需要重绘。
+  ///
+  /// 由 main.dart 挂到 ThemeProvider 上。
+  void onAccentChanged() {
+    if (!_enabled) return;
+    unawaited(applyStyle(_style));
+  }
+
+  /// 实际下发给平台的样式：合并独立设置键、字体、强调色。
+  ///
+  /// 设置页可以把工具栏按钮/隐藏时长存进独立键（无需重写整个 JSON），
+  /// 读取时以独立键为准。
+  LyricsStyle _resolvedStyle() {
     final s = _settings;
-    final effectiveStyle = _style.copyWith(
+    return _withResolvedColors(_style.copyWith(
       highlightMode: _highlightModeInt,
       toolbarActions: s?.desktopLyricsToolbarActions ?? _style.toolbarActions,
       toolbarAutoHideSec:
           s?.desktopLyricsToolbarAutoHideSec ?? _style.toolbarAutoHideSec,
-      // 字体：原生自绘层不继承 Flutter 主题。没自定义字体时传 null 回退
-      // 系统默认；有自定义字体则连同文件路径下发（家族名是 FontLoader 的
-      // 虚拟名，原生认不出，必须让它自己按路径加载）。
-      fontFamily: _nativeFont?.family ?? _style.fontFamily,
-      fontFilePath: _nativeFont?.path ?? _style.fontFilePath,
-    );
+      // 字体：桌面端不再交给原生解析，Dart 绘制直接用 Flutter 家族名；
+      // 这里同步到 style 上是为了让桌面平台层取到同一个值。
+      fontFamily: _renderFontFamily,
+    ));
+  }
+
+  /// 实际可见性：用户手动隐藏 或 「暂停时隐藏」生效，都算不可见。
+  ///
+  /// 两者语义不同，必须分开保存：暂停隐藏是临时状态，恢复播放后要自动
+  /// 恢复，不能污染用户手动设的 [visible]。
+  bool get _pausedHidden =>
+      hideWhenPaused && !(_player?.playing ?? false);
+
+  bool get _effectiveVisible => _visible && !_pausedHidden;
+
+  Future<void> _applyConfig() async {
     try {
       await _platform.apply(
         enabled: _enabled,
-        visible: _visible,
+        visible: _effectiveVisible,
         locked: _locked,
-        style: effectiveStyle,
+        style: _resolvedStyle(),
+        // 用户意图层面的可见性：平台据此区分「彻底关掉」与「临时隐藏」。
+        paused: _pausedHidden,
       );
     } catch (e) {
       debugPrint('[desktop-lyrics] 应用配置失败（忽略）: $e');
@@ -448,6 +562,7 @@ class DesktopLyricsController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _player?.removeListener(_onPlayerChanged);
     _posSub?.cancel();
     _eventSub?.cancel();
     unawaited(_platform.dispose());

@@ -53,6 +53,16 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
     setState(() {});
   }
 
+  /// 切换「暂停时隐藏」：写入独立设置键并立即生效。
+  ///
+  /// 该开关不属于 [LyricsStyle]（它是行为而非样式），走独立键；
+  /// 改完调 `applyStyle` 让控制器重算可见性（暂停中就立刻藏/显）。
+  void _setHideWhenPaused(bool value) {
+    _settings.desktopLyricsHideWhenPaused = value;
+    DesktopLyricsController.instance.applyStyle(_style);
+    setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final lyrics = DesktopLyricsController.instance;
@@ -60,11 +70,14 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
     if (!lyrics.supportsHighlightSetting) return const SizedBox.shrink();
 
     final style = _style;
+    // 色点要显示**实际生效**的颜色：未手动指定时跟随全局强调色，
+    // 否则用户看到的色点与悬浮层不符。
+    final accent = Theme.of(context).colorScheme.primary;
+    final resolved = style.resolveColors(accent);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSectionHeader('桌面歌词'),
-        const SettingsGroupNote('仅影响桌面悬浮歌词，不影响播放页歌词'),
 
         widget.anchor(
           '桌面歌词字号',
@@ -102,8 +115,10 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
           '桌面歌词颜色',
           _colorTile(
             title: '主句颜色',
-            description: '当前句已唱部分的颜色',
-            color: Color(style.textColor),
+            description: style.textColorCustom
+                ? '当前句已唱部分的颜色'
+                : '当前句已唱部分的颜色（默认跟随强调色）',
+            color: Color(resolved.textColor),
             onPick: _pickTextColor,
           ),
         ),
@@ -111,8 +126,10 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
           '桌面歌词未唱颜色',
           _colorTile(
             title: '未唱颜色',
-            description: '伪逐字模式下未唱部分，也是译文的基色',
-            color: Color(style.inactiveColor),
+            description: style.inactiveColorCustom
+                ? '伪逐字模式下未唱部分，也是译文的基色'
+                : '伪逐字模式下未唱部分（默认跟随强调色）',
+            color: Color(resolved.inactiveColor),
             onPick: _pickInactiveColor,
           ),
         ),
@@ -138,9 +155,20 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
           '桌面歌词宽度',
           SettingsTile.value(
             title: '宽度',
-            description: '悬浮歌词窗口宽度（像素）',
-            value: '${style.overlayWidth?.round() ?? 980}',
+            description: '占屏幕宽度的比例，按分辨率自适应',
+            value: '${(style.widthPercent * 100).round()}%',
             onTap: _pickWidth,
+          ),
+        ),
+        widget.anchor(
+          '桌面歌词当前句位置',
+          SettingsTile.value(
+            title: '当前句位置',
+            description: style.currentSide == LyricsCurrentSide.auto
+                ? '每换一句左右互换'
+                : '左右双栏中当前句固定在一侧',
+            value: style.currentSide.label,
+            onTap: _pickCurrentSide,
           ),
         ),
         widget.anchor(
@@ -162,6 +190,15 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
           ),
         ),
         widget.anchor(
+          '桌面歌词暂停时隐藏',
+          SettingsTile.toggle(
+            title: '暂停时隐藏',
+            description: '暂停播放时收起悬浮歌词，继续播放后自动恢复',
+            value: _settings.desktopLyricsHideWhenPaused,
+            onChanged: _setHideWhenPaused,
+          ),
+        ),
+        widget.anchor(
           '桌面歌词描边',
           SettingsTile.value(
             title: '描边',
@@ -174,7 +211,6 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
         ),
 
         // ---- 工具栏 ----
-        const SettingsGroupNote('工具栏：鼠标移入或单击歌词时出现'),
         widget.anchor(
           '桌面歌词工具栏按钮',
           SettingsTile.value(
@@ -256,28 +292,32 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
     _apply(_style.copyWith(fontSize: picked.toDouble()));
   }
 
-  /// 字重档位（与 CSS / Flutter FontWeight 常规档一致）。
+  /// 字重档位。
   ///
-  /// 不用 100–900 连续滚轮：字体本身通常只提供几档，中间值会被系统
-  /// 就近取整，给用户「选了没变化」的错觉。
+  /// 只给「常规 / 粗体」两档：实测系统默认字体（以及多数单字重中文字体）
+  /// 只提供常规与合成粗体两种字形，阈值在 600——300/400/500 渲染完全一致，
+  /// 600/700/800/900 也完全一致。列出来后几档只会造成「选了没变化」。
   static const List<(int, String)> _fontWeights = [
-    (300, '细体 300'),
-    (400, '常规 400'),
-    (500, '中等 500'),
-    (600, '半粗 600'),
-    (700, '粗体 700'),
-    (800, '特粗 800'),
+    (400, '常规'),
+    (700, '粗体'),
   ];
 
+  /// 把任意字重归一到实际可渲染的两档（<600 常规，≥600 粗体）。
+  ///
+  /// 历史数据里可能存着 300/500/800 等已下线的档位，直接显示会变成一个
+  /// 没有对应档位的裸数字，且用户无法选中。
+  static int _normalizeWeight(int value) => value >= 600 ? 700 : 400;
+
   String _fontWeightLabel(int value) {
+    final normalized = _normalizeWeight(value);
     for (final (w, label) in _fontWeights) {
-      if (w == value) return label;
+      if (w == normalized) return label;
     }
-    return '$value';
+    return '$normalized';
   }
 
   Future<void> _pickFontWeight() async {
-    final current = _style.fontWeight;
+    final current = _normalizeWeight(_style.fontWeight);
     final picked = await showSingleChoiceDialog<int>(
       context: context,
       title: '字重',
@@ -321,16 +361,30 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
   }
 
   Future<void> _pickWidth() async {
-    final current = (_style.overlayWidth ?? 980).round();
+    final current = (_style.widthPercent * 100).round();
     final picked = await showNumberWheelDialog(
       context: context,
       title: '悬浮歌词宽度',
-      value: current.clamp(480, 2600),
-      values: wheelRange(480, 2600, 20),
-      labelOf: (n) => '$n',
+      value: current.clamp(30, 100),
+      values: wheelRange(30, 100, 5),
+      labelOf: (n) => '$n%',
     );
     if (picked == null || picked == current || !mounted) return;
-    _apply(_style.copyWith(overlayWidth: picked.toDouble()));
+    _apply(_style.copyWith(widthPercent: picked / 100));
+  }
+
+  Future<void> _pickCurrentSide() async {
+    final current = _style.currentSide;
+    final picked = await showSingleChoiceDialog<LyricsCurrentSide>(
+      context: context,
+      title: '当前句位置',
+      values: LyricsCurrentSide.values,
+      current: current,
+      labelOf: (v) => v.label,
+      asRadio: true,
+    );
+    if (picked == null || picked == current || !mounted) return;
+    _apply(_style.copyWith(currentSide: picked));
   }
 
   Future<void> _pickStroke() async {
@@ -361,7 +415,11 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
       ),
     );
     if (picked == null || !mounted) return;
-    _apply(_style.copyWith(textColor: picked.toARGB32()));
+    _apply(_style.copyWith(
+      textColor: picked.toARGB32(),
+      // 手动选色后锁定，不再跟随全局强调色。
+      textColorCustom: true,
+    ));
   }
 
   Future<void> _pickInactiveColor() async {
@@ -373,7 +431,11 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
       ),
     );
     if (picked == null || !mounted) return;
-    _apply(_style.copyWith(inactiveColor: picked.toARGB32()));
+    _apply(_style.copyWith(
+      inactiveColor: picked.toARGB32(),
+      // 手动选色后锁定，不再跟随全局强调色。
+      inactiveColorCustom: true,
+    ));
   }
 
   Future<void> _pickBackgroundColor() async {
@@ -419,10 +481,11 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
 
   void _resetStyle() {
     // 工具栏配置也属「样式」范畴，一并回默认（独立设置键需显式清）。
-    _settings.desktopLyricsToolbarActions =
-        LyricsToolbarAction.defaultActions;
-    _settings.desktopLyricsToolbarAutoHideSec = 3;
-    _apply(const LyricsStyle());
+    // 用 LyricsStyle 的默认值而不是再写一遍字面量，避免两处漂移。
+    const defaults = LyricsStyle();
+    _settings.desktopLyricsToolbarActions = defaults.toolbarActions;
+    _settings.desktopLyricsToolbarAutoHideSec = defaults.toolbarAutoHideSec;
+    _apply(defaults);
   }
 }
 

@@ -17,12 +17,11 @@ cmake_policy(VERSION 3.14...3.25)
 set(PLUGIN_NAME "desktop_lyrics_plugin")
 
 # Any new source files that you add to the plugin should be added here.
+# SelfMusic 方案 B：歌词由 Dart 绘制成位图，原生只负责贴图与窗口管理，
+# 原先的 overlay_render / overlay_resources / overlay_toolbar 已删除。
 list(APPEND PLUGIN_SOURCES
   "desktop_lyrics_overlay.cpp"
   "desktop_lyrics_overlay.h"
-  "desktop_lyrics_overlay_render.cpp"
-  "desktop_lyrics_overlay_resources.cpp"
-  "desktop_lyrics_overlay_toolbar.cpp"
   "desktop_lyrics_plugin.cpp"
   "desktop_lyrics_plugin.h"
 )
@@ -58,7 +57,7 @@ target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)
 # dependencies here.
 target_include_directories(${PLUGIN_NAME} INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin gdiplus d2d1 dwrite)
+target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin gdiplus)
 
 # List of absolute paths to libraries that should be bundled with the plugin.
 # This list could contain prebuilt libraries, or libraries created by an
@@ -99,7 +98,7 @@ add_executable(${TEST_RUNNER}
 apply_standard_settings(${TEST_RUNNER})
 target_include_directories(${TEST_RUNNER} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(${TEST_RUNNER} PRIVATE flutter_wrapper_plugin)
-target_link_libraries(${TEST_RUNNER} PRIVATE gdiplus d2d1 dwrite)
+target_link_libraries(${TEST_RUNNER} PRIVATE gdiplus)
 target_link_libraries(${TEST_RUNNER} PRIVATE gtest_main gmock)
 # flutter_wrapper_plugin has link dependencies on the Flutter DLL.
 add_custom_command(TARGET ${TEST_RUNNER} POST_BUILD

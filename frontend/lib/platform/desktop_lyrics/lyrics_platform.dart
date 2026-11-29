@@ -39,11 +39,18 @@ abstract class DesktopLyricsPlatform {
   Future<bool> requestPermission();
 
   /// 同步完整配置：启用态 + 可见性 + 锁定 + 样式。
+  ///
+  /// [visible] 是**用户意图**（手动开关），[paused] 是当前是否因「暂停时隐藏」
+  /// 而临时不可见。两者分开传是因为平台处理方式不同：
+  /// - Windows/Linux：都是隐藏窗口，无差别；
+  /// - Android：用户隐藏要销毁悬浮层，暂停隐藏只需清空内容（避免恢复时
+  ///   重建独立引擎造成闪白）。
   Future<void> apply({
     required bool enabled,
     required bool visible,
     required bool locked,
     required LyricsStyle style,
+    bool paused = false,
   });
 
   /// 下发一帧歌词。

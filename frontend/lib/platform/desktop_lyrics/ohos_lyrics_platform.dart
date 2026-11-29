@@ -79,12 +79,13 @@ class OhosLyricsPlatform implements DesktopLyricsPlatform {
     required bool visible,
     required bool locked,
     required LyricsStyle style,
+    bool paused = false,
   }) async {
-    // 样式由系统决定，只下发三态。
+    // 样式由系统决定，只下发三态。暂停隐藏对系统组件等同于不可见。
     final apply = applyToSession;
     if (apply == null) return;
     try {
-      await apply(enabled, visible, locked);
+      await apply(enabled, visible && !paused, locked);
     } catch (_) {
       // 系统组件不可用（低版本/系统侧限制）时静默降级。
     }

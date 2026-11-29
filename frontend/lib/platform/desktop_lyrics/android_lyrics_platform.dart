@@ -33,8 +33,10 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
     required bool visible,
     required bool locked,
     required LyricsStyle style,
+    bool paused = false,
   }) async {
-    if (!enabled || !visible) {
+    // 彻底关闭（或用户手动隐藏）：销毁悬浮层。
+    if (!enabled || (!visible && !paused)) {
       if (_showing) {
         try {
           await FlutterOverlayWindow.closeOverlay();
@@ -64,8 +66,12 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
     await _send({
       'type': 'style',
       ...style.toMap(),
+      // 字体：悬浮层跑在独立引擎，拿不到主引擎的字体设置，只能随消息带过去。
+      'fontFamily': style.fontFamily,
       // 锁定 = 悬浮层不响应任何点击（与桌面端「点击穿透」同语义）。
       'locked': locked,
+      // 暂停隐藏：悬浮层收到后自行收起，不销毁引擎（恢复时无需重建）。
+      'pausedHidden': paused,
     });
   }
 

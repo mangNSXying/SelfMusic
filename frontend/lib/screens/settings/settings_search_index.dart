@@ -166,7 +166,14 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.appearance,
     group: '桌面歌词',
     label: '桌面歌词宽度',
-    aliases: ['桌面歌词宽度', '悬浮窗宽度', '歌词宽度'],
+    aliases: ['桌面歌词宽度', '悬浮窗宽度', '歌词宽度', '屏幕比例'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词当前句位置',
+    aliases: ['当前句位置', '左右', '左右双栏', '交替', '镜像'],
     visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
   ),
   SettingsSearchEntry(
@@ -181,6 +188,13 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     group: '桌面歌词',
     label: '桌面歌词显示下一句',
     aliases: ['桌面歌词下一句', '预告', '双行'],
+    visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '桌面歌词',
+    label: '桌面歌词暂停时隐藏',
+    aliases: ['暂停时隐藏', '暂停隐藏', '桌面歌词暂停'],
     visible: () => DesktopLyricsController.instance.supportsHighlightSetting,
   ),
   SettingsSearchEntry(

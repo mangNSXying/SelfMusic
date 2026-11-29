@@ -422,6 +422,11 @@ class AppSettings {
   /// 悬浮歌词是否锁定（设备本地 UI 记忆，不进 [knownKeys]）。
   static const String kDesktopLyricsLocked = 'desktop_lyrics_locked';
 
+  /// 暂停时是否隐藏悬浮歌词。
+  /// 纯偏好，随设置导出/同步，故进 [knownKeys]。
+  static const String kDesktopLyricsHideWhenPaused =
+      'desktop_lyrics_hide_when_paused';
+
   /// 悬浮歌词窗口位置与宽度（设备本地 UI 记忆，`x,y,width` 逻辑像素；
   /// 涉及具体显示器几何，不随设置导出/同步，故不进 [knownKeys]）。
   static const String kDesktopLyricsBounds = 'desktop_lyrics_bounds';
@@ -903,6 +908,13 @@ class AppSettings {
   set desktopLyricsLocked(bool v) =>
       index.settingsSet(kDesktopLyricsLocked, v ? '1' : '0');
 
+  /// 暂停播放时隐藏悬浮歌词（默认开）。
+  bool get desktopLyricsHideWhenPaused =>
+      (index.settingsGet(kDesktopLyricsHideWhenPaused) ?? '1') == '1';
+
+  set desktopLyricsHideWhenPaused(bool v) =>
+      index.settingsSet(kDesktopLyricsHideWhenPaused, v ? '1' : '0');
+
   /// 悬浮歌词窗口位置/宽度（设备本地，`x,y,width`；空=由平台决定默认位置）。
   String get desktopLyricsBounds => index.settingsGet(kDesktopLyricsBounds) ?? '';
 
@@ -916,9 +928,16 @@ class AppSettings {
       final m = jsonDecode(raw) as Map<String, dynamic>;
       return LyricsStyle(
         fontSize: (m['fontSize'] as num?)?.toDouble() ?? 30,
-        fontWeight: (m['fontWeight'] as num?)?.toInt() ?? 600,
+        fontWeight: (m['fontWeight'] as num?)?.toInt() ??
+            // 兼容历史数据：`toMap()` 曾把字重写成 `fontWeightValue`
+            //（那是给原生通道用的键名），导致字体粗细改了重启就丢。
+            (m['fontWeightValue'] as num?)?.toInt() ??
+            400,
         textColor: (m['textColorArgb'] as num?)?.toInt() ?? 0xFFF6F7FF,
         inactiveColor: (m['inactiveColorArgb'] as num?)?.toInt() ?? 0x88F6F7FF,
+        // 旧数据没有这个标记：视为未自定义，跟随当前强调色。
+        textColorCustom: (m['textColorCustom'] as bool?) ?? false,
+        inactiveColorCustom: (m['inactiveColorCustom'] as bool?) ?? false,
         strokeColor: (m['strokeColorArgb'] as num?)?.toInt() ?? 0x00000000,
         strokeWidth: (m['strokeWidth'] as num?)?.toDouble() ?? 0,
         backgroundColor:
@@ -927,19 +946,19 @@ class AppSettings {
         backgroundRadius: (m['backgroundRadius'] as num?)?.toDouble() ?? 16,
         backgroundPadding: (m['backgroundPadding'] as num?)?.toDouble() ?? 16,
         fontFamily: m['fontFamily'] as String?,
-        overlayWidth: (m['overlayWidth'] as num?)?.toDouble() ?? 980,
+        widthPercent: (m['widthPercent'] as num?)?.toDouble() ?? 0.70,
+        currentSide: LyricsCurrentSide.parse(m['currentSide'] as String?),
         highlightMode: (m['highlightMode'] as num?)?.toInt() ?? 0,
         showTranslation: (m['showTranslation'] as bool?) ?? true,
         showNextLine: (m['showNextLine'] as bool?) ?? true,
         lineGap: (m['lineGap'] as num?)?.toDouble() ?? 4,
         nextLineGap: (m['nextLineGap'] as num?)?.toDouble() ?? 8,
         translationScale: (m['translationScale'] as num?)?.toDouble() ?? 0.60,
-        nextLineScale: (m['nextLineScale'] as num?)?.toDouble() ?? 0.58,
         nextLineOpacity:
             (m['nextLineOpacity'] as num?)?.toDouble() ?? 0.45,
         toolbarActions: LyricsToolbarAction.parseList(
             m['toolbarActions'] as String?),
-        toolbarAutoHideSec: (m['toolbarAutoHideSec'] as num?)?.toInt() ?? 3,
+        toolbarAutoHideSec: (m['toolbarAutoHideSec'] as num?)?.toInt() ?? 1,
       );
     } catch (_) {
       return const LyricsStyle();
@@ -1608,6 +1627,7 @@ class AppSettings {
     kLyricMaxLines,
     kDesktopLyricsEnabled,
     kDesktopLyricHighlight,
+    kDesktopLyricsHideWhenPaused,
     kPlayerKeepScreenOn,
     kKeepScreenOnDevice,
     kArtistResolveAuto,

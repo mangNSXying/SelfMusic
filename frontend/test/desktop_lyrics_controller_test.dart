@@ -13,6 +13,8 @@ class _RecordingPlatform implements DesktopLyricsPlatform {
   LyricsStyle? lastStyle;
   bool? lastEnabled;
   bool? lastLocked;
+  bool? lastVisible;
+  bool? lastPaused;
 
   @override
   bool get isSupported => true;
@@ -32,11 +34,14 @@ class _RecordingPlatform implements DesktopLyricsPlatform {
     required bool visible,
     required bool locked,
     required LyricsStyle style,
+    bool paused = false,
   }) async {
     applyCount++;
     lastStyle = style;
     lastEnabled = enabled;
     lastLocked = locked;
+    lastVisible = visible;
+    lastPaused = paused;
   }
 
   @override
@@ -119,6 +124,49 @@ void main() {
       await c.setLocked(true);
       expect(c.locked, isTrue);
       expect(platform.lastLocked, isTrue);
+      c.dispose();
+    });
+  });
+
+  group('暂停时隐藏', () {
+    // 无 settings 时默认开启（hideWhenPaused 兜底为 true），正好覆盖默认行为。
+    test('默认开启，且初始（未播放）视为暂停 → 不可见', () async {
+      final platform = _RecordingPlatform();
+      final c = DesktopLyricsController(platform: platform);
+      expect(c.hideWhenPaused, isTrue);
+
+      await c.setEnabled(true);
+      // 没有绑定播放器 → playing 恒为 false → 暂停隐藏生效。
+      expect(platform.lastPaused, isTrue);
+      expect(platform.lastVisible, isFalse);
+      c.dispose();
+    });
+
+    test('关闭该开关后暂停也保持可见（paused 为假）', () async {
+      final platform = _RecordingPlatform();
+      final c = DesktopLyricsController(platform: platform);
+      c.hideWhenPausedOverride = false;
+
+      await c.setEnabled(true);
+      expect(platform.lastPaused, isFalse);
+      expect(platform.lastVisible, isTrue);
+      c.dispose();
+    });
+
+    test('paused 与 visible 是两个独立信号', () async {
+      final platform = _RecordingPlatform();
+      final c = DesktopLyricsController(platform: platform);
+      c.hideWhenPausedOverride = false;
+      await c.setEnabled(true);
+      // 关闭开关时：可见性完全由用户意图决定，paused 恒为假。
+      expect(platform.lastVisible, isTrue);
+      expect(platform.lastPaused, isFalse);
+
+      // 开启后同一状态下转为临时隐藏。
+      c.hideWhenPausedOverride = true;
+      await c.applyStyle(c.style);
+      expect(platform.lastVisible, isFalse);
+      expect(platform.lastPaused, isTrue);
       c.dispose();
     });
   });

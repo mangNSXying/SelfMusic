@@ -4,14 +4,13 @@
 
 #include <flutter_linux/flutter_linux.h>
 
-#include <fontconfig/fontconfig.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <memory>
 #include <string>
 #include <sys/utsname.h>
+#include <vector>
 
 struct _DesktopLyricsPlugin {
   GObject parent_instance;
@@ -24,28 +23,6 @@ struct _DesktopLyricsPlugin {
 G_DEFINE_TYPE(DesktopLyricsPlugin, desktop_lyrics_plugin, g_object_get_type())
 
 namespace {
-
-/// SelfMusic 补丁：把字体文件加入 Fontconfig 的应用级配置。
-///
-/// pango 靠 Fontconfig 解析家族名，而 Flutter 的 `FontLoader` 注册的是
-/// 引擎内虚拟名（`SelfMusicCustomFont_*`），pango 看不到。这里把字体**所在
-/// 目录**加进 Fontconfig 应用配置（进程内生效，不影响系统），之后按文件内
-/// 真实家族名就能命中。
-void RegisterFontFile(const std::string& path) {
-  if (path.empty()) return;
-  // 取目录部分（字体文件所在目录只会有一个当前字体，导入时旧文件已删除）。
-  const size_t slash = path.find_last_of('/');
-  if (slash == std::string::npos || slash == 0) return;
-  const std::string dir = path.substr(0, slash);
-  if (dir.empty()) return;
-
-  FcConfig* config = FcConfigGetCurrent();
-  if (config == nullptr) return;
-  if (FcConfigAppFontAddDir(config, reinterpret_cast<const FcChar8*>(dir.c_str())) == FcFalse) {
-    return;
-  }
-  FcConfigBuildFonts(config);
-}
 
 FlMethodResponse* BuildSuccessResponse() {
   return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
@@ -110,22 +87,65 @@ double ReadDoubleFromMap(FlValue* map, const char* key, double fallback) {
   }
 }
 
-void HandleUpdateFrame(DesktopLyricsPlugin* plugin,
-                       FlValue* arguments,
-                       FlMethodResponse** response_out) {
-  if (plugin == nullptr || plugin->overlay == nullptr ||
-      arguments == nullptr || fl_value_get_type(arguments) != FL_VALUE_TYPE_MAP) {
+/// 读取 Dart 下发的位图（预乘 RGBA，物理像素）。
+bool ReadBitmapArgs(FlValue* arguments, std::vector<uint8_t>* out, int* width,
+                    int* height) {
+  if (out == nullptr || width == nullptr || height == nullptr) return false;
+  FlValue* bytes = ReadMapValue(arguments, "rgba");
+  if (bytes == nullptr || fl_value_get_type(bytes) != FL_VALUE_TYPE_UINT8_LIST) {
+    return false;
+  }
+  const int w = static_cast<int>(ReadInt64FromMap(arguments, "width", 0));
+  const int h = static_cast<int>(ReadInt64FromMap(arguments, "height", 0));
+  if (w <= 0 || h <= 0) return false;
+  const size_t expected = static_cast<size_t>(w) * h * 4;
+  if (fl_value_get_length(bytes) < expected) return false;
+  const uint8_t* data = fl_value_get_uint8_list(bytes);
+  if (data == nullptr) return false;
+  out->assign(data, data + expected);
+  *width = w;
+  *height = h;
+  return true;
+}
+
+/// 读取工具栏命中矩形（Dart 的布局是唯一权威）。
+std::vector<desktop_lyrics::ToolbarButtonRect> ReadToolbarRects(
+    FlValue* arguments) {
+  std::vector<desktop_lyrics::ToolbarButtonRect> out;
+  FlValue* list = ReadMapValue(arguments, "buttons");
+  if (list == nullptr || fl_value_get_type(list) != FL_VALUE_TYPE_LIST) {
+    return out;
+  }
+  const size_t count = fl_value_get_length(list);
+  for (size_t i = 0; i < count; ++i) {
+    FlValue* entry = fl_value_get_list_value(list, i);
+    if (entry == nullptr || fl_value_get_type(entry) != FL_VALUE_TYPE_MAP) {
+      continue;
+    }
+    desktop_lyrics::ToolbarButtonRect rect;
+    rect.id = ReadStringFromMap(entry, "id");
+    rect.left = ReadDoubleFromMap(entry, "left", 0.0);
+    rect.top = ReadDoubleFromMap(entry, "top", 0.0);
+    rect.right = ReadDoubleFromMap(entry, "right", 0.0);
+    rect.bottom = ReadDoubleFromMap(entry, "bottom", 0.0);
+    if (!rect.id.empty()) out.push_back(std::move(rect));
+  }
+  return out;
+}
+
+void HandlePresentBitmap(DesktopLyricsPlugin* plugin,
+                         FlValue* arguments,
+                         FlMethodResponse** response_out) {
+  if (plugin == nullptr || plugin->overlay == nullptr) {
     *response_out = BuildSuccessResponse();
     return;
   }
-
-  const std::string line = ReadStringFromMap(arguments, "currentLine");
-  // 双行帧字段（SelfMusic 补丁）：缺失时为空串，等价于单行渲染。
-  const std::string translation = ReadStringFromMap(arguments, "translation");
-  const std::string next_line = ReadStringFromMap(arguments, "nextLine");
-  const double progress = std::clamp(
-      ReadDoubleFromMap(arguments, "lineProgress", 1.0), 0.0, 1.0);
-  plugin->overlay->UpdateLyricFrameEx(line, translation, next_line, progress);
+  std::vector<uint8_t> rgba;
+  int width = 0;
+  int height = 0;
+  if (ReadBitmapArgs(arguments, &rgba, &width, &height)) {
+    plugin->overlay->PresentBitmap(rgba.data(), width, height);
+  }
   *response_out = BuildSuccessResponse();
 }
 
@@ -141,67 +161,7 @@ void HandleUpdateConfig(DesktopLyricsPlugin* plugin,
   desktop_lyrics::OverlayConfig config;
   config.enabled = ReadBoolFromMap(arguments, "enabled", false);
   config.click_through = ReadBoolFromMap(arguments, "clickThrough", false);
-  config.font_size = ReadDoubleFromMap(arguments, "fontSize", 38.0);
-  config.opacity = ReadDoubleFromMap(arguments, "opacity", 0.96);
-  config.text_argb = static_cast<uint32_t>(
-      ReadInt64FromMap(arguments, "textColorArgb", 0xFFF6F7FF));
-  config.shadow_argb = static_cast<uint32_t>(
-      ReadInt64FromMap(arguments, "shadowColorArgb", 0x00000000));
-  config.stroke_argb = static_cast<uint32_t>(
-      ReadInt64FromMap(arguments, "strokeColorArgb", 0x00000000));
-  config.stroke_width = ReadDoubleFromMap(arguments, "strokeWidth", 0.0);
-  config.background_argb = static_cast<uint32_t>(
-      ReadInt64FromMap(arguments, "backgroundColorArgb", 0x7A220A35));
-  config.background_radius = ReadDoubleFromMap(arguments, "backgroundRadius", 22.0);
-  config.background_padding =
-      ReadDoubleFromMap(arguments, "backgroundPadding", 12.0);
-  config.text_gradient_enabled =
-      ReadBoolFromMap(arguments, "textGradientEnabled", true);
-  config.text_gradient_start_argb = static_cast<uint32_t>(
-      ReadInt64FromMap(arguments, "textGradientStartArgb", 0xFFFFD36E));
-  config.text_gradient_end_argb = static_cast<uint32_t>(
-      ReadInt64FromMap(arguments, "textGradientEndArgb", 0xFFFF4D8D));
-  config.text_gradient_angle = ReadDoubleFromMap(arguments, "textGradientAngle", 0.0);
-  config.overlay_width = ReadDoubleFromMap(arguments, "overlayWidth", 980.0);
-  config.overlay_height = ReadDoubleFromMap(arguments, "overlayHeight", -1.0);
-  config.font_family = ReadStringFromMap(arguments, "fontFamily", "Sans");
-  // SelfMusic 补丁：自定义字体加入 Fontconfig（pango 才能按真实家族名命中）。
-  RegisterFontFile(ReadStringFromMap(arguments, "fontFilePath"));
-  config.text_align = static_cast<int>(
-      ReadInt64FromMap(arguments, "textAlign", 1));
-  config.font_weight_value =
-      static_cast<int>(ReadInt64FromMap(arguments, "fontWeightValue", 400));
-  // 高亮模式与双行开关（SelfMusic 补丁）。
-  config.highlight_mode =
-      static_cast<int>(ReadInt64FromMap(arguments, "highlightMode", 0));
-  config.inactive_argb = static_cast<uint32_t>(
-      ReadInt64FromMap(arguments, "inactiveColorArgb", 0x88F6F7FF));
-  config.show_translation =
-      ReadBoolFromMap(arguments, "showTranslation", true);
-  config.show_next_line = ReadBoolFromMap(arguments, "showNextLine", true);
-  // 排版参数（SelfMusic 补丁）：由 Dart 侧统一下发。
-  config.line_gap = ReadDoubleFromMap(arguments, "lineGap", 4.0);
-  config.next_line_gap = ReadDoubleFromMap(arguments, "nextLineGap", 8.0);
-  config.translation_scale =
-      ReadDoubleFromMap(arguments, "translationScale", 0.60);
-  config.next_line_scale =
-      ReadDoubleFromMap(arguments, "nextLineScale", 0.58);
-  config.next_line_opacity =
-      ReadDoubleFromMap(arguments, "nextLineOpacity", 0.45);
-  // 工具栏（SelfMusic 补丁）。
-  config.toolbar_actions.clear();
-  {
-    const std::string raw = ReadStringFromMap(arguments, "toolbarActions");
-    size_t start = 0;
-    while (start <= raw.size()) {
-      const size_t comma = raw.find(',', start);
-      const size_t end = (comma == std::string::npos) ? raw.size() : comma;
-      const std::string item = raw.substr(start, end - start);
-      if (!item.empty()) config.toolbar_actions.push_back(item);
-      if (comma == std::string::npos) break;
-      start = comma + 1;
-    }
-  }
+  config.width_percent = ReadDoubleFromMap(arguments, "widthPercent", 0.85);
   config.toolbar_auto_hide_sec =
       static_cast<int>(ReadInt64FromMap(arguments, "toolbarAutoHideSec", 3));
   config.playing = ReadBoolFromMap(arguments, "playing", false);
@@ -233,8 +193,16 @@ static void desktop_lyrics_plugin_handle_method_call(DesktopLyricsPlugin* self,
   } else if (std::strcmp(method, "dispose") == 0) {
     if (self->overlay != nullptr) self->overlay->Dispose();
     response = BuildSuccessResponse();
-  } else if (std::strcmp(method, "updateLyricFrame") == 0) {
-    HandleUpdateFrame(self, arguments, &response);
+  } else if (std::strcmp(method, "presentBitmap") == 0) {
+    HandlePresentBitmap(self, arguments, &response);
+  } else if (std::strcmp(method, "updateToolbarHitTest") == 0) {
+    if (self->overlay != nullptr && arguments != nullptr &&
+        fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {
+      self->overlay->UpdateToolbarHitTest(
+          ReadToolbarRects(arguments),
+          ReadBoolFromMap(arguments, "toolbarVisible", false));
+    }
+    response = BuildSuccessResponse();
   } else if (std::strcmp(method, "updateConfig") == 0) {
     HandleUpdateConfig(self, arguments, &response);
   } else {
@@ -297,6 +265,14 @@ void desktop_lyrics_plugin_register_with_registrar(FlPluginRegistrar* registrar)
                                    fl_value_new_string(action_id.c_str()));
           fl_method_channel_invoke_method(channel, "toolbarAction", args,
                                           nullptr, nullptr);
+        });
+    // 悬停/离开/超时：显隐由 Dart 决定（样式与命中矩形都在那边）。
+    plugin->overlay->SetToolbarVisibilityHandler(
+        [channel](bool visible) {
+          g_autoptr(FlValue) args = fl_value_new_map();
+          fl_value_set_string_take(args, "visible", fl_value_new_bool(visible));
+          fl_method_channel_invoke_method(channel, "toolbarVisibilityRequest",
+                                          args, nullptr, nullptr);
         });
     plugin->overlay->SetBoundsCallback(
         [channel](int x, int y, int width) {

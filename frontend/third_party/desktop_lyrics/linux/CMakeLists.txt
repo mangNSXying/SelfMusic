@@ -5,12 +5,11 @@ project(${PROJECT_NAME} LANGUAGES CXX)
 
 set(PLUGIN_NAME "desktop_lyrics_plugin")
 
+# SelfMusic 方案 B：歌词由 Dart 绘制成位图，原生只负责贴图与窗口管理，
+# 原先的 overlay_render / overlay_toolbar 已删除。
 add_library(${PLUGIN_NAME} SHARED
   "desktop_lyrics_plugin.cc"
   "desktop_lyrics_overlay.cc"
-  "desktop_lyrics_overlay_render.cc"
-  # SelfMusic 补丁：悬浮层工具栏（悬停/单击、命中测试、几何图标绘制）。
-  "desktop_lyrics_overlay_toolbar.cc"
 )
 
 apply_standard_settings(${PLUGIN_NAME})
@@ -26,12 +25,5 @@ target_include_directories(${PLUGIN_NAME} INTERFACE
 )
 
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter)
-
-# SelfMusic 补丁：自定义字体要注册进 Fontconfig，pango 才能按真实家族名命中
-# （Flutter 的 FontLoader 家族名是引擎内虚拟名，pango 看不到）。
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(FONTCONFIG REQUIRED fontconfig)
-target_include_directories(${PLUGIN_NAME} PRIVATE ${FONTCONFIG_INCLUDE_DIRS})
-target_link_libraries(${PLUGIN_NAME} PRIVATE ${FONTCONFIG_LIBRARIES})
 
 set(desktop_lyrics_bundled_libraries "" PARENT_SCOPE)

@@ -34,6 +34,12 @@ class LyricsFrame {
   /// [lineProgress]（只用它判断本行是否已开始）。
   final DesktopLyricHighlight highlight;
 
+  /// 本帧当前句应落在左右哪一侧（true=左）。
+  ///
+  /// 「自动交替」档由帧泵按句翻转后放进帧里——原生层只认这个值，
+  /// 不自己算（它拿不到句子边界）。
+  final bool currentOnLeft;
+
   const LyricsFrame({
     required this.current,
     this.translation,
@@ -42,6 +48,7 @@ class LyricsFrame {
     this.lineProgress = 0,
     this.playing = false,
     this.highlight = DesktopLyricHighlight.line,
+    this.currentOnLeft = true,
   });
 
   /// 空态帧（无当前曲目/无歌词时下发）。
@@ -65,6 +72,7 @@ class LyricsFrame {
         nextTranslation == other.nextTranslation &&
         playing == other.playing &&
         highlight == other.highlight &&
+        currentOnLeft == other.currentOnLeft &&
         (lineProgress - other.lineProgress).abs() < progressEpsilon;
   }
 
@@ -76,6 +84,7 @@ class LyricsFrame {
     double? lineProgress,
     bool? playing,
     DesktopLyricHighlight? highlight,
+    bool? currentOnLeft,
   }) {
     return LyricsFrame(
       current: current ?? this.current,
@@ -85,6 +94,7 @@ class LyricsFrame {
       lineProgress: lineProgress ?? this.lineProgress,
       playing: playing ?? this.playing,
       highlight: highlight ?? this.highlight,
+      currentOnLeft: currentOnLeft ?? this.currentOnLeft,
     );
   }
 
@@ -97,6 +107,7 @@ class LyricsFrame {
         'lineProgress': lineProgress,
         'playing': playing,
         'highlight': highlight.name,
+        'currentOnLeft': currentOnLeft,
       };
 
   @override

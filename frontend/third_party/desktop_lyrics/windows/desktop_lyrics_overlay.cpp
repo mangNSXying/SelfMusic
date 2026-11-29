@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace desktop_lyrics {
 namespace {
@@ -19,6 +20,9 @@ constexpr const wchar_t kLyricsWindowClassName[] = L"DESKTOP_LYRICS_OVERLAY";
 /// `kOverlayBottomInset` / `app_toast` 的底部安全区）。桌面端要让开
 /// 任务栏与常见 Dock，取值比 Android 的 96 更大。
 constexpr int kBottomMargin = 120;
+
+/// 工具栏自动隐藏计时器 id。
+constexpr UINT_PTR kToolbarTimerId = 1;
 
 template <typename T>
 T ClampValue(T value, T min, T max) {
@@ -41,9 +45,8 @@ bool DesktopLyricsOverlay::Create() {
   RegisterClassW(&wc);
 
   hwnd_ = CreateWindowExW(
-      // SelfMusic 补丁：不再用 WS_EX_TRANSPARENT。
-      // 该样式会让窗口对鼠标完全透明（收不到任何鼠标消息），从而无法实现
-      // 「悬停出工具栏」。改为保留 WS_EX_NOACTIVATE 保证点击不抢焦点，
+      // 不用 WS_EX_TRANSPARENT：该样式会让窗口收不到任何鼠标消息，就无法
+      // 实现「悬停出工具栏」。改为保留 WS_EX_NOACTIVATE 保证点击不抢焦点，
       // 「锁定（点击穿透）」态在 ApplyWindowStyles 里按需动态加回。
       WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE,
       kLyricsWindowClassName, L"DesktopLyrics", WS_POPUP, CW_USEDEFAULT,
@@ -57,13 +60,12 @@ bool DesktopLyricsOverlay::Create() {
 }
 
 void DesktopLyricsOverlay::Show() {
-  if (!enabled_ || current_line_.empty()) return;
+  if (!enabled_) return;
   if (!hwnd_ && !Create()) return;
   PositionNearBottomCenter(false);
   ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-  RequestRepaint();
 }
 
 void DesktopLyricsOverlay::Hide() {
@@ -73,190 +75,217 @@ void DesktopLyricsOverlay::Hide() {
 }
 
 void DesktopLyricsOverlay::Dispose() {
-  ReleaseRenderTarget();
-  ReleaseBackBuffer();
   if (!hwnd_) return;
   DestroyWindow(hwnd_);
   hwnd_ = nullptr;
 }
 
-void DesktopLyricsOverlay::UpdateLyricFrame(const std::wstring& current_line,
-                                            double line_progress) {
-  UpdateLyricFrameEx(current_line, std::wstring(), std::wstring(),
-                     line_progress);
-}
-
-void DesktopLyricsOverlay::UpdateLyricFrameEx(
-    const std::wstring& current_line, const std::wstring& translation,
-    const std::wstring& next_line, double line_progress) {
-  has_frame_ = true;
-  frame_line_progress_ = ClampValue(line_progress, 0.0, 1.0);
-  current_line_ = current_line;
-  translation_ = translation;
-  next_line_ = next_line;
-  cached_measure_width_ = 0;
-  cached_measure_height_ = 0;
-  if (current_line_.empty()) {
-    Hide();
-    return;
-  }
-  if (enabled_) {
-    // 双行时高度可能随文本变化，先按新内容收敛高度再显示。
-    if (auto_overlay_height_) {
-      const int desired = ComputeAutoOverlayHeight(overlay_width_);
-      if (desired != overlay_height_) {
-        overlay_height_ = desired;
-        if (hwnd_) {
-          SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, overlay_width_, overlay_height_,
-                       SWP_NOMOVE | SWP_NOACTIVATE);
-        }
-      }
-    }
-    Show();
-  }
-  RequestRepaint();
-}
-
 void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   enabled_ = config.enabled;
   click_through_ = config.click_through;
-  font_size_ = ClampValue(config.font_size, 20.0, 72.0);
-  opacity_ = ClampValue(config.opacity, 0.0, 1.0);
-  text_argb_ = config.text_argb;
-  shadow_argb_ = config.shadow_argb;
-  stroke_argb_ = config.stroke_argb;
-  stroke_width_ = ClampValue(config.stroke_width, 0.0, 6.0);
-  background_argb_ = config.background_argb;
-  background_radius_ = ClampValue(config.background_radius, 0.0, 48.0);
-  background_padding_ = ClampValue(config.background_padding, 0.0, 36.0);
-  text_gradient_enabled_ = config.text_gradient_enabled;
-  text_gradient_start_argb_ = config.text_gradient_start_argb;
-  text_gradient_end_argb_ = config.text_gradient_end_argb;
-  text_gradient_angle_ = config.text_gradient_angle;
-  overlay_width_ = static_cast<int>(
-      std::round(ClampValue(config.overlay_width, 480.0, 2600.0)));
-  auto_overlay_height_ = config.overlay_height <= 0.0;
-  if (!auto_overlay_height_) {
-    overlay_height_ = static_cast<int>(
-        std::round(ClampValue(config.overlay_height, 90.0, 800.0)));
-  }
-  font_family_ = config.font_family.empty() ? L"Segoe UI" : config.font_family;
-  text_align_ = ClampValue(config.text_align, 0, 2);
-  font_weight_value_ = ClampValue(config.font_weight_value, 100, 900);
-  highlight_mode_ = ClampValue(config.highlight_mode, 0, 1);
-  inactive_argb_ = config.inactive_argb;
-  show_translation_ = config.show_translation;
-  show_next_line_ = config.show_next_line;
-  line_gap_ = ClampValue(config.line_gap, 0.0, 40.0);
-  next_line_gap_ = ClampValue(config.next_line_gap, 0.0, 40.0);
-  translation_scale_ = ClampValue(config.translation_scale, 0.3, 1.0);
-  next_line_scale_ = ClampValue(config.next_line_scale, 0.3, 1.0);
-  next_line_opacity_ = ClampValue(config.next_line_opacity, 0.0, 1.0);
-  // 工具栏（SelfMusic 补丁）：按钮列表变化时收起当前工具栏，避免命中区域
-  // 与刚画出的图标错位。
-  if (toolbar_actions_ != config.toolbar_actions) {
-    toolbar_actions_ = config.toolbar_actions;
-    if (toolbar_visible_) HideToolbar();
-  }
+  width_percent_ = ClampValue(config.width_percent, 0.30, 1.00);
   toolbar_auto_hide_sec_ = ClampValue(config.toolbar_auto_hide_sec, 0, 30);
-  playing_ = config.playing;
+
   // 锁定态切换时工具栏必须收起（锁了就不该还能点）。
-  if (click_through_) HideToolbar();
-  ResetTextFormats();
-  cached_measure_width_ = 0;
-  cached_measure_height_ = 0;
+  if (click_through_ && toolbar_visible_) {
+    toolbar_visible_ = false;
+    NotifyToolbarVisibility(false);
+  }
 
   if (!enabled_) {
     if (hwnd_) Hide();
     return;
   }
 
-  if (current_line_.empty()) {
-    if (hwnd_) Hide();
+  if (!hwnd_ && !Create()) return;
+
+  ApplyWindowStyles();
+  // 宽度按屏幕可用宽度 × 比例换算（固定像素已废弃）。
+  PositionNearBottomCenter(false);
+}
+
+void DesktopLyricsOverlay::UpdateToolbarHitTest(
+    const std::vector<ToolbarButtonRect>& buttons, bool visible) {
+  toolbar_buttons_ = buttons;
+  toolbar_visible_ = visible;
+  if (visible) ArmToolbarHideTimer();
+}
+
+void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
+                                         int height) {
+  if (!hwnd_ || rgba == nullptr || width <= 0 || height <= 0) return;
+  if (!enabled_) return;
+
+  RECT window_rect{};
+  if (!GetWindowRect(hwnd_, &window_rect)) return;
+
+  // 目标位置：**始终以底边为锚点**。
+  //
+  // 工具栏显隐会改变面板高度（多/少一个工具栏）。若保持顶边不动，歌词会
+  // 整体上跳；若先 SetWindowPos 改尺寸、再贴新图，中间那一帧窗口已变大而
+  // 内容还是旧位图，分层窗口会把旧内容拉伸到新尺寸——表现就是「歌词瞬移
+  // 到工具栏高度再弹回来」。
+  //
+  // 因此这里**不在绘制前改窗口**，而是把位置、尺寸、内容一次性交给
+  // UpdateLayeredWindow 原子落地（见下方）。
+  //
+  // 单位：UpdateLayeredWindow 的 dst/psize 用**物理像素**（进程是
+  // PerMonitorV2 DPI aware，GetWindowRect 也返回物理像素），所以直接用
+  // 位图尺寸与窗口底边，不再经过 dpi_scale_ 换算。
+  const int dst_left = static_cast<int>(window_rect.left);
+  const int dst_top = (std::max)(
+      static_cast<int>(window_rect.bottom) - height, 0);
+  overlay_width_ =
+      (std::max)(static_cast<int>(std::lround(width / dpi_scale_)), 1);
+  overlay_height_ =
+      (std::max)(static_cast<int>(std::lround(height / dpi_scale_)), 1);
+  has_bitmap_size_ = true;
+
+  HDC screen_dc = GetDC(nullptr);
+  if (!screen_dc) return;
+  HDC mem_dc = CreateCompatibleDC(screen_dc);
+  if (!mem_dc) {
+    ReleaseDC(nullptr, screen_dc);
     return;
   }
 
-  if (!hwnd_ && !Create()) return;
+  BITMAPINFO bmi{};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = width;
+  // 负高度 = 自上而下，与 Dart 的 row-major top-down 一致。
+  bmi.bmiHeader.biHeight = -height;
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
 
-  if (auto_overlay_height_) {
-    overlay_height_ = ComputeAutoOverlayHeight(overlay_width_);
+  void* bits = nullptr;
+  HBITMAP bitmap = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits,
+                                    nullptr, 0);
+  if (!bitmap || !bits) {
+    if (bitmap) DeleteObject(bitmap);
+    DeleteDC(mem_dc);
+    ReleaseDC(nullptr, screen_dc);
+    return;
   }
 
-  ApplyWindowStyles();
-  SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, overlay_width_, overlay_height_,
-               SWP_NOMOVE | SWP_NOACTIVATE);
-  Show();
+  // Dart 给的是**预乘 RGBA**，而 32bpp DIB 的内存布局是 BGRA。
+  // 因此需要交换 R/B 两个通道（alpha 位置不变，仍是预乘）。
+  const auto* src = reinterpret_cast<const uint32_t*>(rgba);
+  auto* dst = static_cast<uint32_t*>(bits);
+  const int pixels = width * height;
+  for (int i = 0; i < pixels; ++i) {
+    const uint32_t p = src[i];
+    const uint32_t a = p & 0xFF000000U;
+    const uint32_t r = (p >> 16) & 0xFFU;
+    const uint32_t g = (p >> 8) & 0xFFU;
+    const uint32_t b = p & 0xFFU;
+    dst[i] = a | (b << 16) | (g << 8) | r;
+  }
+
+  HGDIOBJ old = SelectObject(mem_dc, bitmap);
+
+  POINT src_pt{0, 0};
+  SIZE size{width, height};
+  // 位置 + 尺寸 + 内容一次落地：UpdateLayeredWindow 会同时设置窗口位置/大小
+  // 并贴上新位图，中间不会出现「窗口已变大但内容还是旧的」那一帧。
+  POINT dst_pt{dst_left, dst_top};
+  BLENDFUNCTION blend{};
+  blend.BlendOp = AC_SRC_OVER;
+  blend.SourceConstantAlpha = 255;
+  blend.AlphaFormat = AC_SRC_ALPHA;
+  UpdateLayeredWindow(hwnd_, screen_dc, &dst_pt, &size, mem_dc, &src_pt, 0,
+                      &blend, ULW_ALPHA);
+
+  SelectObject(mem_dc, old);
+  DeleteObject(bitmap);
+  DeleteDC(mem_dc);
+  ReleaseDC(nullptr, screen_dc);
 }
 
-int DesktopLyricsOverlay::ComputeAutoOverlayHeight(int width) const {
-  if (width <= 0) return overlay_height_;
-  const std::wstring sample =
-      current_line_.empty() ? std::wstring(L"Ag") : current_line_;
-  // 缓存键包含所有会影响高度的输入（SelfMusic 补丁：译文/下一句也参与）。
-  std::wstring cache_key = sample;
-  cache_key += L'\x1f';
-  cache_key += show_translation_ ? translation_ : std::wstring();
-  cache_key += L'\x1f';
-  cache_key += show_next_line_ ? next_line_ : std::wstring();
-  if (cache_key == cached_text_for_measure_ && width == cached_measure_width_ &&
-      cached_measure_height_ > 0) {
-    return cached_measure_height_;
-  }
-
-  if (!dwrite_factory_) {
-    const_cast<DesktopLyricsOverlay*>(this)->EnsureFactories();
-  }
-  if (!dwrite_factory_) return overlay_height_;
-  if (!measure_text_format_) {
-    const_cast<DesktopLyricsOverlay*>(this)->EnsureTextFormats();
-  }
-  if (!measure_text_format_) return overlay_height_;
-
-  const float layout_width = static_cast<float>((std::max)(width - 48, 120));
-
-  // 单段高度：用 measure 格式度量。block_line 为 true 时按整行高度计。
-  auto measure_height_of = [&](const std::wstring& text) -> float {
-    if (text.empty()) return 0.0f;
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-    const HRESULT hr = dwrite_factory_->CreateTextLayout(
-        text.c_str(), static_cast<UINT32>(text.size()),
-        measure_text_format_.Get(), layout_width, 2048.0f, &layout);
-    if (FAILED(hr) || !layout) return 0.0f;
-    DWRITE_TEXT_METRICS metrics{};
-    if (FAILED(layout->GetMetrics(&metrics))) return 0.0f;
-    return metrics.height;
-  };
-
-  // 主句按当前字号；译文/下一句比例由配置下发（SelfMusic 补丁）。
-  const float main_height =
-      (std::max)(measure_height_of(sample), static_cast<float>(font_size_) * 1.2f);
-  float extra = 0.0f;
-  if (show_translation_ && !translation_.empty()) {
-    extra += measure_height_of(translation_) *
-                 static_cast<float>(translation_scale_) +
-             static_cast<float>(line_gap_);
-  }
-  if (show_next_line_ && !next_line_.empty()) {
-    extra += measure_height_of(next_line_) *
-                 static_cast<float>(next_line_scale_) +
-             static_cast<float>(next_line_gap_);
-  }
-
-  const float content_height =
-      main_height + extra + static_cast<float>(background_padding_) * 2.0f +
-      static_cast<float>(stroke_width_) * 2.0f + 4.0f;
-  const int resolved_height =
-      static_cast<int>(std::round(ClampValue(content_height, 90.0f, 800.0f)));
-  cached_text_for_measure_ = cache_key;
-  cached_measure_width_ = width;
-  cached_measure_height_ = resolved_height;
-  return resolved_height;
+void DesktopLyricsOverlay::SetToolbarActionHandler(
+    std::function<void(const std::string&)> handler) {
+  toolbar_action_handler_ = std::move(handler);
 }
 
-LRESULT CALLBACK DesktopLyricsOverlay::WndProc(HWND hwnd,
-                                               UINT message,
-                                               WPARAM wparam,
-                                               LPARAM lparam) {
+void DesktopLyricsOverlay::SetBoundsCallback(
+    std::function<void(int, int, int)> callback) {
+  bounds_callback_ = std::move(callback);
+}
+
+void DesktopLyricsOverlay::SetToolbarVisibilityHandler(
+    std::function<void(bool)> handler) {
+  toolbar_visibility_handler_ = std::move(handler);
+}
+
+void DesktopLyricsOverlay::NotifyToolbarVisibility(bool visible) {
+  if (toolbar_visibility_handler_) toolbar_visibility_handler_(visible);
+}
+
+void DesktopLyricsOverlay::ArmToolbarHideTimer() {
+  if (!hwnd_) return;
+  if (toolbar_timer_ != 0) {
+    KillTimer(hwnd_, toolbar_timer_);
+    toolbar_timer_ = 0;
+  }
+  if (toolbar_auto_hide_sec_ <= 0) return;  // 0 = 不自动隐藏
+  toolbar_timer_ = SetTimer(hwnd_, kToolbarTimerId,
+                            static_cast<UINT>(toolbar_auto_hide_sec_ * 1000),
+                            nullptr);
+}
+
+std::string DesktopLyricsOverlay::HitTestToolbar(int x, int y) const {
+  if (!toolbar_visible_) return "";
+  // 鼠标坐标是物理像素，Dart 下发的矩形是逻辑像素。
+  const double lx = x / dpi_scale_;
+  const double ly = y / dpi_scale_;
+  for (const auto& b : toolbar_buttons_) {
+    if (lx >= b.left && lx < b.right && ly >= b.top && ly < b.bottom) {
+      return b.id;
+    }
+  }
+  return "";
+}
+
+void DesktopLyricsOverlay::PositionNearBottomCenter(bool force) {
+  if (!hwnd_) return;
+  if (has_custom_position_ && !force) return;
+
+  MONITORINFO monitor_info{};
+  monitor_info.cbSize = sizeof(MONITORINFO);
+  HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+  if (!GetMonitorInfoW(monitor, &monitor_info)) return;
+
+  const RECT work = monitor_info.rcWork;
+  const int screen_width = work.right - work.left;
+  const int screen_height = work.bottom - work.top;
+  // 宽度以**Dart 下发的位图尺寸**为准。只有还没收到位图（首次显示、空态）
+  // 时才按屏幕百分比估算，避免两侧算法不一致导致宽度/位置抖动。
+  if (!has_bitmap_size_) {
+    overlay_width_ = (std::max)(
+        static_cast<int>(std::lround(screen_width * width_percent_)), 320);
+  }
+  const int left = work.left + (screen_width - overlay_width_) / 2;
+  const int top = work.top + screen_height - overlay_height_ - kBottomMargin;
+
+  SetWindowPos(hwnd_, HWND_TOPMOST, left, top, overlay_width_, overlay_height_,
+               SWP_NOACTIVATE);
+}
+
+void DesktopLyricsOverlay::ApplyWindowStyles() {
+  if (!hwnd_) return;
+  LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+  // 锁定 = 点击穿透（WS_EX_TRANSPARENT + HTTRANSPARENT 双保险）。
+  // 非锁定态必须摘掉该样式，否则收不到 WM_MOUSEMOVE，工具栏永远出不来。
+  if (click_through_) {
+    style |= WS_EX_TRANSPARENT;
+  } else {
+    style &= ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
+  }
+  SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, style);
+}
+
+LRESULT CALLBACK DesktopLyricsOverlay::WndProc(HWND hwnd, UINT message,
+                                               WPARAM wparam, LPARAM lparam) {
   DesktopLyricsOverlay* self = nullptr;
   if (message == WM_NCCREATE) {
     auto* create_struct = reinterpret_cast<CREATESTRUCTW*>(lparam);
@@ -270,65 +299,88 @@ LRESULT CALLBACK DesktopLyricsOverlay::WndProc(HWND hwnd,
   return self->HandleMessage(hwnd, message, wparam, lparam);
 }
 
-LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd,
-                                            UINT message,
-                                            WPARAM wparam,
-                                            LPARAM lparam) {
+LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
+                                            WPARAM wparam, LPARAM lparam) {
   switch (message) {
     case WM_ERASEBKGND:
       return 1;
-    // 工具栏自动隐藏计时器（SelfMusic 补丁）。
+    case WM_DPICHANGED:
+      dpi_scale_ = static_cast<double>(HIWORD(wparam)) / 96.0;
+      PositionNearBottomCenter(false);
+      return 0;
+    case WM_DISPLAYCHANGE:
+      PositionNearBottomCenter(false);
+      return 0;
+    // 工具栏自动隐藏计时器。
     case WM_TIMER:
-      if (wparam == 1) {
-        KillTimer(hwnd, 1);
+      if (wparam == kToolbarTimerId) {
+        KillTimer(hwnd, kToolbarTimerId);
         toolbar_timer_ = 0;
-        HideToolbar();
+        if (toolbar_visible_) {
+          toolbar_visible_ = false;
+          NotifyToolbarVisibility(false);
+        }
         return 0;
       }
       break;
     // 鼠标离开窗口：收起工具栏 + 停止跟踪（下次移入重新挂）。
-    case WM_MOUSELEAVE:
+    case WM_MOUSELEAVE: {
       mouse_tracking_ = false;
-      // 仅收起工具栏，隐藏动画由计时器/可见性逻辑统一处理。
-      if (toolbar_visible_ && toolbar_auto_hide_sec_ <= 0) {
-        HideToolbar();
-      } else if (toolbar_visible_) {
-        ArmToolbarHideTimer();
+      // 窗口高度会随工具栏显隐变化（底边锚定 → 顶边上移）。Widening/raising
+      // 窗口时系统可能补发一次 WM_MOUSELEAVE，但光标其实仍在窗口内——此时
+      // 不能当作用户真的离开了，否则工具栏会「闪一下又收起」。
+      POINT cursor{};
+      if (GetCursorPos(&cursor)) {
+        RECT wr{};
+        if (GetWindowRect(hwnd, &wr) && cursor.x >= wr.left &&
+            cursor.x < wr.right && cursor.y >= wr.top && cursor.y < wr.bottom) {
+          // 光标仍在窗口内：补挂跟踪，保持现状。
+          TRACKMOUSEEVENT tme{};
+          tme.cbSize = sizeof(TRACKMOUSEEVENT);
+          tme.dwFlags = TME_LEAVE;
+          tme.hwndTrack = hwnd;
+          if (TrackMouseEvent(&tme)) mouse_tracking_ = true;
+          return 0;
+        }
+      }
+      if (toolbar_visible_) {
+        // 有超时才自动收；否则保持（用户可能正要点）。
+        if (toolbar_auto_hide_sec_ > 0) ArmToolbarHideTimer();
       }
       return 0;
+    }
     case WM_NCHITTEST:
-      // 锁定态：整窗穿透（与旧的 WS_EX_TRANSPARENT 同效果）。
+      // 锁定态：整窗穿透（与 WS_EX_TRANSPARENT 同效果）。
       return click_through_ ? HTTRANSPARENT : HTCLIENT;
     case WM_LBUTTONDBLCLK:
       has_custom_position_ = false;
-      HideToolbar();
       PositionNearBottomCenter(true);
       return 0;
     case WM_LBUTTONDOWN: {
       if (click_through_) return 0;
-      // 先看是否点中工具栏按钮（SelfMusic 补丁）。
-      POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-      RECT wr{};
-      if (GetWindowRect(hwnd, &wr)) {
-        const int w = wr.right - wr.left;
-        const int h = wr.bottom - wr.top;
-        const std::string hit = HitTestToolbar(pt.x, pt.y, w, h);
-        if (!hit.empty()) {
-          // 点了按钮：转发给 Dart，并且「锁定」按钮点完要立刻收起工具栏
-          //（锁定后工具栏不应再出现）。
-          if (toolbar_action_handler_) toolbar_action_handler_(hit);
-          if (hit == "close" || hit == "lock") {
-            HideToolbar();
-          } else {
-            ArmToolbarHideTimer();
-          }
-          return 0;
+      // 先看是否点中工具栏按钮（矩形由 Dart 下发）。
+      const int x = GET_X_LPARAM(lparam);
+      const int y = GET_Y_LPARAM(lparam);
+      const std::string hit = HitTestToolbar(x, y);
+      if (!hit.empty()) {
+        if (toolbar_action_handler_) toolbar_action_handler_(hit);
+        // 「关闭/锁定」点完要立刻收起工具栏；其余重新计时。
+        if (hit == "close" || hit == "lock") {
+          toolbar_visible_ = false;
+          NotifyToolbarVisibility(false);
+        } else {
+          ArmToolbarHideTimer();
         }
-        // 点在工具栏区域（但落在间距上）：吞掉，避免触发拖动。
-        const RECT tb = ToolbarRect(w, h);
-        if (tb.right > tb.left && pt.x >= tb.left && pt.x < tb.right &&
-            pt.y >= tb.top && pt.y < tb.bottom) {
-          return 0;
+        return 0;
+      }
+      // 点在工具栏区域（但落在间距上）：吞掉，避免触发拖动。
+      if (toolbar_visible_) {
+        const double lx = x / dpi_scale_;
+        const double ly = y / dpi_scale_;
+        for (const auto& b : toolbar_buttons_) {
+          if (lx >= b.left && lx < b.right && ly >= b.top && ly < b.bottom) {
+            return 0;
+          }
         }
       }
       // 不在工具栏上：开始拖动窗口。
@@ -343,14 +395,17 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd,
     }
     case WM_MOUSEMOVE: {
       if (click_through_) return 0;
-      // 首次进入：挂 MOUSELEAVE 跟踪 + 显示工具栏（SelfMusic 补丁）。
+      // 首次进入：挂 MOUSELEAVE 跟踪 + 请求 Dart 显示工具栏。
       if (!mouse_tracking_) {
         TRACKMOUSEEVENT tme{};
         tme.cbSize = sizeof(TRACKMOUSEEVENT);
         tme.dwFlags = TME_LEAVE;
         tme.hwndTrack = hwnd;
         if (TrackMouseEvent(&tme)) mouse_tracking_ = true;
-        ShowToolbar();
+        if (!toolbar_visible_) {
+          toolbar_visible_ = true;
+          NotifyToolbarVisibility(true);
+        }
       }
       if (dragging_ && (wparam & MK_LBUTTON)) {
         POINT cursor{};
@@ -376,60 +431,12 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd,
             bounds_callback_(wr.left, wr.top, wr.right - wr.left);
           }
         }
-        // 拖动期间被抑制的工具栏收起，在这里补做（见 HideToolbar 注释）。
-        if (toolbar_visible_) HideToolbar();
+        // 拖动期间不响应悬停显隐，结束后重新挂计时。
+        if (toolbar_visible_) ArmToolbarHideTimer();
       }
       return 0;
-    case WM_DISPLAYCHANGE:
-    case WM_DPICHANGED:
-      PositionNearBottomCenter(false);
-      return 0;
-    case WM_PAINT: {
-      PAINTSTRUCT ps;
-      BeginPaint(hwnd, &ps);
-      EndPaint(hwnd, &ps);
-      RenderLayeredWindow();
-      return 0;
-    }
   }
   return DefWindowProcW(hwnd, message, wparam, lparam);
-}
-
-void DesktopLyricsOverlay::PositionNearBottomCenter(bool force) {
-  if (!hwnd_) return;
-  if (has_custom_position_ && !force) return;
-
-  MONITORINFO monitor_info{};
-  monitor_info.cbSize = sizeof(MONITORINFO);
-  HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
-  if (!GetMonitorInfoW(monitor, &monitor_info)) return;
-
-  const RECT work = monitor_info.rcWork;
-  const int screen_width = work.right - work.left;
-  const int screen_height = work.bottom - work.top;
-  const int left = work.left + (screen_width - overlay_width_) / 2;
-  const int top = work.top + screen_height - overlay_height_ - kBottomMargin;
-
-  SetWindowPos(hwnd_, HWND_TOPMOST, left, top, overlay_width_, overlay_height_,
-               SWP_NOACTIVATE);
-}
-
-void DesktopLyricsOverlay::RequestRepaint() {
-  if (!hwnd_ || !IsWindowVisible(hwnd_)) return;
-  RenderLayeredWindow();
-}
-
-void DesktopLyricsOverlay::ApplyWindowStyles() {
-  if (!hwnd_) return;
-  LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
-  // SelfMusic 补丁：锁定 = 点击穿透（WS_EX_TRANSPARENT + HTTRANSPARENT 双保险）。
-  // 非锁定态必须摘掉该样式，否则收不到 WM_MOUSEMOVE，工具栏永远出不来。
-  if (click_through_) {
-    style |= WS_EX_TRANSPARENT;
-  } else {
-    style &= ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
-  }
-  SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, style);
 }
 
 }  // namespace desktop_lyrics

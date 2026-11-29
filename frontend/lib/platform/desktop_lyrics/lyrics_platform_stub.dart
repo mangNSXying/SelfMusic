@@ -26,6 +26,7 @@ class LyricsPlatformStub implements DesktopLyricsPlatform {
     required bool visible,
     required bool locked,
     required LyricsStyle style,
+    bool paused = false,
   }) async {}
 
   @override

@@ -94,32 +94,6 @@ class CustomFontService {
     }
   }
 
-  /// 当前自定义字体的「文件绝对路径 + 文件内真实家族名」。
-  ///
-  /// 供**原生自绘层**使用：`CustomFontService` 注册给 Flutter 的家族名是
-  /// `SelfMusicCustomFont_<digest>` 这种虚拟名，DirectWrite / pango 根本
-  /// 不认识，必须让原生自己按路径加载字体文件。真实家族名从文件 name 表
-  /// 解析（与 TTC 字面列表同一套逻辑）。
-  ///
-  /// 无自定义字体 / 文件缺失时返回 null。
-  Future<({String path, String family})?> nativeFontSource() async {
-    final fileName = settings.customFontFile;
-    if (fileName.isEmpty) return null;
-    try {
-      final file = File(p.join((await _fontDir()).path, fileName));
-      if (!await file.exists()) return null;
-      final bytes = await file.readAsBytes();
-      // 导入时 TTC 已被 extractTtcFace 拆成单字面，这里正常是单 sfnt；
-      // readSingleFaceFamily 对 TTC 返回 null，正好作为格式不支持的信号。
-      final family = readSingleFaceFamily(bytes);
-      if (family == null || family.isEmpty) return null;
-      return (path: file.path, family: family);
-    } catch (e) {
-      debugPrint('读取原生字体信息失败（忽略）：$e');
-      return null;
-    }
-  }
-
   /// 列出 TTC 内可选字面；非 TTC/格式非法时抛 [CustomFontException]。
   /// 结果与源字节会短暂缓存，供随后的 [importFont] 复用。
   Future<List<TtcFaceInfo>> listTtcFaces({required String sourcePath}) async {

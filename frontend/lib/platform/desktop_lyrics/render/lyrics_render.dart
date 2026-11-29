@@ -1,0 +1,564 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+
+import '../../../theme/app_spacing.dart';
+import '../lyrics_style.dart';
+
+/// 三端共用的悬浮歌词绘制实现（**唯一一份样式代码**）。
+///
+/// 分工：
+/// - 本文件决定「歌词长什么样」——排版、字号字重、颜色、双栏对齐、
+///   伪逐字裁剪、工具栏外观；
+/// - 平台层只决定「画在哪」：
+///   - Android：`CustomPaint(painter: LyricsPainter(...))`；
+///   - Windows/Linux：`renderLyricsBitmap()` 出 RGBA，交给原生贴到分层窗口。
+///
+/// 之所以先算 [LyricsLayout] 再画：悬浮层高度必须**先于**绘制确定
+/// （窗口按内容高度自适应），而高度依赖文本度量结果。
+
+/// 文字区相对**面板外沿**的内边距（4pt 网格 [kSpace24]）。
+///
+/// 必须大于 [LyricsStyle.backgroundPadding]（默认 [kSpace16]），否则文字会
+/// 画到背景矩形的**外面**——这正是「背景比文字矮」的成因（旧实现纵向
+/// 内边距只有 [kSpace8]）。
+const double kLyricsPaddingH = kSpace24;
+const double kLyricsPaddingV = kSpace24;
+
+/// 左右双栏之间的间距（[kSpace24]）。
+const double kLyricsColumnGap = kSpace24;
+
+/// 工具栏单键的命中区尺寸。
+///
+/// 属**命中区尺寸**而非间距，与 Flutter 最小可点区域（48）同源的思路，
+/// 不进 4pt 网格。
+const double kLyricsToolbarButton = 40;
+
+/// 工具栏占用的纵向高度（键高 + 上沿 [kSpace8]）。
+const double kLyricsToolbarHeight = kLyricsToolbarButton + kSpace8;
+
+/// 工具栏图标（与播放页、Android 悬浮层同一套 Material 图标）。
+IconData lyricsToolbarIcon(LyricsToolbarAction action, {required bool playing}) {
+  switch (action) {
+    case LyricsToolbarAction.previous:
+      return Icons.skip_previous_rounded;
+    case LyricsToolbarAction.playPause:
+      return playing ? Icons.pause_rounded : Icons.play_arrow_rounded;
+    case LyricsToolbarAction.next:
+      return Icons.skip_next_rounded;
+    case LyricsToolbarAction.favorite:
+      return Icons.favorite_border_rounded;
+    case LyricsToolbarAction.settings:
+      return Icons.tune_rounded;
+    case LyricsToolbarAction.close:
+      return Icons.close_rounded;
+    case LyricsToolbarAction.lock:
+      return Icons.lock_outline_rounded;
+  }
+}
+
+/// 绘制输入：样式 + 本帧内容 + 字体 + 工具栏状态。
+///
+/// 刻意只用基础字段（不引用 `LyricsFrame` / 设置层枚举）：Android 悬浮层跑在
+/// **独立引擎**里，若依赖设置层会把整棵依赖树一起打进悬浮层。控制器负责把
+/// 帧摊平后传进来。
+class LyricsRenderSpec {
+  const LyricsRenderSpec({
+    required this.style,
+    required this.current,
+    this.translation,
+    this.next,
+    this.nextTranslation,
+    this.lineProgress = 0,
+    this.playing = false,
+    this.karaoke = false,
+    this.currentOnLeft = true,
+    this.fontFamily,
+    this.toolbarVisible = false,
+    this.toolbarActions = const [],
+  });
+
+  final LyricsStyle style;
+
+  final String current;
+  final String? translation;
+  final String? next;
+  final String? nextTranslation;
+
+  /// 当前句行内进度（0..1）。
+  final double lineProgress;
+
+  final bool playing;
+
+  /// 是否伪逐字高亮（`highlightMode == 1`）。
+  final bool karaoke;
+
+  /// 当前句在左（「自动交替」由控制器按句翻转后随帧下发）。
+  final bool currentOnLeft;
+
+  /// Flutter 侧家族名（自定义字体为 `SelfMusicCustomFont_<digest>`）。
+  ///
+  /// 改造后由 Dart 绘制，**不再需要原生家族名 + 字体路径**那条链路。
+  final String? fontFamily;
+
+  final bool toolbarVisible;
+  final List<LyricsToolbarAction> toolbarActions;
+}
+
+/// 一栏：原文（可能带按进度裁剪的已唱层）+ 可选译文。
+class LyricsColumnBox {
+  const LyricsColumnBox({
+    required this.main,
+    required this.mainDim,
+    required this.mainOffset,
+    this.sub,
+    this.subDim,
+    this.subOffset,
+    required this.karaoke,
+  });
+
+  /// 主色文字（已唱/整行高亮）。
+  final TextPainter main;
+
+  /// 淡化色文字（未唱段、下一句），与 [main] 同字形同灰度位置。
+  final TextPainter mainDim;
+
+  final Offset mainOffset;
+  final TextPainter? sub;
+
+  /// 译文的淡化版本（当前句栏的译文也要跟着高亮走，见 [karaokeSub]）。
+  final TextPainter? subDim;
+
+  final Offset? subOffset;
+
+  /// 是否按进度裁剪（只有当前句 + 伪逐字模式为 true）。
+  final bool karaoke;
+
+  double get height => main.height + (sub == null ? 0 : sub!.height);
+}
+
+/// 工具栏一个按钮：命中矩形 + 图标。
+class LyricsButtonBox {
+  const LyricsButtonBox({
+    required this.action,
+    required this.rect,
+    required this.icon,
+    required this.iconOffset,
+  });
+
+  final LyricsToolbarAction action;
+
+  /// 逻辑像素矩形；桌面端会换算成物理像素下发给原生做命中测试。
+  final Rect rect;
+  final TextPainter icon;
+  final Offset iconOffset;
+}
+
+/// 一帧的完整绘制指令。
+class LyricsLayout {
+  const LyricsLayout({
+    required this.size,
+    required this.background,
+    required this.backgroundRadius,
+    required this.backgroundColor,
+    required this.columns,
+    required this.buttons,
+    required this.progress,
+    this.strokeColor,
+    required this.strokeWidth,
+    required this.semanticLabel,
+  });
+
+  /// 面板逻辑尺寸（含工具栏）。
+  final Size size;
+  final Rect background;
+  final double backgroundRadius;
+  final Color backgroundColor;
+  final List<LyricsColumnBox> columns;
+  final List<LyricsButtonBox> buttons;
+
+  /// 当前句行内进度（0..1），伪逐字裁剪用。
+  final double progress;
+
+  final Color? strokeColor;
+  final double strokeWidth;
+
+  /// 无障碍语义（整个悬浮层读作一句歌词）。
+  final String semanticLabel;
+
+  double get width => size.width;
+  double get height => size.height;
+
+  /// 工具栏按钮命中矩形（未显示时为空）。
+  List<Rect> get buttonRects => [for (final b in buttons) b.rect];
+
+  /// 命中的按钮（无命中返回 null）。
+  LyricsToolbarAction? hitTestToolbar(Offset point) {
+    for (final b in buttons) {
+      if (b.rect.contains(point)) return b.action;
+    }
+    return null;
+  }
+}
+
+/// 按与旧原生实现一致的规则算出布局。
+///
+/// [width] 为面板逻辑宽度（= 屏幕可用宽度 × `widthPercent`）。
+LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
+  final style = spec.style;
+  final mainText = spec.current.isEmpty ? '♪' : spec.current;
+
+  final hasNext = style.showNextLine && (spec.next?.isNotEmpty ?? false);
+  final hasTranslation =
+      style.showTranslation && (spec.translation?.isNotEmpty ?? false);
+  final nextHasTranslation =
+      style.showTranslation && (spec.nextTranslation?.isNotEmpty ?? false);
+
+  final areaW = math.max(width - kLyricsPaddingH * 2, 8.0);
+  final colW = hasNext ? math.max((areaW - kLyricsColumnGap) / 2, 40.0) : areaW;
+
+  final mainStyle = TextStyle(
+    fontFamily: spec.fontFamily,
+    fontSize: style.fontSize,
+    fontWeight: _weightOf(style.fontWeight),
+    height: 1.25,
+  );
+  final subStyle = mainStyle.copyWith(
+    fontSize: style.fontSize * style.translationScale,
+    fontWeight: FontWeight.normal,
+    height: 1.25,
+  );
+  // 下一句与当前句同字号同字重，只靠透明度淡化区分主次
+  // （文档口径：相对 inactiveColor 的**额外**淡化比例）。
+  final nextColor = _fade(Color(style.inactiveColor), style.nextLineOpacity);
+
+  TextPainter layoutText(String text, TextStyle st) => TextPainter(
+        text: TextSpan(text: text, style: st),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+        ellipsis: '…',
+        textWidthBasis: TextWidthBasis.longestLine,
+      )..layout(maxWidth: colW);
+
+  final mainColor = Color(style.textColor);
+  final dimColor = Color(style.inactiveColor);
+
+  final curMain = layoutText(mainText, mainStyle.copyWith(color: mainColor));
+  final curDim = layoutText(mainText, mainStyle.copyWith(color: dimColor));
+  // 当前句的译文跟随高亮：整行模式下直接用主色；伪逐字模式下也有一份
+  // 主色版本，由绘制阶段按行内进度做同样的裁剪（与主句口径一致）。
+  final curSub = hasTranslation
+      ? layoutText(spec.translation!, subStyle.copyWith(color: mainColor))
+      : null;
+  final curSubDim = hasTranslation
+      ? layoutText(spec.translation!, subStyle.copyWith(color: dimColor))
+      : null;
+
+  final nextMain = hasNext
+      ? layoutText(spec.next!, mainStyle.copyWith(color: nextColor))
+      : null;
+  final nextSub = nextMain != null && nextHasTranslation
+      ? layoutText(spec.nextTranslation!, subStyle.copyWith(color: dimColor))
+      : null;
+
+  double columnHeight(TextPainter main, TextPainter? sub) =>
+      main.height + (sub == null ? 0 : style.lineGap + sub.height);
+
+  final contentH = math.max(
+    columnHeight(curMain, curSub),
+    nextMain == null ? 0.0 : columnHeight(nextMain, nextSub),
+  );
+
+  final showToolbar = spec.toolbarVisible && spec.toolbarActions.isNotEmpty;
+  final toolbarH = showToolbar ? kLyricsToolbarHeight : 0.0;
+  // 工具栏在歌词**上方**（旧实现在下方，会跟着歌词一起被底边锚定的窗口
+  // 顶上去，视觉上像歌词在跳）。
+  final contentTop = kLyricsPaddingV + toolbarH;
+  final height = contentTop + contentH + kLyricsPaddingV;
+
+  final pad = style.backgroundPadding;
+  final background = Rect.fromLTWH(
+    pad,
+    pad,
+    math.max(width - pad * 2, 0),
+    math.max(height - pad * 2, 0),
+  );
+
+  final currentOnLeft = spec.currentOnLeft || !hasNext;
+  final columns = <LyricsColumnBox>[];
+
+  void addColumn({
+    required TextPainter main,
+    required TextPainter dim,
+    required TextPainter? sub,
+    required TextPainter? subDim,
+    required bool karaoke,
+    required bool alignLeft,
+    required double colX,
+  }) {
+    final mainX = alignLeft ? colX : colX + colW - main.width;
+    final mainY = contentTop + (contentH - columnHeight(main, sub)) / 2;
+    columns.add(LyricsColumnBox(
+      main: main,
+      mainDim: dim,
+      mainOffset: Offset(mainX, mainY),
+      sub: sub,
+      subDim: subDim,
+      subOffset: sub == null
+          ? null
+          : Offset(
+              alignLeft ? colX : colX + colW - sub.width,
+              mainY + main.height + style.lineGap,
+            ),
+      karaoke: karaoke,
+    ));
+  }
+
+  if (hasNext && nextMain != null) {
+    const leftX = kLyricsPaddingH;
+    final rightX = kLyricsPaddingH + areaW - colW;
+    addColumn(
+      main: curMain,
+      dim: curDim,
+      sub: curSub,
+      subDim: curSubDim,
+      karaoke: spec.karaoke,
+      alignLeft: currentOnLeft,
+      colX: currentOnLeft ? leftX : rightX,
+    );
+    addColumn(
+      main: nextMain,
+      dim: nextMain,
+      // 下一句的译文保持淡化，不参与高亮。
+      sub: nextSub,
+      subDim: null,
+      karaoke: false,
+      alignLeft: !currentOnLeft,
+      colX: currentOnLeft ? rightX : leftX,
+    );
+  } else {
+    // 单句：整行居中（与 Android 单列、旧原生 textAlign 默认值一致）。
+    final mainX = kLyricsPaddingH + (areaW - curMain.width) / 2;
+    final mainY = contentTop + (contentH - curMain.height) / 2;
+    columns.add(LyricsColumnBox(
+      main: curMain,
+      mainDim: curDim,
+      mainOffset: Offset(mainX, mainY),
+      sub: curSub,
+      subDim: curSubDim,
+      subOffset: curSub == null
+          ? null
+          : Offset(
+              kLyricsPaddingH + (areaW - curSub.width) / 2,
+              mainY + curMain.height + style.lineGap,
+            ),
+      karaoke: spec.karaoke,
+    ));
+  }
+
+  final buttons = <LyricsButtonBox>[];
+  if (showToolbar) {
+    final count = spec.toolbarActions.length;
+    // 按钮数多 + 面板窄时（例如全选 7 个按钮、宽度只设 30%），按 40px 排会
+    // 溢出面板两侧。这里把单键尺寸压到能放下为止，并相应缩小图标。
+    final available = math.max(width - kLyricsPaddingH * 2, 1.0);
+    final natural =
+        count * kLyricsToolbarButton + (count - 1) * kSpace4;
+    final scale = natural <= available ? 1.0 : available / natural;
+    final buttonSize = kLyricsToolbarButton * scale;
+    final gap = kSpace4 * scale;
+    final total = count * buttonSize + (count - 1) * gap;
+    var x = (width - total) / 2;
+    // 工具栏位于歌词上方，贴着文字区顶部。
+    const y = kLyricsPaddingV;
+    for (final action in spec.toolbarActions) {
+      final rect = Rect.fromLTWH(x, y, buttonSize, buttonSize);
+      final iconData = lyricsToolbarIcon(action, playing: spec.playing);
+      final icon = TextPainter(
+        text: TextSpan(
+          text: String.fromCharCode(iconData.codePoint),
+          style: TextStyle(
+            fontFamily: iconData.fontFamily,
+            package: iconData.fontPackage,
+            fontSize: 22 * scale,
+            color: mainColor,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      buttons.add(LyricsButtonBox(
+        action: action,
+        rect: rect,
+        icon: icon,
+        iconOffset: Offset(
+          rect.center.dx - icon.width / 2,
+          rect.center.dy - icon.height / 2,
+        ),
+      ));
+      x += buttonSize + gap;
+    }
+  }
+
+  return LyricsLayout(
+    size: Size(width, height),
+    background: background,
+    backgroundRadius: style.backgroundRadius,
+    backgroundColor: _fade(Color(style.backgroundColor), style.opacity),
+    columns: columns,
+    buttons: buttons,
+    progress: spec.lineProgress.clamp(0.0, 1.0),
+    strokeColor: style.strokeWidth > 0 ? Color(style.strokeColor) : null,
+    strokeWidth: style.strokeWidth,
+    semanticLabel: mainText,
+  );
+}
+
+/// 把布局画到画布上（三端共用）。
+void paintLyricsLayout(Canvas canvas, LyricsLayout layout) {
+  if (layout.backgroundColor.a > 0) {
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        layout.background,
+        Radius.circular(layout.backgroundRadius),
+      ),
+      Paint()..color = layout.backgroundColor,
+    );
+  }
+
+  for (final column in layout.columns) {
+    _paintColumn(canvas, layout, column);
+  }
+
+  for (final button in layout.buttons) {
+    button.icon.paint(canvas, button.iconOffset);
+  }
+}
+
+void _paintColumn(Canvas canvas, LyricsLayout layout, LyricsColumnBox column) {
+  final main = column.main;
+  final offset = column.mainOffset;
+
+  // 描边垫在填充下面（浅色壁纸下更清晰）。
+  final stroke = layout.strokeColor;
+  if (stroke != null && layout.strokeWidth > 0) {
+    final strokePainter = TextPainter(
+      text: TextSpan(
+        text: main.plainText,
+        style: _strokeStyle(main.text!.style!, stroke, layout.strokeWidth),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+      textWidthBasis: TextWidthBasis.longestLine,
+    )..layout(maxWidth: main.width);
+    strokePainter.paint(canvas, offset);
+  }
+
+  if (column.karaoke && layout.progress < 0.999) {
+    // 未唱段：淡化色整段铺底。
+    column.mainDim.paint(canvas, offset);
+    // 已唱段：裁到进度位置后用主色覆盖。
+    final split = offset.dx + main.width * layout.progress;
+    if (split > offset.dx) {
+      canvas.save();
+      canvas.clipRect(Rect.fromLTRB(
+        offset.dx - 1,
+        offset.dy - 2,
+        split,
+        offset.dy + main.height + 2,
+      ));
+      main.paint(canvas, offset);
+      canvas.restore();
+    }
+  } else {
+    main.paint(canvas, offset);
+  }
+
+  final sub = column.sub;
+  final subOffset = column.subOffset;
+  final subDim = column.subDim;
+  if (sub != null && subOffset != null) {
+    // 当前句的译文也跟随高亮：伪逐字模式下与主句同一条进度分界。
+    if (column.karaoke && subDim != null && layout.progress < 0.999) {
+      subDim.paint(canvas, subOffset);
+      final split = subOffset.dx + sub.width * layout.progress;
+      if (split > subOffset.dx) {
+        canvas.save();
+        canvas.clipRect(Rect.fromLTRB(
+          subOffset.dx - 1,
+          subOffset.dy - 2,
+          split,
+          subOffset.dy + sub.height + 2,
+        ));
+        sub.paint(canvas, subOffset);
+        canvas.restore();
+      }
+    } else {
+      sub.paint(canvas, subOffset);
+    }
+  }
+}
+
+/// [CustomPaint] 用的绘制器（Android 悬浮层、预览）。
+class LyricsPainter extends CustomPainter {
+  LyricsPainter(this.layout);
+
+  final LyricsLayout layout;
+
+  @override
+  void paint(Canvas canvas, Size size) => paintLyricsLayout(canvas, layout);
+
+  @override
+  bool shouldRepaint(covariant LyricsPainter oldDelegate) =>
+      oldDelegate.layout != layout;
+
+  @override
+  SemanticsBuilderCallback? get semanticsBuilder => null;
+}
+
+/// 把布局栅格化成预乘 RGBA（桌面端贴图用）。
+///
+/// 返回的字节序为 **row-major top-down RGBA**，每通道预乘 alpha——
+/// 与 Windows `UpdateLayeredWindow`（`AC_SRC_ALPHA`）及 cairo `ARGB32`
+/// 的语义一致（Linux 端需在原生侧做 R/B 交换，见 `PATCHES.md`）。
+Future<ByteData> renderLyricsBitmap(
+  LyricsLayout layout, {
+  double pixelRatio = 1.0,
+}) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.scale(pixelRatio);
+  paintLyricsLayout(canvas, layout);
+  final picture = recorder.endRecording();
+  final widthPx = math.max((layout.width * pixelRatio).round(), 1);
+  final heightPx = math.max((layout.height * pixelRatio).round(), 1);
+  final image = await picture.toImage(widthPx, heightPx);
+  final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  image.dispose();
+  picture.dispose();
+  return data!;
+}
+
+TextStyle _strokeStyle(TextStyle base, Color color, double width) {
+  return TextStyle(
+    fontFamily: base.fontFamily,
+    fontFamilyFallback: base.fontFamilyFallback,
+    fontSize: base.fontSize,
+    fontWeight: base.fontWeight,
+    height: base.height,
+    letterSpacing: base.letterSpacing,
+    foreground: Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width
+      ..strokeJoin = StrokeJoin.round
+      ..color = color,
+  );
+}
+
+FontWeight _weightOf(int value) =>
+    FontWeight.values[(value ~/ 100 - 1).clamp(0, 8)];
+
+Color _fade(Color color, double factor) =>
+    color.withValues(alpha: color.a * factor.clamp(0.0, 1.0));

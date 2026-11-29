@@ -470,10 +470,15 @@ class SelfMusicApp extends StatelessWidget {
     desktopLyrics.favoriteToggler = (song) async {
       await direct.setFavorite(song, !direct.weight.isFavorite(song));
     };
-    // 悬浮层字体：原生自绘层不继承 Flutter 主题，需要「文件路径 + 文件内
-    // 真实家族名」（FontLoader 的虚拟家族名原生认不出）。
-    desktopLyrics.fontSourceReader =
-        () => CustomFontService(direct.settings).nativeFontSource();
+    // 悬浮层字体：由 Dart 绘制后直接用 Flutter 侧家族名（主题里已注册），
+    // 不再需要给原生传「文件路径 + 文件内真实家族名」。
+    desktopLyrics.fontFamilyReader =
+        () => direct.settings.customFontFamily.isEmpty
+            ? null
+            : direct.settings.customFontFamily;
+    // 强调色：主句/未唱色未手动指定时跟随它（手动指定后不再被覆盖）。
+    desktopLyrics.accentReader = () => themeProvider.accent;
+    themeProvider.addListener(desktopLyrics.onAccentChanged);
     desktopLyrics.settingsOpener = () async {
       // 桌面端先把主窗口拉回前台（悬浮层可能盖在别的应用上）。
       await DesktopTray.instance.showWindow();
