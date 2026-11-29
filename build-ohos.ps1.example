@@ -62,15 +62,73 @@ if ($Target -ne 'app' -and $Target -ne 'hap') {
     exit 1
 }
 
+# ---- 插件依赖必须先由**鸿蒙 fork** 生成 ----
+# .flutter-plugins-dependencies 里必须有 plugins.ohos 段，否则 hvigor 的
+# flutter-hvigor-plugin 会崩在 plugins.ohos.filter：
+#   TypeError: Cannot read properties of undefined (reading 'filter')
+# 该报错完全指不到真正原因，所以在这里提前拦住。
+#
+# 标准 Flutter SDK 不认鸿蒙插件，只写 ios/android/macos/linux/windows/web。
+# 只要中间被标准 flutter（IDE 自动触发、别的脚本）跑过一次 pub get，
+# 文件就被覆盖成缺 ohos 段的版本。
+#
+# 先确认工具链路径真的改过了：模板里的占位路径不存在时，报错应该指向
+# 「去改路径」而不是让人去猜为什么 hvigor 崩了。
+if (-not (Test-Path $Flutter)) {
+    Write-Host "[错误] 找不到 flutter：$Flutter"
+    Write-Host '       请先把本脚本顶部 $Flutter / $DevEco 改成本机实际路径。'
+    exit 1
+}
+if (-not (Test-Path (Join-Path $DevEco 'sdk'))) {
+    Write-Host "[错误] 找不到 DevEco SDK：$(Join-Path $DevEco 'sdk')"
+    Write-Host '       请把本脚本顶部 $DevEco 改成本机 DevEco Studio 安装目录。'
+    exit 1
+}
+
+# 先删旧文件再生成：pub get 认为「无改动」时会跳过重写，残留的坏文件
+# 会被一路带到 hvigor。
+$PluginsDeps = Join-Path $Frontend '.flutter-plugins-dependencies'
+if (Test-Path $PluginsDeps) { Remove-Item $PluginsDeps -Force }
+
+& $Flutter pub get
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[错误] flutter pub get 失败（退出码 $LASTEXITCODE）"
+    exit $LASTEXITCODE
+}
+
+if (-not (Test-Path $PluginsDeps)) {
+    Write-Host "[错误] 未生成 $PluginsDeps"
+    exit 1
+}
+$Deps = Get-Content $PluginsDeps -Raw | ConvertFrom-Json
+$OhosCount = 0
+if ($Deps.plugins.PSObject.Properties.Name -contains 'ohos') {
+    $OhosCount = @($Deps.plugins.ohos).Count
+}
+if ($OhosCount -eq 0) {
+    Write-Host '[错误] .flutter-plugins-dependencies 缺少 ohos 段，hvigor 会崩溃。'
+    Write-Host '       原因通常是上一次用了标准 Flutter（非鸿蒙 fork）执行 pub get。'
+    Write-Host "       请确认 `$Flutter 指向鸿蒙 fork（当前：$Flutter），再重跑本脚本。"
+    exit 1
+}
+Write-Host "插件依赖已就绪（ohos 插件 $OhosCount 个）"
+
 # ---- hap：release 双架构，签名材料原样不动 ----
 # 不含 ohos-arm（32 位）：本 fork 的引擎只发布 ohos-arm64 / ohos-x64 的 HAR，
 # ohos-arm-release\armeabi_v7a_release.har 缺失会让 ohpm install 直接失败。
 if ($Target -eq 'hap') {
+    # 构建前删掉旧产物：否则构建失败时下面的 Copy-Artifact 会把**上一轮**
+    # 的 hap 复制到 dist 并打印「出包完成」，看起来像成功。
+    $HapOut = Join-Path $Frontend 'build\ohos\hap\entry-default-signed.hap'
+    if (Test-Path $HapOut) { Remove-Item $HapOut -Force }
+
     & $Flutter build hap --release --target-platform ohos-arm64 --target-platform ohos-x64
-    if ($LASTEXITCODE -ne 0) {
-        exit $LASTEXITCODE
+    $Code = $LASTEXITCODE
+    if ($Code -ne 0) {
+        Write-Host "[错误] flutter build hap 失败（退出码 $Code）"
+        exit $Code
     }
-    Copy-Artifact (Join-Path $Frontend 'build\ohos\hap\entry-default-signed.hap') 'arm64-x64'
+    Copy-Artifact $HapOut 'arm64-x64'
     exit 0
 }
 
@@ -118,6 +176,10 @@ try {
         throw 'build-profile.json5 里没找到 certpath/profile 字段，无法切换发布签名'
     }
     [System.IO.File]::WriteAllText($Profile, $NewText, (New-Object System.Text.UTF8Encoding($false)))
+    # 同 hap：先删旧产物，保证 dist 里拿到的一定是本次构建。
+    $AppOut = Join-Path $Frontend 'build\ohos\app\ohos-default-signed.app'
+    if (Test-Path $AppOut) { Remove-Item $AppOut -Force }
+
     & $Flutter build app --release --target-platform ohos-arm64
     $ExitCode = $LASTEXITCODE
 }
@@ -127,5 +189,8 @@ finally {
 
 if ($ExitCode -eq 0) {
     Copy-Artifact (Join-Path $Frontend 'build\ohos\app\ohos-default-signed.app') 'arm64'
+}
+else {
+    Write-Host "[错误] flutter build app 失败（退出码 $ExitCode）"
 }
 exit $ExitCode
