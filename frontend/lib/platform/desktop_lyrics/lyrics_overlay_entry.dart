@@ -4,6 +4,15 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 
+import '../../theme/app_spacing.dart';
+import 'lyrics_style.dart';
+
+/// 悬浮层距屏幕底部的整体偏移。
+///
+/// 让开系统手势条与常见桌面 Dock；属**定位量**而非内部间距，因此不进
+/// 4pt 网格（同 app_toast 的底部安全区，见 DEVELOPER.md 允许清单约定）。
+const double kOverlayBottomInset = 96;
+
 /// Android 悬浮歌词的独立引擎入口。
 ///
 /// 由 `flutter_overlay_window` 在单独引擎中调用，**拿不到主应用的 provider**，
@@ -64,10 +73,11 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
   Color _inactiveColor = const Color(0x88F6F7FF);
   Color _background = const Color(0x7A220A35);
   double _opacity = 0.96;
-  double _radius = 14;
-  double _padding = 14;
-  double _lineGap = 4;
-  double _nextLineGap = 8;
+  // 与 LyricsStyle 默认值保持一致（首帧在主引擎配置到达前就要正确）。
+  double _radius = kRadius16;
+  double _padding = kSpace16;
+  double _lineGap = kSpace4;
+  double _nextLineGap = kSpace8;
   double _translationScale = 0.60;
   double _nextLineScale = 0.58;
   double _nextLineOpacity = 0.45;
@@ -191,8 +201,12 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
           behavior: HitTestBehavior.opaque,
           onTap: _showToolbar,
           child: Container(
-            margin: const EdgeInsets.only(bottom: 96),
-            padding: EdgeInsets.symmetric(horizontal: 20, vertical: _padding),
+            // 距屏幕底部的整体偏移（让开系统手势条与常见 Dock）。
+            // 属定位量而非内部间距，故不由 4pt 网格推导，见 DEVELOPER.md
+            // 「间距与圆角 token」的孤例约定。
+            margin: const EdgeInsets.only(bottom: kOverlayBottomInset),
+            padding: EdgeInsets.symmetric(
+                horizontal: kSpace24, vertical: _padding),
             decoration: BoxDecoration(
               color: _background.withValues(alpha: _opacity),
               borderRadius: BorderRadius.circular(_radius),
@@ -245,12 +259,12 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
 
   Widget _buildToolbar(List<(String, IconData, String)> entries) {
     return Padding(
-      padding: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.only(top: kSpace8),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           for (var i = 0; i < entries.length; i++) ...[
-            if (i > 0) const SizedBox(width: 4),
+            if (i > 0) const SizedBox(width: kSpace4),
             IconButton(
               // 播放/暂停图标跟随播放态。
               icon: Icon(

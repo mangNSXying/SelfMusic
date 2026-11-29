@@ -8,6 +8,8 @@
 /// 枚举定义；控制器负责把枚举转换成 int。
 library;
 
+import '../../theme/app_spacing.dart';
+
 /// 悬浮层工具栏按钮。
 ///
 /// 原生侧只回传「用户点了哪个」，不判断业务；Dart 侧统一分发
@@ -152,16 +154,16 @@ class LyricsStyle {
     this.strokeWidth = 0,
     this.backgroundColor = 0x7A220A35,
     this.opacity = 0.96,
-    this.backgroundRadius = 14,
-    this.backgroundPadding = 14,
+    this.backgroundRadius = kRadius16,
+    this.backgroundPadding = kSpace16,
     this.fontFamily,
     this.fontFilePath,
     this.overlayWidth = 980,
     this.highlightMode = 0,
     this.showTranslation = true,
     this.showNextLine = true,
-    this.lineGap = 4,
-    this.nextLineGap = 8,
+    this.lineGap = kSpace4,
+    this.nextLineGap = kSpace8,
     this.translationScale = 0.60,
     this.nextLineScale = 0.58,
     this.nextLineOpacity = 0.45,

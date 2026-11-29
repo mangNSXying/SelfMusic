@@ -924,8 +924,8 @@ class AppSettings {
         backgroundColor:
             (m['backgroundColorArgb'] as num?)?.toInt() ?? 0x7A220A35,
         opacity: (m['opacity'] as num?)?.toDouble() ?? 0.96,
-        backgroundRadius: (m['backgroundRadius'] as num?)?.toDouble() ?? 14,
-        backgroundPadding: (m['backgroundPadding'] as num?)?.toDouble() ?? 14,
+        backgroundRadius: (m['backgroundRadius'] as num?)?.toDouble() ?? 16,
+        backgroundPadding: (m['backgroundPadding'] as num?)?.toDouble() ?? 16,
         fontFamily: m['fontFamily'] as String?,
         overlayWidth: (m['overlayWidth'] as num?)?.toDouble() ?? 980,
         highlightMode: (m['highlightMode'] as num?)?.toInt() ?? 0,

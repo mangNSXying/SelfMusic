@@ -209,6 +209,9 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
   }
 
   /// 颜色行：左侧标题，右侧色点（点击取色）。
+  ///
+  /// 复用设置页既有的 [ColorDot]（与「主题 → 强调色」同一形态与尺寸），
+  /// 不另造一个色点控件。
   Widget _colorTile({
     required String title,
     required String description,
@@ -218,22 +221,10 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
     return SettingsTile(
       title: title,
       description: description,
-      trailing: GestureDetector(
+      trailing: ColorDot(
+        color: color,
+        selected: false,
         onTap: onPick,
-        child: Container(
-          width: 28,
-          height: 28,
-          decoration: BoxDecoration(
-            color: color,
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: Theme.of(context)
-                  .colorScheme
-                  .onSurface
-                  .withValues(alpha: 0.24),
-            ),
-          ),
-        ),
       ),
       onTap: onPick,
     );

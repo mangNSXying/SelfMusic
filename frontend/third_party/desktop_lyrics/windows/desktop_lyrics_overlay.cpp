@@ -12,6 +12,12 @@ namespace desktop_lyrics {
 namespace {
 
 constexpr const wchar_t kLyricsWindowClassName[] = L"DESKTOP_LYRICS_OVERLAY";
+
+/// 悬浮层距工作区底部的整体偏移（逻辑像素）。
+///
+/// 属**定位量**而非内部间距，不进 4pt 网格（同 Dart 侧
+/// `kOverlayBottomInset` / `app_toast` 的底部安全区）。桌面端要让开
+/// 任务栏与常见 Dock，取值比 Android 的 96 更大。
 constexpr int kBottomMargin = 120;
 
 template <typename T>

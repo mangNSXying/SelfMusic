@@ -9,10 +9,13 @@ namespace desktop_lyrics {
 namespace {
 
 /// 工具栏布局常量（逻辑像素），与 Windows 侧保持一致。
+///
+/// 间距对齐 Dart 侧 `app_spacing.dart` 4pt 网格（按钮间距 4 / 条间距 8）；
+/// 40 是命中区边长（控件尺寸，非间距），故不是网格值。
 constexpr int kToolbarHeight = 40;
 constexpr int kToolbarButtonWidth = 40;
 constexpr int kToolbarGap = 4;
-constexpr double kToolbarTopGap = 6.0;
+constexpr double kToolbarTopGap = 8.0;
 
 }  // namespace
 

@@ -10,10 +10,14 @@ namespace desktop_lyrics {
 namespace {
 
 /// 工具栏布局常量（逻辑像素）。
+///
+/// 命中尺寸（40）与按钮间距（4）、条间距（8）对齐 Dart 侧 4pt 网格；
+/// 40 是命中区边长（同类控件尺寸，如 Flutter 的 48 命中区），不是间距，
+/// 因此不是网格值。
 constexpr int kToolbarHeight = 40;      ///< 工具栏条高度
 constexpr int kToolbarButtonWidth = 40; ///< 单按钮命中宽度
-constexpr int kToolbarGap = 4;          ///< 按钮间距
-constexpr int kToolbarTopGap = 6;       ///< 歌词区与工具栏之间
+constexpr int kToolbarGap = 4;          ///< 按钮间距（kSpace4）
+constexpr int kToolbarTopGap = 8;       ///< 歌词区与工具栏之间（kSpace8）
 constexpr UINT_PTR kToolbarTimerId = 1;
 
 /// UTF-8 → 宽字符（只用于日志；id 比较走 ASCII）。

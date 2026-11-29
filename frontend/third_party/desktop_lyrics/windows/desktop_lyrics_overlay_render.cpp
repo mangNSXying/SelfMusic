@@ -9,6 +9,13 @@
 namespace desktop_lyrics {
 namespace {
 
+/// 文字区相对窗口的内边距（逻辑像素）。
+///
+/// 对齐 Dart 侧 `app_spacing.dart` 的 4pt 网格：横向 24（kSpace24）、
+/// 纵向 8（kSpace8）。Linux 侧同值，两端观感一致。
+constexpr float kTextPaddingH = 24.0f;
+constexpr float kTextPaddingV = 8.0f;
+
 template <typename T>
 T ClampValue(T value, T min, T max) {
   return (std::max)(min, (std::min)(value, max));
@@ -72,10 +79,12 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
   }
 
   const D2D1_RECT_F text_rect = D2D1::RectF(
-      24.0f + static_cast<float>(stroke_width_),
-      8.0f + static_cast<float>(stroke_width_),
-      static_cast<float>(width) - 24.0f - static_cast<float>(stroke_width_),
-      static_cast<float>(height) - 8.0f - static_cast<float>(stroke_width_));
+      kTextPaddingH + static_cast<float>(stroke_width_),
+      kTextPaddingV + static_cast<float>(stroke_width_),
+      static_cast<float>(width) - kTextPaddingH -
+          static_cast<float>(stroke_width_),
+      static_cast<float>(height) - kTextPaddingV -
+          static_cast<float>(stroke_width_));
 
   // 主句文字区（SelfMusic 补丁：下方给译文/下一句留位）。
   const bool has_sub = show_translation_ && !translation_.empty();

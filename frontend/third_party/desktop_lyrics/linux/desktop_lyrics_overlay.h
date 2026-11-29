@@ -87,6 +87,10 @@ class DesktopLyricsOverlay {
     double a = 0.0;
   };
 
+  /// 悬浮层距工作区底部的整体偏移（逻辑像素）。
+  ///
+  /// 属**定位量**而非内部间距，不进 4pt 网格（同 Dart 侧
+  /// `kOverlayBottomInset` / `app_toast` 的底部安全区）。与 Windows 侧同值。
   static constexpr int kBottomMargin = 120;
   static constexpr int kDefaultOverlayHeight = 160;
 

@@ -9,8 +9,13 @@ namespace desktop_lyrics {
 
 namespace {
 
+/// 文字区相对窗口的内边距（逻辑像素）。
+///
+/// 对齐 Dart 侧 `app_spacing.dart` 的 4pt 网格：横向 24（kSpace24）、
+/// 纵向 8（kSpace8）。与 Windows 侧同值——此前这里是 10，与 Windows 的 8
+/// 不一致，表现为同一份歌词在两端观感不同。
 constexpr double kTextHorizontalPadding = 24.0;
-constexpr double kTextVerticalPadding = 10.0;
+constexpr double kTextVerticalPadding = 8.0;
 constexpr double kShadowOffset = 2.5;
 constexpr double kPi = 3.14159265358979323846;
 

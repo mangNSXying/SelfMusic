@@ -7,8 +7,9 @@ void main() {
       const s = LyricsStyle();
       expect(s.fontSize, 30);
       expect(s.fontWeight, 600);
-      expect(s.backgroundRadius, 14);
-      expect(s.backgroundPadding, 14);
+      // 14 → 16 / 14 → 16：接入 4pt 网格（kRadius16 / kSpace16）。
+      expect(s.backgroundRadius, 16);
+      expect(s.backgroundPadding, 16);
       expect(s.lineGap, 4);
       expect(s.nextLineGap, 8);
       expect(s.translationScale, closeTo(0.60, 1e-9));
@@ -42,7 +43,7 @@ void main() {
       expect(m['nextLineOpacity'], 0.3);
       expect(m['translationScale'], closeTo(0.60, 1e-9));
       expect(m['nextLineScale'], closeTo(0.58, 1e-9));
-      expect(m['backgroundPadding'], 14);
+      expect(m['backgroundPadding'], 16);
       expect(m['toolbarActions'], isA<String>());
       expect(m['toolbarAutoHideSec'], 3);
     });
