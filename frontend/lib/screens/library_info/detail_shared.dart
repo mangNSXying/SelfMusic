@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../services/haptics.dart';
+import '../../theme/app_spacing.dart';
 
 /// 歌曲信息页统一的宽度/断点口径。
 const double kInfoContentMaxWidth = 1080;
@@ -33,7 +34,7 @@ class DetailLoadingGuard extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Text('加载失败'),
-                const SizedBox(height: 8),
+                const SizedBox(height: kSpace8),
                 OutlinedButton(onPressed: onRetry, child: const Text('重试')),
               ],
             )
@@ -71,7 +72,8 @@ class DetailInfoRow extends StatelessWidget {
               fontWeight: ok! ? null : FontWeight.w600,
             );
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+      padding:
+          const EdgeInsets.symmetric(horizontal: kSpace16, vertical: kSpace4),
       child: Row(
         children: [
           SizedBox(
@@ -114,7 +116,7 @@ class InfoCard extends StatelessWidget {
     this.trailing,
     required this.child,
     this.onTap,
-    this.padding = const EdgeInsets.all(16),
+    this.padding = const EdgeInsets.all(kSpace16),
   });
 
   @override
@@ -139,7 +141,7 @@ class InfoCard extends StatelessWidget {
                           ?.copyWith(fontWeight: FontWeight.w600),
                     ),
                     if (subtitle != null) ...[
-                      const SizedBox(height: 2),
+                      const SizedBox(height: kSpace4),
                       Text(
                         subtitle!,
                         style: text.bodySmall?.copyWith(
@@ -151,12 +153,12 @@ class InfoCard extends StatelessWidget {
                 ),
               ),
               if (trailing != null) ...[
-                const SizedBox(width: 8),
+                const SizedBox(width: kSpace8),
                 trailing!,
               ],
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: kSpace12),
           child,
         ],
       ),
@@ -233,7 +235,7 @@ class StatTile extends StatelessWidget {
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: kSpace4),
         Text(
           label,
           maxLines: 1,
@@ -309,7 +311,7 @@ class CoverageCell extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: kSpace8),
             Text(
               valueLabel ?? '${(pct * 100).toStringAsFixed(0)}%',
               style: text.bodySmall?.copyWith(
@@ -320,9 +322,9 @@ class CoverageCell extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: kSpace4),
         ClipRRect(
-          borderRadius: BorderRadius.circular(2),
+          borderRadius: BorderRadius.circular(kRadius4),
           child: LinearProgressIndicator(
             value: pct,
             minHeight: 4,
@@ -430,18 +432,19 @@ class _InfoPill extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final color = active ? cs.primary : cs.onSurface.withValues(alpha: 0.72);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding:
+          const EdgeInsets.symmetric(horizontal: kSpace12, vertical: kSpace8),
       decoration: BoxDecoration(
         border: Border.all(
           color: active ? cs.primary.withValues(alpha: 0.6) : cs.outlineVariant,
         ),
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(kRadius16),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(icon, size: 16, color: color),
-          const SizedBox(width: 5),
+          const SizedBox(width: kSpace4),
           Text(
             text,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -449,7 +452,7 @@ class _InfoPill extends StatelessWidget {
                   fontWeight: active ? FontWeight.w600 : null,
                 ),
           ),
-          const SizedBox(width: 2),
+          const SizedBox(width: kSpace4),
           Icon(Icons.arrow_drop_down, size: 18, color: color),
         ],
       ),
@@ -475,13 +478,13 @@ class LibraryTogglePill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(kRadius16),
       onTap: () {
         Haptics.fire(HapticStrength.selection);
         onChanged(!selected);
       },
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
+        padding: const EdgeInsets.symmetric(vertical: kSpace4),
         child: _InfoPill(
           icon: selected ? Icons.check : icon,
           text: label,
@@ -537,7 +540,7 @@ class LibraryFilterButton<T> extends StatelessWidget {
                       ? Icon(Icons.check, size: 16, color: cs.primary)
                       : null,
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: kSpace8),
                 Text(
                   option.$2,
                   style: option.$1 == value
@@ -552,7 +555,7 @@ class LibraryFilterButton<T> extends StatelessWidget {
           ),
       ],
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
+        padding: const EdgeInsets.symmetric(vertical: kSpace4),
         child: _InfoPill(
           icon: Icons.filter_list,
           text: '$label：$current',
@@ -608,7 +611,7 @@ class LibrarySortMenu extends StatelessWidget {
                       ? Icon(Icons.check, size: 16, color: cs.primary)
                       : null,
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: kSpace8),
                 Expanded(
                   child: Text(
                     option.$2,
@@ -631,7 +634,7 @@ class LibrarySortMenu extends StatelessWidget {
           ),
       ],
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
+        padding: const EdgeInsets.symmetric(vertical: kSpace4),
         child: _InfoPill(
           icon: Icons.sort,
           text: '$label：$current ${ascending ? '↑' : '↓'}',
@@ -665,7 +668,7 @@ class LibraryDetailToolbar extends StatelessWidget {
       children: [
         if (summary != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            padding: const EdgeInsets.fromLTRB(kSpace16, kSpace12, kSpace16, 0),
             child: Text(
               summary!,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -675,28 +678,29 @@ class LibraryDetailToolbar extends StatelessWidget {
           ),
         if (search != null)
           Padding(
-            padding: EdgeInsets.fromLTRB(16, summary == null ? 12 : 8, 16, 0),
+            padding: EdgeInsets.fromLTRB(
+                kSpace16, summary == null ? 12 : 8, kSpace16, 0),
             child: search!,
           ),
         Padding(
           padding: EdgeInsets.fromLTRB(
-            16,
+            kSpace16,
             summary == null && search == null ? 12 : 8,
-            16,
-            4,
+            kSpace16,
+            kSpace4,
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                  spacing: kSpace8,
+                  runSpacing: kSpace8,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: actions,
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: kSpace12),
               Text(
                 countLabel,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(

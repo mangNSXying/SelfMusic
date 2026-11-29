@@ -14,6 +14,7 @@ import '../services/online_meta/online_meta_service.dart';
 import 'app_dialog_actions.dart';
 import 'app_toast.dart';
 import 'online_meta_dialog.dart';
+import '../theme/app_spacing.dart';
 
 /// 封面查看/更换窗口：显示当前封面，支持选择本地图片与在线获取。
 ///
@@ -75,12 +76,12 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
     try {
       final direct = context.read<DirectSourceManager>();
       final player = context.read<PlayerProvider>();
-      final svc = OnlineMetaService(
-          index: direct.index, settings: direct.settings);
+      final svc =
+          OnlineMetaService(index: direct.index, settings: direct.settings);
       final r = await svc.applyCover(widget.song, bytes,
           src: direct.sourceByKey(widget.song.sourceKey));
-      final updated = direct.index
-          .songByRef(widget.song.sourceKey, widget.song.sourceRef);
+      final updated =
+          direct.index.songByRef(widget.song.sourceKey, widget.song.sourceRef);
       if (updated != null) {
         // 先通知再判 mounted：保存后立刻关窗也不能丢掉全局刷新信号。
         direct.notifySongMetaChanged();
@@ -102,13 +103,12 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
     if (_busy || _saving) return;
     await showDialog<void>(
       context: context,
-      builder: (_) =>
-          OnlineMetaDialog(song: widget.song, initialTab: 1),
+      builder: (_) => OnlineMetaDialog(song: widget.song, initialTab: 1),
     );
     if (!mounted) return;
     final direct = context.read<DirectSourceManager>();
-    final fresh = direct.index
-        .songByRef(widget.song.sourceKey, widget.song.sourceRef);
+    final fresh =
+        direct.index.songByRef(widget.song.sourceKey, widget.song.sourceRef);
     setState(() {
       // 本地待保存选择保留（预览仍以 _mem 为准）；在线结果只刷新已保存路径。
       _path = (fresh ?? widget.song).coverPath;
@@ -123,9 +123,7 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
     } else {
       var ok = false;
       try {
-        ok = _path != null &&
-            _path!.isNotEmpty &&
-            File(_path!).existsSync();
+        ok = _path != null && _path!.isNotEmpty && File(_path!).existsSync();
       } catch (_) {
         ok = false;
       }
@@ -135,7 +133,7 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(Icons.image_not_supported_outlined, size: 48),
-                SizedBox(height: 8),
+                SizedBox(height: kSpace8),
                 Text('暂无封面'),
               ],
             );
@@ -148,7 +146,7 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
         child: Column(
           children: [
             Expanded(child: Center(child: preview)),
-            const SizedBox(height: 12),
+            const SizedBox(height: kSpace12),
             Row(
               children: [
                 Expanded(
@@ -158,7 +156,7 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
                     label: Text(_busy ? '处理中…' : '选择封面'),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: kSpace8),
                 Expanded(
                   child: FilledButton.icon(
                     onPressed: (_busy || _saving) ? null : _openOnline,
@@ -288,8 +286,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
   Future<void> _openOnline() async {
     await showDialog<void>(
       context: context,
-      builder: (_) =>
-          OnlineMetaDialog(song: widget.song, initialTab: 0),
+      builder: (_) => OnlineMetaDialog(song: widget.song, initialTab: 0),
     );
     if (!mounted) return;
     // 用户已有未保存编辑时保留现状，否则用在线新值回填。
@@ -316,8 +313,8 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
     try {
       final direct = context.read<DirectSourceManager>();
       final player = context.read<PlayerProvider>();
-      final svc = OnlineMetaService(
-          index: direct.index, settings: direct.settings);
+      final svc =
+          OnlineMetaService(index: direct.index, settings: direct.settings);
       final r = await svc.applyLyrics(widget.song, text,
           src: direct.sourceByKey(widget.song.sourceKey));
       // 先通知再判 mounted：保存后立刻关窗也不能丢掉全局刷新信号。
@@ -367,7 +364,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
                 ),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: kSpace4),
             Expanded(
               child: TextField(
                 controller: _controller,
@@ -382,7 +379,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
                 ),
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: kSpace12),
             Row(
               children: [
                 Expanded(
@@ -392,7 +389,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
                     label: const Text('选择歌词'),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: kSpace8),
                 Expanded(
                   child: FilledButton.icon(
                     onPressed: _busy ? null : _openOnline,

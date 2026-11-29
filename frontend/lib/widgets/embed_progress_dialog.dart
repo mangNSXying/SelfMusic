@@ -12,6 +12,7 @@ import '../services/tag_embed_service.dart';
 import '../utils/format_bytes.dart';
 import 'app_dialog_actions.dart';
 import 'app_toast.dart';
+import '../theme/app_spacing.dart';
 
 /// 嵌入流程结果（对话框返回值；[detail] 为失败/跳过原因）。
 enum EmbedOutcomeStatus { embedded, cancelled, failed, skipped }
@@ -99,8 +100,8 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
         });
         if (_denyReason != null) {
           if (widget.autoStart) {
-            Navigator.of(context).pop(
-                EmbedOutcome(EmbedOutcomeStatus.skipped, _denyReason));
+            Navigator.of(context)
+                .pop(EmbedOutcome(EmbedOutcomeStatus.skipped, _denyReason));
           }
           return; // 手动入口停在确认页（不可嵌入时显示原因）
         }
@@ -117,8 +118,7 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
     });
     if (widget.autoStart) {
       // 自动入口没有“确认页”可留：直接返回原因，由保存流程提示。
-      Navigator.of(context)
-          .pop(EmbedOutcome(EmbedOutcomeStatus.skipped, deny));
+      Navigator.of(context).pop(EmbedOutcome(EmbedOutcomeStatus.skipped, deny));
     }
   }
 
@@ -204,8 +204,7 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
         width: 340,
         child: _loading
             ? const SizedBox(
-                height: 120,
-                child: Center(child: CircularProgressIndicator()))
+                height: 120, child: Center(child: CircularProgressIndicator()))
             : _denyReason != null
                 ? Text(_denyReason!, textAlign: TextAlign.center)
                 : _started
@@ -251,48 +250,48 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
   }
 
   Widget _confirmBody(ColorScheme cs) {
-    final hint = TextStyle(
-        fontSize: 13, color: cs.onSurface.withValues(alpha: 0.6));
+    final hint =
+        TextStyle(fontSize: 13, color: cs.onSurface.withValues(alpha: 0.6));
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('目标', style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
-        const SizedBox(height: 4),
+        Text('目标',
+            style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
+        const SizedBox(height: kSpace4),
         Text(_target ?? widget.song.sourceRef,
             maxLines: 2, overflow: TextOverflow.ellipsis),
-        const SizedBox(height: 12),
-        Text('将嵌入', style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
-        const SizedBox(height: 4),
+        const SizedBox(height: kSpace12),
+        Text('将嵌入',
+            style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
+        const SizedBox(height: kSpace4),
         Row(
           children: [
             Icon(_hasLyrics ? Icons.check : Icons.close,
-                size: 18,
-                color: _hasLyrics ? Colors.green : cs.outline),
-            const SizedBox(width: 4),
+                size: 18, color: _hasLyrics ? Colors.green : cs.outline),
+            const SizedBox(width: kSpace4),
             const Text('歌词'),
-            const SizedBox(width: 16),
+            const SizedBox(width: kSpace16),
             Icon(_hasCover ? Icons.check : Icons.close,
-                size: 18,
-                color: _hasCover ? Colors.green : cs.outline),
-            const SizedBox(width: 4),
+                size: 18, color: _hasCover ? Colors.green : cs.outline),
+            const SizedBox(width: kSpace4),
             const Text('封面'),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: kSpace12),
         Text(
           _isLocal
               ? '本地文件：同目录 tmp+rename 原子替换，无上传流量。'
               : '远端文件：将产生约 ${_fmtBytes(_fileSize * 2)} 流量（整首下载＋整首上传），建议 Wi-Fi 下操作。',
           style: hint,
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: kSpace4),
         Text(
           '同名 sidecar（<stem>.lrc / cover.jpg）将在验签通过后删除；应用缓存保留；同曲在播将在写盘前自动暂停，完成后自动恢复。',
           style: hint,
         ),
         if (_error.isNotEmpty) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: kSpace8),
           Text(_error, style: TextStyle(color: cs.error, fontSize: 13)),
         ],
       ],
@@ -306,24 +305,22 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
       children: [
         Text(_phase?.label ?? '准备中…',
             style: const TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 12),
+        const SizedBox(height: kSpace12),
         _fraction == null
             ? const LinearProgressIndicator()
             : LinearProgressIndicator(value: _fraction!.clamp(0.0, 1.0)),
         if (_fraction != null) ...[
-          const SizedBox(height: 4),
+          const SizedBox(height: kSpace4),
           Text('${(_fraction!.clamp(0.0, 1.0) * 100).toStringAsFixed(0)}%',
               style: TextStyle(
-                  fontSize: 12,
-                  color: cs.onSurface.withValues(alpha: 0.6))),
+                  fontSize: 12, color: cs.onSurface.withValues(alpha: 0.6))),
         ],
         if (_error.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Text(_error,
-              style: TextStyle(color: cs.error, fontSize: 13)),
+          const SizedBox(height: kSpace8),
+          Text(_error, style: TextStyle(color: cs.error, fontSize: 13)),
         ],
         if (_aborted) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: kSpace8),
           Text('已请求取消：正在上传时会等整传完成后还原原文件（不再半截掐断）。',
               style: TextStyle(fontSize: 12, color: cs.error)),
         ],

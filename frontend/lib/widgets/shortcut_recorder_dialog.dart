@@ -9,6 +9,7 @@ import '../platform/harmonyos/ohos_global_hotkeys.dart';
 import '../shortcuts/shortcut_models.dart';
 import '../shortcuts/shortcut_settings.dart';
 import 'app_dialog_actions.dart';
+import '../theme/app_spacing.dart';
 
 class ShortcutRecorderDialog extends StatefulWidget {
   const ShortcutRecorderDialog({
@@ -147,11 +148,11 @@ class _ShortcutRecorderDialogState extends State<ShortcutRecorderDialog> {
             children: [
               Container(
                 width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: kSpace12, vertical: kSpace16),
                 decoration: BoxDecoration(
                   color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(kRadius8),
                 ),
                 child: Text(
                   preview,
@@ -161,7 +162,7 @@ class _ShortcutRecorderDialogState extends State<ShortcutRecorderDialog> {
               ),
               if (_error != null)
                 Padding(
-                  padding: const EdgeInsets.only(top: 10),
+                  padding: const EdgeInsets.only(top: kSpace12),
                   child: Text(
                     _error!,
                     style: TextStyle(
@@ -172,7 +173,7 @@ class _ShortcutRecorderDialogState extends State<ShortcutRecorderDialog> {
                 ),
               if (conflictText != null)
                 Padding(
-                  padding: const EdgeInsets.only(top: 10),
+                  padding: const EdgeInsets.only(top: kSpace12),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -181,7 +182,7 @@ class _ShortcutRecorderDialogState extends State<ShortcutRecorderDialog> {
                         size: 16,
                         color: Theme.of(context).colorScheme.tertiary,
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: kSpace8),
                       Expanded(
                         child: Text(
                           conflictText,
@@ -194,7 +195,7 @@ class _ShortcutRecorderDialogState extends State<ShortcutRecorderDialog> {
                     ],
                   ),
                 ),
-              const SizedBox(height: 8),
+              const SizedBox(height: kSpace8),
               Text(
                 widget.scope == ShortcutScope.global
                     ? _isOhos

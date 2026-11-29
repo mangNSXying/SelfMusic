@@ -713,6 +713,28 @@ abstract class MusicSource {
 - **睡眠定时四模式**：指定时间 / 时长 / 曲数 / 列表结尾（+ 播放完最后曲目）；「指定时长/曲数」滚轮选择并**记忆上次值**（`sleep_default_duration_minutes` / `sleep_default_count`）；「播放结束退出软件」仅当次生效（开时 `shutdown()` 后 `exit(0)`，否则暂停驻留）。
 - **播放页控件隐藏**（`player_auto_hide_idle_sec`，默认 5，0=不隐藏）：仅播放页计静置；超时淡出左上「返回内容」与封面右上「更多」两个纯入口；根布局 `Listener(translucent)` 任何触摸都重新计时，进入歌单页 / 歌词页 / 切到内容区不参与隐藏。
 
+### 间距与圆角 token
+
+`theme/app_spacing.dart` 是唯一的间距/圆角来源。间距取 4pt 网格，圆角取
+4 档 + 胶囊：
+
+| 类别 | token | 用途 |
+|------|-------|------|
+| 间距 | `kSpace4` / `kSpace8` / `kSpace12` / `kSpace16` / `kSpace24` | 紧 / 密 / 标准 / 页面基线 / 组间 |
+| 圆角 | `kRadius4` / `kRadius8` / `kRadius12` / `kRadius16` | 小色块 / 小标签 / 按钮·输入框·卡片 / 大卡·弹窗 |
+| 圆角 | `kRadiusPill` | 胶囊：芯片、搜索框、圆形色点（用足够大的值，与高度无关） |
+| 语义 | `kPagePadding` / `kSectionGap` | 有测试契约的两处，其余直接用刻度 |
+
+规则：
+
+- **名字即数值**。`kSpace12` 必须等于 12，`test/app_spacing_test.dart` 断言这一点。
+- **不新增中间值**。用不下 8px 就论证是不是布局本身有问题，而不是加一个 `kSpace6`。
+  确有必须（如与固定行高、精确几何绑定的位置），留在调用点并写注释说明原因。
+- **保留乘法结构**。`16 * scale` 写成 `kSpace16 * scale`，绝不折叠成常数——
+  否则大窗口下间距与 `appUiScaleOf` 脱钩。
+- `test/spacing_literals_test.dart` 扫描 `lib/`，发现网格外字面量即失败。
+  该测试带一份「允许清单」，新增项必须有理由。
+
 ### 列表 / 卡片 / 多选
 
 四层收口（此前同一形态在 10 处各写一遍）：

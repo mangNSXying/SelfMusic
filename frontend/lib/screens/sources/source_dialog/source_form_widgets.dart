@@ -3,7 +3,10 @@ import 'package:flutter/services.dart';
 
 import '../../../data/sources/music_source.dart';
 import '../../../platform/harmonyos/ohos_bootstrap.dart';
+import '../../../theme/app_spacing.dart';
 import '../../../widgets/inline_spinner.dart';
+import '../../../widgets/section_title.dart';
+import '../../../widgets/status_chip.dart';
 
 import 'source_form_ops.dart';
 
@@ -44,17 +47,11 @@ class SourceFormSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.only(top: 14, bottom: 8),
+          padding: const EdgeInsets.only(top: kSpace12, bottom: kSpace4),
           child: Row(
             children: [
               Expanded(
-                child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: cs.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
+                child: Text(title, style: groupTitleStyle(context)),
               ),
               if (trailing != null) trailing!,
             ],
@@ -89,7 +86,7 @@ class SourceFieldLabel extends StatelessWidget {
         );
     final noteText = note;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: kSpace4),
       child: Row(
         children: [
           Expanded(
@@ -101,7 +98,7 @@ class SourceFieldLabel extends StatelessWidget {
             ),
           ),
           if (noteText != null) ...[
-            const SizedBox(width: 12),
+            const SizedBox(width: kSpace12),
             Text(
               noteText,
               maxLines: 1,
@@ -297,16 +294,19 @@ class SourceFieldRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (compact) {
+      // 上下排列时的纵向间隔必须与 _buildRows 的字段间隔一致（4）：
+      // 半宽字段在窄屏折成上下两行，若这里沿用 12 会在密码/端口等
+      // half 字段前多出一截空隙，看起来「标签离上一个框更远」。
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [left, const SizedBox(height: 12), right],
+        children: [left, const SizedBox(height: kSpace4), right],
       );
     }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(child: left),
-        const SizedBox(width: 12),
+        const SizedBox(width: kSpace12),
         Expanded(child: right),
       ],
     );
@@ -347,7 +347,7 @@ class SourceSettingRow extends StatelessWidget {
                     ),
               ),
               if (description != null) ...[
-                const SizedBox(height: 2),
+                const SizedBox(height: kSpace4),
                 Text(
                   description!,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -358,7 +358,7 @@ class SourceSettingRow extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: kSpace12),
         trailing,
       ],
     );
@@ -396,13 +396,13 @@ class ConnectionTestRow extends StatelessWidget {
       children: [
         if (status != ConnectionStatus.idle) ...[
           _statusChip(context),
-          const SizedBox(width: 8),
+          const SizedBox(width: kSpace8),
         ],
         TextButton.icon(
           onPressed: (!enabled || busy) ? null : onTest,
           style: TextButton.styleFrom(
             minimumSize: const Size(0, 30),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: kSpace8),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             textStyle: Theme.of(context)
                 .textTheme
@@ -440,31 +440,12 @@ class ConnectionTestRow extends StatelessWidget {
           result?.message ?? '失败',
         ),
     };
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 168),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: fg),
-          const SizedBox(width: 4),
-          Flexible(
-            child: Text(
-              text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: fg,
-                    fontWeight: FontWeight.w600,
-                  ),
-            ),
-          ),
-        ],
-      ),
+    return StatusChip(
+      text: text,
+      foreground: fg,
+      background: bg,
+      icon: icon,
+      maxWidth: 168,
     );
   }
 }
@@ -493,9 +474,10 @@ class SourceCollapsibleHeader extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return InkWell(
       onTap: enabled ? onTap : null,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(kRadius12),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(
+            horizontal: kSpace12, vertical: kSpace12),
         child: Row(
           children: [
             Icon(
@@ -503,7 +485,7 @@ class SourceCollapsibleHeader extends StatelessWidget {
               size: 18,
               color: cs.onSurfaceVariant,
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: kSpace8),
             Text(
               title,
               style: Theme.of(context)
@@ -512,7 +494,7 @@ class SourceCollapsibleHeader extends StatelessWidget {
                   ?.copyWith(fontWeight: FontWeight.w600),
             ),
             if (summary != null && summary!.isNotEmpty) ...[
-              const SizedBox(width: 8),
+              const SizedBox(width: kSpace8),
               Expanded(
                 child: Text(
                   summary!,
@@ -525,7 +507,7 @@ class SourceCollapsibleHeader extends StatelessWidget {
               ),
             ] else
               const Spacer(),
-            for (final w in trailing) ...[const SizedBox(width: 4), w],
+            for (final w in trailing) ...[const SizedBox(width: kSpace4), w],
           ],
         ),
       ),
@@ -534,6 +516,5 @@ class SourceCollapsibleHeader extends StatelessWidget {
 }
 
 /// 播放链路单选的说明文字（主源/备用源共用同一句）。
-String playbackRouteNote(SourceRoute route) => route == SourceRoute.direct
-    ? '强制走原生直连'
-    : '设置开代理后才生效';
+String playbackRouteNote(SourceRoute route) =>
+    route == SourceRoute.direct ? '强制走原生直连' : '设置开代理后才生效';

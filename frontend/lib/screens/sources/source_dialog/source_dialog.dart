@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../../../theme/app_spacing.dart';
 import 'package:provider/provider.dart';
 
 import '../../../data/sources/local_file_direct_source.dart';
@@ -77,7 +79,9 @@ class _SourceDialogState extends State<SourceDialog> {
     // SFTP/SMB/本地路径不走 HTTP，禁止挂此逻辑。
     _baseUrlFocus = FocusNode();
     _baseUrlFocus.addListener(() {
-      if (!_baseUrlFocus.hasFocus && mounted && _form.kind == SourceKind.webdav) {
+      if (!_baseUrlFocus.hasFocus &&
+          mounted &&
+          _form.kind == SourceKind.webdav) {
         if (autoCompleteUrlController(_form[SourceFieldId.baseUrl])) {
           setState(() {});
         }
@@ -285,8 +289,8 @@ class _SourceDialogState extends State<SourceDialog> {
       setState(() => _error = '${fallbackLabel(slot)}：${e.message}');
     } catch (e) {
       if (!mounted) return;
-      setState(() =>
-          _error = '${fallbackLabel(slot)}：读取密钥文件失败：${normalizeSourceError(e)}');
+      setState(() => _error =
+          '${fallbackLabel(slot)}：读取密钥文件失败：${normalizeSourceError(e)}');
     }
   }
 
@@ -315,7 +319,8 @@ class _SourceDialogState extends State<SourceDialog> {
     }
     String? fbErr;
     try {
-      fbErr = direct.validateFallbacks(_form.kind.name, valid.raw, fallbackMaps);
+      fbErr =
+          direct.validateFallbacks(_form.kind.name, valid.raw, fallbackMaps);
     } catch (_) {}
     if (fbErr != null) {
       setState(() => _error = fbErr);
@@ -402,7 +407,8 @@ class _SourceDialogState extends State<SourceDialog> {
         // 固定宽 512：`AlertDialog` 的内容会被包进 `IntrinsicWidth`，因此
         // content 里不能放 `LayoutBuilder` 或 shrink-wrap 不了的 viewport；
         // 用定宽而不是外层 `constraints` 撑开，窄屏由系统钳制。
-        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        insetPadding: const EdgeInsets.symmetric(
+            horizontal: kSpace24, vertical: kSpace24),
         // 编辑态的类型是既定事实（updateSource 无类型迁移），放在标题右侧
         // 做注解，不再单占一段「类型」分组。
         title: Row(
@@ -415,7 +421,7 @@ class _SourceDialogState extends State<SourceDialog> {
               ),
             ),
             if (_isEdit) ...[
-              const SizedBox(width: 10),
+              const SizedBox(width: kSpace12),
               _KindChip(kind: _form.kind),
             ],
           ],
@@ -483,7 +489,7 @@ class _SourceDialogState extends State<SourceDialog> {
                   onPickKeyFile: _importFallbackKey,
                 ),
                 if (_error != null) ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: kSpace12),
                   Text(_error!, style: TextStyle(color: cs.error)),
                 ],
               ],
@@ -522,7 +528,7 @@ class _KindChip extends StatelessWidget {
       SourceKind.sftp => (Icons.storage_outlined, 'SFTP'),
     };
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(kRadiusPill),
       side: BorderSide(color: cs.primary.withValues(alpha: 0.35)),
     );
     return Material(
@@ -530,12 +536,13 @@ class _KindChip extends StatelessWidget {
       shape: shape,
       clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        padding:
+            const EdgeInsets.symmetric(horizontal: kSpace8, vertical: kSpace4),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, size: 14, color: cs.onPrimaryContainer),
-            const SizedBox(width: 5),
+            const SizedBox(width: kSpace4),
             Text(
               label,
               style: TextStyle(

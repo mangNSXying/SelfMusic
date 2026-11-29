@@ -31,6 +31,7 @@ import 'source_browse_view.dart';
 
 import 'source_dialog/source_dialog.dart';
 import '../../widgets/source_line_menu.dart';
+import '../../theme/app_spacing.dart';
 
 /// 播放源管理页：直连源（本地 / SMB / WebDAV / SFTP）列表（支持列表/卡片切换）。
 ///
@@ -113,7 +114,7 @@ class _SourcesScreenState extends State<SourcesScreen>
           Expanded(
             child: sources.isEmpty
                 ? Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    padding: const EdgeInsets.symmetric(vertical: kSpace24),
                     child: Text(all.isEmpty ? '尚未添加播放源，点右下角「+」添加' : '无匹配播放源',
                         textAlign: TextAlign.center,
                         style: TextStyle(color: scheme.onSurfaceVariant)),
@@ -227,7 +228,7 @@ class _SourceKindIcon extends StatelessWidget {
     }
     if (!framed) {
       return Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(kSpace16),
         child: Center(child: content),
       );
     }
@@ -407,8 +408,7 @@ Future<void> _pushSource(
   try {
     final queued = await direct.pushSourceToServer(sourceKey);
     if (!context.mounted) return;
-    AppToast.show(queued ? '已加入同步队列，稍后自动上推' : '该源已是最新，无需推送',
-        isError: false);
+    AppToast.show(queued ? '已加入同步队列，稍后自动上推' : '该源已是最新，无需推送', isError: false);
   } catch (e) {
     if (!context.mounted) return;
     AppToast.show('推送失败：$e', isError: true);

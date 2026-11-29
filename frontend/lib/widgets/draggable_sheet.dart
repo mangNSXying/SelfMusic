@@ -8,6 +8,7 @@ import '../services/haptics.dart';
 import '../utils/motion.dart';
 import 'count_header.dart';
 import 'row_list.dart';
+import '../theme/app_spacing.dart';
 
 /// 统一拖拽式窗口的尺寸配置（`DraggableScrollableSheet` 同名参数透传）。
 class AppSheetConfig {
@@ -322,8 +323,7 @@ class AppSheetTitleBar extends StatelessWidget {
     // 尺寸控制器（经 [AppSheetScope] 下发）：头部当抓手拖动时直接改窗口高度。
     // 无控制器 = 整页形态（宽屏详情页）：不画把手，也少去把手占位。
     final controller = AppSheetScope.controllerOf(context);
-    final canDrag =
-        controller != null && !AppSheetScope.dismissingOf(context);
+    final canDrag = controller != null && !AppSheetScope.dismissingOf(context);
     final dragController = canDrag ? controller : null;
     // 用 [heightOf] 固定总高：钉住的 head 声明高度须与子树实际高度严格一致，
     // 否则 SliverPersistentHeader 会因 layoutExtent/paintExtent 不等而断言。
@@ -344,28 +344,28 @@ class AppSheetTitleBar extends StatelessWidget {
         // 即直接收起（路由/悬浮层共用）。
         onVerticalDragEnd: dragController == null
             ? null
-            : (DragEndDetails d) =>
-                _settleSize(context, dragController, d),
+            : (DragEndDetails d) => _settleSize(context, dragController, d),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             // 拖拽把手（视觉提示；整头都是拖拽/滚动入口）。
             if (controller != null)
               Padding(
-                padding: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsets.only(top: kSpace8),
                 child: Container(
                   key: const ValueKey('app_sheet_handle'),
                   width: 36,
                   height: 4,
                   decoration: BoxDecoration(
                     color: cs.outlineVariant,
-                    borderRadius: BorderRadius.circular(2),
+                    borderRadius: BorderRadius.circular(kRadius4),
                   ),
                 ),
               ),
             // 标题行：单行省略 + 关闭按钮（整页形态：返回箭头，无关闭按钮）。
             Padding(
-              padding: EdgeInsets.fromLTRB(leading == null ? 16 : 4, 8, 4, 4),
+              padding: EdgeInsets.fromLTRB(
+                  leading == null ? 16 : 4, kSpace8, kSpace4, kSpace4),
               child: Row(
                 children: [
                   if (leading != null) leading!,
@@ -566,9 +566,7 @@ class AppSheetLauncher {
       _remove();
       return;
     }
-    _progress
-        .animateTo(0.0, curve: kPageMotionCurve)
-        .whenComplete(_remove);
+    _progress.animateTo(0.0, curve: kPageMotionCurve).whenComplete(_remove);
   }
 
   void _remove() {

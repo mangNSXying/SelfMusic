@@ -23,6 +23,7 @@ import '../../widgets/single_choice_dialog.dart';
 import '../../widgets/wheel_picker_dialog.dart';
 import 'keep_awake_device_dialog.dart';
 import 'settings_focus.dart';
+import '../../theme/app_spacing.dart';
 
 /// 播放设置（settings.md §3.2）：播放行为 / 随机权重 / 音效 / 播放保护。
 class PlaybackSection extends StatefulWidget {
@@ -340,12 +341,12 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
   Widget _eqNote(String text) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, kSpace8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(Icons.info_outline, size: 16, color: cs.primary),
-          const SizedBox(width: 6),
+          const SizedBox(width: kSpace8),
           Expanded(
             child: Text(
               text,
@@ -369,7 +370,8 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+          padding:
+              const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace4),
           child: Row(
             children: [
               Text('预设',
@@ -377,7 +379,7 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
                       fontSize: 13,
                       color: cs.onSurfaceVariant,
                       fontWeight: FontWeight.w600)),
-              const SizedBox(width: 10),
+              const SizedBox(width: kSpace12),
               if (preset == null)
                 Text('自定义', style: TextStyle(fontSize: 12, color: cs.primary)),
               const Spacer(),
@@ -393,7 +395,8 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          padding:
+              const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace8),
           // 预设与全站其它单选组同一套控件（填充选中），不再用横向滚动的
           // ChoiceChip——两者视觉不同族且滚动区在小窗口里容易误触。
           child: SingleChoiceGroup<String>(
@@ -410,9 +413,9 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
             },
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: kSpace8),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          padding: const EdgeInsets.symmetric(horizontal: kSpace12),
           child: EqCurveEditor(
             key: const ValueKey('eq-curve'),
             gains: eqBands,
@@ -424,11 +427,11 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+          padding: const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, 0),
           child: Row(
             children: [
               const Icon(Icons.tune, size: 18),
-              const SizedBox(width: 8),
+              const SizedBox(width: kSpace8),
               const Text('前级', style: TextStyle(fontSize: 13)),
               Expanded(
                 child: Slider(
@@ -460,7 +463,7 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+          padding: const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, kSpace4),
           child: Text(
             '前级衰减用于抵消正增益叠加造成的削波，默认 0 dB',
             style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
@@ -469,12 +472,12 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
         ExpansionTile(
           key: const ValueKey('eq-band-sliders'),
           title: const Text('逐段微调', style: TextStyle(fontSize: 14)),
-          tilePadding: const EdgeInsets.symmetric(horizontal: 16),
-          childrenPadding: const EdgeInsets.only(bottom: 8),
+          tilePadding: const EdgeInsets.symmetric(horizontal: kSpace16),
+          childrenPadding: const EdgeInsets.only(bottom: kSpace8),
           children: [
             for (var i = 0; i < kEqBandCount; i++)
               Padding(
-                padding: const EdgeInsets.only(left: 16, right: 16),
+                padding: const EdgeInsets.only(left: kSpace16, right: kSpace16),
                 child: Row(
                   children: [
                     SizedBox(
@@ -619,7 +622,7 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
             width: 380,
             child: working.isEmpty
                 ? const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 16),
+                    padding: EdgeInsets.symmetric(vertical: kSpace16),
                     child: Text('尚未配置区间：所有歌曲权重按 1.0（不削弱）。'),
                   )
                 : ListView(

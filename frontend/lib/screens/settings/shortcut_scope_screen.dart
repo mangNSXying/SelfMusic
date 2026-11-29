@@ -8,6 +8,7 @@ import '../../shortcuts/shortcut_models.dart';
 import '../../shortcuts/shortcut_settings.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/shortcut_recorder_dialog.dart';
+import '../../theme/app_spacing.dart';
 
 class ShortcutScopeScreen extends StatelessWidget {
   const ShortcutScopeScreen({super.key, required this.scope});
@@ -43,10 +44,11 @@ class ShortcutScopeScreen extends StatelessWidget {
             ],
           ),
           body: ListView(
-            padding: const EdgeInsets.symmetric(vertical: 12),
+            padding: const EdgeInsets.symmetric(vertical: kSpace12),
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                padding:
+                    const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, kSpace8),
                 child: Text(
                   scope == ShortcutScope.window
                       ? '应用窗口聚焦时生效；输入框聚焦时仅 Esc 可用。'
@@ -57,9 +59,10 @@ class ShortcutScopeScreen extends StatelessWidget {
               ),
               if (scope == ShortcutScope.global)
                 Card(
-                  margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  margin:
+                      const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, kSpace8),
                   child: Padding(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(kSpace12),
                     child: Text(
                       isOhos
                           ? '所有动作都可设置全局键，留空表示不注册。鸿蒙端至少需要 '
@@ -74,7 +77,8 @@ class ShortcutScopeScreen extends StatelessWidget {
                 ),
               for (final group in ShortcutGroup.values) ...[
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                  padding: const EdgeInsets.fromLTRB(
+                      kSpace16, kSpace12, kSpace16, kSpace4),
                   child: Text(
                     group.label,
                     style: TextStyle(
@@ -88,7 +92,7 @@ class ShortcutScopeScreen extends StatelessWidget {
                   if (action.group == group)
                     _tile(context, settings, action, isMac),
               ],
-              const SizedBox(height: 24),
+              const SizedBox(height: kSpace24),
             ],
           ),
         ),

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../shortcuts/shortcut_models.dart';
 import '../shortcuts/shortcut_settings.dart';
 import 'app_dialog_actions.dart';
+import '../theme/app_spacing.dart';
 
 Future<void> showShortcutHelpDialog(BuildContext context) {
   final settings = context.read<ShortcutSettings>();
@@ -24,7 +25,7 @@ Future<void> showShortcutHelpDialog(BuildContext context) {
                 settings,
                 ShortcutScope.window,
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: kSpace16),
               _section(
                 c,
                 '全局',
@@ -60,12 +61,12 @@ Widget _section(
             color: Theme.of(context).colorScheme.primary,
             fontWeight: FontWeight.w600,
           )),
-      const SizedBox(height: 4),
+      const SizedBox(height: kSpace4),
       if (actions.isEmpty)
         Text('未设置', style: Theme.of(context).textTheme.bodySmall),
       for (final action in actions)
         Padding(
-          padding: const EdgeInsets.symmetric(vertical: 3),
+          padding: const EdgeInsets.symmetric(vertical: kSpace4),
           child: Row(
             children: [
               Expanded(child: Text(action.label)),

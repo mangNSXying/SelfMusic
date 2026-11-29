@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../theme/app_spacing.dart';
 
 /// 内容页「左列表 / 右详情」分栏容器（大横屏 + 列表模式）。
 ///
@@ -85,8 +86,7 @@ class DetailPane extends StatelessWidget {
   Widget build(BuildContext context) {
     final body = detail;
     final child = body == null
-        ? _DetailPaneEmpty(
-            key: _emptyKey, icon: emptyIcon, text: emptyText)
+        ? _DetailPaneEmpty(key: _emptyKey, icon: emptyIcon, text: emptyText)
         // 用详情标识做 Key：换条目时旧页淡出、新页淡入，不混用 State。
         : KeyedSubtree(key: ObjectKey(detailKey ?? body), child: body);
     if (duration == Duration.zero) return child;
@@ -129,12 +129,12 @@ class _DetailPaneEmpty extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(kSpace24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, size: 56, color: cs.primary.withValues(alpha: 0.30)),
-            const SizedBox(height: 12),
+            const SizedBox(height: kSpace12),
             Text(
               text,
               textAlign: TextAlign.center,

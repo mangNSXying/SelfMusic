@@ -8,6 +8,7 @@ import 'app_dialog_actions.dart';
 import 'app_toast.dart';
 import 'row_action_button.dart';
 import 'wheel_picker_dialog.dart';
+import '../theme/app_spacing.dart';
 
 Future<void> showSleepTimerDialog(BuildContext context) {
   return showDialog<void>(
@@ -128,7 +129,7 @@ class _SleepTimerDialogState extends State<_SleepTimerDialog> {
                   ],
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: kSpace8),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('播放完最后的曲目', style: TextStyle(fontSize: 15)),
@@ -138,7 +139,7 @@ class _SleepTimerDialogState extends State<_SleepTimerDialog> {
                     ? null
                     : (v) => setState(() => _playThrough = v),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: kSpace4),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('播放结束退出软件', style: TextStyle(fontSize: 15)),
@@ -170,7 +171,7 @@ class _SleepTimerDialogState extends State<_SleepTimerDialog> {
     }
     return Row(children: [
       Text(_fmtTime(_time!), style: hint),
-      const SizedBox(width: 4),
+      const SizedBox(width: kSpace4),
       RowActionTextButton(
         label: '选择',
         onPressed: _pickTime,

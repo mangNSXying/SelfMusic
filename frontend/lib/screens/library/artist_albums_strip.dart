@@ -8,6 +8,7 @@ import '../../utils/zh_variant.dart';
 import '../../widgets/draggable_sheet.dart';
 import '../../widgets/song_tile.dart';
 import 'album_detail.dart';
+import '../../theme/app_spacing.dart';
 
 /// 歌手弹页的「专辑」区：把该歌手的歌曲按全局专辑分组键（专辑歌手? 否则曲目
 /// 歌手 + 专辑名）聚合，与列表行「N 张专辑」同一口径。点专辑打开其歌曲弹层
@@ -24,7 +25,7 @@ class ArtistAlbumsStrip extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+          padding: const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, kSpace4),
           child: Text('专辑 (${albums.length})',
               style: TextStyle(
                   fontSize: 12,
@@ -35,13 +36,13 @@ class ArtistAlbumsStrip extends StatelessWidget {
           height: 104,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.symmetric(horizontal: kSpace16),
             itemCount: albums.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 12),
+            separatorBuilder: (_, __) => const SizedBox(width: kSpace12),
             itemBuilder: (c, i) {
               final album = albums[i];
               return InkWell(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(kRadius8),
                 onTap: () => _openAlbumOfArtist(context, album),
                 child: SizedBox(
                   width: 72,
@@ -51,7 +52,7 @@ class ArtistAlbumsStrip extends StatelessWidget {
                       CoverThumb(
                           coverPath: album.coverPath,
                           fallbackIcon: Icons.album),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: kSpace4),
                       Text(zhDisplay(album.album),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,

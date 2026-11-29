@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/player_provider.dart';
+import '../theme/app_spacing.dart';
 
 /// 播放模式选择（stage2.md §3）：顺序 / 列表循环 / 单曲循环 / 随机播放。
 class PlayModeSelector extends StatelessWidget {
@@ -16,7 +17,7 @@ class PlayModeSelector extends StatelessWidget {
       children: [
         for (final m in PlayMode.values)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2),
+            padding: const EdgeInsets.symmetric(horizontal: kSpace4),
             child: IconButton(
               iconSize: 22,
               icon: Icon(_iconOf(m)),

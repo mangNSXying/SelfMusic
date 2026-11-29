@@ -20,6 +20,7 @@ import '../../widgets/app_toast.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/row_action_button.dart';
 import '../../widgets/settings_tile.dart';
+import '../../theme/app_spacing.dart';
 
 /// 「备份与迁移」入口：文件导出/导入与本机备份合并为一个弹窗。
 class BackupMigrationTile extends StatelessWidget {
@@ -85,8 +86,8 @@ class _BackupMigrationDialogState extends State<BackupMigrationDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Wrap(
-                spacing: 8,
-                runSpacing: 8,
+                spacing: kSpace8,
+                runSpacing: kSpace8,
                 children: [
                   OutlinedButton.icon(
                     icon: const Icon(Icons.file_download_outlined, size: 18),
@@ -114,17 +115,17 @@ class _BackupMigrationDialogState extends State<BackupMigrationDialog> {
               Text('本机备份',
                   style: TextStyle(
                       color: cs.primary, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 4),
+              const SizedBox(height: kSpace4),
               Text('点选备份恢复对应的设置或歌单',
                   style: Theme.of(context)
                       .textTheme
                       .bodySmall
                       ?.copyWith(color: cs.onSurface.withValues(alpha: 0.6))),
-              const SizedBox(height: 4),
+              const SizedBox(height: kSpace4),
               Flexible(
                 child: _backups.isEmpty
                     ? const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 16),
+                        padding: EdgeInsets.symmetric(vertical: kSpace16),
                         child: Text('暂无备份。点击上方「导出」创建。'),
                       )
                     : SingleChildScrollView(
@@ -152,7 +153,7 @@ class _BackupMigrationDialogState extends State<BackupMigrationDialog> {
     };
     return ListTile(
       dense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+      contentPadding: const EdgeInsets.symmetric(horizontal: kSpace4),
       leading: const Icon(Icons.description_outlined),
       title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text('$kindLabel · ${_sizeLabel(f.lengthSync())}'),

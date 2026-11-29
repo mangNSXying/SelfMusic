@@ -19,6 +19,7 @@ import '../../widgets/view_mode_toggle.dart';
 import 'artist_entries.dart';
 import 'shared.dart';
 import '../content/detail_pages.dart';
+import '../../theme/app_spacing.dart';
 
 /// 详情栈里的歌手身份键（歌手页左栏高亮口径）。
 ///
@@ -174,7 +175,7 @@ class _ArtistsViewState extends State<ArtistsView>
         if (lib.loading) const LinearProgressIndicator(minHeight: 2),
         if (lib.error != null)
           Padding(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.all(kSpace8),
               child:
                   Text(lib.error!, style: const TextStyle(color: Colors.red))),
         Expanded(

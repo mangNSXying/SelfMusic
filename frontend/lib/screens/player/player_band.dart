@@ -16,6 +16,7 @@ import '../../widgets/song_list.dart';
 
 import 'player_now_playing.dart';
 import 'queue_page.dart';
+import '../../theme/app_spacing.dart';
 
 /// 播放器带的「歌单页」（PageView 首页，左邻播放页）。
 ///
@@ -215,7 +216,7 @@ class EdgeArrow extends StatelessWidget {
             opacity: visible ? 1 : 0,
             duration: const Duration(milliseconds: 150),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
+              padding: const EdgeInsets.symmetric(horizontal: kSpace12),
               child: Material(
                 color: colorScheme.surface.withValues(alpha: 0.82),
                 elevation: 2,

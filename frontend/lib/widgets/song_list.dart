@@ -22,6 +22,7 @@ import 'selection_bar.dart';
 import 'song_collection_view.dart';
 import 'song_selection_actions.dart';
 import 'song_tile.dart';
+import '../theme/app_spacing.dart';
 
 export 'song_tile.dart';
 
@@ -303,7 +304,8 @@ class _SongListState extends State<SongList> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+          padding:
+              const EdgeInsets.fromLTRB(kSpace8, kSpace8, kSpace8, kSpace8),
           child: Row(
             children: [
               if (widget.onBack != null)
@@ -330,7 +332,7 @@ class _SongListState extends State<SongList> {
                   label: '播放',
                   onPressed: () => _playAll(replay: false),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: kSpace8),
                 HeaderActionButton(
                   primary: false,
                   icon: const Icon(Icons.replay),

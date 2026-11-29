@@ -10,6 +10,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import 'app_spacing.dart';
+
 /// 竖屏窗口的缩放口径：400×800 为 1.0，小窗口锁定 1.0，封顶 2.4。
 double portraitUiScale(Size viewport) {
   final w = math.max(1.0, viewport.width);
@@ -40,7 +42,9 @@ double _clampScale(double value, double max) =>
 const double kButtonHeight = 40;
 
 /// 标准按钮圆角（与输入框、卡片一致）。
-const double kButtonRadius = 12;
+///
+/// 值来自 [kRadius12]，避免「12」在两个 token 文件里各写一遍。
+const double kButtonRadius = kRadius12;
 
 /// 内容页计数栏/工具条按钮的边长。
 const double kToolbarButtonSize = 36;
@@ -102,9 +106,8 @@ const double kPlayerPrimaryButtonPadding = 8;
 /// 全部由上方 token 派生，工具行据此比对宽度口径，不再各写一个孤立的魔数。
 /// 内边距也必须随 scale（[kPlayerPrimaryButtonPadding] × scale），否则本行
 /// 是 `298×scale + 16` 而非纯正比，与工具行的比值会随缩放漂移。
-const double kPlayerControlsRowWidth =
-    kPlayerSecondaryButtonSize * 2 +
-        kPlayerSkipButtonSize * 2 +
-        kPlayerPrimaryButtonSize +
-        kPlayerPrimaryButtonPadding * 2 +
-        8 * 2;
+const double kPlayerControlsRowWidth = kPlayerSecondaryButtonSize * 2 +
+    kPlayerSkipButtonSize * 2 +
+    kPlayerPrimaryButtonSize +
+    kPlayerPrimaryButtonPadding * 2 +
+    8 * 2;

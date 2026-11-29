@@ -25,6 +25,7 @@ import '../../widgets/queue_song_tile.dart';
 import '../../widgets/song_row_view.dart';
 import '../../widgets/sort_menu_button.dart';
 import '../../widgets/toolbar_icon_button.dart';
+import '../../theme/app_spacing.dart';
 
 /// 当前播放队列页（改进.txt UI6）：无绑定歌单（全部歌曲/喜欢/专辑/歌手/播放源
 /// 点播等）时右滑进入的兜底页，展示运行时播放队列。
@@ -326,7 +327,7 @@ class _QueuePageState extends State<QueuePage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+          padding: const EdgeInsets.fromLTRB(kSpace8, kSpace8, kSpace8, 0),
           child: Row(
             children: [
               Expanded(
@@ -361,7 +362,7 @@ class _QueuePageState extends State<QueuePage> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(0, 4, 0, 0),
+          padding: const EdgeInsets.fromLTRB(0, kSpace4, 0, 0),
           child: _searchOrSelection(player, direct),
         ),
         const Divider(height: 1),

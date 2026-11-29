@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../utils/collection_sort.dart';
 import 'toolbar_icon_button.dart';
+import '../theme/app_spacing.dart';
 
 /// 内容页排序入口（挂在 CountHeader 右侧，与其它工具条菜单同一实现）。
 ///
@@ -148,7 +149,7 @@ class _Arrow extends StatelessWidget {
       child: Container(
         width: 34,
         height: 34,
-        margin: const EdgeInsets.only(right: 2),
+        margin: const EdgeInsets.only(right: kSpace4),
         alignment: Alignment.center,
         decoration: BoxDecoration(
           shape: BoxShape.circle,

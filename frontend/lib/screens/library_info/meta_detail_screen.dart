@@ -8,6 +8,7 @@ import '../../utils/zh_variant.dart';
 import '../../widgets/resizable_paginated_table.dart';
 import '../../widgets/table_columns.dart';
 import 'detail_shared.dart';
+import '../../theme/app_spacing.dart';
 
 /// 歌曲信息 → 元数据详情：精确到每一首歌，各维度“有没有 / 是什么”。
 ///
@@ -253,7 +254,7 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
           ],
           countLabel: '${rows.length} / ${all.length} 首',
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: kSpace4),
         Expanded(
           child: rows.isEmpty
               ? const Center(child: Text('无匹配歌曲'))
@@ -277,7 +278,7 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
       sortIndex: _sortMode,
       sortAscending: _ascending,
       onSortColumn: _onHeaderSort,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: kSpace16),
       rowHeight: 48,
       cellBuilder: _cell,
     );
@@ -316,13 +317,13 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
   Widget _narrowCards(List<MetaDetailRow> rows) {
     final cs = Theme.of(context).colorScheme;
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+      padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace24),
       itemCount: rows.length,
       itemBuilder: (context, i) {
         final r = rows[i];
         final missing = r.missingCount;
         return Card(
-          margin: const EdgeInsets.symmetric(vertical: 4),
+          margin: const EdgeInsets.symmetric(vertical: kSpace4),
           child: ExpansionTile(
             dense: true,
             // 展开态默认画上下分割线（dividerColor），卡片本身已有边界，去掉。
@@ -338,11 +339,12 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
               overflow: TextOverflow.ellipsis,
             ),
             trailing: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: kSpace8, vertical: kSpace4),
               decoration: BoxDecoration(
                 color: (missing == 0 ? cs.primary : cs.error)
                     .withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(kRadius12),
               ),
               child: Text(
                 missing == 0 ? '全齐' : '缺 $missing 项',
@@ -353,14 +355,15 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
             ),
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                padding:
+                    const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, kSpace12),
                 child: LayoutBuilder(
                   builder: (context, c) {
                     const gap = 12.0;
                     final width = (c.maxWidth - gap) / 2 - 0.5;
                     return Wrap(
                       spacing: gap,
-                      runSpacing: 10,
+                      runSpacing: kSpace12,
                       children: [
                         for (final d in dims)
                           SizedBox(
@@ -413,7 +416,7 @@ class _DimCell extends StatelessWidget {
             color: cs.onSurface.withValues(alpha: 0.55),
           ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: kSpace4),
         Text(
           value,
           style: text.bodySmall?.copyWith(

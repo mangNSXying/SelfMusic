@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../../../theme/app_spacing.dart';
 import 'package:flutter/services.dart';
 
 import '../../../data/sources/music_source.dart';
@@ -142,9 +144,8 @@ class SourceFormBuilder extends StatelessWidget {
         for (final section in sections)
           SourceFormSection(
             title: section.title,
-            trailing: section.trailing
-                ? sectionTrailing?.call(section.title)
-                : null,
+            trailing:
+                section.trailing ? sectionTrailing?.call(section.title) : null,
             children: _buildRows(context, section.rows),
           ),
       ],
@@ -167,7 +168,7 @@ class SourceFormBuilder extends StatelessWidget {
         } else {
           out.add(pair.removeAt(0));
         }
-        out.add(const SizedBox(height: 12));
+        out.add(const SizedBox(height: kSpace4));
       }
     }
 
@@ -181,16 +182,16 @@ class SourceFormBuilder extends StatelessWidget {
           } else {
             flushPair();
             out.add(w);
-            out.add(const SizedBox(height: 12));
+            out.add(const SizedBox(height: kSpace4));
           }
         case SourceKeyImportRow():
           flushPair();
           out.add(_keyImport(context));
-          out.add(const SizedBox(height: 12));
+          out.add(const SizedBox(height: kSpace4));
         case SourceLocalFilesRow():
           flushPair();
           out.add(_localFiles(context));
-          out.add(const SizedBox(height: 12));
+          out.add(const SizedBox(height: kSpace4));
         case SourceRouteRow():
           flushPair();
           // 行化：左「标题 + 说明」/ 右「当前值按钮组」，省掉独占一行的小节标题。
@@ -208,7 +209,7 @@ class SourceFormBuilder extends StatelessWidget {
                   : null,
             ),
           ));
-          out.add(const SizedBox(height: 12));
+          out.add(const SizedBox(height: kSpace4));
       }
     }
     flushPair();
@@ -286,26 +287,30 @@ class SourceFormBuilder extends StatelessWidget {
             : '已保存密钥 · ${pem.length} 字符';
 
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(kRadius12),
       side: BorderSide(
-        color: hasKey ? cs.outlineVariant : cs.outlineVariant.withValues(alpha: 0.7),
+        color: hasKey
+            ? cs.outlineVariant
+            : cs.outlineVariant.withValues(alpha: 0.7),
       ),
     );
     return Material(
-      color: hasKey ? cs.surface : cs.surfaceContainerHighest.withValues(alpha: 0.35),
+      color: hasKey
+          ? cs.surface
+          : cs.surfaceContainerHighest.withValues(alpha: 0.35),
       shape: shape,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         customBorder: shape,
         onTap: enabled ? onImportKeyFile : null,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+          padding:
+              const EdgeInsets.fromLTRB(kSpace12, kSpace8, kSpace8, kSpace8),
           child: Row(
             children: [
               Icon(Icons.key_outlined,
-                  size: 16,
-                  color: hasKey ? cs.primary : cs.onSurfaceVariant),
-              const SizedBox(width: 8),
+                  size: 16, color: hasKey ? cs.primary : cs.onSurfaceVariant),
+              const SizedBox(width: kSpace8),
               Expanded(
                 child: Text(
                   summary,
@@ -321,7 +326,7 @@ class SourceFormBuilder extends StatelessWidget {
                   onPressed: enabled ? onImportKeyFile : null,
                   style: TextButton.styleFrom(
                     minimumSize: const Size(0, 32),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: kSpace8),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                   child: const Text('更换'),
@@ -331,7 +336,7 @@ class SourceFormBuilder extends StatelessWidget {
                   onPressed: enabled ? onImportKeyFile : null,
                   style: TextButton.styleFrom(
                     minimumSize: const Size(0, 32),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: kSpace8),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                   child: const Text('导入'),
@@ -379,7 +384,7 @@ class SourceFormBuilder extends StatelessWidget {
         ),
         if (files.isEmpty)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+            padding: const EdgeInsets.symmetric(vertical: kSpace4),
             child: Text(
               '还没有选择文件。支持 mp3 / flac / m4a / aac / ogg / wav / aiff，单次最多 500 个。',
               style: Theme.of(context)
@@ -421,7 +426,7 @@ class SourceFormBuilder extends StatelessWidget {
             )
           else
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
+              padding: const EdgeInsets.symmetric(vertical: kSpace4),
               child: Text(
                 '文件清单已收起',
                 style: Theme.of(context)
@@ -436,9 +441,7 @@ class SourceFormBuilder extends StatelessWidget {
               child: TextButton.icon(
                 onPressed: onExpandLocalFiles,
                 icon: Icon(
-                  localFilesExpanded
-                      ? Icons.expand_less
-                      : Icons.expand_more,
+                  localFilesExpanded ? Icons.expand_less : Icons.expand_more,
                   size: 18,
                 ),
                 label: Text(localFilesExpanded ? '收起文件清单' : '展开文件清单'),
@@ -490,13 +493,13 @@ class _InlineSftpAuth extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     // 紧凑版：与输入框同高（44 → 34），放在 suffixIcon 位置不撑高文本框。
     return Padding(
-      padding: const EdgeInsets.only(right: 4),
+      padding: const EdgeInsets.only(right: kSpace4),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           for (final option in sftpAuthOptions) ...[
             if (option.value != sftpAuthOptions.first.value)
-              const SizedBox(width: 4),
+              const SizedBox(width: kSpace4),
             _InlineChoiceButton(
               label: option.label,
               selected: option.value == value,
@@ -548,11 +551,10 @@ class _InlineChoiceButton extends StatelessWidget {
             ? onAccent
             : idleFg;
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(9),
+      borderRadius: BorderRadius.circular(kRadius8),
       side: BorderSide(
-        color: selected
-            ? accent.withValues(alpha: enabled ? 1 : 0.4)
-            : idleBorder,
+        color:
+            selected ? accent.withValues(alpha: enabled ? 1 : 0.4) : idleBorder,
       ),
     );
     return Semantics(
@@ -570,7 +572,11 @@ class _InlineChoiceButton extends StatelessWidget {
           customBorder: shape,
           onTap: enabled ? onTap : null,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+            // 纵向 4 而非 8：这个按钮塞在 TextField 的 suffixIcon 里，
+            // 撑高 2px 就会把整个输入框顶高，密码/口令字段的标签看起来
+            // 就比邻居离框更远。
+            padding: const EdgeInsets.symmetric(
+                horizontal: kSpace8, vertical: kSpace4),
             child: Text(
               label,
               style: TextStyle(

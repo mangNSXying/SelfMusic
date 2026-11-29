@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/haptics.dart';
+import '../theme/app_spacing.dart';
 
 /// 设置页统一行：左侧上为名称、下为解释，右侧为当前设置。
 ///
@@ -108,14 +109,14 @@ class SettingsTile extends StatelessWidget {
         : cs.onSurface.withValues(alpha: 0.38);
 
     final row = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      padding: kSettingsTileInset,
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 40),
         child: Row(
           children: [
             if (leading != null) ...[
               leading!,
-              const SizedBox(width: 12),
+              const SizedBox(width: kSpace12),
             ],
             Expanded(
               child: Column(
@@ -127,7 +128,7 @@ class SettingsTile extends StatelessWidget {
                     style: textTheme.bodyLarge?.copyWith(color: titleColor),
                   ),
                   if (description != null) ...[
-                    const SizedBox(height: 2),
+                    const SizedBox(height: kSpace4),
                     Text(
                       description!,
                       style: textTheme.bodySmall?.copyWith(color: descColor),
@@ -137,7 +138,7 @@ class SettingsTile extends StatelessWidget {
               ),
             ),
             if (trailing != null) ...[
-              const SizedBox(width: 12),
+              const SizedBox(width: kSpace12),
               trailing!,
             ],
           ],
@@ -172,7 +173,7 @@ class SettingsActionText extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final color = enabled ? cs.primary : cs.onSurface.withValues(alpha: 0.38);
     return Padding(
-      padding: const EdgeInsets.only(right: 4),
+      padding: const EdgeInsets.only(right: kSpace4),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -185,7 +186,7 @@ class SettingsActionText extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                 ),
           ),
-          const SizedBox(width: 2),
+          const SizedBox(width: kSpace4),
           Icon(Icons.chevron_right, size: 16, color: color),
         ],
       ),
@@ -211,7 +212,7 @@ class SettingsValueText extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     // 开关控件宽 60、轨道宽 52，左右各留 4；文字右缘对齐轨道而非控件外框。
     return Padding(
-      padding: const EdgeInsets.only(right: 4),
+      padding: const EdgeInsets.only(right: kSpace4),
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth),
         child: Text(

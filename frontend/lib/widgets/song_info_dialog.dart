@@ -21,6 +21,7 @@ import 'embed_progress_dialog.dart';
 import 'online_meta_dialog.dart';
 import 'song_media_edit_dialog.dart';
 import 'song_row_view.dart';
+import '../theme/app_spacing.dart';
 
 /// 歌曲信息弹窗（唯一入口，全源）：封面 + 基本信息 / 歌词 / 音频信息 /
 /// 播放统计 / 来源。
@@ -102,15 +103,15 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     _artist = TextEditingController(text: _cur.artist ?? '');
     _albumArtist = TextEditingController(text: _cur.albumArtist ?? '');
     _album = TextEditingController(text: _cur.albumName ?? '');
-    _year = TextEditingController(
-        text: _cur.year == null ? '' : '${_cur.year}');
+    _year =
+        TextEditingController(text: _cur.year == null ? '' : '${_cur.year}');
     _seedBaseline();
     _titleFilled = _cur.title.trim().isNotEmpty;
     for (final c in _controllers) {
       c.addListener(_onFieldChanged);
     }
-    _lyricSummary = _summarize(
-        _direct.index.lyricsOf(_cur.sourceKey, _cur.sourceRef));
+    _lyricSummary =
+        _summarize(_direct.index.lyricsOf(_cur.sourceKey, _cur.sourceRef));
   }
 
   @override
@@ -259,18 +260,14 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
       if (!mounted) return;
       Navigator.of(context).pop();
       final baseLabel = hasFieldEdit
-          ? (base.isDirect
-              ? '已保存歌曲信息（扫描不再覆盖）'
-              : '已保存歌曲信息（本地覆盖）')
+          ? (base.isDirect ? '已保存歌曲信息（扫描不再覆盖）' : '已保存歌曲信息（本地覆盖）')
           : null;
       AppToast.show(
         switch (embed?.status) {
-          EmbedOutcomeStatus.embedded => baseLabel == null
-              ? '已内嵌歌词/封面到歌曲文件'
-              : '$baseLabel，并已将歌词/封面内嵌到歌曲文件',
-          EmbedOutcomeStatus.cancelled => baseLabel == null
-              ? '嵌入已取消（仅应用缓存）'
-              : '$baseLabel，嵌入已取消（仅应用缓存）',
+          EmbedOutcomeStatus.embedded =>
+            baseLabel == null ? '已内嵌歌词/封面到歌曲文件' : '$baseLabel，并已将歌词/封面内嵌到歌曲文件',
+          EmbedOutcomeStatus.cancelled =>
+            baseLabel == null ? '嵌入已取消（仅应用缓存）' : '$baseLabel，嵌入已取消（仅应用缓存）',
           EmbedOutcomeStatus.failed => baseLabel == null
               ? '未嵌入：${embed?.detail}'
               : '$baseLabel，未嵌入：${embed?.detail}',
@@ -366,16 +363,15 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     final fresh =
         _direct.index.songByRef(widget.song.sourceKey, widget.song.sourceRef);
     return (
-      lyrics: _direct.index.lyricsOf(
-          widget.song.sourceKey, widget.song.sourceRef),
+      lyrics:
+          _direct.index.lyricsOf(widget.song.sourceKey, widget.song.sourceRef),
       cover: (fresh ?? widget.song).coverPath,
     );
   }
 
   /// 子窗/在线窗回来后，若歌词或封面确有变化且当前是内嵌模式，
   /// 则标记「待写入文件」，让保存按钮出现（内嵌只在本窗点保存时执行）。
-  void _markPendingEmbedIfChanged(
-      ({String? lyrics, String? cover}) before) {
+  void _markPendingEmbedIfChanged(({String? lyrics, String? cover}) before) {
     if (!_embedMode) return;
     final now = _mediaStamp();
     if (now.lyrics == before.lyrics && now.cover == before.cover) return;
@@ -412,8 +408,7 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
       if (SongRowView.formatTextOf(song) != null)
         _ro('格式', SongRowView.formatTextOf(song)!),
       if (unread || SongRowView.bitrateTextOf(song) != null)
-        _ro('码率',
-            unread ? Song.unreadLabel : SongRowView.bitrateTextOf(song)!,
+        _ro('码率', unread ? Song.unreadLabel : SongRowView.bitrateTextOf(song)!,
             unread: unread),
       if (SongRowView.sizeTextOf(song) != null)
         _ro('大小', SongRowView.sizeTextOf(song)!),
@@ -517,7 +512,8 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     );
   }
 
-  Widget _ro(String label, String value, {bool unread = false, bool mono = false}) {
+  Widget _ro(String label, String value,
+      {bool unread = false, bool mono = false}) {
     final f = _Field(label, value, unread: unread, mono: mono);
     return _FieldTile(
       field: f,
@@ -536,14 +532,17 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
   }) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: EdgeInsets.only(top: first ? 4 : 14, bottom: 2),
+      padding: EdgeInsets.only(
+        top: first ? kSpace4 : kSpace16,
+        bottom: kSpace4,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _sectionLabel(context, label, cs),
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
+            spacing: kSpace8,
+            runSpacing: kSpace8,
             crossAxisAlignment: WrapCrossAlignment.start,
             children: children,
           ),
@@ -559,7 +558,7 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
   ) {
     return Padding(
       // 歌词栏的标题与入口行之间留 8，与字段区一致。
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: kSpace8),
       child: Text(
         label,
         style: TextStyle(
@@ -574,25 +573,25 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
 
   Widget _lyricsSection(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final summary = _lyricSummary == '无'
-        ? '无（点击设置）'
-        : '$_lyricSummary（点击查看/编辑）';
+    final summary =
+        _lyricSummary == '无' ? '无（点击设置）' : '$_lyricSummary（点击查看/编辑）';
     return Padding(
-      padding: const EdgeInsets.only(top: 14, bottom: 2),
+      padding: const EdgeInsets.only(top: kSpace16, bottom: kSpace4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _sectionLabel(context, '歌词', cs),
           InkWell(
             onTap: _openLyrics,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(kRadius8),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: kSpace8, vertical: kSpace4),
               child: Row(
                 children: [
                   Icon(Icons.lyrics_outlined,
                       size: 16, color: cs.onSurface.withValues(alpha: 0.55)),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: kSpace8),
                   Expanded(
                     child: Text(
                       summary,
@@ -616,11 +615,11 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
 
   Widget _actionRow(BuildContext context, bool canEmbed) {
     return Padding(
-      padding: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.only(top: kSpace12),
       child: Align(
         alignment: Alignment.centerLeft,
         child: Wrap(
-          spacing: 4,
+          spacing: kSpace4,
           children: [
             TextButton.icon(
               onPressed: _saving ? null : _openOnline,
@@ -661,7 +660,8 @@ class _Field {
   /// 该值仍是「待读取」占位。
   final bool unread;
 
-  const _Field(this.label, this.value, {this.mono = false, this.unread = false});
+  const _Field(this.label, this.value,
+      {this.mono = false, this.unread = false});
 
   /// 字段身份：标签+值共同决定，供展开态与动画 key 使用。
   String get key => '$label\u0000$value';
@@ -709,11 +709,11 @@ class _CoverHead extends StatelessWidget {
         Positioned.fill(
           child: DecoratedBox(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(kRadius16),
               color: cs.primary.withValues(alpha: 0.10),
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(kRadius16),
               child: image,
             ),
           ),
@@ -727,7 +727,7 @@ class _CoverHead extends StatelessWidget {
                 if (states.contains('喜欢'))
                   const Icon(Icons.favorite, size: 16, color: Colors.pink),
                 if (states.contains('喜欢') && states.contains('不喜欢'))
-                  const SizedBox(width: 4),
+                  const SizedBox(width: kSpace4),
                 if (states.contains('不喜欢'))
                   const Icon(Icons.thumb_down, size: 16, color: Colors.orange),
               ],
@@ -737,7 +737,7 @@ class _CoverHead extends StatelessWidget {
     );
 
     return Padding(
-      padding: const EdgeInsets.only(top: 4, bottom: 6),
+      padding: const EdgeInsets.only(top: kSpace4, bottom: kSpace8),
       child: Center(
         child: Tooltip(
           message: '查看/更换封面',
@@ -854,7 +854,9 @@ class _EditableFieldTileState extends State<_EditableFieldTile> {
       return _FieldTile(
         field: _Field(
           widget.label,
-          raw.isEmpty ? (widget.unread ? Song.unreadLabel : '—') : zhDisplay(raw),
+          raw.isEmpty
+              ? (widget.unread ? Song.unreadLabel : '—')
+              : zhDisplay(raw),
           unread: raw.isEmpty && widget.unread,
         ),
         selected: false,
@@ -868,13 +870,14 @@ class _EditableFieldTileState extends State<_EditableFieldTile> {
       constraints: const BoxConstraints(minWidth: 220, maxWidth: 380),
       child: Padding(
         // 与查看态字段块同一外框（6/5），切换时不跳位。
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+        padding:
+            const EdgeInsets.symmetric(horizontal: kSpace8, vertical: kSpace4),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: const EdgeInsets.only(bottom: 4),
+              padding: const EdgeInsets.only(bottom: kSpace4),
               child: Text(
                 widget.label,
                 style: TextStyle(
@@ -922,8 +925,8 @@ class _EditableFieldTileState extends State<_EditableFieldTile> {
                       borderSide: BorderSide(color: cs.primary, width: 1.5),
                     ),
                     contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
+                      horizontal: kSpace12,
+                      vertical: kSpace8,
                     ),
                     hintText: widget.hint,
                     hintStyle: TextStyle(
@@ -998,9 +1001,10 @@ class _FieldTileState extends State<_FieldTile> {
         onTap: widget.onTap,
         onLongPress: widget.onCopy,
         onFocusChange: (v) => setState(() => _focused = v),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(kRadius8),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+          padding: const EdgeInsets.symmetric(
+              horizontal: kSpace8, vertical: kSpace4),
           child: Stack(
             clipBehavior: Clip.none,
             children: [
@@ -1053,7 +1057,7 @@ class _FieldTileState extends State<_FieldTile> {
                     height: 3,
                     decoration: BoxDecoration(
                       color: cs.primary,
-                      borderRadius: BorderRadius.circular(2),
+                      borderRadius: BorderRadius.circular(kRadius4),
                     ),
                   ),
                 ),

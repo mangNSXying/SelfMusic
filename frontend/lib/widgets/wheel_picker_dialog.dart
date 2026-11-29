@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../services/haptics.dart';
 import 'app_dialog_actions.dart';
+import '../theme/app_spacing.dart';
 
 /// 滚轮的一列：只负责展示文案，值由 [showWheelPickerDialog] 的 resultOf 反算。
 class WheelColumn {
@@ -274,7 +275,7 @@ class _WheelPickerDialogState<T> extends State<_WheelPickerDialog<T>> {
                   ],
                 ),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: kSpace4),
               if (hint != null)
                 Text(
                   hint,

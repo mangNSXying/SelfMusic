@@ -18,6 +18,7 @@ import '../utils/build_stamp.dart';
 import '../widgets/app_dialog_actions.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/row_action_button.dart';
+import '../theme/app_spacing.dart';
 
 /// 反馈收信人。
 const String kFeedbackEmail = 'kon@shamiko.site';
@@ -35,13 +36,14 @@ class AboutScreen extends StatelessWidget {
     // 更新源标签：进页时读取一次即可（本页非响应式，切换源后重进即更新）。
     final source = context.read<DirectSourceManager>().settings.updateSource;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+      padding:
+          const EdgeInsets.fromLTRB(kSpace16, kSpace24, kSpace16, kSpace24),
       children: [
         Center(
           child: Column(
             children: [
               ClipRRect(
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(kRadius16),
                 child: Image.asset(
                   isDark
                       ? 'assets/selfmusic-black.png'
@@ -51,7 +53,7 @@ class AboutScreen extends StatelessWidget {
                   fit: BoxFit.cover,
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: kSpace12),
               Text(
                 'SelfMusic',
                 style: Theme.of(context)
@@ -59,7 +61,7 @@ class AboutScreen extends StatelessWidget {
                     .titleLarge
                     ?.copyWith(fontWeight: FontWeight.bold),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: kSpace4),
               FutureBuilder<String>(
                 future: AppVersion.load(),
                 builder: (context, snapshot) {
@@ -80,7 +82,7 @@ class AboutScreen extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: kSpace24),
         const Divider(height: 1),
         ListTile(
           dense: true,

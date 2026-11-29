@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/haptics.dart';
 import '../services/update_service.dart';
 import 'app_dialog_actions.dart';
+import '../theme/app_spacing.dart';
 
 /// 更新弹窗的用户选择。
 enum UpdateDialogResult {
@@ -46,7 +47,7 @@ Future<UpdateDialogResult> showUpdateDialog(
                 color: cs.onSurface.withValues(alpha: 0.6),
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: kSpace12),
             // 更新说明可能很长：限定高度并独立滚动，不把按钮挤出屏幕。
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 320),

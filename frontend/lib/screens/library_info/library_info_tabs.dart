@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../providers/navigation_provider.dart';
 import '../../services/haptics.dart';
+import '../../theme/app_spacing.dart';
 
 /// 歌曲信息工具页的内部页签：总览 / 元数据 / 歌手 / 格式 / 播放。
 ///
@@ -24,9 +25,9 @@ class LibraryInfoTabBar extends StatelessWidget {
       height: 44,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.symmetric(horizontal: kSpace8),
         itemCount: LibraryInfoPage.values.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 2),
+        separatorBuilder: (_, __) => const SizedBox(width: kSpace4),
         itemBuilder: (context, i) {
           final page = LibraryInfoPage.values[i];
           final selected = page == current;
@@ -34,13 +35,13 @@ class LibraryInfoTabBar extends StatelessWidget {
               selected ? cs.primary : cs.onSurface.withValues(alpha: 0.7);
           final tab = InkWell(
             key: ValueKey('library-info-tab-${page.name}'),
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(kRadius8),
             onTap: () {
               Haptics.fire(HapticStrength.selection);
               onSelect(page);
             },
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+              padding: const EdgeInsets.symmetric(horizontal: kSpace16),
               child: Stack(
                 alignment: Alignment.center,
                 children: [
@@ -64,7 +65,7 @@ class LibraryInfoTabBar extends StatelessWidget {
                           height: 3,
                           decoration: BoxDecoration(
                             color: cs.primary,
-                            borderRadius: BorderRadius.circular(2),
+                            borderRadius: BorderRadius.circular(kRadius4),
                           ),
                         ),
                       ),

@@ -5,6 +5,7 @@ import '../services/haptics.dart';
 import '../utils/duration_format.dart';
 import 'app_toast.dart';
 import 'pressable.dart';
+import '../theme/app_spacing.dart';
 
 /// 播放模式：单击循环切换，非「顺序播放」时高亮。
 class ModeButton extends StatelessWidget {
@@ -23,7 +24,7 @@ class ModeButton extends StatelessWidget {
     required this.cs,
     this.scale = 1.0,
     this.buttonSize = 48,
-    this.padding = const EdgeInsets.all(8),
+    this.padding = const EdgeInsets.all(kSpace8),
     this.inactiveColor,
   });
 
@@ -127,7 +128,7 @@ class PlayPauseButton extends StatelessWidget {
     required this.player,
     required this.cs,
     required this.size,
-    this.padding = const EdgeInsets.all(8),
+    this.padding = const EdgeInsets.all(kSpace8),
   });
 
   @override

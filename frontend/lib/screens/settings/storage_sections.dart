@@ -25,6 +25,7 @@ import '../../widgets/settings_tile.dart';
 import '../../widgets/single_choice_group.dart';
 import '../../widgets/wheel_picker_dialog.dart';
 import 'settings_focus.dart';
+import '../../theme/app_spacing.dart';
 
 /// 服务端 → 缓存目录：展示真实路径与当前占用；复制路径 / 更改目录（含迁移）。
 class CacheDirTile extends StatefulWidget {
@@ -362,7 +363,8 @@ class _CacheConfigSectionState extends State<CacheConfigSection> {
         ),
         if (follow)
           SettingsControlBlock(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            padding:
+                const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace4),
             child: Text(
               _settings.serverCacheMaxBytes == null
                   ? '尚未获取'
@@ -374,7 +376,8 @@ class _CacheConfigSectionState extends State<CacheConfigSection> {
             ),
           ),
         SettingsControlBlock(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          padding:
+              const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace4),
           child: Text(
               '当前：${_labelBytes(_settings.effectiveCacheMaxBytes)} · ${_settings.effectiveCacheSongLimit} 首',
               style: Theme.of(context)

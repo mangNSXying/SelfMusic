@@ -10,6 +10,7 @@ import '../../utils/zh_variant.dart';
 import '../../widgets/resizable_paginated_table.dart';
 import '../../widgets/table_columns.dart';
 import 'detail_shared.dart';
+import '../../theme/app_spacing.dart';
 
 /// 歌曲信息 → 播放数据详情：全部有效歌曲的播放次数、播放时长与长期中位进度。
 ///
@@ -272,7 +273,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
           ],
           countLabel: '${rows.length} 首',
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: kSpace4),
         Expanded(
           child: rows.isEmpty
               ? const Center(child: Text('无匹配歌曲'))
@@ -297,7 +298,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
       sortIndex: _sortColumn,
       sortAscending: _ascending,
       onSortColumn: _onHeaderSort,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: kSpace16),
       rowHeight: 48,
       cellBuilder: _cell,
     );
@@ -326,7 +327,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
   Widget _narrowCards(List<PlayDetailRow> rows) {
     final cs = Theme.of(context).colorScheme;
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+      padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace24),
       itemCount: rows.length,
       itemBuilder: (context, i) {
         final r = rows[i];
@@ -335,7 +336,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
             ? '未知歌手'
             : zhDisplay(r.artist!);
         return Card(
-          margin: const EdgeInsets.symmetric(vertical: 4),
+          margin: const EdgeInsets.symmetric(vertical: kSpace4),
           child: ExpansionTile(
             dense: true,
             // 展开态默认画上下分割线（dividerColor），卡片本身已有边界，去掉。
@@ -346,11 +347,12 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
             subtitle: Text('$artist · ${r.sourceKey}',
                 maxLines: 1, overflow: TextOverflow.ellipsis),
             trailing: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: kSpace8, vertical: kSpace4),
               decoration: BoxDecoration(
                 color:
                     (played ? cs.primary : cs.outline).withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(kRadius12),
               ),
               child: Text(
                 playCountLabel(r.playSec, r.duration),

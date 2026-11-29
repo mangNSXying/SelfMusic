@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/haptics.dart';
 import '../theme/app_metrics.dart';
+import '../theme/app_spacing.dart';
 
 /// 单选组中的一个选项。
 class SingleChoiceOption<T> {
@@ -43,8 +44,8 @@ class SingleChoiceGroup<T> extends StatelessWidget {
     return Align(
       alignment: Alignment.centerLeft,
       child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
+        spacing: kSpace8,
+        runSpacing: kSpace8,
         children: [
           for (final option in options)
             _SingleChoiceButton<T>(
@@ -115,13 +116,14 @@ class _SingleChoiceButton<T> extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: kButtonHeight),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: kSpace12, vertical: kSpace8),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (option.icon != null) ...[
                     Icon(option.icon, size: 18, color: fg),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: kSpace8),
                   ],
                   Text(
                     option.label,

@@ -10,6 +10,7 @@ import '../../services/artist_resolver.dart';
 import '../../utils/build_stamp.dart';
 import '../../utils/play_stats.dart';
 import 'detail_shared.dart';
+import '../../theme/app_spacing.dart';
 
 /// 总览的元数据维度（「已读元数据」进入概览 KPI，不重复列在这里）。
 const _overviewDims = <(String, String)>[
@@ -66,7 +67,8 @@ class LibraryInfoScreen extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: kInfoContentMaxWidth),
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+              padding: const EdgeInsets.fromLTRB(
+                  kSpace16, kSpace12, kSpace16, kSpace24),
               children: [
                 _OverviewHero(
                   total: total,
@@ -105,7 +107,7 @@ class LibraryInfoScreen extends StatelessWidget {
                   playCard,
                 ],
                 if (kBuildStamp.isNotEmpty) ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: kSpace12),
                   Text(
                     '构建：$kBuildStamp',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -151,7 +153,7 @@ class _OverviewHero extends StatelessWidget {
           final width = (c.maxWidth - gap * (cols - 1)) / cols - 0.5;
           return Wrap(
             spacing: gap,
-            runSpacing: 16,
+            runSpacing: kSpace16,
             children: [
               SizedBox(
                 width: width,
@@ -261,7 +263,7 @@ class _ArtistCard extends StatelessWidget {
                 total: total,
                 lowIsBad: false,
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: kSpace12),
               CoverageCell(
                 label: '歌曲映射',
                 got: mapped,
@@ -399,13 +401,13 @@ class _PlayCard extends StatelessWidget {
             valueLabel: '${play.withPlay} / $total 首 · '
                 '${infoPercent(play.withPlay, total)}',
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: kSpace12),
           _DistributionGroup(
             title: '按播放次数',
             items: countItems,
             total: total,
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: kSpace12),
           _DistributionGroup(
             title: '按播放时长',
             items: secItems,
@@ -441,7 +443,7 @@ class _DistributionGroup extends StatelessWidget {
                 fontWeight: FontWeight.w600,
               ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: kSpace8),
         CoverageGrid(items: items, total: total, lowIsBad: false),
       ],
     );
