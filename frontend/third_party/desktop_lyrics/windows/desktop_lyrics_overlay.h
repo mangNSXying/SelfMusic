@@ -38,6 +38,19 @@ struct ToolbarButtonRect {
   double bottom = 0;
 };
 
+/// 伪逐字的「已唱带」：按进度从左往右填充的矩形区域（逻辑像素）。
+///
+/// 与 Dart 侧 `LyricsCaughtBand` 一一对应。之所以逐带给出几何而不是
+/// 「整块图按一个 x 阈值裁」：主句与译文宽度/起点都不同，单一阈值会算错。
+struct CaughtBand {
+  double left = 0;
+  double top = 0;
+  double right = 0;
+  double bottom = 0;
+  double text_left = 0;
+  double text_width = 0;
+};
+
 /// 透明的分层歌词窗口。
 ///
 /// 职责边界（本次改造后**只剩窗口**）：
@@ -65,6 +78,21 @@ class DesktopLyricsOverlay {
   /// 尺寸变化时会按底边为锚点调整窗口（避免工具栏显隐时歌词整体上跳）。
   void PresentBitmap(const uint8_t* rgba, int width, int height);
 
+  /// 贴分层位图：`base` 打底、`top` 按进度覆盖。
+  ///
+  /// 伪逐字模式下换句时才调用。之后行内进度变化走 [UpdateProgress]，
+  /// 不需要再从 Dart 传像素——这是把 CPU 从「每帧全军重传」降下来的关键。
+  ///
+  /// `logical_width` / `logical_height` 是面板逻辑尺寸，用于把鼠标坐标
+  /// 换算到与 `bands` 同一坐标系。
+  void PresentBitmapLayers(const uint8_t* base, const uint8_t* top, int width,
+                           int height, double progress,
+                           const std::vector<CaughtBand>& bands,
+                           double logical_width, double logical_height);
+
+  /// 只更新已唱进度：用缓存的 base/top 重新合成并贴图。
+  void UpdateProgress(double progress, const std::vector<CaughtBand>& bands);
+
   /// 更新工具栏命中矩形（Dart 的布局是唯一权威）。
   void UpdateToolbarHitTest(const std::vector<ToolbarButtonRect>& buttons,
                             bool visible);
@@ -83,6 +111,25 @@ class DesktopLyricsOverlay {
   void ApplyWindowStyles();
   void ArmToolbarHideTimer();
   void NotifyToolbarVisibility(bool visible);
+
+  /// 鼠标是否落在某个工具栏按钮上（客户区物理像素入参）。
+  ///
+  /// 锁定态下 `WM_NCHITTEST` 只在这里返回 `HTCLIENT`，其余整窗穿透——
+  /// 这样锁定后锁按钮仍能点开解锁，而歌词本体不挡下层窗口。
+  bool HitToolbarArea(int x, int y) const;
+
+  /// 客户区物理像素 → 面板逻辑像素（与 Dart 下发的矩形同一坐标系）。
+  ///
+  /// 任一输出指针可为 null（只要返回值判断可用性时传 null 即可）。
+  bool MapToPanel(int x, int y, double* out_x, double* out_y) const;
+
+  /// 用 base/top 与当前进度合成一帧并贴图。
+  ///
+  /// [bands] 用**逻辑像素**给出，这里按 `dpi_scale_` 换算成物理像素。
+  void ComposeAndPresent(double progress);
+
+  /// 把一张预乘 RGBA 位图贴到窗口（含 R/B 交换与尺寸/位置原子落地）。
+  void PresentRgba(const uint8_t* rgba, int width, int height);
 
   /// 命中测试：返回被点中的按钮 id（空 = 没点中）。
   ///
@@ -106,6 +153,52 @@ class DesktopLyricsOverlay {
 
   std::vector<ToolbarButtonRect> toolbar_buttons_;
 
+  /// 拖动期间被延后的位图（拖动结束后补贴）。
+  ///
+  /// 拖动中每帧重绘会与 `SetWindowPos` 抢窗口位置，手感是「拖不动」；
+  /// 而拖动期间画面内容不变，延后落地完全等价。
+  std::vector<uint8_t> pending_bitmap_;
+  int pending_width_ = 0;
+  int pending_height_ = 0;
+  bool has_pending_bitmap_ = false;
+
+  /// ── 伪逐字分层缓存 ──
+  ///
+  /// 换句时 Dart 传两张（base/top），行内只传 progress。合成全部在本机
+  /// 内存里做，不再有 GPU 回读与 MB 级通道传输。
+  ///
+  /// 两张图都保存为**已做 R/B 交换**的 BGRA，合成可直接整段 memcpy。
+  std::vector<uint8_t> layer_base_;
+  std::vector<uint8_t> layer_top_;
+  int layer_width_ = 0;
+  int layer_height_ = 0;
+  bool has_layers_ = false;
+
+  /// 当前已唱带（逻辑像素，来自 Dart）与上次合成用的进度。
+  std::vector<CaughtBand> caught_bands_;
+  double layer_progress_ = -1.0;
+
+  /// 合成缓冲（BGRA），避免每次进度更新都重新分配。
+  std::vector<uint8_t> composed_;
+
+  /// 拖动期间被延后的分层帧 / 进度更新（松手后补贴）。
+  ///
+  /// 伪逐字会以约 30fps 持续触发这两个入口。若不延后，它们会与
+  /// `WM_MOUSEMOVE` 里的 `SetWindowPos` 抢窗口位置，表现就是「拖不动」。
+  bool pending_layers_ = false;
+  std::vector<uint8_t> pending_layer_base_;
+  std::vector<uint8_t> pending_layer_top_;
+  int pending_layer_w_ = 0;
+  int pending_layer_h_ = 0;
+  double pending_layer_progress_ = 0.0;
+  std::vector<CaughtBand> pending_layer_bands_;
+  double pending_layer_logical_w_ = 0;
+  double pending_layer_logical_h_ = 0;
+
+  bool pending_progress_ = false;
+  double pending_progress_value_ = 0.0;
+  std::vector<CaughtBand> pending_progress_bands_;
+
   int overlay_width_ = 980;
   int overlay_height_ = 160;
 
@@ -114,6 +207,16 @@ class DesktopLyricsOverlay {
   /// 收到后窗口尺寸以位图为准（`PositionNearBottomCenter` 不再按屏幕百分比
   /// 重算宽度），避免两侧算法不一致导致宽度/位置抖动。
   bool has_bitmap_size_ = false;
+
+  /// 最近一次贴图时的**客户区尺寸（物理像素）**与**面板逻辑尺寸**。
+  ///
+  /// 命中测试用这两者做线性映射：鼠标事件给的是客户区坐标，而 Dart 下发的
+  /// 按钮矩形是相对**面板**的逻辑坐标。用 `dpi_scale_` 反推会因取整差一两
+  /// 像素，工具栏在面板顶部，误差会被放大成「点不准」。
+  int client_width_px_ = 0;
+  int client_height_px_ = 0;
+  double logical_width_ = 0;
+  double logical_height_ = 0;
 
   /// 当前 DPI 比例（物理像素 / 逻辑像素）。分层窗口用 DPI-aware 坐标，
   /// Dart 下发的命中矩形是逻辑像素，需换算。

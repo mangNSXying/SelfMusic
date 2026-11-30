@@ -29,6 +29,8 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
     _channel.setMethodCallHandler(_onNativeCall);
     _pipeline = DesktopLyricsBitmapPipeline(
       present: _presentBitmap,
+      presentLayers: _presentBitmapLayers,
+      updateProgress: _updateProgress,
       onLayout: _syncToolbarHitTest,
     );
   }
@@ -59,9 +61,14 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
       case 'toolbarVisibilityRequest':
         // 原生侧判定鼠标进入/离开或超时：显隐由 Dart 决定（样式与命中
         // 矩形都在这边），所以这里只是「请重画一帧」的信号。
+        //
+        // **不能 await**：`_setToolbarVisible` 内部要做整块光栅化（伪逐字
+        // 还要出两张图）。一旦在这里 await，这个 channel handler 就被占住，
+        // 紧随其后的 `toolbarAction`（用户点击）会排在它后面——表现就是
+        // 「点了没反应，过一会儿才动」。重画与点击分发必须解耦。
         final args = call.arguments;
         final visible = args is Map ? (args['visible'] as bool?) : null;
-        if (visible != null) await _setToolbarVisible(visible);
+        if (visible != null) unawaited(_setToolbarVisible(visible));
     }
     return null;
   }
@@ -79,9 +86,12 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
       await _pipeline.submit(
         style: _lastStyle,
         frame: frame,
-        toolbarVisible: _toolbarVisible,
+        toolbarVisible: _lastLocked || _toolbarVisible,
         toolbarActions: _lastStyle.toolbarActions,
         fontFamily: _lastStyle.fontFamily,
+        locked: _lastLocked,
+        // 显隐是离散操作：被进度帧吃掉就等于「鼠标移上去工具栏不出现」。
+        urgent: true,
       );
     }
   }
@@ -100,16 +110,24 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
           'bottom': button.rect.bottom,
         },
     ];
-    if (_sameHitTest(_lastHitTest, rects)) return;
+    // 可见性与绘制同一口径（锁定态强制为真）。必须参与去重：锁定前后
+    // 工具栏布局完全相同、矩形逐个相等，只比矩形会把「现在该可点」这次
+    // 更新吞掉，原生继续当隐藏处理，于是点击全被判穿透。
+    final visible = _lastLocked || _toolbarVisible;
+    if (visible == _lastHitTestVisible && _sameHitTest(_lastHitTest, rects)) {
+      return;
+    }
     _lastHitTest = rects;
+    _lastHitTestVisible = visible;
     // 命中区随布局变化，且原生要靠它做点击测试——异步发，失败忽略。
     unawaited(_invoke('updateToolbarHitTest', {
       'buttons': rects,
-      'toolbarVisible': _toolbarVisible,
+      'toolbarVisible': visible,
     }));
   }
 
   List<Map<String, Object?>> _lastHitTest = const [];
+  bool _lastHitTestVisible = false;
 
   static bool _sameHitTest(
     List<Map<String, Object?>> a,
@@ -158,9 +176,18 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
       return;
     }
     final styleChanged = !_sameStyle(_lastStyle, style);
+    final lockedChanged = _lastLocked != locked;
     _lastStyle = style;
     _lastLocked = locked;
-    if (styleChanged) _pipeline.invalidateFrame();
+    if (styleChanged || lockedChanged) _pipeline.invalidateFrame();
+    // 锁定态工具栏常驻，且**由 Dart 自己定**，不等原生回传。
+    //
+    // 原生 `UpdateConfig` 会立刻把 toolbar_visible_ 置 true 并发
+    // toolbarVisibilityRequest，但那是异步往返：这一次 `apply()` 重绘时
+    // `_toolbarVisible` 还是 false，画出的位图没有工具栏、下发的命中矩形
+    // 也是空的。而原生已经按「工具栏可见」判命中——点击就落空，表现为
+    // 「点锁定要点很多下」。
+    final toolbarVisible = locked || _toolbarVisible;
     // 只下发**窗口级**参数：文字样式全在 Dart 绘制里，原生不再需要。
     await _invoke('updateConfig', {
       'enabled': true,
@@ -173,13 +200,16 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
     await _invoke('show');
     // 样式变化后必须重画当前帧：画面由 Dart 出图，配置本身不改像素。
     final frame = _lastFrame;
-    if (styleChanged && frame != null) {
+    if ((styleChanged || lockedChanged) && frame != null) {
       await _pipeline.submit(
         style: style,
         frame: frame,
-        toolbarVisible: _toolbarVisible,
+        toolbarVisible: toolbarVisible,
         toolbarActions: style.toolbarActions,
         fontFamily: style.fontFamily,
+        locked: locked,
+        // 锁定态变化是离散操作，不能被紧随的进度帧覆盖。
+        urgent: lockedChanged,
       );
     }
   }
@@ -204,9 +234,11 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
     await _pipeline.submit(
       style: _lastStyle,
       frame: frame,
-      toolbarVisible: _toolbarVisible,
+      // 与 apply() 同口径：锁定态工具栏常驻。
+      toolbarVisible: _lastLocked || _toolbarVisible,
       toolbarActions: _lastStyle.toolbarActions,
       fontFamily: _lastStyle.fontFamily,
+      locked: _lastLocked,
     );
   }
 
@@ -215,6 +247,40 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
       'rgba': rgba,
       'width': width,
       'height': height,
+    });
+  }
+
+  /// 分层下发：base（未唱底图）+ top（已唱覆盖层）。
+  Future<void> _presentBitmapLayers(
+    Uint8List base,
+    Uint8List top,
+    int width,
+    int height,
+    double progress,
+    List<LyricsCaughtBand> bands,
+    double logicalWidth,
+    double logicalHeight,
+  ) async {
+    await _invoke('presentBitmapLayers', {
+      'base': base,
+      'top': top,
+      'width': width,
+      'height': height,
+      'progress': progress,
+      'bands': [for (final b in bands) b.toMap()],
+      'logicalWidth': logicalWidth,
+      'logicalHeight': logicalHeight,
+    });
+  }
+
+  /// 纯进度更新：原生用缓存的两张图合成，不重传像素。
+  Future<void> _updateProgress(
+    double progress,
+    List<LyricsCaughtBand> bands,
+  ) async {
+    await _invoke('updateProgress', {
+      'progress': progress,
+      'bands': [for (final b in bands) b.toMap()],
     });
   }
 

@@ -25,6 +25,8 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
     _channel.setMethodCallHandler(_onNativeCall);
     _pipeline = DesktopLyricsBitmapPipeline(
       present: _presentBitmap,
+      presentLayers: _presentBitmapLayers,
+      updateProgress: _updateProgress,
       onLayout: _syncToolbarHitTest,
     );
   }
@@ -53,9 +55,11 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
           ));
         }
       case 'toolbarVisibilityRequest':
+        // 同 Windows 侧：**不能 await**，否则整块光栅化会占住 channel
+        // handler，紧随其后的工具栏点击要排队等它画完。
         final args = call.arguments;
         final visible = args is Map ? (args['visible'] as bool?) : null;
-        if (visible != null) await _setToolbarVisible(visible);
+        if (visible != null) unawaited(_setToolbarVisible(visible));
     }
     return null;
   }
@@ -99,14 +103,18 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
     await _invoke('updateConfig', _windowConfig());
     await _invoke('show');
     // 样式变化后必须重画当前帧：画面由 Dart 出图，配置本身不改像素。
+    // 锁定态工具栏常驻，由 Dart 自己定，不等原生回传（见 Windows 侧同处注释）。
     final frame = _lastFrame;
     if (frame != null) {
       await _pipeline.submit(
         style: style,
         frame: frame,
-        toolbarVisible: _toolbarVisible,
+        toolbarVisible: locked || _toolbarVisible,
         toolbarActions: style.toolbarActions,
         fontFamily: style.fontFamily,
+        locked: locked,
+        // 这是用户操作触发的重绘，不能被紧随的进度帧覆盖。
+        urgent: true,
       );
     }
   }
@@ -133,9 +141,11 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
     await _pipeline.submit(
       style: _lastStyle,
       frame: frame,
-      toolbarVisible: _toolbarVisible,
+      // 与 apply() 同口径：锁定态工具栏常驻。
+      toolbarVisible: _lastLocked || _toolbarVisible,
       toolbarActions: _lastStyle.toolbarActions,
       fontFamily: _lastStyle.fontFamily,
+      locked: _lastLocked,
     );
   }
 
@@ -148,9 +158,12 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
       await _pipeline.submit(
         style: _lastStyle,
         frame: frame,
-        toolbarVisible: _toolbarVisible,
+        toolbarVisible: _lastLocked || _toolbarVisible,
         toolbarActions: _lastStyle.toolbarActions,
         fontFamily: _lastStyle.fontFamily,
+        locked: _lastLocked,
+        // 显隐是离散操作：被进度帧吃掉就等于「鼠标移上去工具栏不出现」。
+        urgent: true,
       );
     }
   }
@@ -160,6 +173,40 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
       'rgba': rgba,
       'width': width,
       'height': height,
+    });
+  }
+
+  /// 分层下发：base（未唱底图）+ top（已唱覆盖层）。
+  Future<void> _presentBitmapLayers(
+    Uint8List base,
+    Uint8List top,
+    int width,
+    int height,
+    double progress,
+    List<LyricsCaughtBand> bands,
+    double logicalWidth,
+    double logicalHeight,
+  ) async {
+    await _invoke('presentBitmapLayers', {
+      'base': base,
+      'top': top,
+      'width': width,
+      'height': height,
+      'progress': progress,
+      'bands': [for (final b in bands) b.toMap()],
+      'logicalWidth': logicalWidth,
+      'logicalHeight': logicalHeight,
+    });
+  }
+
+  /// 纯进度更新：原生用缓存的两张图合成，不重传像素。
+  Future<void> _updateProgress(
+    double progress,
+    List<LyricsCaughtBand> bands,
+  ) async {
+    await _invoke('updateProgress', {
+      'progress': progress,
+      'bands': [for (final b in bands) b.toMap()],
     });
   }
 
@@ -175,13 +222,21 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
           'bottom': button.rect.bottom,
         },
     ];
-    if (_sameHitTest(_lastHitTest, rects)) return;
+    // 可见性参与去重：锁定前后矩形完全相同，只比矩形会吞掉「该可点」的
+    // 这次更新，原生输入区域就一直是空的（点不动）。
+    final visible = _lastLocked || _toolbarVisible;
+    if (visible == _lastHitTestVisible && _sameHitTest(_lastHitTest, rects)) {
+      return;
+    }
     _lastHitTest = rects;
+    _lastHitTestVisible = visible;
     unawaited(_invoke('updateToolbarHitTest', {
       'buttons': rects,
-      'toolbarVisible': _toolbarVisible,
+      'toolbarVisible': visible,
     }));
   }
+
+  bool _lastHitTestVisible = false;
 
   static bool _sameHitTest(
     List<Map<String, Object?>> a,

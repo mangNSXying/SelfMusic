@@ -40,7 +40,14 @@ const double kLyricsToolbarButton = 40;
 const double kLyricsToolbarHeight = kLyricsToolbarButton + kSpace8;
 
 /// 工具栏图标（与播放页、Android 悬浮层同一套 Material 图标）。
-IconData lyricsToolbarIcon(LyricsToolbarAction action, {required bool playing}) {
+///
+/// [locked] 只影响锁按钮：已锁显示实心锁、未锁显示开锁
+/// （点它即在两态间切换，见控制器的 `handleToolbarAction`）。
+IconData lyricsToolbarIcon(
+  LyricsToolbarAction action, {
+  required bool playing,
+  bool locked = false,
+}) {
   switch (action) {
     case LyricsToolbarAction.previous:
       return Icons.skip_previous_rounded;
@@ -55,7 +62,7 @@ IconData lyricsToolbarIcon(LyricsToolbarAction action, {required bool playing}) 
     case LyricsToolbarAction.close:
       return Icons.close_rounded;
     case LyricsToolbarAction.lock:
-      return Icons.lock_outline_rounded;
+      return locked ? Icons.lock_rounded : Icons.lock_open_rounded;
   }
 }
 
@@ -78,6 +85,7 @@ class LyricsRenderSpec {
     this.fontFamily,
     this.toolbarVisible = false,
     this.toolbarActions = const [],
+    this.locked = false,
   });
 
   final LyricsStyle style;
@@ -105,6 +113,12 @@ class LyricsRenderSpec {
 
   final bool toolbarVisible;
   final List<LyricsToolbarAction> toolbarActions;
+
+  /// 是否已锁定：只决定锁按钮显示开锁还是闭锁。
+  ///
+  /// 是否「可交互」由平台层单独处理（桌面端收窄穿透区域、Android 保持
+  /// 整窗穿透），绘制层不参与该决策。
+  final bool locked;
 }
 
 /// 一栏：原文（可能带按进度裁剪的已唱层）+ 可选译文。
@@ -156,6 +170,44 @@ class LyricsButtonBox {
   final Offset iconOffset;
 }
 
+/// 一条「已唱带」：伪逐字时按进度从左往右填充的矩形区域。
+///
+/// 原生拿到 `top` 图后，只需在这些带的 `[textLeft, textLeft + textWidth * p)`
+/// 区间内把 `top` 覆盖到 `base` 上，就能得到与 `full` 相同的画面。
+///
+/// 之所以要显式几何、而不是让原生「按整张图某个 x 阈值裁」：
+/// 主句与译文的宽度不同（居中/右对齐时起点也不同），各自的进度分界
+/// 必须分别计算，单一 x 阈值会算错。
+class LyricsCaughtBand {
+  const LyricsCaughtBand({
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
+    required this.textLeft,
+    required this.textWidth,
+  });
+
+  /// 覆盖区域（含字形溢出的一点点余量，与 `full` 的 clipRect 一致）。
+  final double left;
+  final double top;
+  final double right;
+  final double bottom;
+
+  /// 文字起点与宽度：`split = textLeft + textWidth * progress`。
+  final double textLeft;
+  final double textWidth;
+
+  Map<String, Object?> toMap() => {
+        'left': left,
+        'top': top,
+        'right': right,
+        'bottom': bottom,
+        'textLeft': textLeft,
+        'textWidth': textWidth,
+      };
+}
+
 /// 一帧的完整绘制指令。
 class LyricsLayout {
   const LyricsLayout({
@@ -169,6 +221,7 @@ class LyricsLayout {
     this.strokeColor,
     required this.strokeWidth,
     required this.semanticLabel,
+    this.caughtBands = const [],
   });
 
   /// 面板逻辑尺寸（含工具栏）。
@@ -187,6 +240,12 @@ class LyricsLayout {
 
   /// 无障碍语义（整个悬浮层读作一句歌词）。
   final String semanticLabel;
+
+  /// 伪逐字时的已唱带（无 karaoke 栏时为空）。
+  ///
+  /// 桌面端分层模式下，原生按这些带 + `progress` 把 `top` 合成到 `base`
+  /// 上，等价于 [LyricsBitmapLayer.full] 的裁剪结果。
+  final List<LyricsCaughtBand> caughtBands;
 
   double get width => size.width;
   double get height => size.height;
@@ -375,7 +434,8 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     const y = kLyricsPaddingV;
     for (final action in spec.toolbarActions) {
       final rect = Rect.fromLTWH(x, y, buttonSize, buttonSize);
-      final iconData = lyricsToolbarIcon(action, playing: spec.playing);
+      final iconData =
+          lyricsToolbarIcon(action, playing: spec.playing, locked: spec.locked);
       final icon = TextPainter(
         text: TextSpan(
           text: String.fromCharCode(iconData.codePoint),
@@ -401,6 +461,29 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     }
   }
 
+  // 伪逐字进度带：原生按这些几何把 top 图裁到「已唱」区间覆盖 base。
+  // 几何与 _paintColumn 的 clipRect 保持完全一致（含 ±1/±2 的溢出余量），
+  // 否则合成结果会和单图模式对不上。
+  final caughtBands = <LyricsCaughtBand>[];
+  for (final column in columns) {
+    if (!column.karaoke) continue;
+    void addBand(TextPainter painter, Offset offset) {
+      caughtBands.add(LyricsCaughtBand(
+        left: offset.dx - 1,
+        top: offset.dy - 2,
+        right: offset.dx + painter.width + 1,
+        bottom: offset.dy + painter.height + 2,
+        textLeft: offset.dx,
+        textWidth: painter.width,
+      ));
+    }
+
+    addBand(column.main, column.mainOffset);
+    final sub = column.sub;
+    final subOffset = column.subOffset;
+    if (sub != null && subOffset != null) addBand(sub, subOffset);
+  }
+
   return LyricsLayout(
     size: Size(width, height),
     background: background,
@@ -412,12 +495,47 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     strokeColor: style.strokeWidth > 0 ? Color(style.strokeColor) : null,
     strokeWidth: style.strokeWidth,
     semanticLabel: mainText,
+    caughtBands: caughtBands,
   );
 }
 
+/// 位图分层（桌面端伪逐字优化用）。
+///
+/// 伪逐字模式下，行内进度只改变**已唱段的裁剪位置**，文字/排版/颜色/
+/// 工具栏都不变。若每帧重传整块像素，成本全花在重复内容上（见
+/// `PATCHES.md` 的性能说明）。
+///
+/// 拆成两张后，换句时各传一次，行内只传一个 progress，由原生裁剪合成：
+/// - [base]：完整画面，但当前句用未唱色（含背景、下一句、工具栏、描边）；
+/// - [top]：**只有**当前句文字与其译文（已唱色），其余全透明。
+///
+/// `base` 打底 + `top` 裁到 `[0, split)` 覆盖，与 [full] 的像素结果一致。
+enum LyricsBitmapLayer {
+  /// 单图模式：与改造前完全相同的完整画面（Android 与整行高亮用它）。
+  full,
+
+  /// 分层模式的底图：背景 + 各栏未唱色文字 + 工具栏 + 描边。
+  base,
+
+  /// 分层模式的覆盖图：只有当前句栏的文字（已唱色），无背景/工具栏/描边。
+  top,
+}
+
 /// 把布局画到画布上（三端共用）。
-void paintLyricsLayout(Canvas canvas, LyricsLayout layout) {
-  if (layout.backgroundColor.a > 0) {
+///
+/// [layer] 默认为 [LyricsBitmapLayer.full]，行为与拆分前完全一致。
+void paintLyricsLayout(
+  Canvas canvas,
+  LyricsLayout layout, {
+  LyricsBitmapLayer layer = LyricsBitmapLayer.full,
+}) {
+  // top 层是纯覆盖层：背景、工具栏、描边、下一句都不能出现，否则合成时
+  // 会把这些内容重复叠加一遍。
+  final paintBackground =
+      layer != LyricsBitmapLayer.top && layout.backgroundColor.a > 0;
+  final paintButtons = layer != LyricsBitmapLayer.top;
+
+  if (paintBackground) {
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         layout.background,
@@ -428,21 +546,35 @@ void paintLyricsLayout(Canvas canvas, LyricsLayout layout) {
   }
 
   for (final column in layout.columns) {
-    _paintColumn(canvas, layout, column);
+    _paintColumn(canvas, layout, column, layer);
   }
 
-  for (final button in layout.buttons) {
-    button.icon.paint(canvas, button.iconOffset);
+  if (paintButtons) {
+    for (final button in layout.buttons) {
+      button.icon.paint(canvas, button.iconOffset);
+    }
   }
 }
 
-void _paintColumn(Canvas canvas, LyricsLayout layout, LyricsColumnBox column) {
+void _paintColumn(
+  Canvas canvas,
+  LyricsLayout layout,
+  LyricsColumnBox column,
+  LyricsBitmapLayer layer,
+) {
+  // top 层只负责「当前句的已唱文字」。非 karaoke 栏（下一句、单句非逐字）
+  // 一律不画——它们已经在 base 里了。
+  if (layer == LyricsBitmapLayer.top && !column.karaoke) return;
+
   final main = column.main;
   final offset = column.mainOffset;
 
   // 描边垫在填充下面（浅色壁纸下更清晰）。
+  // top 层不画描边：描边属于 base，重复画会让已唱段边缘变粗。
   final stroke = layout.strokeColor;
-  if (stroke != null && layout.strokeWidth > 0) {
+  if (layer != LyricsBitmapLayer.top &&
+      stroke != null &&
+      layout.strokeWidth > 0) {
     final strokePainter = TextPainter(
       text: TextSpan(
         text: main.plainText,
@@ -456,48 +588,82 @@ void _paintColumn(Canvas canvas, LyricsLayout layout, LyricsColumnBox column) {
     strokePainter.paint(canvas, offset);
   }
 
-  if (column.karaoke && layout.progress < 0.999) {
-    // 未唱段：淡化色整段铺底。
-    column.mainDim.paint(canvas, offset);
-    // 已唱段：裁到进度位置后用主色覆盖。
-    final split = offset.dx + main.width * layout.progress;
-    if (split > offset.dx) {
-      canvas.save();
-      canvas.clipRect(Rect.fromLTRB(
-        offset.dx - 1,
-        offset.dy - 2,
-        split,
-        offset.dy + main.height + 2,
-      ));
+  switch (layer) {
+    case LyricsBitmapLayer.top:
+      // 覆盖层只画已唱色文字，**不裁剪**：`[0, split)` 的裁剪由原生按
+      // progress 做。这里若自己也裁一次，进度就变成「裁剪的裁剪」。
       main.paint(canvas, offset);
-      canvas.restore();
-    }
-  } else {
-    main.paint(canvas, offset);
+
+    case LyricsBitmapLayer.base:
+      // 底图里当前句一律用未唱色铺满（不画已唱层）。
+      if (column.karaoke) {
+        column.mainDim.paint(canvas, offset);
+      } else {
+        main.paint(canvas, offset);
+      }
+
+    case LyricsBitmapLayer.full:
+      if (column.karaoke && layout.progress < 0.999) {
+        // 未唱段：淡化色整段铺底。
+        column.mainDim.paint(canvas, offset);
+        // 已唱段：裁到进度位置后用主色覆盖。
+        //
+        // **裁剪位置取整**：原生分层合成只能按整数像素裁剪，若这里用浮点
+        // 就会出现「单图与分层合成在交界列差几级 alpha」。取整后两者逐像素
+        // 一致（亚像素级的差异在 30fps 填充里不可见）。
+        final split = (offset.dx + main.width * layout.progress).roundToDouble();
+        if (split > offset.dx) {
+          canvas.save();
+          canvas.clipRect(Rect.fromLTRB(
+            offset.dx - 1,
+            offset.dy - 2,
+            split,
+            offset.dy + main.height + 2,
+          ));
+          main.paint(canvas, offset);
+          canvas.restore();
+        }
+      } else {
+        main.paint(canvas, offset);
+      }
   }
 
   final sub = column.sub;
   final subOffset = column.subOffset;
   final subDim = column.subDim;
-  if (sub != null && subOffset != null) {
-    // 当前句的译文也跟随高亮：伪逐字模式下与主句同一条进度分界。
-    if (column.karaoke && subDim != null && layout.progress < 0.999) {
-      subDim.paint(canvas, subOffset);
-      final split = subOffset.dx + sub.width * layout.progress;
-      if (split > subOffset.dx) {
-        canvas.save();
-        canvas.clipRect(Rect.fromLTRB(
-          subOffset.dx - 1,
-          subOffset.dy - 2,
-          split,
-          subOffset.dy + sub.height + 2,
-        ));
+  if (sub == null || subOffset == null) return;
+
+  switch (layer) {
+    case LyricsBitmapLayer.top:
+      if (column.karaoke && subDim != null) sub.paint(canvas, subOffset);
+
+    case LyricsBitmapLayer.base:
+      if (column.karaoke && subDim != null) {
+        subDim.paint(canvas, subOffset);
+      } else {
         sub.paint(canvas, subOffset);
-        canvas.restore();
       }
-    } else {
-      sub.paint(canvas, subOffset);
-    }
+
+    case LyricsBitmapLayer.full:
+      // 当前句的译文也跟随高亮：伪逐字模式下与主句同一条进度分界。
+      if (column.karaoke && subDim != null && layout.progress < 0.999) {
+        subDim.paint(canvas, subOffset);
+        // 与主句同理：裁剪位置取整，保证与原生分层合成逐像素一致。
+        final split = (subOffset.dx + sub.width * layout.progress).roundToDouble();
+        if (split > subOffset.dx) {
+          canvas.save();
+          canvas.clipRect(Rect.fromLTRB(
+            subOffset.dx - 1,
+            subOffset.dy - 2,
+            split,
+            subOffset.dy + sub.height + 2,
+          ));
+          sub.paint(canvas, subOffset);
+          canvas.restore();
+        }
+      } else {
+        sub.paint(canvas, subOffset);
+      }
   }
 }
 
@@ -539,6 +705,36 @@ Future<ByteData> renderLyricsBitmap(
   image.dispose();
   picture.dispose();
   return data!;
+}
+
+/// 分层位图（桌面伪逐字优化）：一次产出 base 与 top 两张预乘 RGBA。
+///
+/// 调用方换句时才需要重新调用本函数；行内进度变化只要把新的 `progress`
+/// 连同 [LyricsLayout.caughtBands] 发给原生做裁剪合成，**不需要**再光栅化。
+/// 这是把伪逐字模式从「每帧 2.5MB 位图」降到「每帧几十字节」的关键。
+Future<({ByteData base, ByteData top})> renderLyricsBitmapLayers(
+  LyricsLayout layout, {
+  double pixelRatio = 1.0,
+}) async {
+  final widthPx = math.max((layout.width * pixelRatio).round(), 1);
+  final heightPx = math.max((layout.height * pixelRatio).round(), 1);
+
+  Future<ByteData> rasterize(LyricsBitmapLayer layer) async {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.scale(pixelRatio);
+    paintLyricsLayout(canvas, layout, layer: layer);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(widthPx, heightPx);
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    image.dispose();
+    picture.dispose();
+    return data!;
+  }
+
+  final base = await rasterize(LyricsBitmapLayer.base);
+  final top = await rasterize(LyricsBitmapLayer.top);
+  return (base: base, top: top);
 }
 
 TextStyle _strokeStyle(TextStyle base, Color color, double width) {

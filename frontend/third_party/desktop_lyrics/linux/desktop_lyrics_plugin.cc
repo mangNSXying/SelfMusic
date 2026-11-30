@@ -133,6 +133,31 @@ std::vector<desktop_lyrics::ToolbarButtonRect> ReadToolbarRects(
   return out;
 }
 
+/// 读取伪逐字的已唱带几何（逻辑像素）。
+std::vector<desktop_lyrics::CaughtBand> ReadBands(FlValue* arguments) {
+  std::vector<desktop_lyrics::CaughtBand> out;
+  FlValue* list = ReadMapValue(arguments, "bands");
+  if (list == nullptr || fl_value_get_type(list) != FL_VALUE_TYPE_LIST) {
+    return out;
+  }
+  const size_t count = fl_value_get_length(list);
+  for (size_t i = 0; i < count; ++i) {
+    FlValue* entry = fl_value_get_list_value(list, i);
+    if (entry == nullptr || fl_value_get_type(entry) != FL_VALUE_TYPE_MAP) {
+      continue;
+    }
+    desktop_lyrics::CaughtBand band;
+    band.left = ReadDoubleFromMap(entry, "left", 0.0);
+    band.top = ReadDoubleFromMap(entry, "top", 0.0);
+    band.right = ReadDoubleFromMap(entry, "right", 0.0);
+    band.bottom = ReadDoubleFromMap(entry, "bottom", 0.0);
+    band.text_left = ReadDoubleFromMap(entry, "textLeft", 0.0);
+    band.text_width = ReadDoubleFromMap(entry, "textWidth", 0.0);
+    out.push_back(band);
+  }
+  return out;
+}
+
 void HandlePresentBitmap(DesktopLyricsPlugin* plugin,
                          FlValue* arguments,
                          FlMethodResponse** response_out) {
@@ -145,6 +170,41 @@ void HandlePresentBitmap(DesktopLyricsPlugin* plugin,
   int height = 0;
   if (ReadBitmapArgs(arguments, &rgba, &width, &height)) {
     plugin->overlay->PresentBitmap(rgba.data(), width, height);
+  }
+  *response_out = BuildSuccessResponse();
+}
+
+void HandlePresentBitmapLayers(DesktopLyricsPlugin* plugin,
+                               FlValue* arguments,
+                               FlMethodResponse** response_out) {
+  if (plugin == nullptr || plugin->overlay == nullptr || arguments == nullptr ||
+      fl_value_get_type(arguments) != FL_VALUE_TYPE_MAP) {
+    *response_out = BuildSuccessResponse();
+    return;
+  }
+  FlValue* base = ReadMapValue(arguments, "base");
+  FlValue* top = ReadMapValue(arguments, "top");
+  const int w = static_cast<int>(ReadInt64FromMap(arguments, "width", 0));
+  const int h = static_cast<int>(ReadInt64FromMap(arguments, "height", 0));
+  const size_t expected = static_cast<size_t>(w) * h * 4;
+  if (base != nullptr && top != nullptr && w > 0 && h > 0 &&
+      fl_value_get_type(base) == FL_VALUE_TYPE_UINT8_LIST &&
+      fl_value_get_type(top) == FL_VALUE_TYPE_UINT8_LIST &&
+      fl_value_get_length(base) >= expected &&
+      fl_value_get_length(top) >= expected) {
+    plugin->overlay->PresentBitmapLayers(
+        fl_value_get_uint8_list(base), fl_value_get_uint8_list(top), w, h,
+        ReadDoubleFromMap(arguments, "progress", 0.0), ReadBands(arguments));
+  }
+  *response_out = BuildSuccessResponse();
+}
+
+void HandleUpdateProgress(DesktopLyricsPlugin* plugin, FlValue* arguments,
+                          FlMethodResponse** response_out) {
+  if (plugin != nullptr && plugin->overlay != nullptr && arguments != nullptr &&
+      fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {
+    plugin->overlay->UpdateProgress(
+        ReadDoubleFromMap(arguments, "progress", 0.0), ReadBands(arguments));
   }
   *response_out = BuildSuccessResponse();
 }
@@ -195,6 +255,10 @@ static void desktop_lyrics_plugin_handle_method_call(DesktopLyricsPlugin* self,
     response = BuildSuccessResponse();
   } else if (std::strcmp(method, "presentBitmap") == 0) {
     HandlePresentBitmap(self, arguments, &response);
+  } else if (std::strcmp(method, "presentBitmapLayers") == 0) {
+    HandlePresentBitmapLayers(self, arguments, &response);
+  } else if (std::strcmp(method, "updateProgress") == 0) {
+    HandleUpdateProgress(self, arguments, &response);
   } else if (std::strcmp(method, "updateToolbarHitTest") == 0) {
     if (self->overlay != nullptr && arguments != nullptr &&
         fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {

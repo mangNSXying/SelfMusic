@@ -108,6 +108,28 @@ std::vector<ToolbarButtonRect> ReadToolbarRects(const flutter::EncodableMap& map
   return out;
 }
 
+/// 读取伪逐字的已唱带几何（逻辑像素）。
+std::vector<CaughtBand> ReadBands(const flutter::EncodableMap& map) {
+  std::vector<CaughtBand> out;
+  const auto it = map.find(flutter::EncodableValue("bands"));
+  if (it == map.end()) return out;
+  const auto* list = std::get_if<flutter::EncodableList>(&it->second);
+  if (list == nullptr) return out;
+  for (const auto& item : *list) {
+    const auto* entry = std::get_if<flutter::EncodableMap>(&item);
+    if (entry == nullptr) continue;
+    CaughtBand band;
+    band.left = ReadDoubleFromMap(*entry, "left", 0.0);
+    band.top = ReadDoubleFromMap(*entry, "top", 0.0);
+    band.right = ReadDoubleFromMap(*entry, "right", 0.0);
+    band.bottom = ReadDoubleFromMap(*entry, "bottom", 0.0);
+    band.text_left = ReadDoubleFromMap(*entry, "textLeft", 0.0);
+    band.text_width = ReadDoubleFromMap(*entry, "textWidth", 0.0);
+    out.push_back(band);
+  }
+  return out;
+}
+
 }  // namespace
 
 // static
@@ -214,6 +236,42 @@ void DesktopLyricsPlugin::HandleMethodCall(
     int height = 0;
     if (ReadBitmapArgs(*arguments, &rgba, &width, &height)) {
       overlay_->PresentBitmap(rgba.data(), width, height);
+    }
+    result->Success();
+    return;
+  }
+  if (method == "presentBitmapLayers") {
+    if (arguments == nullptr) {
+      result->Success();
+      return;
+    }
+    const auto base_it = arguments->find(flutter::EncodableValue("base"));
+    const auto top_it = arguments->find(flutter::EncodableValue("top"));
+    if (base_it != arguments->end() && top_it != arguments->end()) {
+      const auto* base =
+          std::get_if<std::vector<uint8_t>>(&base_it->second);
+      const auto* top = std::get_if<std::vector<uint8_t>>(&top_it->second);
+      const int w = static_cast<int>(ReadInt64FromMap(*arguments, "width", 0));
+      const int h = static_cast<int>(ReadInt64FromMap(*arguments, "height", 0));
+      if (base != nullptr && top != nullptr && w > 0 && h > 0 &&
+          base->size() >= static_cast<size_t>(w) * h * 4 &&
+          top->size() >= static_cast<size_t>(w) * h * 4) {
+        overlay_->PresentBitmapLayers(
+            base->data(), top->data(), w, h,
+            ReadDoubleFromMap(*arguments, "progress", 0.0),
+            ReadBands(*arguments),
+            ReadDoubleFromMap(*arguments, "logicalWidth", 0.0),
+            ReadDoubleFromMap(*arguments, "logicalHeight", 0.0));
+      }
+    }
+    result->Success();
+    return;
+  }
+  if (method == "updateProgress") {
+    if (arguments != nullptr) {
+      overlay_->UpdateProgress(
+          ReadDoubleFromMap(*arguments, "progress", 0.0),
+          ReadBands(*arguments));
     }
     result->Success();
     return;

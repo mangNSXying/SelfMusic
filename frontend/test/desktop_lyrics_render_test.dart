@@ -20,6 +20,7 @@ void main() {
     double progress = 0,
     bool showNextLine = true,
     bool showTranslation = true,
+    bool locked = false,
   }) {
     return LyricsRenderSpec(
       style: style.copyWith(
@@ -35,6 +36,7 @@ void main() {
       toolbarVisible: toolbarVisible,
       toolbarActions: toolbarActions,
       lineProgress: progress,
+      locked: locked,
     );
   }
 
@@ -194,6 +196,51 @@ void main() {
       expect(rect.right, lessThanOrEqualTo(240));
       expect(rect.width, greaterThan(0));
     }
+  });
+
+  testWidgets('锁按钮随锁定态显示两种图标', (tester) async {
+    // 未锁显示开锁、已锁显示闭锁；两者都必须能画出来（不能返回 null）。
+    const unlocked = Icons.lock_open_rounded;
+    const lockedIcon = Icons.lock_rounded;
+    expect(
+      lyricsToolbarIcon(LyricsToolbarAction.lock, playing: false),
+      unlocked,
+    );
+    expect(
+      lyricsToolbarIcon(LyricsToolbarAction.lock, playing: false, locked: true),
+      lockedIcon,
+    );
+    expect(unlocked, isNot(lockedIcon));
+
+    // 其余按钮不受 locked 影响。
+    for (final action in LyricsToolbarAction.values) {
+      if (action == LyricsToolbarAction.lock) continue;
+      expect(
+        lyricsToolbarIcon(action, playing: false),
+        lyricsToolbarIcon(action, playing: false, locked: true),
+      );
+    }
+  });
+
+  testWidgets('锁定态工具栏仍占一个工具栏高度（锁按钮可见）', (tester) async {
+    // 锁定后工具栏常驻，所以文字区仍要整体下移一个工具栏高度；
+    // 否则锁图标会画到文字上。
+    final unlocked = buildLyricsLayout(
+      spec(toolbarVisible: true, toolbarActions: const [
+        LyricsToolbarAction.lock,
+      ]),
+      width: 1000,
+    );
+    final locked = buildLyricsLayout(
+      spec(
+        toolbarVisible: true,
+        toolbarActions: const [LyricsToolbarAction.lock],
+        locked: true,
+      ),
+      width: 1000,
+    );
+    expect(locked.height, unlocked.height);
+    expect(locked.buttons, hasLength(1));
   });
 
   testWidgets('文字有足够留白，全部落在背景矩形内', (tester) async {

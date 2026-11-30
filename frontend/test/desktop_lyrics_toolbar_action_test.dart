@@ -31,6 +31,7 @@ class _EventPlatform implements DesktopLyricsPlatform {
     required bool visible,
     required bool locked,
     required LyricsStyle style,
+    bool paused = false,
   }) async {
     applyCount++;
   }
@@ -65,7 +66,7 @@ void main() {
       c.dispose();
     });
 
-    test('lock 动作会锁定（= 点击穿透）', () async {
+    test('lock 动作是切换：点一次锁定，再点一次解锁', () async {
       final platform = _EventPlatform();
       final c = DesktopLyricsController(platform: platform);
       c.listenPlatformEvents();
@@ -74,8 +75,15 @@ void main() {
       platform.emit(
           const LyricsPlatformEvent(action: LyricsToolbarAction.lock));
       await Future<void>.delayed(Duration.zero);
-
       expect(c.locked, isTrue);
+
+      // 锁按钮在锁定态仍可点（桌面端穿透只收窄到工具栏以外），
+      // 所以第二次点击必须能解开，而不是再次 setLocked(true) 空转。
+      platform.emit(
+          const LyricsPlatformEvent(action: LyricsToolbarAction.lock));
+      await Future<void>.delayed(Duration.zero);
+      expect(c.locked, isFalse);
+
       c.dispose();
     });
 

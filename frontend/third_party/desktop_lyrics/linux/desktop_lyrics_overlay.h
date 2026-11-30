@@ -37,6 +37,18 @@ struct ToolbarButtonRect {
   double bottom = 0;
 };
 
+/// 伪逐字的「已唱带」：按进度从左往右填充的矩形区域（逻辑像素）。
+///
+/// 与 Dart 侧 `LyricsCaughtBand`、Windows 侧 `CaughtBand` 一一对应。
+struct CaughtBand {
+  double left = 0;
+  double top = 0;
+  double right = 0;
+  double bottom = 0;
+  double text_left = 0;
+  double text_width = 0;
+};
+
 /// 透明的 GTK 歌词窗口。
 ///
 /// 职责边界（本次改造后**只剩窗口**）：
@@ -61,6 +73,14 @@ class DesktopLyricsOverlay {
   /// 贴一帧位图。`rgba` 为预乘 RGBA（row-major, top-down），
   /// `width`/`height` 是**物理像素**。
   void PresentBitmap(const uint8_t* rgba, int width, int height);
+
+  /// 贴分层位图：`base` 打底、`top` 按进度覆盖（伪逐字换句时调用）。
+  void PresentBitmapLayers(const uint8_t* base, const uint8_t* top, int width,
+                           int height, double progress,
+                           const std::vector<CaughtBand>& bands);
+
+  /// 只更新已唱进度：用缓存的 base/top 重新合成并重绘。
+  void UpdateProgress(double progress, const std::vector<CaughtBand>& bands);
 
   /// 更新工具栏命中矩形（Dart 的布局是唯一权威）。
   void UpdateToolbarHitTest(const std::vector<ToolbarButtonRect>& buttons,
@@ -98,6 +118,9 @@ class DesktopLyricsOverlay {
   void ArmToolbarHideTimer();
   void ResizeForBitmap(int width_px, int height_px);
 
+  /// 用 base/top 与当前进度合成一帧并重绘。
+  void ComposeAndPresent(double progress);
+
   /// 命中测试：返回按钮 id（空 = 未命中）。
   std::string HitTestToolbar(double x, double y) const;
 
@@ -114,6 +137,23 @@ class DesktopLyricsOverlay {
   std::vector<uint8_t> bitmap_;
   int bitmap_width_ = 0;
   int bitmap_height_ = 0;
+
+  /// ── 伪逐字分层缓存（预乘 RGBA，未做通道交换）──
+  ///
+  /// cairo 的 ARGB32 在小端下是 BGRA，交换在 Draw 时做（与单图路径一致）。
+  /// 分层时 base/top 各存一份原始 RGBA，行内进度只在本机合成，不再跨通道。
+  std::vector<uint8_t> layer_base_;
+  std::vector<uint8_t> layer_top_;
+  int layer_width_ = 0;
+  int layer_height_ = 0;
+  bool has_layers_ = false;
+  std::vector<CaughtBand> caught_bands_;
+  double layer_progress_ = -1.0;
+  std::vector<uint8_t> composed_;
+
+  /// 拖动期间被延后的进度更新（松手后补贴）。
+  bool pending_progress_ = false;
+  double pending_progress_value_ = 0.0;
 
   std::vector<ToolbarButtonRect> toolbar_buttons_;
   bool toolbar_visible_ = false;

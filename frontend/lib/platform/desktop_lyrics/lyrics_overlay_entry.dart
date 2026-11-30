@@ -125,6 +125,12 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
       if (paused) _toolbarVisible = false;
     }
     _locked = (event['locked'] as bool?) ?? _locked;
+    // 锁定 = 整窗不接收触摸（插件只有整窗级 FLAG_NOT_TOUCHABLE），
+    // 工具栏留着就是死 UI（点了没反应），所以跟着收起。
+    if (_locked) {
+      _hideTimer?.cancel();
+      _toolbarVisible = false;
+    }
     final actions = event['toolbarActions'];
     if (actions is String) {
       _toolbarActions = LyricsToolbarAction.parseList(actions);
@@ -139,7 +145,8 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
   }
 
   void _showToolbar() {
-    // 锁定 = 不响应任何交互（与桌面端「点击穿透」同语义）。
+    // 锁定 = 整层不响应交互（插件只支持整窗级 FLAG_NOT_TOUCHABLE），
+    // 所以锁定态下工具栏出不来，解锁要回设置页。
     if (_locked) return;
     setState(() => _toolbarVisible = true);
     _armHideTimer();
@@ -185,6 +192,7 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
         fontFamily: _fontFamily,
         toolbarVisible: _toolbarVisible,
         toolbarActions: _toolbarActions,
+        locked: _locked,
       ),
       width: width,
     );

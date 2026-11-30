@@ -54,6 +54,12 @@ bool DesktopLyricsOverlay::Create() {
       GetModuleHandle(nullptr), this);
   if (!hwnd_) return false;
 
+  // 初始化 DPI：命中测试（工具栏矩形是逻辑像素、鼠标是物理像素）依赖它，
+  // 而 WM_DPICHANGED 只会在 DPI **变化**时到来，窗口创建后若没变过就一直
+  // 是默认值 1.0，2x 屏上命中区会整体缩到左上角四分之一。
+  const UINT dpi = GetDpiForWindow(hwnd_);
+  if (dpi > 0) dpi_scale_ = static_cast<double>(dpi) / 96.0;
+
   ApplyWindowStyles();
   PositionNearBottomCenter();
   return true;
@@ -86,10 +92,15 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   width_percent_ = ClampValue(config.width_percent, 0.30, 1.00);
   toolbar_auto_hide_sec_ = ClampValue(config.toolbar_auto_hide_sec, 0, 30);
 
-  // 锁定态切换时工具栏必须收起（锁了就不该还能点）。
-  if (click_through_ && toolbar_visible_) {
-    toolbar_visible_ = false;
-    NotifyToolbarVisibility(false);
+  // 锁定态**工具栏常驻**：锁按钮就在工具栏上，收起后用户只能回设置页
+  // 解锁。解锁后恢复默认的「鼠标移入才出」。
+  if (click_through_) {
+    if (!toolbar_visible_) {
+      toolbar_visible_ = true;
+      NotifyToolbarVisibility(true);
+    }
+  } else if (toolbar_visible_) {
+    ArmToolbarHideTimer();
   }
 
   if (!enabled_) {
@@ -107,14 +118,169 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
 void DesktopLyricsOverlay::UpdateToolbarHitTest(
     const std::vector<ToolbarButtonRect>& buttons, bool visible) {
   toolbar_buttons_ = buttons;
-  toolbar_visible_ = visible;
-  if (visible) ArmToolbarHideTimer();
+  // 锁定态强制常驻：Dart 可能在锁定后仍发 visible=false（它的显隐由悬停
+  // 驱动），若照收会让锁按钮的命中区消失，点击被 WM_NCHITTEST 判成穿透。
+  toolbar_visible_ = visible || click_through_;
+  if (toolbar_visible_ && !click_through_) ArmToolbarHideTimer();
 }
 
 void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
                                          int height) {
   if (!hwnd_ || rgba == nullptr || width <= 0 || height <= 0) return;
   if (!enabled_) return;
+
+  // 拖动期间**不重绘**：窗口位置由 WM_MOUSEMOVE 里的 SetWindowPos 直接控制，
+  // 而这里每次都会按锚点重算位置并整帧贴图。两者交替执行会把拖动拉回原点
+  // （手感：拖不动/一顿一顿），而且拖动中画面内容根本没变，重绘纯属浪费。
+  // 拖动结束时会补一次重绘（见 WM_LBUTTONUP）。
+  if (dragging_) {
+    pending_bitmap_.assign(rgba, rgba + static_cast<size_t>(width) * height * 4);
+    pending_width_ = width;
+    pending_height_ = height;
+    has_pending_bitmap_ = true;
+    has_layers_ = false;  // 单图落地后分层缓存作废
+    return;
+  }
+
+  // 单图模式：分层缓存作废，避免下次进度更新用旧图合成。
+  has_layers_ = false;
+  PresentRgba(rgba, width, height);
+}
+
+void DesktopLyricsOverlay::PresentBitmapLayers(
+    const uint8_t* base, const uint8_t* top, int width, int height,
+    double progress, const std::vector<CaughtBand>& bands,
+    double logical_width, double logical_height) {
+  if (!hwnd_ || base == nullptr || top == nullptr) return;
+  if (width <= 0 || height <= 0) return;
+  if (!enabled_) return;
+
+  // 拖动期间**不重绘**：窗口位置由 WM_MOUSEMOVE 的 SetWindowPos 直接控制，
+  // 而 PresentRgba 会按锚点重算位置。两者交替执行就是「拖不动/一顿一顿」。
+  // 这里必须和单图路径一样延后（伪逐字 30fps 会持续触发本函数）。
+  if (dragging_) {
+    const size_t sz = static_cast<size_t>(width) * height * 4;
+    pending_layers_ = true;
+    pending_layer_base_.assign(base, base + sz);
+    pending_layer_top_.assign(top, top + sz);
+    pending_layer_w_ = width;
+    pending_layer_h_ = height;
+    pending_layer_progress_ = progress;
+    pending_layer_bands_ = bands;
+    pending_layer_logical_w_ = logical_width;
+    pending_layer_logical_h_ = logical_height;
+    return;
+  }
+
+  logical_width_ = logical_width;
+  logical_height_ = logical_height;
+
+  const size_t pixels = static_cast<size_t>(width) * height;
+
+  // 两张图各做一次 R/B 交换后缓存。之后行内进度更新只在本机内存里合成，
+  // 不再有 GPU 回读与通道传输——这正是伪逐字模式 CPU 高的根因所在。
+  auto convert = [pixels](const uint8_t* src, std::vector<uint8_t>* out) {
+    out->resize(pixels * 4);
+    const auto* s = reinterpret_cast<const uint32_t*>(src);
+    auto* d = reinterpret_cast<uint32_t*>(out->data());
+    for (size_t i = 0; i < pixels; ++i) {
+      const uint32_t p = s[i];
+      const uint32_t a = p & 0xFF000000U;
+      const uint32_t r = (p >> 16) & 0xFFU;
+      const uint32_t g = (p >> 8) & 0xFFU;
+      const uint32_t b = p & 0xFFU;
+      d[i] = a | (b << 16) | (g << 8) | r;
+    }
+  };
+  convert(base, &layer_base_);
+  convert(top, &layer_top_);
+
+  layer_width_ = width;
+  layer_height_ = height;
+  has_layers_ = true;
+  caught_bands_ = bands;
+  layer_progress_ = -1.0;  // 强制整块重合成
+
+  ComposeAndPresent(progress);
+}
+
+void DesktopLyricsOverlay::UpdateProgress(double progress,
+                                          const std::vector<CaughtBand>& bands) {
+  if (!hwnd_ || !has_layers_ || !enabled_) return;
+  // 拖动期间不合成/贴图：同样的理由，会与 SetWindowPos 抢位置。
+  if (dragging_) {
+    pending_progress_ = true;
+    pending_progress_value_ = progress;
+    pending_progress_bands_ = bands;
+    return;
+  }
+  caught_bands_ = bands;
+  ComposeAndPresent(progress);
+}
+
+void DesktopLyricsOverlay::ComposeAndPresent(double progress) {
+  if (!has_layers_ || layer_base_.empty() || layer_top_.empty()) return;
+
+  const int width = layer_width_;
+  const int height = layer_height_;
+  const double p = progress < 0.0 ? 0.0 : (progress > 1.0 ? 1.0 : progress);
+
+  // 从 base 开始（每帧都整体复制：只覆盖到 split 为止，不保留上一帧残留）。
+  composed_ = layer_base_;
+
+  const auto* top = reinterpret_cast<const uint32_t*>(layer_top_.data());
+  auto* dst = reinterpret_cast<uint32_t*>(composed_.data());
+
+  // 每条带在自己的 x 区间内把 top 覆盖到 base 上。
+  // 预乘 alpha 的 `top` 在未画字处是全 0（全透明），所以这里必须做
+  // 「源覆盖目标」而不是直接 memcpy——但 top 已在 Dart 侧只画了当前句，
+  // 因此按像素做 alpha over 才正确。
+  for (const auto& band : caught_bands_) {
+    // 逻辑像素 → 物理像素。
+    const int split = static_cast<int>(
+        std::lround((band.text_left + band.text_width * p) * dpi_scale_));
+    const int l = (std::max)(static_cast<int>(std::floor(band.left * dpi_scale_)), 0);
+    const int r = (std::min)(static_cast<int>(std::ceil(band.right * dpi_scale_)),
+                             width);
+    const int t = (std::max)(static_cast<int>(std::floor(band.top * dpi_scale_)), 0);
+    const int b = (std::min)(static_cast<int>(std::ceil(band.bottom * dpi_scale_)),
+                             height);
+    if (l >= r || t >= b) continue;
+    const int x_end = (std::min)(split, r);
+    if (x_end <= l) continue;
+
+    for (int y = t; y < b; ++y) {
+      const size_t row = static_cast<size_t>(y) * width;
+      for (int x = l; x < x_end; ++x) {
+        const size_t idx = row + x;
+        const uint32_t s = top[idx];
+        if (s == 0) continue;  // 全透明，跳过（省掉大量无字的像素）
+        const uint32_t a = s >> 24;
+        if (a == 255) {
+          dst[idx] = s;
+          continue;
+        }
+        // alpha over（预乘，单通道整数近似）。
+        const uint32_t d = dst[idx];
+        const uint32_t inv = 255 - a;
+        auto blend = [&](int shift) {
+          const uint32_t sc = (s >> shift) & 0xFFU;
+          const uint32_t dc = (d >> shift) & 0xFFU;
+          return (std::min)((sc + dc * inv / 255), 255U);
+        };
+        dst[idx] = ((std::min)(a + ((d >> 24) * inv / 255), 255U) << 24) |
+                   (blend(16) << 16) | (blend(8) << 8) | blend(0);
+      }
+    }
+  }
+
+  layer_progress_ = p;
+  PresentRgba(composed_.data(), width, height);
+}
+
+void DesktopLyricsOverlay::PresentRgba(const uint8_t* bgra, int width,
+                                       int height) {
+  if (!hwnd_ || bgra == nullptr || width <= 0 || height <= 0) return;
 
   RECT window_rect{};
   if (!GetWindowRect(hwnd_, &window_rect)) return;
@@ -133,13 +299,35 @@ void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
   // PerMonitorV2 DPI aware，GetWindowRect 也返回物理像素），所以直接用
   // 位图尺寸与窗口底边，不再经过 dpi_scale_ 换算。
   const int dst_left = static_cast<int>(window_rect.left);
-  const int dst_top = (std::max)(
-      static_cast<int>(window_rect.bottom) - height, 0);
+  // 用户拖过窗口后，**顶边才是锚点**：底边锚定在拖动中意味着每收到一帧
+  // 都按「当前底边 - 新高度」重算，工具栏弹出的瞬间窗口就被拽走，手感
+  // 就是拖不动/一顿一顿。
+  //
+  // 但顶边锚定有个副作用：工具栏出现让面板变高时会**向下**长，可能出屏。
+  // 所以只在「高度没变」或「没拖动过」时才按底边锚定；拖动中的尺寸变化
+  // 用顶边锚定，保证光标下的窗口不跑。
+  const int dst_top = has_custom_position_
+                          ? static_cast<int>(window_rect.top)
+                          : (std::max)(
+                                static_cast<int>(window_rect.bottom) - height,
+                                0);
   overlay_width_ =
       (std::max)(static_cast<int>(std::lround(width / dpi_scale_)), 1);
   overlay_height_ =
       (std::max)(static_cast<int>(std::lround(height / dpi_scale_)), 1);
   has_bitmap_size_ = true;
+
+  // 记录命中测试用的映射基准。
+  //
+  // 分层路径已由 Dart 下发精确的逻辑尺寸（`logical_width_`）；单图路径
+  // 没有该值，退回「物理尺寸 / dpi」估算——单图只在整行高亮用，那时
+  // 工具栏点击频率低，且没有伪逐字的分层缓存参与，这点误差可接受。
+  if (logical_width_ <= 0 || logical_height_ <= 0) {
+    logical_width_ = width / dpi_scale_;
+    logical_height_ = height / dpi_scale_;
+  }
+  client_width_px_ = width;
+  client_height_px_ = height;
 
   HDC screen_dc = GetDC(nullptr);
   if (!screen_dc) return;
@@ -168,19 +356,8 @@ void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
     return;
   }
 
-  // Dart 给的是**预乘 RGBA**，而 32bpp DIB 的内存布局是 BGRA。
-  // 因此需要交换 R/B 两个通道（alpha 位置不变，仍是预乘）。
-  const auto* src = reinterpret_cast<const uint32_t*>(rgba);
-  auto* dst = static_cast<uint32_t*>(bits);
-  const int pixels = width * height;
-  for (int i = 0; i < pixels; ++i) {
-    const uint32_t p = src[i];
-    const uint32_t a = p & 0xFF000000U;
-    const uint32_t r = (p >> 16) & 0xFFU;
-    const uint32_t g = (p >> 8) & 0xFFU;
-    const uint32_t b = p & 0xFFU;
-    dst[i] = a | (b << 16) | (g << 8) | r;
-  }
+  // 入参已经是**预乘 BGRA**（与 32bpp DIB 的内存布局一致），直接整段复制。
+  std::memcpy(bits, bgra, static_cast<size_t>(width) * height * 4);
 
   HGDIOBJ old = SelectObject(mem_dc, bitmap);
 
@@ -228,16 +405,22 @@ void DesktopLyricsOverlay::ArmToolbarHideTimer() {
     toolbar_timer_ = 0;
   }
   if (toolbar_auto_hide_sec_ <= 0) return;  // 0 = 不自动隐藏
+  // 锁定态工具栏要常驻（否则锁按钮会被计时器收走，用户没法解锁）。
+  if (click_through_) return;
   toolbar_timer_ = SetTimer(hwnd_, kToolbarTimerId,
                             static_cast<UINT>(toolbar_auto_hide_sec_ * 1000),
                             nullptr);
 }
 
 std::string DesktopLyricsOverlay::HitTestToolbar(int x, int y) const {
-  if (!toolbar_visible_) return "";
-  // 鼠标坐标是物理像素，Dart 下发的矩形是逻辑像素。
-  const double lx = x / dpi_scale_;
-  const double ly = y / dpi_scale_;
+  // 不判 `toolbar_visible_`：那是 Dart **异步回传**的状态，而按钮矩形
+  // （toolbar_buttons_）比它更权威。两者在「刚请求显示、Dart 还没回传」
+  // 的窗口期内不一致——此时若按 visible 门禁就会返回空，点击落到拖动分支。
+  // 矩形为空才是「真的没有可点区域」。
+  if (toolbar_buttons_.empty()) return "";
+  double lx = 0;
+  double ly = 0;
+  if (!MapToPanel(x, y, &lx, &ly)) return "";
   for (const auto& b : toolbar_buttons_) {
     if (lx >= b.left && lx < b.right && ly >= b.top && ly < b.bottom) {
       return b.id;
@@ -274,14 +457,41 @@ void DesktopLyricsOverlay::PositionNearBottomCenter(bool force) {
 void DesktopLyricsOverlay::ApplyWindowStyles() {
   if (!hwnd_) return;
   LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
-  // 锁定 = 点击穿透（WS_EX_TRANSPARENT + HTTRANSPARENT 双保险）。
-  // 非锁定态必须摘掉该样式，否则收不到 WM_MOUSEMOVE，工具栏永远出不来。
-  if (click_through_) {
-    style |= WS_EX_TRANSPARENT;
-  } else {
-    style &= ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
-  }
+  // 不再用 WS_EX_TRANSPARENT 表达「锁定」：该样式会让窗口**收不到任何鼠标
+  // 消息**，锁定后连锁按钮都点不到，也就无法从悬浮层解锁。
+  //
+  // 锁定改为「按区域穿透」：WM_NCHITTEST 只把工具栏按钮那几条矩形报成
+  // HTCLIENT，其余返回 HTTRANSPARENT（见 HandleMessage）。这样歌词本体
+  // 不挡下层窗口，锁按钮仍可点。
+  style &= ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
   SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, style);
+}
+
+bool DesktopLyricsOverlay::MapToPanel(int x, int y, double* out_x,
+                                      double* out_y) const {
+  // 客户区物理像素 → 面板逻辑像素。
+  //
+  // 基准用 **Dart 下发的逻辑尺寸**，不用 `dpi_scale_` 反推：窗口 DPI 来自
+  // WM_DPICHANGED，而 Dart 的 pixelRatio 来自 screen_retriever 的
+  // scaleFactor，两者在混合 DPI / 缩放取整时可能差一两个像素。工具栏在
+  // 面板顶部，这点误差会被放大成「点不准」。
+  if (logical_width_ <= 0 || logical_height_ <= 0) return false;
+  if (client_width_px_ <= 0 || client_height_px_ <= 0) return false;
+  if (out_x != nullptr) *out_x = x * logical_width_ / client_width_px_;
+  if (out_y != nullptr) *out_y = y * logical_height_ / client_height_px_;
+  return true;
+}
+
+bool DesktopLyricsOverlay::HitToolbarArea(int x, int y) const {
+  double lx = 0;
+  double ly = 0;
+  if (!MapToPanel(x, y, &lx, &ly)) return false;
+  for (const auto& b : toolbar_buttons_) {
+    if (lx >= b.left && lx < b.right && ly >= b.top && ly < b.bottom) {
+      return true;
+    }
+  }
+  return false;
 }
 
 LRESULT CALLBACK DesktopLyricsOverlay::WndProc(HWND hwnd, UINT message,
@@ -316,7 +526,8 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       if (wparam == kToolbarTimerId) {
         KillTimer(hwnd, kToolbarTimerId);
         toolbar_timer_ = 0;
-        if (toolbar_visible_) {
+        // 锁定态工具栏常驻：计时器可能是锁定前挂的，触发时不能收。
+        if (toolbar_visible_ && !click_through_) {
           toolbar_visible_ = false;
           NotifyToolbarVisibility(false);
         }
@@ -344,28 +555,42 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
         }
       }
       if (toolbar_visible_) {
-        // 有超时才自动收；否则保持（用户可能正要点）。
-        if (toolbar_auto_hide_sec_ > 0) ArmToolbarHideTimer();
+        // 有超时才自动收；否则保持（用户可能正要点）。锁定态常驻不退。
+        if (!click_through_ && toolbar_auto_hide_sec_ > 0) ArmToolbarHideTimer();
       }
       return 0;
     }
-    case WM_NCHITTEST:
-      // 锁定态：整窗穿透（与 WS_EX_TRANSPARENT 同效果）。
-      return click_through_ ? HTTRANSPARENT : HTCLIENT;
+    case WM_NCHITTEST: {
+      if (!click_through_) return HTCLIENT;
+      // 锁定态：只有工具栏按钮可点，其余整窗穿透。
+      //
+      // 鼠标坐标：WM_NCHITTEST 的 lparam 是**屏幕坐标**（物理像素），
+      // 工具栏矩形是相对客户区的逻辑像素。用 ScreenToClient 一步换算，
+      // 比 GetWindowRect 再相减少一次系统调用（这条路径鼠标每移动一像素
+      // 就会进来一次）。
+      POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      if (ScreenToClient(hwnd, &pt) &&
+          HitToolbarArea(static_cast<int>(pt.x), static_cast<int>(pt.y))) {
+        return HTCLIENT;
+      }
+      return HTTRANSPARENT;
+    }
     case WM_LBUTTONDBLCLK:
       has_custom_position_ = false;
       PositionNearBottomCenter(true);
       return 0;
     case WM_LBUTTONDOWN: {
-      if (click_through_) return 0;
       // 先看是否点中工具栏按钮（矩形由 Dart 下发）。
+      // 锁定态也走这里：命中区域已被 WM_NCHITTEST 收窄到工具栏，所以能走到
+      // 这一步就意味着点在某个按钮上——锁按钮靠它解锁。
       const int x = GET_X_LPARAM(lparam);
       const int y = GET_Y_LPARAM(lparam);
       const std::string hit = HitTestToolbar(x, y);
       if (!hit.empty()) {
         if (toolbar_action_handler_) toolbar_action_handler_(hit);
-        // 「关闭/锁定」点完要立刻收起工具栏；其余重新计时。
-        if (hit == "close" || hit == "lock") {
+        // 只有「关闭」收工具栏。锁/解锁要让用户看到图标变成对应状态，
+        // 收起后就会以为没生效（随后悬停才会重新出现）。
+        if (hit == "close") {
           toolbar_visible_ = false;
           NotifyToolbarVisibility(false);
         } else {
@@ -373,14 +598,16 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
         }
         return 0;
       }
-      // 点在工具栏区域（但落在间距上）：吞掉，避免触发拖动。
-      if (toolbar_visible_) {
-        const double lx = x / dpi_scale_;
-        const double ly = y / dpi_scale_;
-        for (const auto& b : toolbar_buttons_) {
-          if (lx >= b.left && lx < b.right && ly >= b.top && ly < b.bottom) {
-            return 0;
-          }
+      // 锁定态：除了工具栏按钮，其余一律不响应（不拖动、不展开工具栏）。
+      if (click_through_) return 0;
+      // 点在工具栏区域（但落在按钮之间的间距上）：吞掉，避免触发拖动。
+      if (toolbar_visible_ && !toolbar_buttons_.empty()) {
+        double ly = 0;
+        if (MapToPanel(x, y, nullptr, &ly)) {
+          // 整个工具栏横条都算「在工具栏上」：只看 y 是否落在按钮高度内，
+          // 这样点在按钮之间的空隙也不会误触发拖动。
+          const auto& first = toolbar_buttons_.front();
+          if (ly >= first.top && ly < first.bottom) return 0;
         }
       }
       // 不在工具栏上：开始拖动窗口。
@@ -394,8 +621,8 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       return 0;
     }
     case WM_MOUSEMOVE: {
-      if (click_through_) return 0;
-      // 首次进入：挂 MOUSELEAVE 跟踪 + 请求 Dart 显示工具栏。
+      // 锁定态仍要能悬停出工具栏，否则锁按钮永远不可见、也就点不到。
+      // 但拖动必须禁用（锁定 = 不可拖动）。
       if (!mouse_tracking_) {
         TRACKMOUSEEVENT tme{};
         tme.cbSize = sizeof(TRACKMOUSEEVENT);
@@ -407,6 +634,7 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
           NotifyToolbarVisibility(true);
         }
       }
+      if (click_through_) return 0;
       if (dragging_ && (wparam & MK_LBUTTON)) {
         POINT cursor{};
         GetCursorPos(&cursor);
@@ -430,6 +658,29 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
           if (GetWindowRect(hwnd, &wr)) {
             bounds_callback_(wr.left, wr.top, wr.right - wr.left);
           }
+        }
+        // 拖动期间被延后的位图现在落地（拖动中不重绘，见 PresentBitmap）。
+        if (has_pending_bitmap_) {
+          has_pending_bitmap_ = false;
+          std::vector<uint8_t> buf = std::move(pending_bitmap_);
+          pending_bitmap_.clear();
+          PresentBitmap(buf.data(), pending_width_, pending_height_);
+        }
+        // 分层帧优先级最高：它含最新的文字内容，落地后进度帧就多余了。
+        if (pending_layers_) {
+          pending_layers_ = false;
+          std::vector<uint8_t> b = std::move(pending_layer_base_);
+          std::vector<uint8_t> t = std::move(pending_layer_top_);
+          pending_layer_base_.clear();
+          pending_layer_top_.clear();
+          PresentBitmapLayers(b.data(), t.data(), pending_layer_w_,
+                              pending_layer_h_, pending_layer_progress_,
+                              pending_layer_bands_, pending_layer_logical_w_,
+                              pending_layer_logical_h_);
+          pending_progress_ = false;  // 已被这次合成覆盖
+        } else if (pending_progress_) {
+          pending_progress_ = false;
+          UpdateProgress(pending_progress_value_, pending_progress_bands_);
         }
         // 拖动期间不响应悬停显隐，结束后重新挂计时。
         if (toolbar_visible_) ArmToolbarHideTimer();

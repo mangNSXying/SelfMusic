@@ -157,9 +157,25 @@ class DesktopLyricsController extends ChangeNotifier {
   int get _highlightModeInt =>
       highlight == DesktopLyricHighlight.karaoke ? 1 : 0;
 
-  /// 进度合并阈值：随高亮模式变化。
-  double get _progressEpsilon =>
-      highlight == DesktopLyricHighlight.karaoke ? 0.005 : 0.05;
+  /// 上一帧与本帧相比，是否需要重绘。
+  ///
+  /// **整行高亮下进度不参与比较**：绘制器只在伪逐字模式按进度裁剪文字，
+  /// 整行模式下 lineProgress 改到画面上一像素都不会变。若仍按进度判重，
+  /// 播放时会每跨 0.05 触发一次全量光栅化 + 几 MB 通道传输，CPU 持续拉满。
+  ///
+  /// 单独抽成静态纯函数，便于单测锁住这条策略。
+  @visibleForTesting
+  static bool needsRepaint(
+    LyricsFrame last,
+    LyricsFrame next, {
+    required bool karaoke,
+  }) {
+    return !last.sameAs(
+      next,
+      ignoreProgress: !karaoke,
+      progressEpsilon: 0.005,
+    );
+  }
 
   /// 「自动交替」档的状态：上一句的文本 + 它当时的侧位。
   ///
@@ -226,13 +242,11 @@ class DesktopLyricsController extends ChangeNotifier {
     }
     // 同一行内：按节流窗口 + 进度阈值合并。
     if (DateTime.now().difference(_lastPush) < _minInterval) return;
-    unawaited(_push(pos: pos, progressOnly: true));
+    unawaited(_push(pos: pos));
   }
 
   /// 计算并下发一帧。
-  ///
-  /// [progressOnly] 为 true 时，若内容与上一帧相同（按当前阈值）则跳过。
-  Future<void> _push({Duration? pos, bool progressOnly = false}) async {
+  Future<void> _push({Duration? pos}) async {
     if (_disposed) return;
     final player = _player;
     if (player == null) return;
@@ -244,17 +258,15 @@ class DesktopLyricsController extends ChangeNotifier {
     final lines = player.lyricLines;
     final frame = _buildFrame(player, lines, pos ?? player.position);
 
+    // 整行高亮模式下**进度不影响画面**（绘制器只在伪逐字时按进度裁剪），
+    // 所以判重时完全不看进度：否则播放时每跨 0.05 就触发一次全量光栅化 +
+    // 几 MB 通道传输，CPU 会持续被吃满。
+    //
+    // 伪逐字模式仍然要跟进度（每 0.005 一次，约 30fps）。
+    // `progressOnly` 不需要额外判断：needsRepaint 已是同口径的严格版本。
+    final karaoke = highlight == DesktopLyricHighlight.karaoke;
     final last = _lastFrame;
-    if (last != null && last.sameAs(frame, progressEpsilon: _progressEpsilon)) {
-      return;
-    }
-    if (progressOnly &&
-        last != null &&
-        last.current == frame.current &&
-        last.next == frame.next &&
-        last.playing == frame.playing &&
-        last.highlight == frame.highlight &&
-        (last.lineProgress - frame.lineProgress).abs() < _progressEpsilon) {
+    if (last != null && !needsRepaint(last, frame, karaoke: karaoke)) {
       return;
     }
 
@@ -546,7 +558,10 @@ class DesktopLyricsController extends ChangeNotifier {
         case LyricsToolbarAction.close:
           await setEnabled(false);
         case LyricsToolbarAction.lock:
-          await setLocked(true);
+          // 锁按钮是**切换**语义：未锁 → 锁定，已锁 → 解锁。
+          // 已锁时工具栏仍显示在桌面端（穿透只收窄到工具栏以外），
+          // 所以这个分支必须在锁定态也能被点到。
+          await setLocked(!_locked);
       }
     } catch (e) {
       debugPrint('[desktop-lyrics] 工具栏动作 ${action.id} 失败（忽略）: $e');

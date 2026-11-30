@@ -65,7 +65,16 @@ class LyricsFrame {
   /// 是否与 [other] 的可见内容一致（用于跳过无意义的重复下发）。
   ///
   /// 只比对本帧真正影响画面的字段：进度按 [progressEpsilon] 近似。
-  bool sameAs(LyricsFrame other, {double progressEpsilon = 0}) {
+  ///
+  /// [ignoreProgress] 为 true 时**完全不看进度**。整行高亮模式必须用它：
+  /// 那时绘制器不按进度裁剪文字，进度改到画面上一像素都不会变。注意不能
+  /// 靠 `progressEpsilon: 0` 表达这个意思——`abs(diff) < 0` 恒为假，反而
+  /// 变成「任何进度差都算新帧」，正好和意图相反。
+  bool sameAs(
+    LyricsFrame other, {
+    double progressEpsilon = 0,
+    bool ignoreProgress = false,
+  }) {
     return current == other.current &&
         translation == other.translation &&
         next == other.next &&
@@ -73,7 +82,8 @@ class LyricsFrame {
         playing == other.playing &&
         highlight == other.highlight &&
         currentOnLeft == other.currentOnLeft &&
-        (lineProgress - other.lineProgress).abs() < progressEpsilon;
+        (ignoreProgress ||
+            (lineProgress - other.lineProgress).abs() < progressEpsilon);
   }
 
   LyricsFrame copyWith({

@@ -128,6 +128,60 @@ void main() {
     });
   });
 
+  group('重绘判定（CPU 占用回归）', () {
+    // 回归：整行高亮下 lineProgress 不影响画面，但旧实现仍按进度判重，
+    // 播放时每跨 0.05 就全量光栅化一次，CPU 持续拉满。
+    test('整行模式：纯粹进度变化不触发重绘', () {
+      const a = LyricsFrame(current: 'x', lineProgress: 0.10);
+      const b = LyricsFrame(current: 'x', lineProgress: 0.12);
+      const c = LyricsFrame(current: 'x', lineProgress: 0.90);
+      expect(
+        DesktopLyricsController.needsRepaint(a, b, karaoke: false),
+        isFalse,
+      );
+      expect(
+        DesktopLyricsController.needsRepaint(a, c, karaoke: false),
+        isFalse,
+      );
+    });
+
+    test('伪逐字模式：进度变化仍要重绘', () {
+      const a = LyricsFrame(current: 'x', lineProgress: 0.10);
+      const b = LyricsFrame(current: 'x', lineProgress: 0.12);
+      expect(
+        DesktopLyricsController.needsRepaint(a, b, karaoke: true),
+        isTrue,
+      );
+    });
+
+    test('两种模式下：文本/译文/下一句/播放态变化都要重绘', () {
+      const base = LyricsFrame(current: 'x', lineProgress: 0.5);
+      for (final karaoke in [false, true]) {
+        expect(
+          DesktopLyricsController.needsRepaint(
+              base, const LyricsFrame(current: 'y', lineProgress: 0.5),
+              karaoke: karaoke),
+          isTrue,
+        );
+        expect(
+          DesktopLyricsController.needsRepaint(
+              base,
+              const LyricsFrame(
+                  current: 'x', next: 'next', lineProgress: 0.5),
+              karaoke: karaoke),
+          isTrue,
+        );
+        expect(
+          DesktopLyricsController.needsRepaint(
+              base,
+              const LyricsFrame(current: 'x', playing: true, lineProgress: 0.5),
+              karaoke: karaoke),
+          isTrue,
+        );
+      }
+    });
+  });
+
   group('暂停时隐藏', () {
     // 无 settings 时默认开启（hideWhenPaused 兜底为 true），正好覆盖默认行为。
     test('默认开启，且初始（未播放）视为暂停 → 不可见', () async {
