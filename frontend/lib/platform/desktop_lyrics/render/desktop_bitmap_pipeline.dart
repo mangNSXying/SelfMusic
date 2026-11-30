@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart';
 import 'package:screen_retriever/screen_retriever.dart';
@@ -43,10 +44,14 @@ class DesktopLyricsBitmapPipeline {
     )? presentLayers,
     Future<void> Function(double progress, List<LyricsCaughtBand> bands)?
         updateProgress,
+    Future<void> Function(
+            Uint8List? rgba, int width, int height, bool visible)?
+        presentToolbar,
     this.onLayout,
   })  : _present = present,
         _presentLayers = presentLayers,
-        _updateProgress = updateProgress;
+        _updateProgress = updateProgress,
+        _presentToolbar = presentToolbar;
 
   final Future<void> Function(Uint8List rgba, int width, int height) _present;
 
@@ -74,6 +79,15 @@ class DesktopLyricsBitmapPipeline {
   final Future<void> Function(double progress, List<LyricsCaughtBand> bands)?
       _updateProgress;
 
+  /// 工具栏独立图层（窄带）。`rgba == null` 表示沿用原生缓存，仅改可见性。
+  final Future<void> Function(
+          Uint8List? rgba, int width, int height, bool visible)?
+      _presentToolbar;
+
+  /// 上次下发工具栏图片时的签名（动作/锁定/播放/颜色/尺寸）。
+  String? _toolbarSignature;
+  bool _toolbarPixelsReady = false;
+
   /// 下次内容重绘一定走完整光栅化（分层图缓存失效）。
   bool _layersDirty = true;
 
@@ -85,24 +99,21 @@ class DesktopLyricsBitmapPipeline {
 
   /// 上次分层下发时的样式侧参数（同上判定用）。
   LyricsStyle? _layerStyle;
-  bool _layerToolbarVisible = false;
   String? _layerFontFamily;
-  bool _layerLocked = false;
   List<LyricsToolbarAction> _layerActions = const [];
 
-  /// 样式侧参数是否与上次分层下发一致（不比较进度）。
+  /// 内容侧参数是否与上次分层下发一致（不比较进度）。
+  ///
+  /// 工具栏显隐 / 锁定 / 播放态不再影响歌词内容像素（工具栏已独立成层），
+  /// 所以这里不比较它们；动作列表仍要比较——它决定是否预留工具栏高度。
   bool _layerStyleMatches(
     LyricsStyle style,
-    bool toolbarVisible,
     List<LyricsToolbarAction> actions,
     String? fontFamily,
-    bool locked,
   ) {
     final last = _layerStyle;
     if (last == null) return false;
-    return locked == _layerLocked &&
-        toolbarVisible == _layerToolbarVisible &&
-        fontFamily == _layerFontFamily &&
+    return fontFamily == _layerFontFamily &&
         last.fontSize == style.fontSize &&
         last.fontWeight == style.fontWeight &&
         last.textColor == style.textColor &&
@@ -175,6 +186,8 @@ class DesktopLyricsBitmapPipeline {
   void invalidateFrame() {
     _lastSignature = null;
     _layersDirty = true;
+    // 分层缓存要重建，尚未发出的旧进度作废（否则会按旧已唱带合成新图）。
+    _pendingProgress = null;
   }
 
   /// 提交一帧。相同时自动跳过；转换期间的新帧会覆盖未完成的旧帧。
@@ -209,15 +222,14 @@ class DesktopLyricsBitmapPipeline {
         _presentLayers != null &&
         _updateProgress != null &&
         _lastLayerFrame != null &&
-        _lastLayerFrame!.sameAs(frame, ignoreProgress: true) &&
-        _layerStyleMatches(style, toolbarVisible, toolbarActions, fontFamily,
-            locked)) {
-      final progress = frame.lineProgress.clamp(0.0, 1.0);
-      try {
-        await _updateProgress(progress, _caughtBands);
-      } catch (e) {
-        debugPrint('[desktop-lyrics] 进度更新失败（忽略）：$e');
-      }
+        _lastLayerFrame!.sameAs(frame,
+            ignoreProgress: true, ignorePlaying: true) &&
+        _layerStyleMatches(style, toolbarActions, fontFamily)) {
+      // **单飞**：原生 updateProgress 在平台线程同步做整图拷贝/合成/贴图。
+      // 若每 33ms 就无条件发一次，而单次耗时超过 33ms，通道消息会无界积压，
+      // 工具栏点击（同一平台线程的消息）就被排在越来越长的队尾。
+      // 这里只保留最新进度，等上一条回包后再补发，丢弃中间值。
+      _enqueueProgress(frame.lineProgress.clamp(0.0, 1.0), _caughtBands);
       return;
     }
 
@@ -225,10 +237,8 @@ class DesktopLyricsBitmapPipeline {
       frame: frame,
       style: style,
       width: width,
-      toolbarVisible: toolbarVisible,
       toolbarActions: toolbarActions,
       fontFamily: fontFamily,
-      locked: locked,
       // 伪逐字下进度不参与内容指纹（走上面的快速路径），
       // 整行高亮下进度同样不影响画面。
       includeProgress: false,
@@ -261,6 +271,10 @@ class DesktopLyricsBitmapPipeline {
       layered: karaoke && _presentLayers != null,
     );
 
+    // 新的内容帧会重建 base/top：此前尚未发出的旧进度必须丢弃，
+    // 否则它会在新图落地后按旧已唱带合成，出现一瞬间的错误裁剪。
+    _pendingProgress = null;
+
     if (urgent) {
       _pendingUrgent = pending;
     } else {
@@ -291,6 +305,64 @@ class DesktopLyricsBitmapPipeline {
     }
   }
 
+  /// 只刷新工具栏图层（显隐 / 锁定 / 播放图标变化）。
+  ///
+  /// 工具栏是独立窄带：图片签名未变时只发一条几十字节的可见性消息；
+  /// 需要重画时也只传 KB 级小图，完全不动整块歌词位图。
+  Future<void> submitToolbar({
+    required LyricsStyle style,
+    required bool playing,
+    required List<LyricsToolbarAction> actions,
+    required bool locked,
+    required bool visible,
+  }) async {
+    if (_disposed) return;
+    final present = _presentToolbar;
+    if (present == null) return;
+    await _ensureDisplayInfo();
+    final width = (_logicalWidth ?? 1920) * style.widthPercent.clamp(0.3, 1.0);
+    // 锁定态只保留锁按钮（与歌词布局同一规则）。
+    final effectiveActions =
+        locked ? const [LyricsToolbarAction.lock] : actions;
+    final signature =
+        '${LyricsToolbarAction.encodeList(effectiveActions)}\u0001'
+        '$locked\u0001$playing\u0001${style.textColor}\u0001'
+        '${width.round()}\u0001$_pixelRatio';
+
+    Uint8List? rgba;
+    if (visible && (signature != _toolbarSignature || !_toolbarPixelsReady)) {
+      try {
+        final data = await renderLyricsToolbarStrip(
+          width: width,
+          actions: effectiveActions,
+          playing: playing,
+          locked: locked,
+          color: Color(style.textColor),
+          pixelRatio: _pixelRatio,
+        );
+        if (_disposed) return;
+        rgba = Uint8List.view(data.buffer);
+        _toolbarSignature = signature;
+        _toolbarPixelsReady = true;
+      } catch (e) {
+        debugPrint('[desktop-lyrics] 工具栏渲染失败（忽略）：$e');
+        return;
+      }
+    }
+
+    final widthPx = rgba == null
+        ? 0
+        : (width * _pixelRatio).round().clamp(1, 1 << 14);
+    final heightPx = rgba == null
+        ? 0
+        : (kLyricsToolbarStripHeight * _pixelRatio).round().clamp(1, 1 << 14);
+    try {
+      await present(rgba, widthPx, heightPx, visible);
+    } catch (e) {
+      debugPrint('[desktop-lyrics] 工具栏下发失败（忽略）：$e');
+    }
+  }
+
   Future<bool> _renderAndPresent(_PendingFrame job) async {
     try {
       final layout = buildLyricsLayout(job.spec, width: job.logicalWidth);
@@ -318,16 +390,19 @@ class DesktopLyricsBitmapPipeline {
         // 记住这次的帧与样式侧参数：之后行内进度变化就能走快速路径。
         _lastLayerFrame = job.frame;
         _layerStyle = job.spec.style;
-        _layerToolbarVisible = job.spec.toolbarVisible;
         _layerFontFamily = job.spec.fontFamily;
-        _layerLocked = job.spec.locked;
         _layerActions = job.spec.toolbarActions;
         _caughtBands = layout.caughtBands;
         _layersDirty = false;
         return true;
       }
 
-      final data = await renderLyricsBitmap(layout, pixelRatio: job.pixelRatio);
+      // 整行模式只需要 base（内容图）；工具栏已独立成层，不在内容图里。
+      final data = await renderLyricsBitmapLayer(
+        layout,
+        LyricsBitmapLayer.base,
+        pixelRatio: job.pixelRatio,
+      );
       if (_disposed) return false;
       await _present(Uint8List.view(data.buffer), widthPx, heightPx);
       // 单图路径下分层缓存失效：下次若切到伪逐字必须重新出双图。
@@ -339,9 +414,50 @@ class DesktopLyricsBitmapPipeline {
     }
   }
 
+  /// ── 进度更新单飞状态 ──
+  ///
+  /// 同一时刻最多只有一条 `updateProgress` 在途；期间到来的新进度只覆盖
+  /// 「待发」那一格。这样平台线程的消息队列不会被 30fps 的进度帧灌满，
+  /// 工具栏点击不必排在长队后面。
+  double? _pendingProgress;
+  List<LyricsCaughtBand> _pendingProgressBands = const [];
+  bool _progressInFlight = false;
+
+  void _enqueueProgress(double progress, List<LyricsCaughtBand> bands) {
+    _pendingProgress = progress;
+    _pendingProgressBands = bands;
+    if (_progressInFlight) return;
+    _progressInFlight = true;
+    unawaited(_drainProgress());
+  }
+
+  Future<void> _drainProgress() async {
+    try {
+      while (!_disposed) {
+        final progress = _pendingProgress;
+        if (progress == null) break;
+        final bands = _pendingProgressBands;
+        _pendingProgress = null;
+        try {
+          await _updateProgress?.call(progress, bands);
+        } catch (e) {
+          debugPrint('[desktop-lyrics] 进度更新失败（忽略）：$e');
+        }
+      }
+    } finally {
+      _progressInFlight = false;
+      // 收尾瞬间若又来了新进度，重新启动一轮，避免停在旧画面。
+      if (_pendingProgress != null && !_disposed) {
+        _progressInFlight = true;
+        unawaited(_drainProgress());
+      }
+    }
+  }
+
   void dispose() {
     _disposed = true;
     _pending = null;
+    _pendingProgress = null;
   }
 
   /// 画面指纹：内容 + 影响显示的样式字段。
@@ -349,10 +465,8 @@ class DesktopLyricsBitmapPipeline {
     required LyricsFrame frame,
     required LyricsStyle style,
     required double width,
-    required bool toolbarVisible,
     required List<LyricsToolbarAction> toolbarActions,
     required String? fontFamily,
-    required bool locked,
     required bool includeProgress,
   }) {
     final b = StringBuffer()
@@ -364,17 +478,11 @@ class DesktopLyricsBitmapPipeline {
       ..write('\u0001')
       ..write(frame.nextTranslation ?? '')
       ..write('\u0001')
-      ..write(frame.playing)
-      ..write('\u0001')
       ..write(frame.currentOnLeft)
       ..write('\u0001')
       ..write(width.round())
       ..write('\u0001')
       ..write(fontFamily ?? '')
-      ..write('\u0001')
-      ..write(toolbarVisible)
-      ..write('\u0001')
-      ..write(locked)
       ..write('\u0001')
       ..write(LyricsToolbarAction.encodeList(toolbarActions))
       ..write('\u0001')

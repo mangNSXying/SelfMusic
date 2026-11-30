@@ -39,6 +39,12 @@ const double kLyricsToolbarButton = 40;
 /// 工具栏占用的纵向高度（键高 + 上沿 [kSpace8]）。
 const double kLyricsToolbarHeight = kLyricsToolbarButton + kSpace8;
 
+/// 工具栏独立图层的逻辑高度（含上方内边距）。
+///
+/// 桌面端把工具栏从歌词内容图里拆出来单独下发：显隐/锁定/播放图标变化
+/// 只需重传这一条窄带，不再重传 MB 级的整块歌词位图。
+const double kLyricsToolbarStripHeight = kLyricsPaddingV + kLyricsToolbarHeight;
+
 /// 工具栏图标（与播放页、Android 悬浮层同一套 Material 图标）。
 ///
 /// [locked] 只影响锁按钮：已锁显示实心锁、未锁显示开锁
@@ -64,6 +70,62 @@ IconData lyricsToolbarIcon(
     case LyricsToolbarAction.lock:
       return locked ? Icons.lock_rounded : Icons.lock_open_rounded;
   }
+}
+
+/// 计算工具栏按钮的命中矩形与图标（不含歌词排版）。
+///
+/// 桌面端工具栏独立成层后，悬停/锁定/播放态变化只需要这一份布局来重画
+/// 一条窄带，不必再为整块歌词做 TextPainter 排版。
+List<LyricsButtonBox> buildToolbarButtons({
+  required double width,
+  required List<LyricsToolbarAction> actions,
+  required bool playing,
+  required bool locked,
+  required Color color,
+}) {
+  if (actions.isEmpty) return const [];
+  final count = actions.length;
+  // 按钮数多 + 面板窄时（例如全选 7 个按钮、宽度只设 30%），按 40px 排会
+  // 溢出面板两侧。这里把单键尺寸压到能放下为止，并相应缩小图标。
+  final available = math.max(width - kLyricsPaddingH * 2, 1.0);
+  final natural = count * kLyricsToolbarButton + (count - 1) * kSpace4;
+  final scale = natural <= available ? 1.0 : available / natural;
+  final buttonSize = kLyricsToolbarButton * scale;
+  final gap = kSpace4 * scale;
+  final total = count * buttonSize + (count - 1) * gap;
+  var x = (width - total) / 2;
+  // 工具栏位于歌词上方，贴着文字区顶部。
+  const y = kLyricsPaddingV;
+
+  final buttons = <LyricsButtonBox>[];
+  for (final action in actions) {
+    final rect = Rect.fromLTWH(x, y, buttonSize, buttonSize);
+    final iconData =
+        lyricsToolbarIcon(action, playing: playing, locked: locked);
+    final icon = TextPainter(
+      text: TextSpan(
+        text: String.fromCharCode(iconData.codePoint),
+        style: TextStyle(
+          fontFamily: iconData.fontFamily,
+          package: iconData.fontPackage,
+          fontSize: 22 * scale,
+          color: color,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    buttons.add(LyricsButtonBox(
+      action: action,
+      rect: rect,
+      icon: icon,
+      iconOffset: Offset(
+        rect.center.dx - icon.width / 2,
+        rect.center.dy - icon.height / 2,
+      ),
+    ));
+    x += buttonSize + gap;
+  }
+  return buttons;
 }
 
 /// 绘制输入：样式 + 本帧内容 + 字体 + 工具栏状态。
@@ -258,7 +320,10 @@ class LyricsLayout {
   double get width => size.width;
   double get height => size.height;
 
-  /// 工具栏按钮命中矩形（未显示时为空）。
+  /// 工具栏按钮命中矩形。
+  ///
+  /// 即使工具栏当前不绘制也会给出（见 [toolbarVisible]）：桌面端需要用这些
+  /// 矩形在悬停时第一时间接收点击，避免「移上去马上点」落空。
   List<Rect> get buttonRects => [for (final b in buttons) b.rect];
 
   /// 命中的按钮（无命中返回 null）。
@@ -441,52 +506,18 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     ));
   }
 
-  final buttons = <LyricsButtonBox>[];
-  // 锁定态即使工具栏收起也生成锁按钮：桌面端要靠这条命中矩形做「悬停
-  // 唤出」。是否真正绘制由 [LyricsLayout.toolbarVisible] 决定。
+  // 无论工具栏是否绘制都生成按钮：桌面端要靠这些命中矩形在悬停时立即
+  // 接收点击（平台线程忙时，等 Dart 回传矩形会让首次点击落空）。
   // 高度已由上面的 reserveToolbar 恒定预留，显隐不再影响布局。
-  if (reserveToolbar && (spec.toolbarVisible || spec.locked)) {
-    final count = toolbarActions.length;
-    // 按钮数多 + 面板窄时（例如全选 7 个按钮、宽度只设 30%），按 40px 排会
-    // 溢出面板两侧。这里把单键尺寸压到能放下为止，并相应缩小图标。
-    final available = math.max(width - kLyricsPaddingH * 2, 1.0);
-    final natural =
-        count * kLyricsToolbarButton + (count - 1) * kSpace4;
-    final scale = natural <= available ? 1.0 : available / natural;
-    final buttonSize = kLyricsToolbarButton * scale;
-    final gap = kSpace4 * scale;
-    final total = count * buttonSize + (count - 1) * gap;
-    var x = (width - total) / 2;
-    // 工具栏位于歌词上方，贴着文字区顶部。
-    const y = kLyricsPaddingV;
-    for (final action in toolbarActions) {
-      final rect = Rect.fromLTWH(x, y, buttonSize, buttonSize);
-      final iconData =
-          lyricsToolbarIcon(action, playing: spec.playing, locked: spec.locked);
-      final icon = TextPainter(
-        text: TextSpan(
-          text: String.fromCharCode(iconData.codePoint),
-          style: TextStyle(
-            fontFamily: iconData.fontFamily,
-            package: iconData.fontPackage,
-            fontSize: 22 * scale,
-            color: mainColor,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      buttons.add(LyricsButtonBox(
-        action: action,
-        rect: rect,
-        icon: icon,
-        iconOffset: Offset(
-          rect.center.dx - icon.width / 2,
-          rect.center.dy - icon.height / 2,
-        ),
-      ));
-      x += buttonSize + gap;
-    }
-  }
+  final buttons = reserveToolbar
+      ? buildToolbarButtons(
+          width: width,
+          actions: toolbarActions,
+          playing: spec.playing,
+          locked: spec.locked,
+          color: mainColor,
+        )
+      : const <LyricsButtonBox>[];
 
   // 伪逐字进度带：原生按这些几何把 top 图裁到「已唱」区间覆盖 base。
   // 几何与 _paintColumn 的 clipRect 保持完全一致（含 ±1/±2 的溢出余量），
@@ -561,7 +592,9 @@ void paintLyricsLayout(
   // 会把这些内容重复叠加一遍。
   final paintBackground =
       layer != LyricsBitmapLayer.top && layout.backgroundColor.a > 0;
-  final paintButtons = layer != LyricsBitmapLayer.top;
+  // 工具栏是独立图层（桌面端由原生单独合成，Android 仍并入 full）。
+  // base/top 都不能画按钮，否则显隐工具栏仍要重传整块歌词图。
+  final paintButtons = layer == LyricsBitmapLayer.full;
 
   if (paintBackground) {
     canvas.drawRRect(
@@ -744,25 +777,67 @@ Future<({ByteData base, ByteData top})> renderLyricsBitmapLayers(
   LyricsLayout layout, {
   double pixelRatio = 1.0,
 }) async {
+  final base =
+      await renderLyricsBitmapLayer(layout, LyricsBitmapLayer.base,
+          pixelRatio: pixelRatio);
+  final top = await renderLyricsBitmapLayer(layout, LyricsBitmapLayer.top,
+      pixelRatio: pixelRatio);
+  return (base: base, top: top);
+}
+
+/// 只光栅化一层（桌面整行模式只需要 base，不必产出无用的 top）。
+Future<ByteData> renderLyricsBitmapLayer(
+  LyricsLayout layout,
+  LyricsBitmapLayer layer, {
+  double pixelRatio = 1.0,
+}) async {
   final widthPx = math.max((layout.width * pixelRatio).round(), 1);
   final heightPx = math.max((layout.height * pixelRatio).round(), 1);
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.scale(pixelRatio);
+  paintLyricsLayout(canvas, layout, layer: layer);
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(widthPx, heightPx);
+  final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  image.dispose();
+  picture.dispose();
+  return data!;
+}
 
-  Future<ByteData> rasterize(LyricsBitmapLayer layer) async {
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    canvas.scale(pixelRatio);
-    paintLyricsLayout(canvas, layout, layer: layer);
-    final picture = recorder.endRecording();
-    final image = await picture.toImage(widthPx, heightPx);
-    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-    image.dispose();
-    picture.dispose();
-    return data!;
+/// 只光栅化工具栏那一条窄带（宽度 = 面板宽，高度 = [kLyricsToolbarStripHeight]）。
+///
+/// 桌面端显隐/锁定/播放图标变化只需重传这张 KB 级小图；歌词内容图保持不动。
+Future<ByteData> renderLyricsToolbarStrip({
+  required double width,
+  required List<LyricsToolbarAction> actions,
+  required bool playing,
+  required bool locked,
+  required Color color,
+  double pixelRatio = 1.0,
+}) async {
+  final widthPx = math.max((width * pixelRatio).round(), 1);
+  final heightPx =
+      math.max((kLyricsToolbarStripHeight * pixelRatio).round(), 1);
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.scale(pixelRatio);
+  final buttons = buildToolbarButtons(
+    width: width,
+    actions: actions,
+    playing: playing,
+    locked: locked,
+    color: color,
+  );
+  for (final button in buttons) {
+    button.icon.paint(canvas, button.iconOffset);
   }
-
-  final base = await rasterize(LyricsBitmapLayer.base);
-  final top = await rasterize(LyricsBitmapLayer.top);
-  return (base: base, top: top);
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(widthPx, heightPx);
+  final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  image.dispose();
+  picture.dispose();
+  return data!;
 }
 
 TextStyle _strokeStyle(TextStyle base, Color color, double width) {

@@ -224,6 +224,50 @@ void main() {
     expect(layout.hitTestToolbar(outside), isNull);
   });
 
+  testWidgets('工具栏独立窄带：base 不含按钮，窄带单独绘制', (tester) async {
+    await tester.runAsync(() async {
+      final layout = buildLyricsLayout(
+        LyricsRenderSpec(
+          style: style.copyWith(showNextLine: false, showTranslation: false),
+          current: '当前这一句歌词',
+          toolbarVisible: true,
+          toolbarActions: const [LyricsToolbarAction.playPause],
+        ),
+        width: 900,
+      );
+      final button = layout.buttons.single.rect.center;
+      final w = layout.width.round();
+
+      int alphaAt(ByteData data, int x, int y) {
+        final bytes = data.buffer.asUint8List(data.offsetInBytes);
+        return bytes[(y * w + x) * 4 + 3];
+      }
+
+      // 内容层（base）不能含工具栏，否则显隐仍要重传整块歌词图。
+      final base = await raster(layout, LyricsBitmapLayer.base, 1.0);
+      expect(alphaAt(base, button.dx.round(), button.dy.round()), 0,
+          reason: 'base 层不应包含工具栏按钮');
+
+      // 独立窄带里应真的画出图标。
+      final strip = await renderLyricsToolbarStrip(
+        width: layout.width,
+        actions: const [LyricsToolbarAction.playPause],
+        playing: false,
+        locked: false,
+        color: Color(style.textColor),
+      );
+      final stripBytes = strip.buffer.asUint8List(strip.offsetInBytes);
+      final stripH = kLyricsToolbarStripHeight.round();
+      var painted = 0;
+      for (var y = 0; y < stripH; y++) {
+        for (var x = 0; x < w; x++) {
+          if (stripBytes[(y * w + x) * 4 + 3] != 0) painted++;
+        }
+      }
+      expect(painted, greaterThan(0), reason: '工具栏窄带应有按钮像素');
+    });
+  });
+
   testWidgets('锁定态工具栏收起时不绘制锁图标，且高度不变', (tester) async {
     await tester.runAsync(() async {
       LyricsRenderSpec locked({required bool visible}) => LyricsRenderSpec(

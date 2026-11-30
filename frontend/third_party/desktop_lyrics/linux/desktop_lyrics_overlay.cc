@@ -157,29 +157,28 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
 void DesktopLyricsOverlay::UpdateToolbarHitTest(
     const std::vector<ToolbarButtonRect>& buttons, bool visible) {
   toolbar_buttons_ = buttons;
-  // 锁定态不再强制常驻：工具栏按悬停显隐。隐藏时矩形仍保留，锁定态的
-  // 输入形状据此留出锁按钮热区，鼠标移入即可唤出锁图标。
-  toolbar_visible_ = visible;
+  // 只更新命中矩形：显隐由原生悬停/计时器驱动，Dart 的 content 渲染可能
+  // 带着旧状态回传，若在这里覆盖会把刚唤出的工具栏又按回去。
+  // （隐藏时矩形仍保留，锁定态的输入形状据此留出锁按钮热区。）
+  (void)visible;
   // 锁定态的输入区域是按命中矩形算出来的，矩形变了必须重算，
   // 否则锁按钮的位置会和实际可点区域错位。
   if (click_through_) ApplyWindowBehavior();
-  if (toolbar_visible_) ArmToolbarHideTimer();
 }
 
 void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
                                          int height) {
   if (rgba == nullptr || width <= 0 || height <= 0) return;
+  // 单图模式 = 只有内容层（无 karaoke 覆盖层）。工具栏由独立图层合成。
   const size_t size = static_cast<size_t>(width) * height * 4;
-  bitmap_.assign(rgba, rgba + size);
-  bitmap_width_ = width;
-  bitmap_height_ = height;
-  // 单图模式：分层缓存作废，避免下次进度更新用旧图合成。
-  has_layers_ = false;
-
-  if (!enabled_) return;
-  // 尺寸按位图逻辑尺寸调整，并保持底边不动（工具栏显隐会让高度变化）。
-  ResizeForBitmap(width, height);
-  RequestRepaint();
+  layer_base_.assign(rgba, rgba + size);
+  layer_top_.clear();
+  layer_width_ = width;
+  layer_height_ = height;
+  has_layers_ = true;
+  caught_bands_.clear();
+  layer_progress_ = 1.0;
+  ComposeAndPresent(1.0);
 }
 
 void DesktopLyricsOverlay::PresentBitmapLayers(
@@ -207,8 +206,22 @@ void DesktopLyricsOverlay::UpdateProgress(double progress,
   ComposeAndPresent(progress);
 }
 
+void DesktopLyricsOverlay::PresentToolbar(const uint8_t* rgba, int width,
+                                          int height, bool visible) {
+  if (rgba != nullptr && width > 0 && height > 0) {
+    const size_t size = static_cast<size_t>(width) * height * 4;
+    layer_toolbar_.assign(rgba, rgba + size);
+    toolbar_layer_width_ = width;
+    toolbar_layer_height_ = height;
+    has_toolbar_layer_ = true;
+  }
+  toolbar_layer_visible_ = visible;
+  if (!has_layers_) return;
+  ComposeAndPresent(layer_progress_ < 0 ? 1.0 : layer_progress_);
+}
+
 void DesktopLyricsOverlay::ComposeAndPresent(double progress) {
-  if (!has_layers_ || layer_base_.empty() || layer_top_.empty()) return;
+  if (!has_layers_ || layer_base_.empty()) return;
 
   // 拖动期间不合成/贴图：`gtk_window_move` 在拖动中由窗管接管，这里若
   // 同时 resize/move 会把窗口拽回去，手感是「拖不动」。
@@ -249,6 +262,36 @@ void DesktopLyricsOverlay::ComposeAndPresent(double progress) {
         const size_t idx = row + x;
         const uint32_t src = top[idx];
         if (src == 0) continue;
+        const uint32_t a = src >> 24;
+        if (a == 255) {
+          dst[idx] = src;
+          continue;
+        }
+        const uint32_t d = dst[idx];
+        const uint32_t inv = 255 - a;
+        auto blend = [&](int shift) {
+          const uint32_t sc = (src >> shift) & 0xFFU;
+          const uint32_t dc = (d >> shift) & 0xFFU;
+          return std::min(sc + dc * inv / 255, 255U);
+        };
+        dst[idx] = (std::min(a + ((d >> 24) * inv / 255), 255U) << 24) |
+                   (blend(16) << 16) | (blend(8) << 8) | blend(0);
+      }
+    }
+  }
+
+  // 工具栏独立图层叠在内容之上（位于文字区上方，不与歌词重叠）。
+  if (toolbar_layer_visible_ && has_toolbar_layer_ && !layer_toolbar_.empty()) {
+    const int tw = std::min(toolbar_layer_width_, width);
+    const int th = std::min(toolbar_layer_height_, height);
+    const auto* tsrc = reinterpret_cast<const uint32_t*>(layer_toolbar_.data());
+    for (int y = 0; y < th; ++y) {
+      const size_t row = static_cast<size_t>(y) * width;
+      const size_t trow = static_cast<size_t>(y) * toolbar_layer_width_;
+      for (int x = 0; x < tw; ++x) {
+        const uint32_t src = tsrc[trow + x];
+        if (src == 0) continue;
+        const size_t idx = row + x;
         const uint32_t a = src >> 24;
         if (a == 255) {
           dst[idx] = src;

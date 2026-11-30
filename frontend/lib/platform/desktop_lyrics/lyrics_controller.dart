@@ -133,8 +133,22 @@ class DesktopLyricsController extends ChangeNotifier {
   }
 
   Future<void> _handlePlaybackEdge(bool playing) async {
-    await _applyConfig();
-    if (!playing || _disposed) return;
+    if (!playing) {
+      // 暂停且「暂停时隐藏」生效：只需应用可见性，窗口已收起，不必再画。
+      if (hideWhenPaused) {
+        await _applyConfig();
+        return;
+      }
+      // 窗口仍可见：补一帧，让播放/暂停图标立即切换。
+      // （暂停后位置流停发，没有这一帧图标会一直停在旧状态。）
+      if (_disposed || !_effectiveVisible) return;
+      _lastFrame = null;
+      await _push();
+      return;
+    }
+    // 恢复播放：若窗口因「暂停时隐藏」被收起，需要 apply 才能重新 show。
+    if (hideWhenPaused) await _applyConfig();
+    if (_disposed) return;
     _lastFrame = null;
     await _push();
   }
@@ -245,8 +259,38 @@ class DesktopLyricsController extends ChangeNotifier {
     unawaited(_push(pos: pos));
   }
 
-  /// 计算并下发一帧。
+  /// 单飞/合并的帧推送入口。
+  ///
+  /// 播放中位置流约每 33ms 触发一次；若每次都独立跑完整的
+  /// `renderFrame → 光栅化 → 通道传输`，平台线程会堆积大量在途请求，
+  /// 工具栏点击只能排在后面（表现为「点了要等一会儿」）。
+  /// 这里保证同一时刻只有一条推送链在跑，期间的新请求只保留最新参数。
+  bool _pushInFlight = false;
+  bool _hasPendingPush = false;
+  Duration? _pendingPushPos;
+
   Future<void> _push({Duration? pos}) async {
+    if (_pushInFlight) {
+      _pendingPushPos = pos;
+      _hasPendingPush = true;
+      return;
+    }
+    _pushInFlight = true;
+    try {
+      await _pushNow(pos: pos);
+    } finally {
+      _pushInFlight = false;
+      if (_hasPendingPush && !_disposed) {
+        _hasPendingPush = false;
+        final next = _pendingPushPos;
+        _pendingPushPos = null;
+        unawaited(_push(pos: next));
+      }
+    }
+  }
+
+  /// 计算并下发一帧。
+  Future<void> _pushNow({Duration? pos}) async {
     if (_disposed) return;
     final player = _player;
     if (player == null) return;

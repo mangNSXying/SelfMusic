@@ -276,6 +276,28 @@ void DesktopLyricsPlugin::HandleMethodCall(
     result->Success();
     return;
   }
+  if (method == "presentToolbar") {
+    if (arguments == nullptr) {
+      result->Success();
+      return;
+    }
+    const bool visible = ReadBoolFromMap(*arguments, "visible", false);
+    const auto rgba_it = arguments->find(flutter::EncodableValue("rgba"));
+    const auto* rgba =
+        rgba_it != arguments->end()
+            ? std::get_if<std::vector<uint8_t>>(&rgba_it->second)
+            : nullptr;
+    const int w = static_cast<int>(ReadInt64FromMap(*arguments, "width", 0));
+    const int h = static_cast<int>(ReadInt64FromMap(*arguments, "height", 0));
+    if (rgba != nullptr && w > 0 && h > 0 &&
+        rgba->size() >= static_cast<size_t>(w) * h * 4) {
+      overlay_->PresentToolbar(rgba->data(), w, h, visible);
+    } else {
+      overlay_->PresentToolbar(nullptr, 0, 0, visible);
+    }
+    result->Success();
+    return;
+  }
   if (method == "updateToolbarHitTest") {
     if (arguments == nullptr) {
       result->Success();

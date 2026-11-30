@@ -259,6 +259,24 @@ static void desktop_lyrics_plugin_handle_method_call(DesktopLyricsPlugin* self,
     HandlePresentBitmapLayers(self, arguments, &response);
   } else if (std::strcmp(method, "updateProgress") == 0) {
     HandleUpdateProgress(self, arguments, &response);
+  } else if (std::strcmp(method, "presentToolbar") == 0) {
+    if (self->overlay != nullptr && arguments != nullptr &&
+        fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {
+      const bool visible = ReadBoolFromMap(arguments, "visible", false);
+      FlValue* rgba = ReadMapValue(arguments, "rgba");
+      const int w = static_cast<int>(ReadInt64FromMap(arguments, "width", 0));
+      const int h = static_cast<int>(ReadInt64FromMap(arguments, "height", 0));
+      if (rgba != nullptr && w > 0 && h > 0 &&
+          fl_value_get_type(rgba) == FL_VALUE_TYPE_UINT8_LIST &&
+          fl_value_get_length(rgba) >=
+              static_cast<size_t>(w) * h * 4) {
+        self->overlay->PresentToolbar(fl_value_get_uint8_list(rgba), w, h,
+                                      visible);
+      } else {
+        self->overlay->PresentToolbar(nullptr, 0, 0, visible);
+      }
+    }
+    response = BuildSuccessResponse();
   } else if (std::strcmp(method, "updateToolbarHitTest") == 0) {
     if (self->overlay != nullptr && arguments != nullptr &&
         fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {

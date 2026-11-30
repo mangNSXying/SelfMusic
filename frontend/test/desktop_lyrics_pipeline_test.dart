@@ -119,6 +119,45 @@ void main() {
     pipeline.dispose();
   });
 
+  test('工具栏独立图层：签名未变时只发可见性，不重传像素', () async {
+    final calls = <({bool visible, bool hasPixels})>[];
+    final pipeline = DesktopLyricsBitmapPipeline(
+      present: (rgba, w, h) async {},
+      presentToolbar: (rgba, w, h, visible) async {
+        calls.add((visible: visible, hasPixels: rgba != null));
+      },
+    );
+
+    const toolbarStyle =
+        LyricsStyle(textColor: 0xFFFFFFFF, backgroundColor: 0x00000000);
+    Future<void> send({required bool visible, bool locked = false}) =>
+        pipeline.submitToolbar(
+          style: toolbarStyle,
+          playing: false,
+          actions: const [LyricsToolbarAction.lock],
+          locked: locked,
+          visible: visible,
+        );
+
+    await send(visible: true);
+    expect(calls, hasLength(1));
+    expect(calls.last.hasPixels, isTrue, reason: '首次显示需要下发窄带像素');
+
+    await send(visible: true);
+    expect(calls, hasLength(2));
+    expect(calls.last.hasPixels, isFalse, reason: '签名未变时只发可见性');
+
+    await send(visible: false);
+    expect(calls.last.visible, isFalse);
+    expect(calls.last.hasPixels, isFalse);
+
+    // 锁定态改变图标 → 需要重新下发窄带。
+    await send(visible: true, locked: true);
+    expect(calls.last.hasPixels, isTrue, reason: '图标状态变化必须重发窄带');
+
+    pipeline.dispose();
+  });
+
   group('伪逐字分层快速路径（CPU 占用回归）', () {
     // 这是本次优化的核心：行内进度变化**不能再触发光栅化与位图传输**，
     // 只允许一次轻量的 progress 调用。退化回去就会重现「播放时 CPU 拉满」。
@@ -204,6 +243,53 @@ void main() {
         fontFamily: null,
       );
       expect(layerCount, 2, reason: '样式变化必须重新出图');
+      pipeline.dispose();
+    });
+
+    test('进度更新单飞：忙碌期间只保留最新值（防止平台线程积压）', () async {
+      var progressCount = 0;
+      final sent = <double>[];
+      final gate = Completer<void>();
+
+      final pipeline = DesktopLyricsBitmapPipeline(
+        present: (rgba, w, h) async {},
+        presentLayers: (base, top, w, h, progress, bands, lw, lh) async {},
+        updateProgress: (progress, bands) async {
+          progressCount++;
+          sent.add(progress);
+          // 第一条故意卡住，模拟原生单帧耗时超过刷新间隔。
+          if (progressCount == 1) await gate.future;
+        },
+      );
+
+      // 先建立分层缓存（换句 → 出双图）。
+      await pipeline.submit(
+        style: karaokeStyle,
+        frame: frameWith('第一句', progress: 0.0),
+        toolbarVisible: false,
+        toolbarActions: const [],
+        fontFamily: null,
+      );
+
+      // 连续 10 次进度更新：第一条在途，其余只保留最新。
+      for (var i = 1; i <= 10; i++) {
+        unawaited(pipeline.submit(
+          style: karaokeStyle,
+          frame: frameWith('第一句', progress: i / 20),
+          toolbarVisible: false,
+          toolbarActions: const [],
+          fontFamily: null,
+        ));
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(progressCount, 1, reason: '第一条应在途，其余只覆盖待发值');
+
+      gate.complete();
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(progressCount, 2, reason: '在途期间的多条进度应合并成一条');
+      expect(sent.last, closeTo(0.5, 1e-9), reason: '补发的必须是最新进度');
       pipeline.dispose();
     });
 

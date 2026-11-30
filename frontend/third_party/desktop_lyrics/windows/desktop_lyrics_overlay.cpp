@@ -29,6 +29,22 @@ T ClampValue(T value, T min, T max) {
   return (std::max)(min, (std::min)(value, max));
 }
 
+/// Dart 给的是预乘 RGBA；DIB/合成统一用预乘 BGRA（32bpp DIB 的内存布局）。
+void ConvertRgbaToBgra(const uint8_t* src, size_t pixels,
+                       std::vector<uint8_t>* out) {
+  out->resize(pixels * 4);
+  const auto* s = reinterpret_cast<const uint32_t*>(src);
+  auto* d = reinterpret_cast<uint32_t*>(out->data());
+  for (size_t i = 0; i < pixels; ++i) {
+    const uint32_t p = s[i];
+    const uint32_t a = p & 0xFF000000U;
+    const uint32_t r = (p >> 16) & 0xFFU;
+    const uint32_t g = (p >> 8) & 0xFFU;
+    const uint32_t b = p & 0xFFU;
+    d[i] = a | (b << 16) | (g << 8) | r;
+  }
+}
+
 }  // namespace
 
 DesktopLyricsOverlay::DesktopLyricsOverlay() = default;
@@ -81,9 +97,11 @@ void DesktopLyricsOverlay::Hide() {
 }
 
 void DesktopLyricsOverlay::Dispose() {
-  if (!hwnd_) return;
-  DestroyWindow(hwnd_);
-  hwnd_ = nullptr;
+  if (hwnd_) {
+    DestroyWindow(hwnd_);
+    hwnd_ = nullptr;
+  }
+  ReleaseDib();
 }
 
 void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
@@ -111,11 +129,10 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
 void DesktopLyricsOverlay::UpdateToolbarHitTest(
     const std::vector<ToolbarButtonRect>& buttons, bool visible) {
   toolbar_buttons_ = buttons;
-  // 锁定态不再强制常驻：工具栏按悬停显隐。隐藏时矩形仍保留在
-  // toolbar_buttons_ 里，WM_NCHITTEST 据此留出锁按钮热区，鼠标移入即可
-  // 唤出锁图标。
-  toolbar_visible_ = visible;
-  if (toolbar_visible_) ArmToolbarHideTimer();
+  // 只更新命中矩形：显隐由原生悬停/计时器驱动，Dart 的 content 渲染可能
+  // 带着旧状态回传，若在这里覆盖会把刚唤出的工具栏又按回去。
+  // （隐藏时矩形仍保留，WM_NCHITTEST 据此留出锁按钮热区。）
+  (void)visible;
 }
 
 void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
@@ -132,13 +149,19 @@ void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
     pending_width_ = width;
     pending_height_ = height;
     has_pending_bitmap_ = true;
-    has_layers_ = false;  // 单图落地后分层缓存作废
     return;
   }
 
-  // 单图模式：分层缓存作废，避免下次进度更新用旧图合成。
-  has_layers_ = false;
-  PresentRgba(rgba, width, height);
+  // 单图模式 = 只有内容层（无 karaoke 覆盖层）。工具栏由独立图层合成。
+  const size_t pixels = static_cast<size_t>(width) * height;
+  ConvertRgbaToBgra(rgba, pixels, &layer_base_);
+  layer_top_.clear();
+  layer_width_ = width;
+  layer_height_ = height;
+  has_layers_ = true;
+  caught_bands_.clear();
+  layer_progress_ = 1.0;
+  ComposeAndPresent(1.0);
 }
 
 void DesktopLyricsOverlay::PresentBitmapLayers(
@@ -173,21 +196,8 @@ void DesktopLyricsOverlay::PresentBitmapLayers(
 
   // 两张图各做一次 R/B 交换后缓存。之后行内进度更新只在本机内存里合成，
   // 不再有 GPU 回读与通道传输——这正是伪逐字模式 CPU 高的根因所在。
-  auto convert = [pixels](const uint8_t* src, std::vector<uint8_t>* out) {
-    out->resize(pixels * 4);
-    const auto* s = reinterpret_cast<const uint32_t*>(src);
-    auto* d = reinterpret_cast<uint32_t*>(out->data());
-    for (size_t i = 0; i < pixels; ++i) {
-      const uint32_t p = s[i];
-      const uint32_t a = p & 0xFF000000U;
-      const uint32_t r = (p >> 16) & 0xFFU;
-      const uint32_t g = (p >> 8) & 0xFFU;
-      const uint32_t b = p & 0xFFU;
-      d[i] = a | (b << 16) | (g << 8) | r;
-    }
-  };
-  convert(base, &layer_base_);
-  convert(top, &layer_top_);
+  ConvertRgbaToBgra(base, pixels, &layer_base_);
+  ConvertRgbaToBgra(top, pixels, &layer_top_);
 
   layer_width_ = width;
   layer_height_ = height;
@@ -213,17 +223,21 @@ void DesktopLyricsOverlay::UpdateProgress(double progress,
 }
 
 void DesktopLyricsOverlay::ComposeAndPresent(double progress) {
-  if (!has_layers_ || layer_base_.empty() || layer_top_.empty()) return;
+  if (!has_layers_ || layer_base_.empty()) return;
 
   const int width = layer_width_;
   const int height = layer_height_;
   const double p = progress < 0.0 ? 0.0 : (progress > 1.0 ? 1.0 : progress);
 
+  if (!EnsureDib(width, height)) return;
+
   // 从 base 开始（每帧都整体复制：只覆盖到 split 为止，不保留上一帧残留）。
-  composed_ = layer_base_;
+  // 直接写进复用 DIB，省掉「vector 合成 → 再 memcpy 进 DIB」的一遍拷贝。
+  std::memcpy(dib_bits_, layer_base_.data(),
+              static_cast<size_t>(width) * height * 4);
 
   const auto* top = reinterpret_cast<const uint32_t*>(layer_top_.data());
-  auto* dst = reinterpret_cast<uint32_t*>(composed_.data());
+  auto* dst = static_cast<uint32_t*>(dib_bits_);
 
   // 每条带在自己的 x 区间内把 top 覆盖到 base 上。
   // 预乘 alpha 的 `top` 在未画字处是全 0（全透明），所以这里必须做
@@ -268,13 +282,113 @@ void DesktopLyricsOverlay::ComposeAndPresent(double progress) {
     }
   }
 
+  // 工具栏独立图层叠在内容之上（位于文字区上方，不与歌词重叠）。
+  if (toolbar_layer_visible_ && has_toolbar_layer_ && !layer_toolbar_.empty()) {
+    const int tw = (std::min)(toolbar_layer_width_, width);
+    const int th = (std::min)(toolbar_layer_height_, height);
+    const auto* tsrc = reinterpret_cast<const uint32_t*>(layer_toolbar_.data());
+    for (int y = 0; y < th; ++y) {
+      const size_t row = static_cast<size_t>(y) * width;
+      const size_t trow = static_cast<size_t>(y) * toolbar_layer_width_;
+      for (int x = 0; x < tw; ++x) {
+        const uint32_t s = tsrc[trow + x];
+        if (s == 0) continue;
+        const size_t idx = row + x;
+        const uint32_t a = s >> 24;
+        if (a == 255) {
+          dst[idx] = s;
+          continue;
+        }
+        const uint32_t d = dst[idx];
+        const uint32_t inv = 255 - a;
+        auto blend = [&](int shift) {
+          const uint32_t sc = (s >> shift) & 0xFFU;
+          const uint32_t dc = (d >> shift) & 0xFFU;
+          return (std::min)((sc + dc * inv / 255), 255U);
+        };
+        dst[idx] = ((std::min)(a + ((d >> 24) * inv / 255), 255U) << 24) |
+                   (blend(16) << 16) | (blend(8) << 8) | blend(0);
+      }
+    }
+  }
+
   layer_progress_ = p;
-  PresentRgba(composed_.data(), width, height);
+  PresentDib(width, height);
 }
 
-void DesktopLyricsOverlay::PresentRgba(const uint8_t* bgra, int width,
-                                       int height) {
-  if (!hwnd_ || bgra == nullptr || width <= 0 || height <= 0) return;
+void DesktopLyricsOverlay::PresentToolbar(const uint8_t* rgba, int width,
+                                          int height, bool visible) {
+  if (!hwnd_) return;
+  if (rgba != nullptr && width > 0 && height > 0) {
+    ConvertRgbaToBgra(rgba, static_cast<size_t>(width) * height,
+                      &layer_toolbar_);
+    toolbar_layer_width_ = width;
+    toolbar_layer_height_ = height;
+    has_toolbar_layer_ = true;
+  }
+  toolbar_layer_visible_ = visible;
+  if (!enabled_) return;
+  // 拖动期间不重画：位置由 WM_MOUSEMOVE 控制，松手后再补合成。
+  if (dragging_) {
+    pending_toolbar_ = true;
+    return;
+  }
+  ComposeAndPresent(layer_progress_ < 0 ? 1.0 : layer_progress_);
+}
+
+bool DesktopLyricsOverlay::EnsureDib(int width, int height) {
+  if (mem_dc_ != nullptr && dib_ != nullptr && dib_width_ == width &&
+      dib_height_ == height && dib_bits_ != nullptr) {
+    return true;
+  }
+  ReleaseDib();
+
+  // 不依赖屏幕 DC：DIB 的内存 DC 用 nullptr 兼容 DC 即可；真正贴图时
+  // 再把 mem_dc_ 作为 UpdateLayeredWindow 的源 DC。
+  mem_dc_ = CreateCompatibleDC(nullptr);
+  if (mem_dc_ == nullptr) return false;
+
+  BITMAPINFO bmi{};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = width;
+  // 负高度 = 自上而下，与 Dart 的 row-major top-down 一致。
+  bmi.bmiHeader.biHeight = -height;
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  dib_bits_ = nullptr;
+  dib_ = CreateDIBSection(mem_dc_, &bmi, DIB_RGB_COLORS, &dib_bits_, nullptr, 0);
+  if (dib_ == nullptr || dib_bits_ == nullptr) {
+    ReleaseDib();
+    return false;
+  }
+  dib_old_ = SelectObject(mem_dc_, dib_);
+  dib_width_ = width;
+  dib_height_ = height;
+  return true;
+}
+
+void DesktopLyricsOverlay::ReleaseDib() {
+  if (mem_dc_ != nullptr && dib_old_ != nullptr) {
+    SelectObject(mem_dc_, dib_old_);
+  }
+  dib_old_ = nullptr;
+  if (dib_ != nullptr) {
+    DeleteObject(dib_);
+    dib_ = nullptr;
+  }
+  if (mem_dc_ != nullptr) {
+    DeleteDC(mem_dc_);
+    mem_dc_ = nullptr;
+  }
+  dib_bits_ = nullptr;
+  dib_width_ = 0;
+  dib_height_ = 0;
+}
+
+void DesktopLyricsOverlay::PresentDib(int width, int height) {
+  if (!hwnd_ || mem_dc_ == nullptr || dib_ == nullptr) return;
 
   RECT window_rect{};
   if (!GetWindowRect(hwnd_, &window_rect)) return;
@@ -288,7 +402,7 @@ void DesktopLyricsOverlay::PresentRgba(const uint8_t* bgra, int width,
   // 就是「歌词瞬移再弹回来」。
   //
   // 因此这里**不在绘制前改窗口**，而是把位置、尺寸、内容一次性交给
-  // UpdateLayeredWindow 原子落地（见下方）。
+  // UpdateLayeredWindow 原子落地。
   //
   // 单位：UpdateLayeredWindow 的 dst/psize 用**物理像素**（进程是
   // PerMonitorV2 DPI aware，GetWindowRect 也返回物理像素），所以直接用
@@ -325,36 +439,7 @@ void DesktopLyricsOverlay::PresentRgba(const uint8_t* bgra, int width,
   client_height_px_ = height;
 
   HDC screen_dc = GetDC(nullptr);
-  if (!screen_dc) return;
-  HDC mem_dc = CreateCompatibleDC(screen_dc);
-  if (!mem_dc) {
-    ReleaseDC(nullptr, screen_dc);
-    return;
-  }
-
-  BITMAPINFO bmi{};
-  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  bmi.bmiHeader.biWidth = width;
-  // 负高度 = 自上而下，与 Dart 的 row-major top-down 一致。
-  bmi.bmiHeader.biHeight = -height;
-  bmi.bmiHeader.biPlanes = 1;
-  bmi.bmiHeader.biBitCount = 32;
-  bmi.bmiHeader.biCompression = BI_RGB;
-
-  void* bits = nullptr;
-  HBITMAP bitmap = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits,
-                                    nullptr, 0);
-  if (!bitmap || !bits) {
-    if (bitmap) DeleteObject(bitmap);
-    DeleteDC(mem_dc);
-    ReleaseDC(nullptr, screen_dc);
-    return;
-  }
-
-  // 入参已经是**预乘 BGRA**（与 32bpp DIB 的内存布局一致），直接整段复制。
-  std::memcpy(bits, bgra, static_cast<size_t>(width) * height * 4);
-
-  HGDIOBJ old = SelectObject(mem_dc, bitmap);
+  if (screen_dc == nullptr) return;
 
   POINT src_pt{0, 0};
   SIZE size{width, height};
@@ -365,12 +450,8 @@ void DesktopLyricsOverlay::PresentRgba(const uint8_t* bgra, int width,
   blend.BlendOp = AC_SRC_OVER;
   blend.SourceConstantAlpha = 255;
   blend.AlphaFormat = AC_SRC_ALPHA;
-  UpdateLayeredWindow(hwnd_, screen_dc, &dst_pt, &size, mem_dc, &src_pt, 0,
+  UpdateLayeredWindow(hwnd_, screen_dc, &dst_pt, &size, mem_dc_, &src_pt, 0,
                       &blend, ULW_ALPHA);
-
-  SelectObject(mem_dc, old);
-  DeleteObject(bitmap);
-  DeleteDC(mem_dc);
   ReleaseDC(nullptr, screen_dc);
 }
 
@@ -406,10 +487,10 @@ void DesktopLyricsOverlay::ArmToolbarHideTimer() {
 }
 
 std::string DesktopLyricsOverlay::HitTestToolbar(int x, int y) const {
-  // 不判 `toolbar_visible_`：那是 Dart **异步回传**的状态，而按钮矩形
-  // （toolbar_buttons_）比它更权威。两者在「刚请求显示、Dart 还没回传」
-  // 的窗口期内不一致——此时若按 visible 门禁就会返回空，点击落到拖动分支。
-  // 矩形为空才是「真的没有可点区域」。
+  // 隐藏时矩形仍保留（Dart 恒下发），供悬停第一时间命中；但未锁定态
+  // 隐藏的工具栏不该被点到，否则点歌词本体可能误触看不见的按钮。
+  // 锁定态例外：隐藏的锁按钮热区正是解锁入口。
+  if (!toolbar_visible_ && !click_through_) return "";
   if (toolbar_buttons_.empty()) return "";
   double lx = 0;
   double ly = 0;
@@ -673,6 +754,10 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
         } else if (pending_progress_) {
           pending_progress_ = false;
           UpdateProgress(pending_progress_value_, pending_progress_bands_);
+        }
+        if (pending_toolbar_) {
+          pending_toolbar_ = false;
+          ComposeAndPresent(layer_progress_ < 0 ? 1.0 : layer_progress_);
         }
         // 拖动期间不响应悬停显隐，结束后重新挂计时。
         if (toolbar_visible_) ArmToolbarHideTimer();

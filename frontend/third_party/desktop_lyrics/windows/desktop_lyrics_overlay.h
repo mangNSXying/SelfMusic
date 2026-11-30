@@ -93,6 +93,13 @@ class DesktopLyricsOverlay {
   /// 只更新已唱进度：用缓存的 base/top 重新合成并贴图。
   void UpdateProgress(double progress, const std::vector<CaughtBand>& bands);
 
+  /// 更新工具栏独立图层（预乘 RGBA）。
+  ///
+  /// `rgba == nullptr` 表示只改可见性、沿用上次缓存的像素；工具栏显隐、
+  /// 锁定、播放图标变化都只需重传这一条窄带（KB 级）。
+  void PresentToolbar(const uint8_t* rgba, int width, int height,
+                      bool visible);
+
   /// 更新工具栏命中矩形（Dart 的布局是唯一权威）。
   void UpdateToolbarHitTest(const std::vector<ToolbarButtonRect>& buttons,
                             bool visible);
@@ -128,8 +135,15 @@ class DesktopLyricsOverlay {
   /// [bands] 用**逻辑像素**给出，这里按 `dpi_scale_` 换算成物理像素。
   void ComposeAndPresent(double progress);
 
-  /// 把一张预乘 RGBA 位图贴到窗口（含 R/B 交换与尺寸/位置原子落地）。
-  void PresentRgba(const uint8_t* rgba, int width, int height);
+  /// 复用一张与位图同尺寸的 DIB/内存 DC（尺寸变化时才重建）。
+  ///
+  /// 进度更新每 33ms 一次；若每次都 CreateDIBSection/DeleteObject，GDI
+  /// 抖动本身就会拖慢同一线程上的窗口消息（含工具栏点击）。
+  bool EnsureDib(int width, int height);
+  void ReleaseDib();
+
+  /// 把已写入 DIB 的内容连同窗口位置/尺寸一次性交给 UpdateLayeredWindow。
+  void PresentDib(int width, int height);
 
   /// 命中测试：返回被点中的按钮 id（空 = 没点中）。
   ///
@@ -174,12 +188,32 @@ class DesktopLyricsOverlay {
   int layer_height_ = 0;
   bool has_layers_ = false;
 
+  /// 工具栏独立窄带（已做 R/B 交换的预乘 BGRA）。
+  ///
+  /// 显隐 / 锁定 / 播放图标变化只更新这一层，避免重传整块歌词位图。
+  std::vector<uint8_t> layer_toolbar_;
+  int toolbar_layer_width_ = 0;
+  int toolbar_layer_height_ = 0;
+  bool has_toolbar_layer_ = false;
+  bool toolbar_layer_visible_ = false;
+
+  /// 拖动期间工具栏层变化被延后（松手后补合成）。
+  bool pending_toolbar_ = false;
+
   /// 当前已唱带（逻辑像素，来自 Dart）与上次合成用的进度。
   std::vector<CaughtBand> caught_bands_;
   double layer_progress_ = -1.0;
 
-  /// 合成缓冲（BGRA），避免每次进度更新都重新分配。
-  std::vector<uint8_t> composed_;
+  /// ── 复用的贴图 DIB ──
+  ///
+  /// 内容直接写进 DIB 的像素内存，再交给 UpdateLayeredWindow，省掉
+  /// 「合成到 vector → 再 memcpy 进 DIB」的重复整图拷贝。
+  HDC mem_dc_ = nullptr;
+  HBITMAP dib_ = nullptr;
+  HGDIOBJ dib_old_ = nullptr;
+  void* dib_bits_ = nullptr;
+  int dib_width_ = 0;
+  int dib_height_ = 0;
 
   /// 拖动期间被延后的分层帧 / 进度更新（松手后补贴）。
   ///

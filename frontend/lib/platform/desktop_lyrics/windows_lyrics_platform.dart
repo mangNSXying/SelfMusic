@@ -31,6 +31,7 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
       present: _presentBitmap,
       presentLayers: _presentBitmapLayers,
       updateProgress: _updateProgress,
+      presentToolbar: _presentToolbar,
       onLayout: _syncToolbarHitTest,
     );
   }
@@ -79,22 +80,18 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
   Future<void> _setToolbarVisible(bool visible) async {
     if (_toolbarVisible == visible) return;
     _toolbarVisible = visible;
-    _pipeline.invalidateFrame();
-    // 用当前帧立即重画（工具栏本身不改变歌词内容）。
-    final frame = _lastFrame;
-    if (frame != null) {
-      await _pipeline.submit(
-        style: _lastStyle,
-        frame: frame,
-        toolbarVisible: _toolbarVisible,
-        toolbarActions: _lastStyle.toolbarActions,
-        fontFamily: _lastStyle.fontFamily,
-        locked: _lastLocked,
-        // 显隐是离散操作：被进度帧吃掉就等于「鼠标移上去工具栏不出现」。
-        urgent: true,
-      );
-    }
+    // 工具栏已是独立图层：显隐只改一条窄带，不再重传整块歌词位图。
+    await _refreshToolbar();
   }
+
+  /// 只刷新工具栏窄带（显隐 / 锁定 / 播放图标）。
+  Future<void> _refreshToolbar() => _pipeline.submitToolbar(
+        style: _lastStyle,
+        playing: _lastPlaying ?? false,
+        actions: _lastStyle.toolbarActions,
+        locked: _lastLocked,
+        visible: _toolbarVisible,
+      );
 
   LyricsFrame? _lastFrame;
 
@@ -178,7 +175,8 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
     final lockedChanged = _lastLocked != locked;
     _lastStyle = style;
     _lastLocked = locked;
-    if (styleChanged || lockedChanged) _pipeline.invalidateFrame();
+    // 锁定/播放态只影响工具栏图标，不影响歌词内容像素（工具栏已独立成层）。
+    if (styleChanged) _pipeline.invalidateFrame();
     // 工具栏显隐只看悬停状态：锁定后不再常驻（锁图标按需悬停唤出）。
     final toolbarVisible = _toolbarVisible;
     // 只下发**窗口级**参数：文字样式全在 Dart 绘制里，原生不再需要。
@@ -188,12 +186,11 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
       'widthPercent': style.widthPercent,
       'toolbarActions': LyricsToolbarAction.encodeList(style.toolbarActions),
       'toolbarAutoHideSec': style.toolbarAutoHideSec,
-      'playing': _lastPlaying ?? false,
     });
     await _invoke('show');
     // 样式变化后必须重画当前帧：画面由 Dart 出图，配置本身不改像素。
     final frame = _lastFrame;
-    if ((styleChanged || lockedChanged) && frame != null) {
+    if (styleChanged && frame != null) {
       await _pipeline.submit(
         style: style,
         frame: frame,
@@ -201,28 +198,21 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
         toolbarActions: style.toolbarActions,
         fontFamily: style.fontFamily,
         locked: locked,
-        // 锁定态变化是离散操作，不能被紧随的进度帧覆盖。
-        urgent: lockedChanged,
+        // 离散样式变化不能被紧随的进度帧覆盖。
+        urgent: true,
       );
     }
+    // 工具栏属于独立图层：锁定/配色/尺寸变化只刷这一条小图。
+    if (styleChanged || lockedChanged) await _refreshToolbar();
   }
 
   @override
   Future<void> renderFrame(LyricsFrame frame) async {
     _lastFrame = frame;
-    // 播放态变化时补发配置（工具栏播放/暂停图标要跟着切）。
+    // 播放/暂停图标在工具栏图层里；歌词内容与播放态无关，不需要重绘内容图。
     if (_lastPlaying != frame.playing) {
       _lastPlaying = frame.playing;
-      await _invoke('updateConfig', {
-        'enabled': true,
-        'clickThrough': _lastLocked,
-        'widthPercent': _lastStyle.widthPercent,
-        'toolbarActions':
-            LyricsToolbarAction.encodeList(_lastStyle.toolbarActions),
-        'toolbarAutoHideSec': _lastStyle.toolbarAutoHideSec,
-        'playing': frame.playing,
-      });
-      _pipeline.invalidateFrame();
+      unawaited(_refreshToolbar());
     }
     await _pipeline.submit(
       style: _lastStyle,
@@ -240,6 +230,21 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
       'rgba': rgba,
       'width': width,
       'height': height,
+    });
+  }
+
+  /// 工具栏独立窄带：`rgba == null` 表示沿用原生缓存，仅改可见性。
+  Future<void> _presentToolbar(
+    Uint8List? rgba,
+    int width,
+    int height,
+    bool visible,
+  ) async {
+    await _invoke('presentToolbar', {
+      if (rgba != null) 'rgba': rgba,
+      'width': width,
+      'height': height,
+      'visible': visible,
     });
   }
 

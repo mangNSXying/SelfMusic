@@ -286,6 +286,27 @@ void main() {
     );
   });
 
+  testWidgets('工具栏隐藏时仍保留下发命中矩形，避免首次点击落空', (tester) async {
+    // 悬停唤出与点击可能几乎同时发生；命中矩形若等显隐重绘后才下发，
+    // 平台线程一忙首次点击就会落空。
+    final layout = buildLyricsLayout(
+      spec(
+        toolbarVisible: false,
+        toolbarActions: const [
+          LyricsToolbarAction.playPause,
+          LyricsToolbarAction.lock,
+        ],
+      ),
+      width: 1000,
+    );
+    expect(layout.toolbarVisible, isFalse);
+    expect(layout.buttons, hasLength(2));
+    expect(
+      layout.hitTestToolbar(layout.buttons.first.rect.center),
+      LyricsToolbarAction.playPause,
+    );
+  });
+
   testWidgets('锁定态工具栏收起时保留锁按钮热区但不绘制', (tester) async {
     // 桌面端锁定后工具栏不常驻；隐藏时仍要下发锁按钮矩形，
     // 原生才能靠这条热区做「悬停唤出」。

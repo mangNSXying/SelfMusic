@@ -27,6 +27,7 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
       present: _presentBitmap,
       presentLayers: _presentBitmapLayers,
       updateProgress: _updateProgress,
+      presentToolbar: _presentToolbar,
       onLayout: _syncToolbarHitTest,
     );
   }
@@ -97,15 +98,17 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
       await _invoke('hide');
       return;
     }
+    final styleChanged = !_sameStyle(_lastStyle, style);
+    final lockedChanged = _lastLocked != locked;
     _lastStyle = style;
     _lastLocked = locked;
-    _pipeline.invalidateFrame();
+    // 内容图与锁定/播放态无关（工具栏已独立成层），只有样式变化才失效。
+    if (styleChanged) _pipeline.invalidateFrame();
     await _invoke('updateConfig', _windowConfig());
     await _invoke('show');
     // 样式变化后必须重画当前帧：画面由 Dart 出图，配置本身不改像素。
-    // 工具栏显隐只看悬停状态：锁定后不再常驻（锁图标按需悬停唤出）。
     final frame = _lastFrame;
-    if (frame != null) {
+    if (styleChanged && frame != null) {
       await _pipeline.submit(
         style: style,
         frame: frame,
@@ -117,6 +120,7 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
         urgent: true,
       );
     }
+    if (styleChanged || lockedChanged) await _refreshToolbar();
   }
 
   Map<String, Object?> _windowConfig() => {
@@ -126,17 +130,15 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
         'toolbarActions':
             LyricsToolbarAction.encodeList(_lastStyle.toolbarActions),
         'toolbarAutoHideSec': _lastStyle.toolbarAutoHideSec,
-        'playing': _lastPlaying ?? false,
       };
 
   @override
   Future<void> renderFrame(LyricsFrame frame) async {
     _lastFrame = frame;
-    // 播放态变化时补发配置（工具栏播放/暂停图标要跟着切）。
+    // 播放/暂停图标在工具栏图层里；歌词内容与播放态无关，不需要重绘内容图。
     if (_lastPlaying != frame.playing) {
       _lastPlaying = frame.playing;
-      await _invoke('updateConfig', _windowConfig());
-      _pipeline.invalidateFrame();
+      unawaited(_refreshToolbar());
     }
     await _pipeline.submit(
       style: _lastStyle,
@@ -152,27 +154,39 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
   Future<void> _setToolbarVisible(bool visible) async {
     if (_toolbarVisible == visible) return;
     _toolbarVisible = visible;
-    _pipeline.invalidateFrame();
-    final frame = _lastFrame;
-    if (frame != null) {
-      await _pipeline.submit(
-        style: _lastStyle,
-        frame: frame,
-        toolbarVisible: _toolbarVisible,
-        toolbarActions: _lastStyle.toolbarActions,
-        fontFamily: _lastStyle.fontFamily,
-        locked: _lastLocked,
-        // 显隐是离散操作：被进度帧吃掉就等于「鼠标移上去工具栏不出现」。
-        urgent: true,
-      );
-    }
+    // 工具栏已是独立图层：显隐只改一条窄带，不再重传整块歌词位图。
+    await _refreshToolbar();
   }
+
+  /// 只刷新工具栏窄带（显隐 / 锁定 / 播放图标）。
+  Future<void> _refreshToolbar() => _pipeline.submitToolbar(
+        style: _lastStyle,
+        playing: _lastPlaying ?? false,
+        actions: _lastStyle.toolbarActions,
+        locked: _lastLocked,
+        visible: _toolbarVisible,
+      );
 
   Future<void> _presentBitmap(Uint8List rgba, int width, int height) async {
     await _invoke('presentBitmap', {
       'rgba': rgba,
       'width': width,
       'height': height,
+    });
+  }
+
+  /// 工具栏独立窄带：`rgba == null` 表示沿用原生缓存，仅改可见性。
+  Future<void> _presentToolbar(
+    Uint8List? rgba,
+    int width,
+    int height,
+    bool visible,
+  ) async {
+    await _invoke('presentToolbar', {
+      if (rgba != null) 'rgba': rgba,
+      'width': width,
+      'height': height,
+      'visible': visible,
     });
   }
 
@@ -254,6 +268,28 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
     }
     return true;
   }
+
+  static bool _sameStyle(LyricsStyle a, LyricsStyle b) =>
+      a.fontSize == b.fontSize &&
+      a.fontWeight == b.fontWeight &&
+      a.textColor == b.textColor &&
+      a.inactiveColor == b.inactiveColor &&
+      a.backgroundColor == b.backgroundColor &&
+      a.opacity == b.opacity &&
+      a.backgroundRadius == b.backgroundRadius &&
+      a.backgroundPadding == b.backgroundPadding &&
+      a.strokeColor == b.strokeColor &&
+      a.strokeWidth == b.strokeWidth &&
+      a.widthPercent == b.widthPercent &&
+      a.highlightMode == b.highlightMode &&
+      a.showTranslation == b.showTranslation &&
+      a.showNextLine == b.showNextLine &&
+      a.lineGap == b.lineGap &&
+      a.translationScale == b.translationScale &&
+      a.nextLineOpacity == b.nextLineOpacity &&
+      a.currentSide == b.currentSide &&
+      LyricsToolbarAction.encodeList(a.toolbarActions) ==
+          LyricsToolbarAction.encodeList(b.toolbarActions);
 
   @override
   Stream<LyricsPlatformEvent> get events => _events.stream;

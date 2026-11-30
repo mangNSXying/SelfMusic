@@ -82,6 +82,12 @@ class DesktopLyricsOverlay {
   /// 只更新已唱进度：用缓存的 base/top 重新合成并重绘。
   void UpdateProgress(double progress, const std::vector<CaughtBand>& bands);
 
+  /// 更新工具栏独立图层（预乘 RGBA）。
+  ///
+  /// `rgba == nullptr` 表示只改可见性、沿用上次缓存的像素。
+  void PresentToolbar(const uint8_t* rgba, int width, int height,
+                      bool visible);
+
   /// 更新工具栏命中矩形（Dart 的布局是唯一权威）。
   void UpdateToolbarHitTest(const std::vector<ToolbarButtonRect>& buttons,
                             bool visible);
@@ -150,6 +156,13 @@ class DesktopLyricsOverlay {
   std::vector<CaughtBand> caught_bands_;
   double layer_progress_ = -1.0;
   std::vector<uint8_t> composed_;
+
+  /// 工具栏独立窄带（预乘 RGBA，与其它层同口径）。
+  std::vector<uint8_t> layer_toolbar_;
+  int toolbar_layer_width_ = 0;
+  int toolbar_layer_height_ = 0;
+  bool has_toolbar_layer_ = false;
+  bool toolbar_layer_visible_ = false;
 
   /// 拖动期间被延后的进度更新（松手后补贴）。
   bool pending_progress_ = false;

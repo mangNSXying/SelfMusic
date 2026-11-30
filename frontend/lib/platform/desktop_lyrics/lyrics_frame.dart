@@ -74,12 +74,13 @@ class LyricsFrame {
     LyricsFrame other, {
     double progressEpsilon = 0,
     bool ignoreProgress = false,
+    bool ignorePlaying = false,
   }) {
     return current == other.current &&
         translation == other.translation &&
         next == other.next &&
         nextTranslation == other.nextTranslation &&
-        playing == other.playing &&
+        (ignorePlaying || playing == other.playing) &&
         highlight == other.highlight &&
         currentOnLeft == other.currentOnLeft &&
         (ignoreProgress ||

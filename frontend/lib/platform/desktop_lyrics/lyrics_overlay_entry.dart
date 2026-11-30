@@ -207,8 +207,12 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapUp: (details) {
-            // 命中工具栏按钮则执行动作，否则展开工具栏。
-            final action = layout.hitTestToolbar(details.localPosition);
+            // 命中已显示的工具栏按钮则执行动作，否则展开工具栏。
+            // 命中矩形在隐藏时也会生成（桌面端复用布局），这里按可见性门控，
+            // 避免点歌词本体时误触发看不见的按钮。
+            final action = _toolbarVisible
+                ? layout.hitTestToolbar(details.localPosition)
+                : null;
             if (action != null) {
               _onAction(action);
             } else {
