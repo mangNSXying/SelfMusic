@@ -119,6 +119,10 @@ class DesktopLyricsOverlay {
   void ArmToolbarHideTimer();
   void NotifyToolbarVisibility(bool visible);
 
+  /// 锁定态下轮询光标位置：整窗点击穿透时收不到 WM_MOUSEMOVE，
+  /// 只能主动查询光标是否落在窗口内，用来悬停唤出锁按钮。
+  void UpdateLockHoverPolling();
+
   /// 鼠标是否落在某个工具栏按钮上（客户区物理像素入参）。
   ///
   /// 锁定态下 `WM_NCHITTEST` 只在这里返回 `HTCLIENT`，其余整窗穿透——
@@ -164,6 +168,7 @@ class DesktopLyricsOverlay {
   bool mouse_tracking_ = false;
   bool toolbar_visible_ = false;
   UINT_PTR toolbar_timer_ = 0;
+  UINT_PTR lock_hover_timer_ = 0;
 
   std::vector<ToolbarButtonRect> toolbar_buttons_;
 

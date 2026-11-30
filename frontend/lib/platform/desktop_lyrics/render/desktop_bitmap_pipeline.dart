@@ -363,6 +363,45 @@ class DesktopLyricsBitmapPipeline {
     }
   }
 
+  /// 只重算布局并同步工具栏命中矩形（不光栅化）。
+  ///
+  /// 锁定态切换会改变按钮集合（只剩锁按钮、位置居中），但内容图不重绘；
+  /// 必须单独把新的命中矩形下发，否则悬停唤出后点不到可见的锁图标。
+  Future<void> refreshHitTest({
+    required LyricsStyle style,
+    required LyricsFrame frame,
+    required bool toolbarVisible,
+    required List<LyricsToolbarAction> actions,
+    required String? fontFamily,
+    required bool locked,
+  }) async {
+    if (_disposed) return;
+    final callback = onLayout;
+    if (callback == null) return;
+    await _ensureDisplayInfo();
+    final width = (_logicalWidth ?? 1920) * style.widthPercent.clamp(0.3, 1.0);
+    final layout = buildLyricsLayout(
+      LyricsRenderSpec(
+        style: style,
+        current: frame.current,
+        translation: frame.translation,
+        next: frame.next,
+        nextTranslation: frame.nextTranslation,
+        lineProgress: frame.lineProgress,
+        playing: frame.playing,
+        karaoke: style.highlightMode == 1,
+        currentOnLeft: frame.currentOnLeft,
+        fontFamily: fontFamily,
+        toolbarVisible: toolbarVisible,
+        toolbarActions: actions,
+        locked: locked,
+      ),
+      width: width,
+    );
+    if (_disposed) return;
+    callback(layout);
+  }
+
   Future<bool> _renderAndPresent(_PendingFrame job) async {
     try {
       final layout = buildLyricsLayout(job.spec, width: job.logicalWidth);

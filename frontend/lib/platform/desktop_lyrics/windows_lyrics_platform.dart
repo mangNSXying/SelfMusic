@@ -204,6 +204,18 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
     }
     // 工具栏属于独立图层：锁定/配色/尺寸变化只刷这一条小图。
     if (styleChanged || lockedChanged) await _refreshToolbar();
+    // 锁定态按钮集合/位置变了（只剩居中的锁按钮），内容图不重绘，
+    // 单独同步命中矩形，保证点得到可见的锁图标。
+    if (lockedChanged && frame != null) {
+      await _pipeline.refreshHitTest(
+        style: style,
+        frame: frame,
+        toolbarVisible: toolbarVisible,
+        actions: style.toolbarActions,
+        fontFamily: style.fontFamily,
+        locked: locked,
+      );
+    }
   }
 
   @override

@@ -124,6 +124,10 @@ class DesktopLyricsOverlay {
   void ArmToolbarHideTimer();
   void ResizeForBitmap(int width_px, int height_px);
 
+  /// 锁定态下轮询光标位置：整窗点击穿透时收不到 enter/motion 事件，
+  /// 只能主动查询光标是否落在窗口内，用来悬停唤出锁按钮。
+  void UpdateLockHoverPolling();
+
   /// 用 base/top 与当前进度合成一帧并重绘。
   void ComposeAndPresent(double progress);
 
@@ -185,6 +189,9 @@ class DesktopLyricsOverlay {
   bool dragging_ = false;
   bool toolbar_timer_armed_ = false;
   guint toolbar_timer_id_ = 0;
+
+  /// 锁定态光标轮询计时器 id（0 = 未运行）。
+  guint lock_hover_timer_id_ = 0;
 };
 
 }  // namespace desktop_lyrics

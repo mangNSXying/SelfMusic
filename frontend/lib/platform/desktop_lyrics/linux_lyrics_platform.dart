@@ -121,6 +121,18 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
       );
     }
     if (styleChanged || lockedChanged) await _refreshToolbar();
+    // 锁定态按钮集合/位置变了（只剩居中的锁按钮），内容图不重绘，
+    // 单独同步命中矩形，保证点得到可见的锁图标。
+    if (lockedChanged && frame != null) {
+      await _pipeline.refreshHitTest(
+        style: style,
+        frame: frame,
+        toolbarVisible: _toolbarVisible,
+        actions: style.toolbarActions,
+        fontFamily: style.fontFamily,
+        locked: locked,
+      );
+    }
   }
 
   Map<String, Object?> _windowConfig() => {

@@ -24,6 +24,10 @@ constexpr int kBottomMargin = 120;
 /// 工具栏自动隐藏计时器 id。
 constexpr UINT_PTR kToolbarTimerId = 1;
 
+/// 锁定态光标轮询计时器 id / 间隔（毫秒）。
+constexpr UINT_PTR kLockHoverTimerId = 2;
+constexpr UINT kLockHoverPollMs = 100;
+
 template <typename T>
 T ClampValue(T value, T min, T max) {
   return (std::max)(min, (std::min)(value, max));
@@ -88,15 +92,25 @@ void DesktopLyricsOverlay::Show() {
   ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  UpdateLockHoverPolling();
 }
 
 void DesktopLyricsOverlay::Hide() {
   if (!hwnd_) return;
   dragging_ = false;
   ShowWindow(hwnd_, SW_HIDE);
+  // 隐藏时停掉锁定态轮询，避免后台空转。
+  if (lock_hover_timer_ != 0) {
+    KillTimer(hwnd_, kLockHoverTimerId);
+    lock_hover_timer_ = 0;
+  }
 }
 
 void DesktopLyricsOverlay::Dispose() {
+  if (hwnd_ != nullptr && lock_hover_timer_ != 0) {
+    KillTimer(hwnd_, kLockHoverTimerId);
+    lock_hover_timer_ = 0;
+  }
   if (hwnd_) {
     DestroyWindow(hwnd_);
     hwnd_ = nullptr;
@@ -124,6 +138,36 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   ApplyWindowStyles();
   // 宽度按屏幕可用宽度 × 比例换算（固定像素已废弃）。
   PositionNearBottomCenter(false);
+  UpdateLockHoverPolling();
+}
+
+void DesktopLyricsOverlay::UpdateLockHoverPolling() {
+  if (hwnd_ != nullptr && enabled_ && click_through_) {
+    // 锁定后旧的自动隐藏计时器若还挂着，会在光标仍悬停时把图标收走。
+    if (toolbar_timer_ != 0) {
+      KillTimer(hwnd_, kToolbarTimerId);
+      toolbar_timer_ = 0;
+    }
+    // 设置里关闭自动隐藏（0 秒）：锁定态锁图标常显，无需轮询。
+    if (toolbar_auto_hide_sec_ <= 0) {
+      if (lock_hover_timer_ != 0) {
+        KillTimer(hwnd_, kLockHoverTimerId);
+        lock_hover_timer_ = 0;
+      }
+      if (!toolbar_visible_) {
+        toolbar_visible_ = true;
+        NotifyToolbarVisibility(true);
+      }
+      return;
+    }
+    if (lock_hover_timer_ == 0) {
+      lock_hover_timer_ = SetTimer(hwnd_, kLockHoverTimerId,
+                                   kLockHoverPollMs, nullptr);
+    }
+  } else if (lock_hover_timer_ != 0) {
+    KillTimer(hwnd_, kLockHoverTimerId);
+    lock_hover_timer_ = 0;
+  }
 }
 
 void DesktopLyricsOverlay::UpdateToolbarHitTest(
@@ -481,6 +525,8 @@ void DesktopLyricsOverlay::ArmToolbarHideTimer() {
     toolbar_timer_ = 0;
   }
   if (toolbar_auto_hide_sec_ <= 0) return;  // 0 = 不自动隐藏
+  // 锁定态显隐由光标轮询决定，计时器若参与会周期性把图标收走再弹回。
+  if (click_through_) return;
   toolbar_timer_ = SetTimer(hwnd_, kToolbarTimerId,
                             static_cast<UINT>(toolbar_auto_hide_sec_ * 1000),
                             nullptr);
@@ -603,6 +649,24 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
         if (toolbar_visible_) {
           toolbar_visible_ = false;
           NotifyToolbarVisibility(false);
+        }
+        return 0;
+      }
+      // 锁定态：整窗点击穿透时收不到 WM_MOUSEMOVE，只能轮询光标。
+      // 光标进入面板任意位置就唤出锁按钮，离开即收起。
+      if (wparam == kLockHoverTimerId) {
+        if (click_through_ && enabled_ && IsWindowVisible(hwnd_)) {
+          POINT cursor{};
+          RECT wr{};
+          bool inside = false;
+          if (GetCursorPos(&cursor) && GetWindowRect(hwnd_, &wr)) {
+            inside = cursor.x >= wr.left && cursor.x < wr.right &&
+                     cursor.y >= wr.top && cursor.y < wr.bottom;
+          }
+          if (inside != toolbar_visible_) {
+            toolbar_visible_ = inside;
+            NotifyToolbarVisibility(inside);
+          }
         }
         return 0;
       }

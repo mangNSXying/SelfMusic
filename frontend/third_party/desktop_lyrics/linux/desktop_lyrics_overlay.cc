@@ -109,11 +109,16 @@ void DesktopLyricsOverlay::Show() {
   if (gdk_window != nullptr) gdk_window_raise(gdk_window);
   ApplyWindowBehavior();
   RequestRepaint();
+  UpdateLockHoverPolling();
 }
 
 void DesktopLyricsOverlay::Hide() {
   dragging_ = false;
   if (window_ != nullptr) gtk_widget_hide(window_);
+  if (lock_hover_timer_id_ != 0) {
+    g_source_remove(lock_hover_timer_id_);
+    lock_hover_timer_id_ = 0;
+  }
 }
 
 void DesktopLyricsOverlay::Dispose() {
@@ -121,6 +126,10 @@ void DesktopLyricsOverlay::Dispose() {
   if (toolbar_timer_id_ != 0) {
     g_source_remove(toolbar_timer_id_);
     toolbar_timer_id_ = 0;
+  }
+  if (lock_hover_timer_id_ != 0) {
+    g_source_remove(lock_hover_timer_id_);
+    lock_hover_timer_id_ = 0;
   }
   if (window_ != nullptr) {
     gtk_widget_destroy(window_);
@@ -152,6 +161,68 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
     return;
   }
   Show();
+}
+
+void DesktopLyricsOverlay::UpdateLockHoverPolling() {
+  if (window_ != nullptr && enabled_ && click_through_) {
+    // 锁定后旧的自动隐藏计时器若还挂着，会在光标仍悬停时把图标收走。
+    if (toolbar_timer_id_ != 0) {
+      g_source_remove(toolbar_timer_id_);
+      toolbar_timer_id_ = 0;
+    }
+    // 设置里关闭自动隐藏（0 秒）：锁定态锁图标常显，无需轮询。
+    if (toolbar_auto_hide_sec_ <= 0) {
+      if (lock_hover_timer_id_ != 0) {
+        g_source_remove(lock_hover_timer_id_);
+        lock_hover_timer_id_ = 0;
+      }
+      if (!toolbar_visible_) {
+        toolbar_visible_ = true;
+        NotifyToolbarVisibility(true);
+      }
+      return;
+    }
+    if (lock_hover_timer_id_ == 0) {
+      lock_hover_timer_id_ = g_timeout_add(
+          100,
+          +[](gpointer user_data) -> gboolean {
+            auto* self = static_cast<DesktopLyricsOverlay*>(user_data);
+            if (self == nullptr) return G_SOURCE_REMOVE;
+            if (!self->click_through_ || !self->enabled_ ||
+                self->window_ == nullptr ||
+                !gtk_widget_get_visible(self->window_)) {
+              self->lock_hover_timer_id_ = 0;
+              return G_SOURCE_REMOVE;
+            }
+            bool inside = false;
+            GdkWindow* gw = gtk_widget_get_window(self->window_);
+            if (gw != nullptr) {
+              GdkDisplay* display = gdk_window_get_display(gw);
+              GdkSeat* seat = display != nullptr
+                                  ? gdk_display_get_default_seat(display)
+                                  : nullptr;
+              GdkDevice* pointer =
+                  seat != nullptr ? gdk_seat_get_pointer(seat) : nullptr;
+              if (pointer != nullptr) {
+                gint x = 0;
+                gint y = 0;
+                GdkModifierType mask;
+                inside = gdk_window_get_device_position(gw, pointer, &x, &y,
+                                                        &mask) != nullptr;
+              }
+            }
+            if (inside != self->toolbar_visible_) {
+              self->toolbar_visible_ = inside;
+              self->NotifyToolbarVisibility(inside);
+            }
+            return G_SOURCE_CONTINUE;
+          },
+          this);
+    }
+  } else if (lock_hover_timer_id_ != 0) {
+    g_source_remove(lock_hover_timer_id_);
+    lock_hover_timer_id_ = 0;
+  }
 }
 
 void DesktopLyricsOverlay::UpdateToolbarHitTest(
@@ -379,6 +450,8 @@ void DesktopLyricsOverlay::ArmToolbarHideTimer() {
     toolbar_timer_id_ = 0;
   }
   if (toolbar_auto_hide_sec_ <= 0) return;  // 0 = 不自动隐藏
+  // 锁定态显隐由光标轮询决定，计时器若参与会周期性把图标收走再弹回。
+  if (click_through_) return;
   toolbar_timer_id_ = g_timeout_add_seconds_full(
       G_PRIORITY_DEFAULT, TimerSeconds(toolbar_auto_hide_sec_),
       +[](gpointer user_data) -> gboolean {

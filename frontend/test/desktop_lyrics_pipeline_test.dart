@@ -119,6 +119,28 @@ void main() {
     pipeline.dispose();
   });
 
+  test('refreshHitTest 只同步命中矩形，不触发位图渲染', () async {
+    var layoutCalls = 0;
+    var presentCalls = 0;
+    final pipeline = DesktopLyricsBitmapPipeline(
+      present: (rgba, w, h) async => presentCalls++,
+      onLayout: (layout) => layoutCalls++,
+    );
+
+    await pipeline.refreshHitTest(
+      style: style,
+      frame: frameWith('第一句'),
+      toolbarVisible: true,
+      actions: const [LyricsToolbarAction.lock],
+      fontFamily: null,
+      locked: true,
+    );
+
+    expect(layoutCalls, 1);
+    expect(presentCalls, 0, reason: '只同步命中区，不应光栅化/传输位图');
+    pipeline.dispose();
+  });
+
   test('工具栏独立图层：签名未变时只发可见性，不重传像素', () async {
     final calls = <({bool visible, bool hasPixels})>[];
     final pipeline = DesktopLyricsBitmapPipeline(
