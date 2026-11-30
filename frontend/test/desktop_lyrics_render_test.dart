@@ -271,6 +271,43 @@ void main() {
     expect(locked.buttons, hasLength(1));
   });
 
+  testWidgets('锁定态只保留锁按钮，忽略配置的其它按钮', (tester) async {
+    final layout = buildLyricsLayout(
+      spec(
+        toolbarVisible: true,
+        toolbarActions: LyricsToolbarAction.defaultActions,
+        locked: true,
+      ),
+      width: 1000,
+    );
+    expect(
+      layout.buttons.map((b) => b.action).toList(),
+      const [LyricsToolbarAction.lock],
+    );
+  });
+
+  testWidgets('锁定态工具栏收起时保留锁按钮热区但不绘制', (tester) async {
+    // 桌面端锁定后工具栏不常驻；隐藏时仍要下发锁按钮矩形，
+    // 原生才能靠这条热区做「悬停唤出」。
+    final layout = buildLyricsLayout(
+      spec(
+        toolbarVisible: false,
+        toolbarActions: LyricsToolbarAction.defaultActions,
+        locked: true,
+      ),
+      width: 1000,
+    );
+    expect(layout.toolbarVisible, isFalse);
+    expect(
+      layout.buttons.map((b) => b.action).toList(),
+      const [LyricsToolbarAction.lock],
+    );
+    expect(
+      layout.hitTestToolbar(layout.buttons.single.rect.center),
+      LyricsToolbarAction.lock,
+    );
+  });
+
   testWidgets('文字有足够留白，全部落在背景矩形内', (tester) async {
     // 回归：纵向内边距曾小于 backgroundPadding，文字画到背景外面，
     // 视觉上「背景比文字矮」。

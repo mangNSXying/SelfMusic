@@ -86,7 +86,7 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
       await _pipeline.submit(
         style: _lastStyle,
         frame: frame,
-        toolbarVisible: _lastLocked || _toolbarVisible,
+        toolbarVisible: _toolbarVisible,
         toolbarActions: _lastStyle.toolbarActions,
         fontFamily: _lastStyle.fontFamily,
         locked: _lastLocked,
@@ -110,10 +110,9 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
           'bottom': button.rect.bottom,
         },
     ];
-    // 可见性与绘制同一口径（锁定态强制为真）。必须参与去重：锁定前后
-    // 工具栏布局完全相同、矩形逐个相等，只比矩形会把「现在该可点」这次
-    // 更新吞掉，原生继续当隐藏处理，于是点击全被判穿透。
-    final visible = _lastLocked || _toolbarVisible;
+    // 可见性与绘制同一口径（锁定态同样收起，只留锁按钮热区，见渲染层）。
+    // 必须参与去重：可见性变化时矩形可能完全相同，只比矩形会把显隐更新吞掉。
+    final visible = _toolbarVisible;
     if (visible == _lastHitTestVisible && _sameHitTest(_lastHitTest, rects)) {
       return;
     }
@@ -180,14 +179,8 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
     _lastStyle = style;
     _lastLocked = locked;
     if (styleChanged || lockedChanged) _pipeline.invalidateFrame();
-    // 锁定态工具栏常驻，且**由 Dart 自己定**，不等原生回传。
-    //
-    // 原生 `UpdateConfig` 会立刻把 toolbar_visible_ 置 true 并发
-    // toolbarVisibilityRequest，但那是异步往返：这一次 `apply()` 重绘时
-    // `_toolbarVisible` 还是 false，画出的位图没有工具栏、下发的命中矩形
-    // 也是空的。而原生已经按「工具栏可见」判命中——点击就落空，表现为
-    // 「点锁定要点很多下」。
-    final toolbarVisible = locked || _toolbarVisible;
+    // 工具栏显隐只看悬停状态：锁定后不再常驻（锁图标按需悬停唤出）。
+    final toolbarVisible = _toolbarVisible;
     // 只下发**窗口级**参数：文字样式全在 Dart 绘制里，原生不再需要。
     await _invoke('updateConfig', {
       'enabled': true,
@@ -234,8 +227,8 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
     await _pipeline.submit(
       style: _lastStyle,
       frame: frame,
-      // 与 apply() 同口径：锁定态工具栏常驻。
-      toolbarVisible: _lastLocked || _toolbarVisible,
+      // 与 apply() 同口径：显隐只由悬停状态决定。
+      toolbarVisible: _toolbarVisible,
       toolbarActions: _lastStyle.toolbarActions,
       fontFamily: _lastStyle.fontFamily,
       locked: _lastLocked,

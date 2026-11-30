@@ -6,7 +6,7 @@ export 'lyrics_style.dart';
 /// 桌面悬浮歌词的平台实现接口。
 ///
 /// 语义在四端必须一致：`enabled`（是否启用）/ `visible`（用户是否让窗口
-/// 可见）/ `locked`（锁定后不可拖动或关闭）。差异只在承载方式：
+/// 可见）/ `locked`（锁定后不可拖动，工具栏只剩锁按钮）。差异只在承载方式：
 /// - Windows/Linux：原生分层窗口自绘
 /// - Android：SYSTEM_ALERT_WINDOW 悬浮层（独立 Flutter 引擎）
 /// - HarmonyOS：系统 AVSession 桌面歌词组件（不可自绘）

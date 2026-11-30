@@ -92,16 +92,9 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   width_percent_ = ClampValue(config.width_percent, 0.30, 1.00);
   toolbar_auto_hide_sec_ = ClampValue(config.toolbar_auto_hide_sec, 0, 30);
 
-  // 锁定态**工具栏常驻**：锁按钮就在工具栏上，收起后用户只能回设置页
-  // 解锁。解锁后恢复默认的「鼠标移入才出」。
-  if (click_through_) {
-    if (!toolbar_visible_) {
-      toolbar_visible_ = true;
-      NotifyToolbarVisibility(true);
-    }
-  } else if (toolbar_visible_) {
-    ArmToolbarHideTimer();
-  }
+  // 工具栏显隐与锁定无关：锁定后同样按悬停/自动隐藏走，
+  // 只是显示时只剩锁按钮（过滤在 Dart 绘制层，原生不参与）。
+  if (toolbar_visible_) ArmToolbarHideTimer();
 
   if (!enabled_) {
     if (hwnd_) Hide();
@@ -118,10 +111,11 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
 void DesktopLyricsOverlay::UpdateToolbarHitTest(
     const std::vector<ToolbarButtonRect>& buttons, bool visible) {
   toolbar_buttons_ = buttons;
-  // 锁定态强制常驻：Dart 可能在锁定后仍发 visible=false（它的显隐由悬停
-  // 驱动），若照收会让锁按钮的命中区消失，点击被 WM_NCHITTEST 判成穿透。
-  toolbar_visible_ = visible || click_through_;
-  if (toolbar_visible_ && !click_through_) ArmToolbarHideTimer();
+  // 锁定态不再强制常驻：工具栏按悬停显隐。隐藏时矩形仍保留在
+  // toolbar_buttons_ 里，WM_NCHITTEST 据此留出锁按钮热区，鼠标移入即可
+  // 唤出锁图标。
+  toolbar_visible_ = visible;
+  if (toolbar_visible_) ArmToolbarHideTimer();
 }
 
 void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
@@ -406,8 +400,6 @@ void DesktopLyricsOverlay::ArmToolbarHideTimer() {
     toolbar_timer_ = 0;
   }
   if (toolbar_auto_hide_sec_ <= 0) return;  // 0 = 不自动隐藏
-  // 锁定态工具栏要常驻（否则锁按钮会被计时器收走，用户没法解锁）。
-  if (click_through_) return;
   toolbar_timer_ = SetTimer(hwnd_, kToolbarTimerId,
                             static_cast<UINT>(toolbar_auto_hide_sec_ * 1000),
                             nullptr);
@@ -527,8 +519,7 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       if (wparam == kToolbarTimerId) {
         KillTimer(hwnd, kToolbarTimerId);
         toolbar_timer_ = 0;
-        // 锁定态工具栏常驻：计时器可能是锁定前挂的，触发时不能收。
-        if (toolbar_visible_ && !click_through_) {
+        if (toolbar_visible_) {
           toolbar_visible_ = false;
           NotifyToolbarVisibility(false);
         }
@@ -556,8 +547,8 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
         }
       }
       if (toolbar_visible_) {
-        // 有超时才自动收；否则保持（用户可能正要点）。锁定态常驻不退。
-        if (!click_through_ && toolbar_auto_hide_sec_ > 0) ArmToolbarHideTimer();
+        // 有超时才自动收；否则保持（用户可能正要点）。
+        if (toolbar_auto_hide_sec_ > 0) ArmToolbarHideTimer();
       }
       return 0;
     }

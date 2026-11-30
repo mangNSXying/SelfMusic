@@ -135,16 +135,9 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   width_percent_ = Clamp(config.width_percent, 0.30, 1.00);
   toolbar_auto_hide_sec_ = std::max(0, std::min(30, config.toolbar_auto_hide_sec));
 
-  // 锁定态**工具栏常驻**：锁按钮就在工具栏上，收起后用户只能回设置页
-  // 解锁。解锁后恢复默认的「鼠标移入才出」。
-  if (click_through_) {
-    if (!toolbar_visible_) {
-      toolbar_visible_ = true;
-      NotifyToolbarVisibility(true);
-    }
-  } else if (toolbar_visible_) {
-    ArmToolbarHideTimer();
-  }
+  // 工具栏显隐与锁定无关：锁定后同样按悬停/自动隐藏走，
+  // 只是显示时只剩锁按钮（过滤在 Dart 绘制层，原生不参与）。
+  if (toolbar_visible_) ArmToolbarHideTimer();
 
   if (!Create()) return;
   ApplyWindowBehavior();
@@ -164,13 +157,13 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
 void DesktopLyricsOverlay::UpdateToolbarHitTest(
     const std::vector<ToolbarButtonRect>& buttons, bool visible) {
   toolbar_buttons_ = buttons;
-  // 锁定态强制常驻：Dart 可能在锁定后仍发 visible=false（它的显隐由悬停
-  // 驱动），若照收会让锁按钮的命中区消失。
-  toolbar_visible_ = visible || click_through_;
+  // 锁定态不再强制常驻：工具栏按悬停显隐。隐藏时矩形仍保留，锁定态的
+  // 输入形状据此留出锁按钮热区，鼠标移入即可唤出锁图标。
+  toolbar_visible_ = visible;
   // 锁定态的输入区域是按命中矩形算出来的，矩形变了必须重算，
   // 否则锁按钮的位置会和实际可点区域错位。
   if (click_through_) ApplyWindowBehavior();
-  if (toolbar_visible_ && !click_through_) ArmToolbarHideTimer();
+  if (toolbar_visible_) ArmToolbarHideTimer();
 }
 
 void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
@@ -343,16 +336,13 @@ void DesktopLyricsOverlay::ArmToolbarHideTimer() {
     toolbar_timer_id_ = 0;
   }
   if (toolbar_auto_hide_sec_ <= 0) return;  // 0 = 不自动隐藏
-  // 锁定态工具栏要常驻（否则锁按钮会被计时器收走，用户没法解锁）。
-  if (click_through_) return;
   toolbar_timer_id_ = g_timeout_add_seconds_full(
       G_PRIORITY_DEFAULT, TimerSeconds(toolbar_auto_hide_sec_),
       +[](gpointer user_data) -> gboolean {
         auto* self = static_cast<DesktopLyricsOverlay*>(user_data);
         if (self == nullptr) return G_SOURCE_REMOVE;
         self->toolbar_timer_id_ = 0;
-        // 锁定态工具栏常驻：计时器可能是锁定前挂的，触发时不能收。
-        if (self->toolbar_visible_ && !self->click_through_) {
+        if (self->toolbar_visible_) {
           self->toolbar_visible_ = false;
           self->NotifyToolbarVisibility(false);
         }
@@ -362,7 +352,9 @@ void DesktopLyricsOverlay::ArmToolbarHideTimer() {
 }
 
 std::string DesktopLyricsOverlay::HitTestToolbar(double x, double y) const {
-  if (!toolbar_visible_) return "";
+  // 锁定态即使工具栏收起也要能命中：输入形状只保留锁按钮矩形，
+  // 那条「看不见的热区」就是悬停唤出/直接点按解锁的入口。
+  if (!toolbar_visible_ && !click_through_) return "";
   // GTK 事件坐标是逻辑像素，与 Dart 下发的命中矩形同口径。
   for (const auto& b : toolbar_buttons_) {
     if (x >= b.left && x < b.right && y >= b.top && y < b.bottom) {
@@ -509,8 +501,6 @@ gboolean DesktopLyricsOverlay::OnEnter(GtkWidget*, GdkEventCrossing* event,
                                        gpointer user_data) {
   auto* self = static_cast<DesktopLyricsOverlay*>(user_data);
   if (self == nullptr || event == nullptr) return FALSE;
-  // 锁定态工具栏常驻，无需靠移入触发；但也不能据此收起。
-  if (self->click_through_) return FALSE;
   // 只认「从窗口外真正移入」：窗口尺寸变化（工具栏显隐）会在内部产生
   // 交叉事件，不能据此判定用户重新进入。
   if (event->detail == GDK_NOTIFY_INFERIOR ||

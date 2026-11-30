@@ -103,13 +103,13 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
     await _invoke('updateConfig', _windowConfig());
     await _invoke('show');
     // 样式变化后必须重画当前帧：画面由 Dart 出图，配置本身不改像素。
-    // 锁定态工具栏常驻，由 Dart 自己定，不等原生回传（见 Windows 侧同处注释）。
+    // 工具栏显隐只看悬停状态：锁定后不再常驻（锁图标按需悬停唤出）。
     final frame = _lastFrame;
     if (frame != null) {
       await _pipeline.submit(
         style: style,
         frame: frame,
-        toolbarVisible: locked || _toolbarVisible,
+        toolbarVisible: _toolbarVisible,
         toolbarActions: style.toolbarActions,
         fontFamily: style.fontFamily,
         locked: locked,
@@ -141,8 +141,8 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
     await _pipeline.submit(
       style: _lastStyle,
       frame: frame,
-      // 与 apply() 同口径：锁定态工具栏常驻。
-      toolbarVisible: _lastLocked || _toolbarVisible,
+      // 与 apply() 同口径：显隐只由悬停状态决定。
+      toolbarVisible: _toolbarVisible,
       toolbarActions: _lastStyle.toolbarActions,
       fontFamily: _lastStyle.fontFamily,
       locked: _lastLocked,
@@ -158,7 +158,7 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
       await _pipeline.submit(
         style: _lastStyle,
         frame: frame,
-        toolbarVisible: _lastLocked || _toolbarVisible,
+        toolbarVisible: _toolbarVisible,
         toolbarActions: _lastStyle.toolbarActions,
         fontFamily: _lastStyle.fontFamily,
         locked: _lastLocked,
@@ -222,9 +222,9 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
           'bottom': button.rect.bottom,
         },
     ];
-    // 可见性参与去重：锁定前后矩形完全相同，只比矩形会吞掉「该可点」的
-    // 这次更新，原生输入区域就一直是空的（点不动）。
-    final visible = _lastLocked || _toolbarVisible;
+    // 可见性与绘制同一口径（锁定态同样收起，只留锁按钮热区）。
+    // 必须参与去重：可见性变化时矩形可能完全相同，只比矩形会吞掉显隐更新。
+    final visible = _toolbarVisible;
     if (visible == _lastHitTestVisible && _sameHitTest(_lastHitTest, rects)) {
       return;
     }

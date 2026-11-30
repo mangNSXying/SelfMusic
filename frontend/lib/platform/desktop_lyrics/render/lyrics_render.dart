@@ -114,7 +114,7 @@ class LyricsRenderSpec {
   final bool toolbarVisible;
   final List<LyricsToolbarAction> toolbarActions;
 
-  /// 是否已锁定：只决定锁按钮显示开锁还是闭锁。
+  /// 是否已锁定：决定锁按钮显示开锁还是闭锁，同时让工具栏只保留锁按钮。
   ///
   /// 是否「可交互」由平台层单独处理（桌面端收窄穿透区域、Android 保持
   /// 整窗穿透），绘制层不参与该决策。
@@ -222,6 +222,7 @@ class LyricsLayout {
     required this.strokeWidth,
     required this.semanticLabel,
     this.caughtBands = const [],
+    this.toolbarVisible = false,
   });
 
   /// 面板逻辑尺寸（含工具栏）。
@@ -246,6 +247,13 @@ class LyricsLayout {
   /// 桌面端分层模式下，原生按这些带 + `progress` 把 `top` 合成到 `base`
   /// 上，等价于 [LyricsBitmapLayer.full] 的裁剪结果。
   final List<LyricsCaughtBand> caughtBands;
+
+  /// 工具栏图标是否绘制。
+  ///
+  /// 与 [buttons] 故意分开：桌面端锁定后工具栏不再常驻，但原生仍需要一个
+  /// 按钮热区来「悬停唤出」锁图标。因此 [buttons] 可以在隐藏时保留（供
+  /// 命中测试），而绘制只看这个标志。
+  final bool toolbarVisible;
 
   double get width => size.width;
   double get height => size.height;
@@ -336,7 +344,10 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
   // 之前是「显示才占高度」，导致工具栏显隐会改变面板高度 → 窗口跟着改
   // 尺寸（底边锚定还会连带挪位置），表现为歌词整体跳一下。恒定预留后
   // 窗口尺寸/位置/歌词全都不动，只有按钮出现或消失。
-  final reserveToolbar = spec.toolbarActions.isNotEmpty;
+  // 锁定态只保留锁按钮：其它按钮既不生成也不可点，避免锁定后误触。
+  final toolbarActions =
+      spec.locked ? const [LyricsToolbarAction.lock] : spec.toolbarActions;
+  final reserveToolbar = toolbarActions.isNotEmpty;
   final toolbarH = reserveToolbar ? kLyricsToolbarHeight : 0.0;
   final contentTop = kLyricsPaddingV + toolbarH;
   final height = contentTop + contentH + kLyricsPaddingV;
@@ -431,10 +442,11 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
   }
 
   final buttons = <LyricsButtonBox>[];
-  // 只决定「是否画按钮」；高度已由上面的 reserveToolbar 恒定预留，
-  // 显隐不再影响布局。
-  if (spec.toolbarVisible && reserveToolbar) {
-    final count = spec.toolbarActions.length;
+  // 锁定态即使工具栏收起也生成锁按钮：桌面端要靠这条命中矩形做「悬停
+  // 唤出」。是否真正绘制由 [LyricsLayout.toolbarVisible] 决定。
+  // 高度已由上面的 reserveToolbar 恒定预留，显隐不再影响布局。
+  if (reserveToolbar && (spec.toolbarVisible || spec.locked)) {
+    final count = toolbarActions.length;
     // 按钮数多 + 面板窄时（例如全选 7 个按钮、宽度只设 30%），按 40px 排会
     // 溢出面板两侧。这里把单键尺寸压到能放下为止，并相应缩小图标。
     final available = math.max(width - kLyricsPaddingH * 2, 1.0);
@@ -447,7 +459,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     var x = (width - total) / 2;
     // 工具栏位于歌词上方，贴着文字区顶部。
     const y = kLyricsPaddingV;
-    for (final action in spec.toolbarActions) {
+    for (final action in toolbarActions) {
       final rect = Rect.fromLTWH(x, y, buttonSize, buttonSize);
       final iconData =
           lyricsToolbarIcon(action, playing: spec.playing, locked: spec.locked);
@@ -511,6 +523,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     strokeWidth: style.strokeWidth,
     semanticLabel: mainText,
     caughtBands: caughtBands,
+    toolbarVisible: spec.toolbarVisible,
   );
 }
 
@@ -564,7 +577,7 @@ void paintLyricsLayout(
     _paintColumn(canvas, layout, column, layer);
   }
 
-  if (paintButtons) {
+  if (paintButtons && layout.toolbarVisible) {
     for (final button in layout.buttons) {
       button.icon.paint(canvas, button.iconOffset);
     }

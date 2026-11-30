@@ -223,4 +223,44 @@ void main() {
     final outside = Offset(backX, -10.0);
     expect(layout.hitTestToolbar(outside), isNull);
   });
+
+  testWidgets('锁定态工具栏收起时不绘制锁图标，且高度不变', (tester) async {
+    await tester.runAsync(() async {
+      LyricsRenderSpec locked({required bool visible}) => LyricsRenderSpec(
+            style: style.copyWith(showNextLine: false, showTranslation: false),
+            current: '当前这一句歌词',
+            toolbarVisible: visible,
+            toolbarActions: LyricsToolbarAction.defaultActions,
+            locked: true,
+          );
+
+      final hidden = buildLyricsLayout(locked(visible: false), width: 900);
+      final shown = buildLyricsLayout(locked(visible: true), width: 900);
+      expect(hidden.buttons, hasLength(1), reason: '收起时仍保留锁按钮热区');
+      expect(hidden.toolbarVisible, isFalse);
+      expect(shown.toolbarVisible, isTrue);
+      expect(hidden.height, closeTo(shown.height, 0.01),
+          reason: '显隐不应改变面板高度');
+
+      final rect = hidden.buttons.single.rect;
+      final hiddenImg = await raster(hidden, LyricsBitmapLayer.full, 1.0);
+      final shownImg = await raster(shown, LyricsBitmapLayer.full, 1.0);
+      final w = hidden.width.round();
+
+      int opaqueIn(ByteData data, int width, Rect r) {
+        final bytes = data.buffer.asUint8List(data.offsetInBytes);
+        var count = 0;
+        for (var y = r.top.ceil(); y < r.bottom.floor(); y++) {
+          for (var x = r.left.ceil(); x < r.right.floor(); x++) {
+            if (bytes[(y * width + x) * 4 + 3] != 0) count++;
+          }
+        }
+        return count;
+      }
+
+      expect(opaqueIn(hiddenImg, w, rect), 0, reason: '收起时不应绘制锁图标');
+      expect(opaqueIn(shownImg, w, rect), greaterThan(0),
+          reason: '展开时应绘制锁图标');
+    });
+  });
 }
