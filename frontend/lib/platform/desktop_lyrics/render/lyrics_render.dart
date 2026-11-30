@@ -330,19 +330,32 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     nextMain == null ? 0.0 : columnHeight(nextMain, nextSub),
   );
 
-  final showToolbar = spec.toolbarVisible && spec.toolbarActions.isNotEmpty;
-  final toolbarH = showToolbar ? kLyricsToolbarHeight : 0.0;
-  // 工具栏在歌词**上方**（旧实现在下方，会跟着歌词一起被底边锚定的窗口
-  // 顶上去，视觉上像歌词在跳）。
+  // 工具栏区**恒定预留**：只要配置了按钮，这一行高度就始终计入面板，
+  // 与当前是否显示无关。
+  //
+  // 之前是「显示才占高度」，导致工具栏显隐会改变面板高度 → 窗口跟着改
+  // 尺寸（底边锚定还会连带挪位置），表现为歌词整体跳一下。恒定预留后
+  // 窗口尺寸/位置/歌词全都不动，只有按钮出现或消失。
+  final reserveToolbar = spec.toolbarActions.isNotEmpty;
+  final toolbarH = reserveToolbar ? kLyricsToolbarHeight : 0.0;
   final contentTop = kLyricsPaddingV + toolbarH;
   final height = contentTop + contentH + kLyricsPaddingV;
 
+  // 背景只包歌词区，**不包工具栏那一行**。
+  //
+  // 顶部：理想位置是歌词区上方留出 [pad]，但工具栏占着
+  // [kLyricsPaddingV, contentTop)，两者重叠时以上者的下沿为准——否则
+  // 背景色会盖住工具栏按钮（`backgroundPadding` 比工具栏高度小，直接
+  // 用 `contentTop - pad` 会侵入按钮行）。
+  // 底部：面板底边留 [kLyricsPaddingV]，背景到它上方为止。
   final pad = style.backgroundPadding;
+  const toolbarBottom = kLyricsPaddingV + kLyricsToolbarButton;
+  final bgTop = math.max(contentTop - pad, reserveToolbar ? toolbarBottom : 0.0);
   final background = Rect.fromLTWH(
     pad,
-    pad,
+    bgTop,
     math.max(width - pad * 2, 0),
-    math.max(height - pad * 2, 0),
+    math.max(height - bgTop - pad, 0),
   );
 
   final currentOnLeft = spec.currentOnLeft || !hasNext;
@@ -418,7 +431,9 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
   }
 
   final buttons = <LyricsButtonBox>[];
-  if (showToolbar) {
+  // 只决定「是否画按钮」；高度已由上面的 reserveToolbar 恒定预留，
+  // 显隐不再影响布局。
+  if (spec.toolbarVisible && reserveToolbar) {
     final count = spec.toolbarActions.length;
     // 按钮数多 + 面板窄时（例如全选 7 个按钮、宽度只设 30%），按 40px 排会
     // 溢出面板两侧。这里把单键尺寸压到能放下为止，并相应缩小图标。

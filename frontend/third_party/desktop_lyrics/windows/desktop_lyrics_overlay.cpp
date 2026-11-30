@@ -287,10 +287,11 @@ void DesktopLyricsOverlay::PresentRgba(const uint8_t* bgra, int width,
 
   // 目标位置：**始终以底边为锚点**。
   //
-  // 工具栏显隐会改变面板高度（多/少一个工具栏）。若保持顶边不动，歌词会
-  // 整体上跳；若先 SetWindowPos 改尺寸、再贴新图，中间那一帧窗口已变大而
-  // 内容还是旧位图，分层窗口会把旧内容拉伸到新尺寸——表现就是「歌词瞬移
-  // 到工具栏高度再弹回来」。
+  // Dart 侧已把工具栏高度**恒定预留**（显隐不再改变面板高度），所以正常
+  // 情况下尺寸不会变。但换句、字号/样式调整仍会改高度，此时若保持顶边
+  // 不动，歌词会整体上跳；若先 SetWindowPos 改尺寸、再贴新图，中间那一帧
+  // 窗口已变大而内容还是旧位图，分层窗口会把旧内容拉伸到新尺寸——表现
+  // 就是「歌词瞬移再弹回来」。
   //
   // 因此这里**不在绘制前改窗口**，而是把位置、尺寸、内容一次性交给
   // UpdateLayeredWindow 原子落地（见下方）。
@@ -537,9 +538,9 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
     // 鼠标离开窗口：收起工具栏 + 停止跟踪（下次移入重新挂）。
     case WM_MOUSELEAVE: {
       mouse_tracking_ = false;
-      // 窗口高度会随工具栏显隐变化（底边锚定 → 顶边上移）。Widening/raising
-      // 窗口时系统可能补发一次 WM_MOUSELEAVE，但光标其实仍在窗口内——此时
-      // 不能当作用户真的离开了，否则工具栏会「闪一下又收起」。
+      // 尺寸变化（换句/样式调整）后系统可能补发一次 WM_MOUSELEAVE，但光标
+      // 其实仍在窗口内——此时不能当作用户真的离开了，否则工具栏会「闪一下
+      // 又收起」。
       POINT cursor{};
       if (GetCursorPos(&cursor)) {
         RECT wr{};

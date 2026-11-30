@@ -103,9 +103,17 @@ void main() {
     expect(next.color!.a, lessThan(current.color!.a));
   });
 
-  testWidgets('工具栏可见时占位增高，按钮命中矩形落在面板内', (tester) async {
-    final without = buildLyricsLayout(spec(), width: 1000);
-    final with_ = buildLyricsLayout(
+  testWidgets('工具栏显隐不改变面板高度（恒定预留）', (tester) async {
+    // 回归：工具栏曾经「显示才占高度」，导致显隐时窗口改尺寸、歌词跳一下。
+    // 现在只要配置了按钮就恒定预留那一行。
+    final hidden = buildLyricsLayout(
+      spec(
+        toolbarVisible: false,
+        toolbarActions: const [LyricsToolbarAction.playPause],
+      ),
+      width: 1000,
+    );
+    final shown = buildLyricsLayout(
       spec(
         toolbarVisible: true,
         toolbarActions: const [LyricsToolbarAction.playPause],
@@ -113,17 +121,40 @@ void main() {
       width: 1000,
     );
 
-    expect(with_.height, greaterThan(without.height));
-    final rect = with_.buttonRects.single;
+    expect(shown.height, closeTo(hidden.height, 0.01),
+        reason: '工具栏显隐不应改变面板高度');
+    // 歌词位置也完全一致。
+    expect(shown.columns.first.mainOffset.dy,
+        closeTo(hidden.columns.first.mainOffset.dy, 0.01));
+    // 背景矩形同样不动（它不包工具栏那行）。
+    expect(shown.background, hidden.background);
+
+    // 未配置任何按钮时才不预留空间。
+    final none = buildLyricsLayout(spec(), width: 1000);
+    expect(none.height, lessThan(hidden.height));
+
+    final rect = shown.buttonRects.single;
     expect(rect.left, greaterThanOrEqualTo(0));
     expect(rect.right, lessThanOrEqualTo(1000));
-    expect(rect.bottom, lessThanOrEqualTo(with_.height));
-    expect(with_.hitTestToolbar(rect.center), LyricsToolbarAction.playPause);
+    expect(rect.bottom, lessThanOrEqualTo(shown.height));
+    expect(shown.hitTestToolbar(rect.center), LyricsToolbarAction.playPause);
   });
 
-  testWidgets('工具栏在歌词上方，不挤压歌词也不压住它', (tester) async {
-    final without = buildLyricsLayout(spec(), width: 1000);
-    final with_ = buildLyricsLayout(
+  testWidgets('背景矩形不包工具栏那一行', (tester) async {
+    final layout = buildLyricsLayout(
+      spec(
+        toolbarVisible: true,
+        toolbarActions: const [LyricsToolbarAction.playPause],
+      ),
+      width: 1000,
+    );
+    final button = layout.buttonRects.single;
+    // 按钮整体位于背景矩形之上（背景从歌词区开始，不含工具栏行）。
+    expect(button.bottom, lessThanOrEqualTo(layout.background.top + 0.01));
+  });
+
+  testWidgets('工具栏在歌词上方，不压住文字', (tester) async {
+    final layout = buildLyricsLayout(
       spec(
         toolbarVisible: true,
         toolbarActions: const [LyricsToolbarAction.playPause],
@@ -131,15 +162,12 @@ void main() {
       width: 1000,
     );
 
-    final toolbarBottom = with_.buttonRects.single.bottom;
-    final lyricTop = with_.columns.first.mainOffset.dy;
+    final toolbarBottom = layout.buttonRects.single.bottom;
+    final lyricTop = layout.columns.first.mainOffset.dy;
     // 工具栏整体在歌词文字之上。
     expect(toolbarBottom, lessThanOrEqualTo(lyricTop));
-    // 显示工具栏后歌词整体下移一个工具栏高度（不是被盖住）。
-    expect(
-      lyricTop - without.columns.first.mainOffset.dy,
-      closeTo(kLyricsToolbarHeight, 0.5),
-    );
+    // 歌词区从工具栏高度之后开始。
+    expect(lyricTop, greaterThanOrEqualTo(kLyricsToolbarHeight));
   });
 
   testWidgets('当前句的译文跟主句同色高亮，下一句译文保持淡化', (tester) async {
@@ -223,8 +251,8 @@ void main() {
   });
 
   testWidgets('锁定态工具栏仍占一个工具栏高度（锁按钮可见）', (tester) async {
-    // 锁定后工具栏常驻，所以文字区仍要整体下移一个工具栏高度；
-    // 否则锁图标会画到文字上。
+    // 工具栏高度是恒定预留的，锁定前后自然一致；这里锁住的是
+    // 「锁态下按钮照常生成」，否则图标没法显示、也就点不到解锁。
     final unlocked = buildLyricsLayout(
       spec(toolbarVisible: true, toolbarActions: const [
         LyricsToolbarAction.lock,
@@ -266,13 +294,10 @@ void main() {
             reason: '文字下沿不得越出背景');
       }
       if (toolbar) {
-        expect(
-          layout.buttons.single.rect.top,
-          greaterThanOrEqualTo(layout.background.top),
-        );
+        // 工具栏在背景**之上**（背景只包歌词区，不含工具栏那一行）。
         expect(
           layout.buttons.single.rect.bottom,
-          lessThanOrEqualTo(layout.background.bottom),
+          lessThanOrEqualTo(layout.background.top + 0.01),
         );
       }
     }
