@@ -3,6 +3,8 @@ library;
 
 import 'package:sqlite3/sqlite3.dart';
 
+import 'sql_util.dart' as sql_util;
+
 /// 列的**固定顺序**（INSERT 的值顺序与 SELECT 映射共用）。
 const String kPlayMetaColumns =
     'source_key, song_ref, like_streak, dislike_streak, factor, frozen, '
@@ -106,6 +108,83 @@ PlayMetaRow readPlayMetaOrDefault(
   return rs.isEmpty
       ? PlayMetaRow.empty(sourceKey, songRef)
       : playMetaRowFromRow(rs.first);
+}
+
+/// 批量读整行 play_meta（主连接与只读 worker 共用）。
+Map<String, PlayMetaRow> playMetasOfDb(
+    Database db, String sourceKey, Iterable<String> refs) {
+  final refsList = refs.toSet().toList();
+  if (refsList.isEmpty) return const {};
+  final result = <String, PlayMetaRow>{};
+  final rows = sql_util.selectInChunks(
+    db,
+    refsList,
+    leadingArgs: [sourceKey],
+    sql: (ph) => 'SELECT $kPlayMetaColumns '
+        'FROM play_meta WHERE source_key=? AND song_ref IN ($ph)',
+  );
+  for (final r in rows) {
+    result[r['song_ref'] as String] = playMetaRowFromRow(r);
+  }
+  return result;
+}
+
+Map<String, double> playFactorsOfDb(
+    Database db, String sourceKey, Iterable<String> refs) {
+  final refsList = refs.toSet().toList();
+  if (refsList.isEmpty) return const {};
+  final result = <String, double>{};
+  final rows = sql_util.selectInChunks(
+    db,
+    refsList,
+    leadingArgs: [sourceKey],
+    sql: (ph) => 'SELECT song_ref, factor FROM play_meta '
+        'WHERE source_key=? AND song_ref IN ($ph)',
+  );
+  for (final r in rows) {
+    result[r['song_ref'] as String] = (r['factor'] as num).toDouble();
+  }
+  return result;
+}
+
+Map<String, int> playSecsOfDb(
+    Database db, String sourceKey, Iterable<String> refs) {
+  final refsList = refs.toSet().toList();
+  if (refsList.isEmpty) return const {};
+  final result = <String, int>{};
+  final rows = sql_util.selectInChunks(
+    db,
+    refsList,
+    leadingArgs: [sourceKey],
+    sql: (ph) => 'SELECT song_ref, play_sec FROM play_meta '
+        'WHERE source_key=? AND song_ref IN ($ph)',
+  );
+  for (final r in rows) {
+    final v = r['play_sec'];
+    if (v is int) result[r['song_ref'] as String] = v;
+  }
+  return result;
+}
+
+Map<String, ({double factor, bool frozen})> playWeightRowsOfDb(
+    Database db, String sourceKey, Iterable<String> refs) {
+  final refsList = refs.toSet().toList();
+  if (refsList.isEmpty) return const {};
+  final result = <String, ({double factor, bool frozen})>{};
+  final rows = sql_util.selectInChunks(
+    db,
+    refsList,
+    leadingArgs: [sourceKey],
+    sql: (ph) => 'SELECT song_ref, factor, frozen FROM play_meta '
+        'WHERE source_key=? AND song_ref IN ($ph)',
+  );
+  for (final r in rows) {
+    result[r['song_ref'] as String] = (
+      factor: (r['factor'] as num).toDouble(),
+      frozen: (r['frozen'] as int) == 1,
+    );
+  }
+  return result;
 }
 
 /// 冲突时要覆盖的列。

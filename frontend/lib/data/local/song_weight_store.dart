@@ -116,7 +116,9 @@ class SongWeightStore {
       for (var start = 0; start < refs.length; start += _warmBatch) {
         final end = math.min(start + _warmBatch, refs.length);
         try {
-          final rows = index.playMetasOf(key, refs.sublist(start, end));
+          // 走长活只读 isolate：整表预热不再在 UI isolate 同步查库。
+          final rows =
+              await index.playMetasOfAsync(key, refs.sublist(start, end));
           if (rows.isNotEmpty) {
             if (_metaCache.length + rows.length > _metaCacheCap) {
               _metaCache.clear();

@@ -23,6 +23,7 @@ import '../sources/music_source.dart';
 import '../sources/webdav_url.dart';
 import 'audio_metadata.dart';
 import 'db_writer.dart';
+import 'index_read_worker.dart';
 import 'play_meta_sql.dart';
 import 'sql_columns.dart';
 import 'sql_util.dart' as sql_util;
@@ -1407,63 +1408,66 @@ class LocalIndex {
   /// 批量读整行 play_meta（纯读）：与 [playFactorsOf] 同款分片 IN 查询，
   /// 供列表首帧后整表预热 SongWeightStore 行元数据缓存——替代首进歌单页时
   /// 「整表逐行 metaOf = 数千条同步 SELECT 挤在同一帧」这一卡顿源。
-  Map<String, PlayMetaRow> playMetasOf(String sourceKey, Iterable<String> refs) {
-    final refsList = refs.toSet().toList();
-    if (refsList.isEmpty) return const {};
-    final result = <String, PlayMetaRow>{};
-    final rows = sql_util.selectInChunks(
-      _db!,
-      refsList,
-      leadingArgs: [sourceKey],
-      sql: (ph) =>
-          'SELECT source_key, song_ref, like_streak, dislike_streak, factor, frozen, is_favorite, song_json, play_sec, progress_hist '
-          'FROM play_meta WHERE source_key=? AND song_ref IN ($ph)',
-    );
-    for (final r in rows) {
-      result[r['song_ref'] as String] = playMetaRowFromRow(r);
+  Map<String, PlayMetaRow> playMetasOf(String sourceKey, Iterable<String> refs) =>
+      playMetasOfDb(_db!, sourceKey, refs);
+
+  /// 批量读 play_meta 的后台版本：走长活只读 isolate。
+  ///
+  /// worker 不可用/失败时回退主连接同步查询，保证功能不劣化。
+  Future<Map<String, PlayMetaRow>> playMetasOfAsync(
+      String sourceKey, Iterable<String> refs) async {
+    final list = refs.toSet().toList();
+    final path = _dbPath;
+    if (list.isEmpty) return const {};
+    if (path == null || IndexReadWorker.instance.inline) {
+      return playMetasOf(sourceKey, list);
     }
-    return result;
+    try {
+      return await IndexReadWorker.instance.playMetas(path, sourceKey, list);
+    } catch (_) {
+      return playMetasOf(sourceKey, list);
+    }
   }
 
-  Map<String, double> playFactorsOf(String sourceKey, Iterable<String> refs) {
-    final refsList = refs.toSet().toList();
-    if (refsList.isEmpty) return const {};
-    final result = <String, double>{};
-    final rows = sql_util.selectInChunks(
-      _db!,
-      refsList,
-      leadingArgs: [sourceKey],
-      sql: (ph) => 'SELECT song_ref, factor FROM play_meta '
-          'WHERE source_key=? AND song_ref IN ($ph)',
-    );
-    for (final r in rows) {
-      result[r['song_ref'] as String] = (r['factor'] as num).toDouble();
+  Map<String, double> playFactorsOf(String sourceKey, Iterable<String> refs) =>
+      playFactorsOfDb(_db!, sourceKey, refs);
+
+  Future<Map<String, double>> playFactorsOfAsync(
+      String sourceKey, Iterable<String> refs) async {
+    final list = refs.toSet().toList();
+    final path = _dbPath;
+    if (list.isEmpty) return const {};
+    if (path == null || IndexReadWorker.instance.inline) {
+      return playFactorsOf(sourceKey, list);
     }
-    return result;
+    try {
+      return await IndexReadWorker.instance.playFactors(path, sourceKey, list);
+    } catch (_) {
+      return playFactorsOf(sourceKey, list);
+    }
   }
 
   /// 批量读抽样权重行（纯读）：`factor` + `frozen` 两列，与 [playFactorsOf] 同款
   /// 分片 IN 查询。加权抽样需要锁定态（「不喜欢」）来按固定最低权重计权，而整行
   /// [playMetasOf] 会带 `song_json` 大字段，队列每次推进都读不划算。
   Map<String, ({double factor, bool frozen})> playWeightRowsOf(
-      String sourceKey, Iterable<String> refs) {
-    final refsList = refs.toSet().toList();
-    if (refsList.isEmpty) return const {};
-    final result = <String, ({double factor, bool frozen})>{};
-    final rows = sql_util.selectInChunks(
-      _db!,
-      refsList,
-      leadingArgs: [sourceKey],
-      sql: (ph) => 'SELECT song_ref, factor, frozen FROM play_meta '
-          'WHERE source_key=? AND song_ref IN ($ph)',
-    );
-    for (final r in rows) {
-      result[r['song_ref'] as String] = (
-        factor: (r['factor'] as num).toDouble(),
-        frozen: (r['frozen'] as int) == 1,
-      );
+          String sourceKey, Iterable<String> refs) =>
+      playWeightRowsOfDb(_db!, sourceKey, refs);
+
+  Future<Map<String, ({double factor, bool frozen})>> playWeightRowsOfAsync(
+      String sourceKey, Iterable<String> refs) async {
+    final list = refs.toSet().toList();
+    final path = _dbPath;
+    if (list.isEmpty) return const {};
+    if (path == null || IndexReadWorker.instance.inline) {
+      return playWeightRowsOf(sourceKey, list);
     }
-    return result;
+    try {
+      return await IndexReadWorker.instance.playWeightRows(
+          path, sourceKey, list);
+    } catch (_) {
+      return playWeightRowsOf(sourceKey, list);
+    }
   }
 
   /// 累计播放时长（秒）加法：`play_sec += seconds`（写连接内累加，见 db_writer）。
@@ -1477,22 +1481,22 @@ class LocalIndex {
 
   /// 批量读 play_sec（纯读）：与 [playFactorsOf] 同款分片 IN 查询，
   /// 供「播放时长/播放次数」排序一次拿全，替代逐首同步查库。
-  Map<String, int> playSecsOf(String sourceKey, Iterable<String> refs) {
-    final refsList = refs.toSet().toList();
-    if (refsList.isEmpty) return const {};
-    final result = <String, int>{};
-    final rows = sql_util.selectInChunks(
-      _db!,
-      refsList,
-      leadingArgs: [sourceKey],
-      sql: (ph) => 'SELECT song_ref, play_sec FROM play_meta '
-          'WHERE source_key=? AND song_ref IN ($ph)',
-    );
-    for (final r in rows) {
-      final v = r['play_sec'];
-      if (v is int) result[r['song_ref'] as String] = v;
+  Map<String, int> playSecsOf(String sourceKey, Iterable<String> refs) =>
+      playSecsOfDb(_db!, sourceKey, refs);
+
+  Future<Map<String, int>> playSecsOfAsync(
+      String sourceKey, Iterable<String> refs) async {
+    final list = refs.toSet().toList();
+    final path = _dbPath;
+    if (list.isEmpty) return const {};
+    if (path == null || IndexReadWorker.instance.inline) {
+      return playSecsOf(sourceKey, list);
     }
-    return result;
+    try {
+      return await IndexReadWorker.instance.playSecs(path, sourceKey, list);
+    } catch (_) {
+      return playSecsOf(sourceKey, list);
+    }
   }
 
   bool isFavoriteOf(String sourceKey, String songRef) =>

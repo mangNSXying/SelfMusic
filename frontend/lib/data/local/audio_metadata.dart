@@ -502,7 +502,12 @@ Future<AudioMeta?> readAudioMeta({
   required int fileSize,
   int headBytes = 256 * 1024,
   ChunkYield? yieldTo,
+  AudioMetaParser? parser,
 }) async {
+  final p = parser ?? SyncAudioMetaParser(yieldTo: yieldTo);
+  // 只有同步解析器在「可让出」模式下才延迟封面解码（分片解码防长块）；
+  // 后台解析 worker 直接在 worker 内同步解码，无需二次往返。
+  final deferCover = p.defersCoverDecode;
   // 片间让出（可选）：传 [yieldTo] 时每个解析阶段/阶梯轮次之间让出事件循环，
   // 配合「零拷贝封面视图 + base64 分片解码」，保证单次同步块 < 50ms（R-1/FR-001）。
   // 未传时行为与旧实现逐字节一致（扫描 / 单测路径）。
@@ -513,11 +518,11 @@ Future<AudioMeta?> readAudioMeta({
   var head = await readRange(0, headBytes);
   if (head.isEmpty) return null;
   perfPhase('meta.rm.headParse'); // TEMP-PROBE
-  var meta = parseAudioHead(head, format, fileSize,
-      deferCoverDecode: yieldTo != null);
-  if (meta != null && yieldTo != null) {
+  var meta = await p.parseHead(head, format, fileSize,
+      deferCoverDecode: deferCover);
+  if (meta != null && deferCover) {
     perfPhase('meta.rm.headCoverDecode'); // TEMP-PROBE
-    await _finalizePendingCoverChunked(meta, yieldTo);
+    await p.finalizeCover(meta);
   }
 
   // ---- 头部阶梯 ----
@@ -530,7 +535,7 @@ Future<AudioMeta?> readAudioMeta({
   while (meta != null && (meta.cover == null || !_hasTitle(meta))) {
     final len = head.length;
     if (len >= kMetaRegionCapBytes) break;
-    final hint = coverReadHint(head, format);
+    final hint = await p.coverHint(head, format);
     if (hint == null) break; // 结构上到头：再读也拿不到更多头部元数据
     var target = hint;
     if (target > kMetaRegionCapBytes) target = kMetaRegionCapBytes;
@@ -546,13 +551,13 @@ Future<AudioMeta?> readAudioMeta({
       ..setRange(0, len, head)
       ..setRange(len, len + more.length, more);
     perfPhase('meta.rm.ladderParse'); // TEMP-PROBE
-    final parsed = parseAudioHead(deeper, format, fileSize,
-        deferCoverDecode: yieldTo != null);
+    final parsed = await p.parseHead(deeper, format, fileSize,
+        deferCoverDecode: deferCover);
     if (parsed != null) {
       meta = parsed;
-      if (yieldTo != null) {
+      if (deferCover) {
         perfPhase('meta.rm.ladderCoverDecode'); // TEMP-PROBE
-        await _finalizePendingCoverChunked(meta, yieldTo);
+        await p.finalizeCover(meta);
       }
     }
     head = deeper;
@@ -572,7 +577,7 @@ Future<AudioMeta?> readAudioMeta({
         await pump(); // 让出：尾部补读之前
         final tail = await readRange(start, len);
         perfPhase('meta.rm.tailParse'); // TEMP-PROBE
-        final t = parseAudioTail(tail, format, fileSize, headMeta: meta);
+        final t = await p.parseTail(tail, format, fileSize, meta);
         if (t != null) {
           meta = _mergeMeta(meta, t);
           break;
@@ -589,6 +594,70 @@ Future<AudioMeta?> readAudioMeta({
   }
   return meta;
 }
+
+/// 元数据解析后端。
+///
+/// 默认使用 [SyncAudioMetaParser]（原有行为）；补读链路可传入后台解析
+/// worker（`meta_parse_worker.dart`），把标签解析与封面解码移出 UI isolate。
+abstract class AudioMetaParser {
+  /// 是否把内嵌封面解码延后到 [finalizeCover]。
+  ///
+  /// 同步解析器在可让出模式下为 true（分片解码）；后台 worker 为 false
+  /// （在 worker 内一次解码完，避免大封面反复跨 isolate 拷贝）。
+  bool get defersCoverDecode;
+
+  Future<AudioMeta?> parseHead(Uint8List head, String format, int fileSize,
+      {required bool deferCoverDecode});
+
+  Future<int?> coverHint(Uint8List head, String format);
+
+  Future<AudioMeta?> parseTail(
+      Uint8List tail, String format, int fileSize, AudioMeta? headMeta);
+
+  Future<void> finalizeCover(AudioMeta meta);
+}
+
+/// 同步解析器：逐字节保持原实现（扫描 / 单测 / 未接 worker 时）。
+class SyncAudioMetaParser implements AudioMetaParser {
+  SyncAudioMetaParser({this.yieldTo});
+
+  final ChunkYield? yieldTo;
+
+  @override
+  bool get defersCoverDecode => yieldTo != null;
+
+  @override
+  Future<AudioMeta?> parseHead(Uint8List head, String format, int fileSize,
+      {required bool deferCoverDecode}) async {
+    return parseAudioHead(head, format, fileSize,
+        deferCoverDecode: deferCoverDecode);
+  }
+
+  @override
+  Future<int?> coverHint(Uint8List head, String format) async =>
+      coverReadHint(head, format);
+
+  @override
+  Future<AudioMeta?> parseTail(
+      Uint8List tail, String format, int fileSize, AudioMeta? headMeta) async {
+    return parseAudioTail(tail, format, fileSize, headMeta: headMeta);
+  }
+
+  @override
+  Future<void> finalizeCover(AudioMeta meta) async {
+    final yielder = yieldTo;
+    if (yielder != null) {
+      await _finalizePendingCoverChunked(meta, yielder);
+    } else {
+      _finalizePendingCoverSync(meta);
+    }
+  }
+}
+
+/// 把 `parseAudioHead(deferCoverDecode: true)` 留下的待定封面解码进 [meta]。
+///
+/// 供后台解析 worker 使用：worker 内同步解码，不占 UI isolate。
+void finalizePendingCover(AudioMeta meta) => _finalizePendingCoverSync(meta);
 
 /// 同步一步到位解码待定封面（默认路径，逐字节与旧实现一致）。
 void _finalizePendingCoverSync(AudioMeta meta) {

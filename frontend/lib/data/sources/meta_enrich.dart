@@ -10,6 +10,7 @@ import '../../utils/perf_log.dart';
 import '../../utils/chunked_scheduler.dart' show ChunkYield, yieldToEventLoop;
 import '../local/audio_metadata.dart';
 import '../local/local_index.dart';
+import '../local/meta_parse_worker.dart';
 import 'music_source.dart';
 import 'sftp_worker.dart';
 import 'sibling_cover.dart';
@@ -120,6 +121,8 @@ Future<bool> _enrichViaDart(LocalIndex index, MusicSource src, Song song) async 
     format: song.format ?? '',
     fileSize: song.fileSize,
     yieldTo: yieldToEventLoop,
+    // 标签解析/内嵌封面解码移到长活 worker，UI isolate 只做异步读流。
+    parser: MetaParseWorker.instance,
   );
   if (meta == null) {
     return false; // 未识别容器：不标已读，留待后续重试
