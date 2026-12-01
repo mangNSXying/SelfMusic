@@ -3086,6 +3086,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugPrint('[play] 装载《${s.title}》'
         'startAt=${startAt?.inMilliseconds ?? -1}ms play=$play '
         'preload=$preloadOnly emitBp=$emitBreakpoint');
+    // 深层/队列现场（排查「切歌在两首之间打转」）：每次装载都记录队列形态，
+    // 便于把「谁调用的 _play」与「当时队列长什么样」对上。
+    _logDeepState('play',
+        detail: 'song=${_refTail(s.sourceRef)} fromPlaylist=$fromPlaylist '
+            'manual=$manual');
     // 任何新的装载都意味着用户/自动链路已接管：取消网络挂起探针，避免旧挂起
     // 在装载成功后又把播放器 reload 一次。
     if (_netSuspended) _clearNetworkSuspension();
@@ -4222,6 +4227,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (landed < _queue.length) {
       _idx = landed;
+      _logDeepState('advance.seq',
+          detail: 'from=${_refTail(prevSeq?.sourceRef)} landed=$landed');
       await _play(_queue[_idx],
           source: _curSource,
           autoAdvanceOnFailure: autoAdvanceOnFailure,
@@ -4237,6 +4244,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _persistDeepList();
       _rebuildFusedQueue();
       _idx = 0;
+      _logDeepState('advance.clear', detail: '队尾清零重来');
       await _play(_queue[_idx],
           source: _curSource,
           autoAdvanceOnFailure: autoAdvanceOnFailure,
@@ -4309,6 +4317,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (_mode == PlayMode.loopOne) return _replay();
       dl.popTail();
       _persistDeepList();
+      _logDeepState('prev.pop');
       final target = dl.tail;
       if (target != null) {
         if (_fusedBase != null) _rebuildFusedQueue(target: target);
@@ -5613,6 +5622,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (at != null) _breakpointBaselineAt = at;
     perfLog('bp.mergedHistory',
         'uuid=$uuid sent=${sent.length} server=${server.length} local=${local.length} merged=${merged.length}');
+    _logDeepState('merged.apply',
+        detail: 'sent=${sent.length} server=${server.length} '
+            'local=${local.length} merged=${merged.length}');
     notifyListeners();
     // 本地历史/队列已应用，base 落库放到最后：DB 慢或失败不能拖住/回滚
     // 运行时合并，下一轮仍可按全量重新收敛。
@@ -6111,6 +6123,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _deepList =
           DeepListController(capacity: songs.length, entries: dlEntries);
       _persistDeepList();
+      _logDeepState('mirror.adopt',
+          detail: 'mirrorSongs=${songs.length} cleared=$mirrorCleared '
+              'uuid=${m.playlistUuid}');
       // base 只跟本机实际采用的深层列表对齐（空镜像=服务端明确清空）。
       adoptedBaseJson = jsonEncode([
         for (final s in dlEntries)
@@ -6515,6 +6530,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     if (reset) _persistDeepList();
+    _logDeepState('bind', detail: 'anchor=$anchorKey listSize=$listSize reset=$reset');
   }
 
   void _persistDeepList() {
@@ -6523,6 +6539,31 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final dl = _deepList;
     if (idx == null || key == null || dl == null) return;
     idx.saveDeepList(key, jsonEncode(dl.toJson()));
+  }
+
+  /// 深层列表状态埋点（排查「切歌在两首之间打转」）。
+  ///
+  /// 一次打齐长度/容量/融合队列下标/尾部与当前曲是否同首，用于区分三类成因：
+  /// 历史被截断（entries 骤降）、容量未随歌单更新（cap 明显小于歌单曲数）、
+  /// 深层尾与当前曲脱节（tailIsCur=false 时下一首从错误的基座位续播）。
+  void _logDeepState(String op, {String? detail}) {
+    final dl = _deepList;
+    final tail = dl?.tail;
+    final cur = _current;
+    final sameTail = tail != null && cur != null && _same(tail, cur);
+    perfLog(
+        'deep.state',
+        'op=$op entries=${dl?.length ?? -1} cap=${dl?.capacity ?? -1} '
+        'queue=${_queue.length} idx=$_idx base=${_fusedBase?.length ?? -1} '
+        'tail=${_refTail(tail?.sourceRef)} cur=${_refTail(cur?.sourceRef)} '
+        'tailIsCur=$sameTail${detail == null ? '' : ' $detail'}');
+  }
+
+  /// ref 的文件名部分：日志可读性用，完整 ref 过长。
+  static String _refTail(String? ref) {
+    if (ref == null || ref.isEmpty) return '-';
+    final i = ref.lastIndexOf('/');
+    return i >= 0 && i + 1 < ref.length ? ref.substring(i + 1) : ref;
   }
 
   /// 播放成功后的深层列表维护：自动推进推入末尾，手动点播替换末尾。
@@ -6537,6 +6578,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _persistDeepList();
     // 深层列表变化 → 重建融合队列（深层占前 N，基座第 N+1 位起接续）。
     _rebuildFusedQueue(target: _current);
+    _logDeepState(push ? 'track.push' : 'track.replace',
+        detail: 'song=${_refTail(s.sourceRef)} anchor=$_anchorKey');
   }
 
   /// 融合队列：队列 = 深层列表（前 N 位）+ 基座第 N+1 位起（后 M-N 位），
