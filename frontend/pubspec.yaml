@@ -4,7 +4,7 @@ publish_to: 'none'
 version: 1.1.0+7
 
 environment:
-  # 下限 3.4.0 兼容鸿蒙 ohos 分支工具链（现为 oh-3.41.9-release / Dart 3.11）；
+  # 下限 3.4.0 兼容鸿蒙 ohos 分支工具链（现为 3.44.9+ohos-1.0.0 / Dart 3.12）；
   # Windows/Android/Linux 用 stable 更高版本不受影响。
   sdk: ^3.4.0
 

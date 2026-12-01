@@ -114,11 +114,10 @@ class _LyricsViewState extends State<LyricsView> {
     _scheduleFollow();
   }
 
-  /// 目标行未构建时临时把 cacheExtent 提到这个值（约 300 行歌词），
+  /// 目标行未构建时临时把缓存范围提到这个值（约 300 行歌词），
   /// 正常状态用 ListView 默认的 250。
-  /// 经典 double cacheExtent：stable 3.47 与 ohos 3.41.9 双 SDK 兼容
-  /// （ohos 分支无 ScrollCacheExtent/scrollCacheExtent 新 API）。
-  static const double _wideCacheExtent = 12000;
+  static const ScrollCacheExtent _wideCacheExtent =
+      ScrollCacheExtent.pixels(12000);
 
   @override
   void dispose() {
@@ -261,7 +260,7 @@ class _LyricsViewState extends State<LyricsView> {
               child: ListView.builder(
                 controller: _scroll,
                 padding: EdgeInsets.symmetric(vertical: pad),
-                cacheExtent: _wideCache ? _wideCacheExtent : null,
+                scrollCacheExtent: _wideCache ? _wideCacheExtent : null,
                 itemCount: lines.length,
                 itemBuilder: (context, i) {
                   final active = i == _current;
