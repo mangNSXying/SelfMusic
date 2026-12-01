@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -44,7 +45,97 @@ class SongWeightStore {
   /// 缓存上限：快速滑过长列表时防止无界堆积（超限整体清空重新暖）。
   static const int _metaCacheCap = 20000;
 
+  /// 排序/抽样用的派生缓存（键同 [_metaKey]）。
+  ///
+  /// 由 [warmMetaOf] 与后台预热顺带填充；同步调用点（sortKeysOf /
+  /// weightRowsOf / factorsOf）先查这里，缺失才回退主连接同步查询。
+  final Map<String, double> _factorCache = {};
+  final Map<String, int> _playSecCache = {};
+  final Map<String, ({double factor, bool frozen})> _weightRowCache = {};
+
+  /// 「已确认无 play_meta 行」的键：用于区分「没查过」与「查过确实没有」，
+  /// 避免每次 rebuild 都拿同一批未记录歌曲去同步查库。
+  final Set<String> _missingDerived = {};
+
+  /// 后台预热去重（同一 sourceKey+类别 同时只跑一个）。
+  final Set<String> _warmInFlight = {};
+
   String _metaKey(String sourceKey, String ref) => songKeyOf(sourceKey, ref);
+
+  /// 写路径/缓存超限时统一失效所有派生缓存。
+  void _clearCaches() {
+    _metaCache.clear();
+    _factorCache.clear();
+    _playSecCache.clear();
+    _weightRowCache.clear();
+    _missingDerived.clear();
+  }
+
+  Future<void> _warmOnce(String token, Future<void> Function() body) async {
+    if (!_warmInFlight.add(token)) return;
+    try {
+      await body();
+    } finally {
+      _warmInFlight.remove(token);
+    }
+  }
+
+  void _putDerived(String key, String ref, PlayMetaRow row) {
+    if (_factorCache.length >= _metaCacheCap) {
+      _factorCache.clear();
+      _playSecCache.clear();
+      _weightRowCache.clear();
+      _missingDerived.clear();
+    }
+    final k = _metaKey(key, ref);
+    _missingDerived.remove(k);
+    _factorCache[k] = row.factor;
+    _playSecCache[k] = row.playSec;
+    _weightRowCache[k] = (factor: row.factor, frozen: row.frozen);
+  }
+
+  /// 标记「该歌没有 play_meta 行」，后续批量读直接按默认值处理，不再查库。
+  void _markDerivedMissing(String key, String ref) {
+    if (_missingDerived.length >= _metaCacheCap) _missingDerived.clear();
+    final k = _metaKey(key, ref);
+    _factorCache.remove(k);
+    _playSecCache.remove(k);
+    _weightRowCache.remove(k);
+    _missingDerived.add(k);
+  }
+
+  /// 写后按 key 增量刷新缓存（不再全表清空，避免把预热成果冲掉）。
+  void _refreshMetaKey(String sourceKey, String songRef) {
+    final key = _metaKey(sourceKey, songRef);
+    try {
+      final row = index.playMetaOrNull(sourceKey, songRef);
+      if (_metaCache.length >= _metaCacheCap) _clearCaches();
+      if (row == null) {
+        _metaCache[key] = PlayMetaRow.empty(sourceKey, songRef,
+            factor: defaultFactor);
+        _markDerivedMissing(sourceKey, songRef);
+      } else {
+        _metaCache[key] = row;
+        _putDerived(sourceKey, songRef, row);
+      }
+    } catch (_) {
+      // 刷新失败：只失效该键，下次读取兜底查库。
+      _metaCache.remove(key);
+      _factorCache.remove(key);
+      _playSecCache.remove(key);
+      _weightRowCache.remove(key);
+      _missingDerived.remove(key);
+    }
+  }
+
+  Map<String, List<String>> _groupRefs(List<Song> songs) {
+    final bySource = <String, List<String>>{};
+    for (final s in songs) {
+      if (s.sourceRef.isEmpty) continue;
+      bySource.putIfAbsent(s.sourceKey, () => []).add(s.sourceRef);
+    }
+    return bySource;
+  }
 
   bool hasMetaCached(Song s) =>
       _metaCache.containsKey(_metaKey(s.sourceKey, s.sourceRef));
@@ -55,7 +146,7 @@ class SongWeightStore {
     if (cached != null) return cached;
     perfPhase('weight.metaOf.select'); // TEMP-PROBE
     final row = index.playMetaOf(s.sourceKey, s.sourceRef);
-    if (_metaCache.length >= _metaCacheCap) _metaCache.clear();
+    if (_metaCache.length >= _metaCacheCap) _clearCaches();
     _metaCache[key] = row;
     return row;
   }
@@ -70,7 +161,7 @@ class SongWeightStore {
     if (missing.isEmpty) return;
     for (final entry in missing.entries) {
       final refs = entry.value.toList(growable: false);
-      if (_metaCache.length + refs.length > _metaCacheCap) _metaCache.clear();
+      if (_metaCache.length + refs.length > _metaCacheCap) _clearCaches();
       Map<String, PlayMetaRow> rows = const {};
       try {
         rows = index.playMetasOf(entry.key, refs);
@@ -78,14 +169,20 @@ class SongWeightStore {
         continue;
       }
       for (final ref in refs) {
-        _metaCache[_metaKey(entry.key, ref)] = rows[ref] ??
+        final row = rows[ref];
+        _metaCache[_metaKey(entry.key, ref)] = row ??
             PlayMetaRow.empty(entry.key, ref, factor: defaultFactor);
+        if (row != null) {
+          _putDerived(entry.key, ref, row);
+        } else {
+          _markDerivedMissing(entry.key, ref);
+        }
       }
     }
   }
 
   /// 外部路径（同步引擎 pull 落库等）写 play_meta 后调用：失效行缓存。
-  void notifyExternalWrite() => _metaCache.clear();
+  void notifyExternalWrite() => _clearCaches();
 
   /// 预热批大小（每批一次 IN 查询）：一次预热覆盖的歌曲子集**有界**，批间让出
   /// 事件循环，保证单次同步块 < 50ms（主线程长同步块治理 R-3 / FR-002）。旧实现
@@ -117,15 +214,21 @@ class SongWeightStore {
         final end = math.min(start + _warmBatch, refs.length);
         try {
           // 走长活只读 isolate：整表预热不再在 UI isolate 同步查库。
-          final rows =
-              await index.playMetasOfAsync(key, refs.sublist(start, end));
-          if (rows.isNotEmpty) {
-            if (_metaCache.length + rows.length > _metaCacheCap) {
-              _metaCache.clear();
+          final batch = refs.sublist(start, end);
+          final rows = await index.playMetasOfAsync(key, batch);
+          if (_metaCache.length + batch.length > _metaCacheCap) {
+            _clearCaches();
+          }
+          for (final ref in batch) {
+            final row = rows[ref];
+            _metaCache[_metaKey(key, ref)] = row ??
+                PlayMetaRow.empty(key, ref, factor: defaultFactor);
+            if (row != null) {
+              // 顺带填充排序/抽样派生缓存，后续同步调用无需再查库。
+              _putDerived(key, ref, row);
+            } else {
+              _markDerivedMissing(key, ref);
             }
-            _metaCache.addAll({
-              for (final e in rows.entries) songKeyOf(key, e.key): e.value,
-            });
           }
         } catch (_) {
           // 预热失败静默：逐行 [metaOf] 仍走同步兜底查询，不影响功能与结果。
@@ -144,59 +247,217 @@ class SongWeightStore {
     return m.frozen ? dislikedFactor : m.factor;
   }
 
-  /// 批量读整队权重（加权抽样用）：按 sourceKey 分组各一次批量查询，
-  /// 返回 map<sourceKey, map<songRef, factor>>；未记录的歌曲不放入，
-  /// 上层取 [defaultFactor]，避免对每首歌在主连接做一次同步查库。
+  /// 批量读整队权重（加权抽样用）：优先命中派生缓存，缺失才回退主连接。
+  ///
+  /// 未记录的歌曲按 [defaultFactor] 缓存/返回，避免反复同步查库。
   Map<String, Map<String, double>> factorsOf(List<Song> songs) {
-    final bySource = <String, List<String>>{};
-    for (final s in songs) {
-      bySource.putIfAbsent(s.sourceKey, () => []).add(s.sourceRef);
-    }
     final result = <String, Map<String, double>>{};
-    bySource.forEach((key, refs) {
-      final factors = index.playFactorsOf(key, refs);
-      if (factors.isNotEmpty) result[key] = factors;
+    _groupRefs(songs).forEach((key, refs) {
+      final values = <String, double>{};
+      final missing = <String>[];
+      for (final ref in refs) {
+        final k = _metaKey(key, ref);
+        if (_missingDerived.contains(k)) continue; // 已知无记录：上层用默认值
+        final cached = _factorCache[k];
+        if (cached != null) {
+          values[ref] = cached;
+        } else {
+          missing.add(ref);
+        }
+      }
+      if (missing.isNotEmpty) {
+        try {
+          final fetched = index.playFactorsOf(key, missing);
+          for (final ref in missing) {
+            final value = fetched[ref];
+            if (value == null) {
+              _markDerivedMissing(key, ref);
+            } else {
+              _factorCache[_metaKey(key, ref)] = value;
+              values[ref] = value;
+            }
+          }
+        } catch (_) {
+          // 查询失败不缓存，下次重试；本次按默认值参与排序。
+        }
+      }
+      if (values.isNotEmpty) result[key] = values;
     });
     return result;
   }
 
-  /// 批量读整队抽样权重行（加权抽样用）：与 [factorsOf] 同款分组批量查询，
-  /// 额外带 `frozen`（「不喜欢」锁定态）——抽样侧据此把锁定行按 [dislikedFactor]
-  /// 计权。整行 [metaOf] 会带 `song_json` 大字段，队列每次推进都整表读不划算，
-  /// 故单列查询。
+  /// 批量读整队抽样权重行（加权抽样用）：缓存优先，缺失才同步回退。
   Map<String, Map<String, ({double factor, bool frozen})>> weightRowsOf(
       List<Song> songs) {
-    final bySource = <String, List<String>>{};
-    for (final s in songs) {
-      bySource.putIfAbsent(s.sourceKey, () => []).add(s.sourceRef);
+    // 顺带后台预热，下一次切歌/重建即可命中缓存（测试内联时不调度）。
+    if (index.supportsBackgroundReads) {
+      unawaited(warmWeightRowsOf(songs));
     }
     final result = <String, Map<String, ({double factor, bool frozen})>>{};
-    bySource.forEach((key, refs) {
-      final rows = index.playWeightRowsOf(key, refs);
-      if (rows.isNotEmpty) result[key] = rows;
+    _groupRefs(songs).forEach((key, refs) {
+      final values = <String, ({double factor, bool frozen})>{};
+      final missing = <String>[];
+      for (final ref in refs) {
+        final k = _metaKey(key, ref);
+        if (_missingDerived.contains(k)) continue;
+        final cached = _weightRowCache[k];
+        if (cached != null) {
+          values[ref] = cached;
+        } else {
+          missing.add(ref);
+        }
+      }
+      if (missing.isNotEmpty) {
+        try {
+          final fetched = index.playWeightRowsOf(key, missing);
+          for (final ref in missing) {
+            final value = fetched[ref];
+            if (value == null) {
+              _markDerivedMissing(key, ref);
+            } else {
+              _weightRowCache[_metaKey(key, ref)] = value;
+              values[ref] = value;
+            }
+          }
+        } catch (_) {
+          // 查询失败不缓存；上层按默认权重参与抽样。
+        }
+      }
+      if (values.isNotEmpty) result[key] = values;
     });
     return result;
   }
 
-  /// 批量读整队播放时长（秒）：与 [factorsOf] 同款分组，供播放时长/次数排序。
+  /// 批量读整队播放时长（秒）：缓存优先，缺失才同步回退。
   Map<String, Map<String, int>> playSecsOf(List<Song> songs) {
-    final bySource = <String, List<String>>{};
-    for (final s in songs) {
-      bySource.putIfAbsent(s.sourceKey, () => []).add(s.sourceRef);
-    }
     final result = <String, Map<String, int>>{};
-    bySource.forEach((key, refs) {
-      final secs = index.playSecsOf(key, refs);
-      if (secs.isNotEmpty) result[key] = secs;
+    _groupRefs(songs).forEach((key, refs) {
+      final values = <String, int>{};
+      final missing = <String>[];
+      for (final ref in refs) {
+        final k = _metaKey(key, ref);
+        if (_missingDerived.contains(k)) continue;
+        final cached = _playSecCache[k];
+        if (cached != null) {
+          values[ref] = cached;
+        } else {
+          missing.add(ref);
+        }
+      }
+      if (missing.isNotEmpty) {
+        try {
+          final fetched = index.playSecsOf(key, missing);
+          for (final ref in missing) {
+            final value = fetched[ref];
+            if (value == null) {
+              _markDerivedMissing(key, ref);
+            } else {
+              _playSecCache[_metaKey(key, ref)] = value;
+              values[ref] = value;
+            }
+          }
+        } catch (_) {
+          // 查询失败不缓存；上层按 0 秒参与排序。
+        }
+      }
+      if (values.isNotEmpty) result[key] = values;
     });
     return result;
   }
 
-  /// 排序键预取：权重/播放统计排序一次批量查询，替代逐首 `factorOf/playSecOf`
-  /// 同步查库（几千首 = 几千条 SELECT，正是切页/初始化那一帧的卡顿来源）。
+  /// 后台预热排序键（权重/播放时长）：命中缓存的不再查询。
+  Future<void> warmSortKeysOf(List<Song> songs,
+      {bool factors = false, bool playSecs = false}) async {
+    final bySource = _groupRefs(songs);
+    for (final entry in bySource.entries) {
+      final key = entry.key;
+      if (factors) {
+        final missing = [
+          for (final ref in entry.value)
+            if (!_factorCache.containsKey(_metaKey(key, ref)) &&
+                !_missingDerived.contains(_metaKey(key, ref)))
+              ref
+        ];
+        if (missing.isNotEmpty) {
+          await _warmOnce('f:$key', () async {
+            try {
+              final rows = await index.playFactorsOfAsync(key, missing);
+              for (final ref in missing) {
+                final value = rows[ref];
+                if (value == null) {
+                  _markDerivedMissing(key, ref);
+                } else {
+                  _factorCache[_metaKey(key, ref)] = value;
+                }
+              }
+            } catch (_) {/* 预热失败：同步兜底仍可工作 */}
+          });
+        }
+      }
+      if (playSecs) {
+        final missing = [
+          for (final ref in entry.value)
+            if (!_playSecCache.containsKey(_metaKey(key, ref)) &&
+                !_missingDerived.contains(_metaKey(key, ref)))
+              ref
+        ];
+        if (missing.isNotEmpty) {
+          await _warmOnce('s:$key', () async {
+            try {
+              final rows = await index.playSecsOfAsync(key, missing);
+              for (final ref in missing) {
+                final value = rows[ref];
+                if (value == null) {
+                  _markDerivedMissing(key, ref);
+                } else {
+                  _playSecCache[_metaKey(key, ref)] = value;
+                }
+              }
+            } catch (_) {/* 同上 */}
+          });
+        }
+      }
+    }
+  }
+
+  /// 后台预热加权抽样行（factor/frozen）。
+  Future<void> warmWeightRowsOf(List<Song> songs) async {
+    final bySource = _groupRefs(songs);
+    for (final entry in bySource.entries) {
+      final key = entry.key;
+      final missing = [
+        for (final ref in entry.value)
+          if (!_weightRowCache.containsKey(_metaKey(key, ref)) &&
+              !_missingDerived.contains(_metaKey(key, ref)))
+            ref
+      ];
+      if (missing.isEmpty) continue;
+      await _warmOnce('w:$key', () async {
+        try {
+          final rows = await index.playWeightRowsOfAsync(key, missing);
+          for (final ref in missing) {
+            final value = rows[ref];
+            if (value == null) {
+              _markDerivedMissing(key, ref);
+            } else {
+              _weightRowCache[_metaKey(key, ref)] = value;
+            }
+          }
+        } catch (_) {/* 同步兜底 */}
+      });
+    }
+  }
+
+  /// 排序键预取：缓存优先，并顺带触发后台预热。
+  ///
+  /// 首次调用仍可能对缺失项同步回退（保持排序立即可用）；预热完成后，
+  /// 后续重建/切换排序不再落到主连接。
   SongSortKeys sortKeysOf(List<Song> songs,
       {bool factors = false, bool playSecs = false}) {
     perfPhase('weight.sortKeysOf'); // TEMP-PROBE
+    if ((factors || playSecs) && index.supportsBackgroundReads) {
+      unawaited(warmSortKeysOf(songs, factors: factors, playSecs: playSecs));
+    }
     return SongSortKeys(
       factors: factors ? factorsOf(songs) : const {},
       playSecs: playSecs ? playSecsOf(songs) : const {},
@@ -219,7 +480,7 @@ class SongWeightStore {
     if (s.sourceRef.isEmpty) return;
     final pct = clampProgressPercent(progressPct);
     await index.recordProgress(s.sourceKey, s.sourceRef, pct);
-    _metaCache.clear();
+    _refreshMetaKey(s.sourceKey, s.sourceRef);
     await _emit(s, SyncEventTypes.songProgress, {'progress_pct': pct});
   }
 
@@ -292,10 +553,11 @@ class SongWeightStore {
   /// 采集侧（[PlayerProvider]）按挂钟累计，只在 20s 批量/暂停/切歌/退出时成批落库，
   /// 不逐秒写。跨设备同步走 `song.state` 绝对态节流推送（见 [syncPlaySec]），
   /// 避免 outbox 被逐秒事件刷屏。
-  Future<void> addPlaySec(Song s, int seconds) {
-    if (seconds <= 0) return Future<void>.value();
-    if (s.sourceRef.isEmpty) return Future<void>.value();
-    return index.addPlaySec(s.sourceKey, s.sourceRef, seconds);
+  Future<void> addPlaySec(Song s, int seconds) async {
+    if (seconds <= 0) return;
+    if (s.sourceRef.isEmpty) return;
+    await index.addPlaySec(s.sourceKey, s.sourceRef, seconds);
+    _refreshMetaKey(s.sourceKey, s.sourceRef);
   }
 
   /// 播放时长上推节流：同首歌两次推送至少间隔 [playSecPushInterval]，
@@ -374,7 +636,7 @@ class SongWeightStore {
         step: step,
         defaultFactor: defaultFactor,
         dislikedFactor: dislikedFactor);
-    _metaCache.clear();
+    _refreshMetaKey(s.sourceKey, s.sourceRef);
   }
 
   Future<void> _emit(Song s, String type, [Map<String, dynamic>? extra]) async {

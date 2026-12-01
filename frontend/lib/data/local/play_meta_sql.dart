@@ -102,12 +102,17 @@ PlayMetaRow playMetaRowFromRow(Row r) => PlayMetaRow(
 /// 读一行；不存在返回默认行（不建行）。
 PlayMetaRow readPlayMetaOrDefault(
     Database db, String sourceKey, String songRef) {
+  return readPlayMetaOrNull(db, sourceKey, songRef) ??
+      PlayMetaRow.empty(sourceKey, songRef);
+}
+
+/// 读一行；不存在返回 null（用于区分「默认行」与「没有行」）。
+PlayMetaRow? readPlayMetaOrNull(
+    Database db, String sourceKey, String songRef) {
   final rs = db.select(
       'SELECT $kPlayMetaColumns FROM play_meta WHERE source_key=? AND song_ref=?',
       [sourceKey, songRef]);
-  return rs.isEmpty
-      ? PlayMetaRow.empty(sourceKey, songRef)
-      : playMetaRowFromRow(rs.first);
+  return rs.isEmpty ? null : playMetaRowFromRow(rs.first);
 }
 
 /// 批量读整行 play_meta（主连接与只读 worker 共用）。

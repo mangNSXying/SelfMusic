@@ -1402,6 +1402,10 @@ class LocalIndex {
   PlayMetaRow playMetaOf(String sourceKey, String songRef) =>
       readPlayMetaOrDefault(_db!, sourceKey, songRef);
 
+  /// 读一行 play_meta；不存在返回 null（缓存增量更新用）。
+  PlayMetaRow? playMetaOrNull(String sourceKey, String songRef) =>
+      readPlayMetaOrNull(_db!, sourceKey, songRef);
+
   /// 批量读 factor（纯读）：一次查询拿回 [refs] 内已记录歌曲的权重，未命中不放入。
   /// 返回 map<songRef, factor>；`refs` 过大会超 SQLITE_MAX_VARIABLE_NUMBER，
   /// 因此按 500 分片多次查询（播放队列可达数千首，逐首查是主连接 n 次同步 I/O）。
@@ -1410,6 +1414,13 @@ class LocalIndex {
   /// 「整表逐行 metaOf = 数千条同步 SELECT 挤在同一帧」这一卡顿源。
   Map<String, PlayMetaRow> playMetasOf(String sourceKey, Iterable<String> refs) =>
       playMetasOfDb(_db!, sourceKey, refs);
+
+  /// 当前是否适合把批量读调度到后台只读 isolate。
+  ///
+  /// 测试环境（worker 内联）返回 false，调用方据此避免发起无意义的
+  /// 异步预热（否则会在测试收尾后继续访问已关闭的 DB）。
+  bool get supportsBackgroundReads =>
+      _dbPath != null && !IndexReadWorker.instance.inline;
 
   /// 批量读 play_meta 的后台版本：走长活只读 isolate。
   ///

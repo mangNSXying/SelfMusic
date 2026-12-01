@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../data/sources/music_source.dart';
 import '../data/local/local_index.dart';
+import '../data/local/song_weight_store.dart';
 import '../models/song.dart';
 import '../models/album.dart';
 import '../models/artist.dart';
@@ -113,6 +114,9 @@ class LibraryProvider extends ChangeNotifier {
       perfPhase('library.refreshDirect.snapshot'); // TEMP-PROBE
       final snap = await m.librarySnapshotInBackground(query: _lastQuery);
       final bgMs = swBg.elapsedMilliseconds;
+      // 发布前预热排序键与行缓存：列表首帧的 sortKeysOf/metaOf 全部命中缓存，
+      // 不再在 build 里同步查 play_meta。
+      await _prewarmSongs(snap.songs);
       if (token != _snapshotToken) return; // 更新的全量刷新已接管
       perfPhase('library.refreshDirect.assign'); // TEMP-PROBE
       songs = snap.songs;
@@ -121,6 +125,26 @@ class LibraryProvider extends ChangeNotifier {
       notifyListeners();
       perfLog('library.refreshDirect', 'bg=${bgMs}ms n=${snap.songs.length}');
     });
+  }
+
+  /// 发布前预热：排序键（权重/播放时长）与 play_meta 行缓存。
+  ///
+  /// 走 SongWeightStore 的后台只读 worker；只查询尚未缓存的歌曲，
+  /// 刷新场景下成本近似为增量。测试环境会退化为同步查询，但仍是 await。
+  Future<void> _prewarmSongs(List<Song> songs) async {
+    SongWeightStore? w;
+    try {
+      w = _directManager?.weight;
+    } catch (_) {
+      // 测试/未初始化的 manager：weight 是 late，未注入时直接跳过预热。
+      return;
+    }
+    if (w == null || songs.isEmpty) return;
+    perfPhase('library.prewarm'); // TEMP-PROBE
+    await Future.wait([
+      w.warmSortKeysOf(songs, factors: true, playSecs: true),
+      w.warmMetaOf(songs),
+    ]);
   }
 
   /// 读取全部直连源的歌曲（同步，来自本地索引）。
@@ -170,6 +194,8 @@ class LibraryProvider extends ChangeNotifier {
       songs = loaded;
       // 先出歌曲列表，分组（后台）补上——启动首屏不为分组查询让路。
       notifyListeners();
+      // 恢复快照后后台补预热，后续重建/排序命中缓存（不阻塞首屏）。
+      unawaited(_prewarmSongs(loaded));
       perfPhase('library.restoreCache.groups'); // TEMP-PROBE
       await _recomputeGroups();
       notifyListeners();
@@ -196,6 +222,8 @@ class LibraryProvider extends ChangeNotifier {
       await _recomputeGroups();
     } else {
       final snap = await m.librarySnapshotInBackground(query: query);
+      // 同上：先把排序键/行缓存准备好，再发布数据。
+      await _prewarmSongs(snap.songs);
       if (token == _snapshotToken) {
         perfPhase('library.loadSongs.assign'); // TEMP-PROBE
         songs = snap.songs;
