@@ -6,6 +6,7 @@ import 'package:screen_retriever/screen_retriever.dart';
 
 import '../lyrics_frame.dart';
 import '../lyrics_style.dart';
+import '../lyrics_trace.dart';
 import 'lyrics_render.dart';
 
 /// 桌面端（Windows/Linux）共享的「Dart 出图 → 原生贴图」管线。
@@ -204,6 +205,7 @@ class DesktopLyricsBitmapPipeline {
     bool urgent = false,
   }) async {
     if (_disposed) return;
+    final traceStart = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
     await _ensureDisplayInfo();
 
     final width = (_logicalWidth ?? 1920) * style.widthPercent.clamp(0.3, 1.0);
@@ -230,6 +232,12 @@ class DesktopLyricsBitmapPipeline {
       // 工具栏点击（同一平台线程的消息）就被排在越来越长的队尾。
       // 这里只保留最新进度，等上一条回包后再补发，丢弃中间值。
       _enqueueProgress(frame.lineProgress.clamp(0.0, 1.0), _caughtBands);
+      if (LyricsTrace.enabled) {
+        LyricsTrace.elapsed('submit_progress', traceStart, fields: {
+          'width': width.round(),
+          'dropped': _progressDropped,
+        });
+      }
       return;
     }
 
@@ -281,6 +289,16 @@ class DesktopLyricsBitmapPipeline {
       _pending = pending;
     }
 
+    if (LyricsTrace.enabled) {
+      LyricsTrace.elapsed('submit_content', traceStart, fields: {
+        'mode': urgent ? 'urgent' : 'content',
+        'layered': pending.layered,
+        'busy': _working,
+        'width': width.round(),
+        'font': style.fontSize,
+      });
+    }
+
     if (_working) return; // 正在转换：已覆盖 _pending，等它接下一轮。
     _working = true;
     try {
@@ -319,6 +337,7 @@ class DesktopLyricsBitmapPipeline {
     if (_disposed) return;
     final present = _presentToolbar;
     if (present == null) return;
+    final traceStart = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
     await _ensureDisplayInfo();
     final width = (_logicalWidth ?? 1920) * style.widthPercent.clamp(0.3, 1.0);
     // 锁定态只保留锁按钮（与歌词布局同一规则）。
@@ -356,10 +375,21 @@ class DesktopLyricsBitmapPipeline {
     final heightPx = rgba == null
         ? 0
         : (kLyricsToolbarStripHeight * _pixelRatio).round().clamp(1, 1 << 14);
+    final presentStart = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
     try {
       await present(rgba, widthPx, heightPx, visible);
     } catch (e) {
       debugPrint('[desktop-lyrics] 工具栏下发失败（忽略）：$e');
+    }
+    if (LyricsTrace.enabled) {
+      LyricsTrace.elapsed('toolbar_submit', traceStart, fields: {
+        'visible': visible,
+        'sent_pixels': rgba != null,
+        'w': widthPx,
+        'h': heightPx,
+        'locked': locked,
+        'present_us': LyricsTrace.nowUs() - presentStart,
+      });
     }
   }
 
@@ -378,6 +408,7 @@ class DesktopLyricsBitmapPipeline {
     if (_disposed) return;
     final callback = onLayout;
     if (callback == null) return;
+    final traceStart = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
     await _ensureDisplayInfo();
     final width = (_logicalWidth ?? 1920) * style.widthPercent.clamp(0.3, 1.0);
     final layout = buildLyricsLayout(
@@ -400,12 +431,20 @@ class DesktopLyricsBitmapPipeline {
     );
     if (_disposed) return;
     callback(layout);
+    if (LyricsTrace.enabled) {
+      LyricsTrace.elapsed('hit_test_sync', traceStart, fields: {
+        'locked': locked,
+        'buttons': layout.buttons.length,
+      });
+    }
   }
 
   Future<bool> _renderAndPresent(_PendingFrame job) async {
+    final traceStart = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
     try {
       final layout = buildLyricsLayout(job.spec, width: job.logicalWidth);
       onLayout?.call(layout);
+      final layoutDoneUs = LyricsTrace.nowUs();
       final widthPx =
           (job.logicalWidth * job.pixelRatio).round().clamp(1, 1 << 14);
       final heightPx =
@@ -416,6 +455,7 @@ class DesktopLyricsBitmapPipeline {
         final layers =
             await renderLyricsBitmapLayers(layout, pixelRatio: job.pixelRatio);
         if (_disposed) return false;
+        final rasterDoneUs = LyricsTrace.nowUs();
         await presentLayers(
           Uint8List.view(layers.base.buffer),
           Uint8List.view(layers.top.buffer),
@@ -426,6 +466,16 @@ class DesktopLyricsBitmapPipeline {
           layout.width,
           layout.height,
         );
+        if (LyricsTrace.enabled) {
+          LyricsTrace.elapsed('content_render', traceStart, fields: {
+            'layered': true,
+            'w': widthPx,
+            'h': heightPx,
+            'layout_us': layoutDoneUs - traceStart,
+            'raster_us': rasterDoneUs - layoutDoneUs,
+            'present_us': LyricsTrace.nowUs() - rasterDoneUs,
+          });
+        }
         // 记住这次的帧与样式侧参数：之后行内进度变化就能走快速路径。
         _lastLayerFrame = job.frame;
         _layerStyle = job.spec.style;
@@ -443,7 +493,18 @@ class DesktopLyricsBitmapPipeline {
         pixelRatio: job.pixelRatio,
       );
       if (_disposed) return false;
+      final rasterDoneUs = LyricsTrace.nowUs();
       await _present(Uint8List.view(data.buffer), widthPx, heightPx);
+      if (LyricsTrace.enabled) {
+        LyricsTrace.elapsed('content_render', traceStart, fields: {
+          'layered': false,
+          'w': widthPx,
+          'h': heightPx,
+          'layout_us': layoutDoneUs - traceStart,
+          'raster_us': rasterDoneUs - layoutDoneUs,
+          'present_us': LyricsTrace.nowUs() - rasterDoneUs,
+        });
+      }
       // 单图路径下分层缓存失效：下次若切到伪逐字必须重新出双图。
       _layersDirty = true;
       return true;
@@ -462,10 +523,16 @@ class DesktopLyricsBitmapPipeline {
   List<LyricsCaughtBand> _pendingProgressBands = const [];
   bool _progressInFlight = false;
 
+  /// 因单飞而被丢弃的中间进度条数（埋点用）。
+  int _progressDropped = 0;
+
   void _enqueueProgress(double progress, List<LyricsCaughtBand> bands) {
     _pendingProgress = progress;
     _pendingProgressBands = bands;
-    if (_progressInFlight) return;
+    if (_progressInFlight) {
+      _progressDropped++;
+      return;
+    }
     _progressInFlight = true;
     unawaited(_drainProgress());
   }
@@ -477,10 +544,25 @@ class DesktopLyricsBitmapPipeline {
         if (progress == null) break;
         final bands = _pendingProgressBands;
         _pendingProgress = null;
+        final dropped = _progressDropped;
+        _progressDropped = 0;
+        final startUs = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
         try {
           await _updateProgress?.call(progress, bands);
         } catch (e) {
           debugPrint('[desktop-lyrics] 进度更新失败（忽略）：$e');
+        } finally {
+          if (LyricsTrace.enabled) {
+            final durUs = LyricsTrace.nowUs() - startUs;
+            // 正常进度更新很便宜；只记录偏慢或发生过合并的，避免日志刷屏。
+            if (durUs >= 4000 || dropped > 0) {
+              LyricsTrace.event('progress_update', fields: {
+                'dur_us': durUs,
+                'dropped': dropped,
+                'progress': progress,
+              });
+            }
+          }
         }
       }
     } finally {

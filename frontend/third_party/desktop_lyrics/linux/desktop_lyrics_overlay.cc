@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <sstream>
 
 namespace desktop_lyrics {
 
@@ -16,6 +17,23 @@ double Clamp(double value, double min, double max) {
 
 /// 工具栏自动隐藏计时器周期由秒换算，这里只是防 0。
 guint TimerSeconds(int sec) { return static_cast<guint>(std::max(sec, 1)); }
+
+/// 当前指针是否落在窗口内（点击穿透时仍可用于判断悬停）。
+bool PointerInsideWindow(GtkWidget* window) {
+  if (window == nullptr) return false;
+  GdkWindow* gw = gtk_widget_get_window(window);
+  if (gw == nullptr) return false;
+  GdkDisplay* display = gdk_window_get_display(gw);
+  GdkSeat* seat =
+      display != nullptr ? gdk_display_get_default_seat(display) : nullptr;
+  GdkDevice* pointer =
+      seat != nullptr ? gdk_seat_get_pointer(seat) : nullptr;
+  if (pointer == nullptr) return false;
+  gint x = 0;
+  gint y = 0;
+  GdkModifierType mask;
+  return gdk_window_get_device_position(gw, pointer, &x, &y, &mask) != nullptr;
+}
 
 }  // namespace
 
@@ -287,6 +305,13 @@ void DesktopLyricsOverlay::PresentToolbar(const uint8_t* rgba, int width,
     has_toolbar_layer_ = true;
   }
   toolbar_layer_visible_ = visible;
+  {
+    std::ostringstream extra;
+    extra << "visible=" << (toolbar_layer_visible_ ? 1 : 0)
+          << " has_layer=" << (has_toolbar_layer_ ? 1 : 0)
+          << " has_content=" << (has_layers_ ? 1 : 0);
+    TraceEvent("toolbar_layer", extra.str());
+  }
   if (!has_layers_) return;
   ComposeAndPresent(layer_progress_ < 0 ? 1.0 : layer_progress_);
 }
@@ -440,6 +465,16 @@ void DesktopLyricsOverlay::SetToolbarVisibilityHandler(
   toolbar_visibility_handler_ = std::move(handler);
 }
 
+void DesktopLyricsOverlay::SetTraceHandler(
+    std::function<void(const std::string&, const std::string&)> handler) {
+  trace_handler_ = std::move(handler);
+}
+
+void DesktopLyricsOverlay::TraceEvent(const std::string& event,
+                                      const std::string& extra) {
+  if (trace_handler_) trace_handler_(event, extra);
+}
+
 void DesktopLyricsOverlay::NotifyToolbarVisibility(bool visible) {
   if (toolbar_visibility_handler_) toolbar_visibility_handler_(visible);
 }
@@ -458,7 +493,10 @@ void DesktopLyricsOverlay::ArmToolbarHideTimer() {
         auto* self = static_cast<DesktopLyricsOverlay*>(user_data);
         if (self == nullptr) return G_SOURCE_REMOVE;
         self->toolbar_timer_id_ = 0;
-        if (self->toolbar_visible_) {
+        // 光标仍在窗口内时不自动隐藏：否则工具栏会在用户正要点时消失，
+        // 且没有新的 enter 事件把它重新唤出（表现为点击无反应）。
+        if (self->toolbar_visible_ &&
+            !PointerInsideWindow(self->window_)) {
           self->toolbar_visible_ = false;
           self->NotifyToolbarVisibility(false);
         }
@@ -549,6 +587,15 @@ gboolean DesktopLyricsOverlay::OnButtonPress(GtkWidget*, GdkEventButton* event,
   // 先看是否点中工具栏按钮（矩形由 Dart 下发）。
   // 锁定态也走这里：输入形状已收窄到工具栏，能收到事件就说明点在按钮上。
   const std::string hit = self->HitTestToolbar(event->x, event->y);
+  {
+    std::ostringstream extra;
+    extra << "hit=" << (hit.empty() ? "-" : hit)
+          << " buttons=" << self->toolbar_buttons_.size()
+          << " visible=" << (self->toolbar_visible_ ? 1 : 0)
+          << " locked=" << (self->click_through_ ? 1 : 0)
+          << " x=" << event->x << " y=" << event->y;
+    self->TraceEvent("click_down", extra.str());
+  }
   if (!hit.empty()) {
     if (self->toolbar_action_handler_) self->toolbar_action_handler_(hit);
     // 只有「关闭」收工具栏。锁/解锁要让用户看到图标变成对应状态。
@@ -570,6 +617,7 @@ gboolean DesktopLyricsOverlay::OnButtonPress(GtkWidget*, GdkEventButton* event,
     return TRUE;
   }
 
+  self->TraceEvent("drag_start", "reason=toolbar_miss");
   self->dragging_ = true;
   self->has_custom_position_ = true;
   gtk_window_begin_move_drag(GTK_WINDOW(self->window_),
@@ -609,6 +657,12 @@ gboolean DesktopLyricsOverlay::OnMotion(GtkWidget*, GdkEventMotion* event,
                                         gpointer user_data) {
   auto* self = static_cast<DesktopLyricsOverlay*>(user_data);
   if (self == nullptr || event == nullptr) return FALSE;
+  // 自动隐藏后光标可能仍在窗口内：只有 enter 事件的话就再也唤不出，
+  // 这里在任何移动时补一次显示（锁定态由光标轮询负责）。
+  if (!self->click_through_ && !self->toolbar_visible_) {
+    self->toolbar_visible_ = true;
+    self->NotifyToolbarVisibility(true);
+  }
   if (!self->dragging_ || self->click_through_) return FALSE;
   return TRUE;
 }
@@ -647,6 +701,8 @@ gboolean DesktopLyricsOverlay::OnLeave(GtkWidget*, GdkEventCrossing* event,
 
 void DesktopLyricsOverlay::PositionNearBottomCenter(bool force) {
   if (window_ == nullptr) return;
+  // 拖动中不要按锚点重排：异步 apply/show 会把窗口拽回默认位置。
+  if (dragging_ && !force) return;
   if (has_custom_position_ && !force) return;
 
   GdkDisplay* display = gtk_widget_get_display(window_);

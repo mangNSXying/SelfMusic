@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'lyrics_frame.dart';
 import 'lyrics_platform.dart';
+import 'lyrics_trace.dart';
 import 'render/desktop_bitmap_pipeline.dart';
 import 'render/lyrics_render.dart';
 
@@ -46,9 +47,14 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
       case 'toolbarAction':
         final args = call.arguments;
         if (args is Map) {
-          _events.add(LyricsPlatformEvent(
-            action: LyricsToolbarAction.fromId(args['action'] as String?),
-          ));
+          final action = LyricsToolbarAction.fromId(args['action'] as String?);
+          final nativeUs = (args['t'] as num?)?.toInt();
+          LyricsTrace.event('action_rx', fields: {
+            'action': action?.id,
+            'native_us': nativeUs,
+            'lag_us': nativeUs == null ? null : LyricsTrace.nowUs() - nativeUs,
+          });
+          _events.add(LyricsPlatformEvent(action: action, nativeUs: nativeUs));
         }
       case 'boundsChanged':
         final args = call.arguments;
@@ -69,6 +75,13 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
         // 「点了没反应，过一会儿才动」。重画与点击分发必须解耦。
         final args = call.arguments;
         final visible = args is Map ? (args['visible'] as bool?) : null;
+        final nativeUs =
+            args is Map ? (args['t'] as num?)?.toInt() : null;
+        LyricsTrace.event('visibility_rx', fields: {
+          'visible': visible,
+          'native_us': nativeUs,
+          'lag_us': nativeUs == null ? null : LyricsTrace.nowUs() - nativeUs,
+        });
         if (visible != null) unawaited(_setToolbarVisible(visible));
     }
     return null;
@@ -79,9 +92,28 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
 
   Future<void> _setToolbarVisible(bool visible) async {
     if (_toolbarVisible == visible) return;
+    final startUs = LyricsTrace.nowUs();
     _toolbarVisible = visible;
     // 工具栏已是独立图层：显隐只改一条窄带，不再重传整块歌词位图。
     await _refreshToolbar();
+    // 显示时按当前状态重新同步命中矩形：锁定/解锁快速切换后，原生可能
+    // 还留着上一状态的按钮矩形（图标正常但点击落空）。
+    final frame = _lastFrame;
+    if (visible && frame != null) {
+      await _pipeline.refreshHitTest(
+        style: _lastStyle,
+        frame: frame,
+        toolbarVisible: true,
+        actions: _lastStyle.toolbarActions,
+        fontFamily: _lastStyle.fontFamily,
+        locked: _lastLocked,
+      );
+    }
+    LyricsTrace.elapsed('toolbar_visible_apply', startUs, fields: {
+      'visible': visible,
+      'playback': _lastPlaying,
+      'locked': _lastLocked,
+    });
   }
 
   /// 只刷新工具栏窄带（显隐 / 锁定 / 播放图标）。
@@ -115,6 +147,13 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
     }
     _lastHitTest = rects;
     _lastHitTestVisible = visible;
+    if (LyricsTrace.enabled) {
+      LyricsTrace.event('hit_rects', fields: {
+        'buttons': rects.length,
+        'visible': visible,
+        'locked': _lastLocked,
+      });
+    }
     // 命中区随布局变化，且原生要靠它做点击测试——异步发，失败忽略。
     unawaited(_invoke('updateToolbarHitTest', {
       'buttons': rects,
@@ -306,10 +345,21 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
   }
 
   Future<void> _invoke(String method, [Object? args]) async {
+    final startUs = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
     try {
       await _channel.invokeMethod<void>(method, args);
     } catch (_) {
       // 原生窗口失败不应影响播放。
+    }
+    if (LyricsTrace.enabled) {
+      final durUs = LyricsTrace.nowUs() - startUs;
+      // 进度帧 30fps，只记录明显偏慢的，避免日志本身干扰分析。
+      if (method != 'updateProgress' || durUs >= 4000) {
+        LyricsTrace.event('channel', fields: {
+          'method': method,
+          'dur_us': durUs,
+        });
+      }
     }
   }
 

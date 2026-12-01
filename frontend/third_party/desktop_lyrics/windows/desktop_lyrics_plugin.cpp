@@ -10,6 +10,10 @@
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstdint>
+#include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -18,6 +22,58 @@
 
 namespace desktop_lyrics {
 namespace {
+
+/// 桌面歌词原生日志。默认关闭；设置环境变量 SELFMUSIC_LYRICS_TRACE=1 开启。
+/// 输出到系统临时目录的 selfmusic-lyrics-native-trace.log，epoch 微秒时间戳
+/// 与 Dart 侧日志同口径，可直接按时间线对齐。
+bool TraceEnabled() {
+  static const bool enabled = [] {
+    char value[16] = {};
+    const DWORD len =
+        GetEnvironmentVariableA("SELFMUSIC_LYRICS_TRACE", value, sizeof(value));
+    return len > 0 && std::string(value) == "1";
+  }();
+  return enabled;
+}
+
+int64_t EpochUs() {
+  using namespace std::chrono;
+  return duration_cast<microseconds>(system_clock::now().time_since_epoch())
+      .count();
+}
+
+int64_t SteadyUs() {
+  using namespace std::chrono;
+  return duration_cast<microseconds>(steady_clock::now().time_since_epoch())
+      .count();
+}
+
+void Trace(const std::string& event, const std::string& extra = "",
+           int64_t started_steady_us = -1, int64_t epoch_us = -1) {
+  if (!TraceEnabled()) return;
+  static std::ofstream out = [] {
+    char path[MAX_PATH] = {};
+    const DWORD len = GetTempPathA(MAX_PATH, path);
+    const std::string dir =
+        len > 0 ? std::string(path, len) : std::string(".\\");
+    std::ofstream file(dir + "selfmusic-lyrics-native-trace.log",
+                       std::ios::app);
+    if (file.is_open()) {
+      file << "# selfmusic lyrics native trace start " << EpochUs() << "\n";
+      file.flush();
+    }
+    return file;
+  }();
+  if (!out.is_open()) return;
+  if (epoch_us < 0) epoch_us = EpochUs();
+  out << epoch_us << ' ' << event;
+  if (started_steady_us >= 0) {
+    out << " dur_us=" << (SteadyUs() - started_steady_us);
+  }
+  if (!extra.empty()) out << ' ' << extra;
+  out << '\n';
+  out.flush();
+}
 
 std::string ReadStringFromMap(const flutter::EncodableMap& map,
                               const char* key) {
@@ -150,9 +206,12 @@ void DesktopLyricsPlugin::RegisterWithRegistrar(
   plugin->overlay_->SetToolbarActionHandler(
       [channel_pointer](const std::string &action_id) {
         if (channel_pointer == nullptr) return;
+        const int64_t epoch_us = EpochUs();
+        Trace("click", "action=" + action_id, -1, epoch_us);
         flutter::EncodableMap args;
         args[flutter::EncodableValue("action")] =
             flutter::EncodableValue(action_id);
+        args[flutter::EncodableValue("t")] = flutter::EncodableValue(epoch_us);
         channel_pointer->InvokeMethod(
             "toolbarAction",
             std::make_unique<flutter::EncodableValue>(args));
@@ -161,12 +220,20 @@ void DesktopLyricsPlugin::RegisterWithRegistrar(
   plugin->overlay_->SetToolbarVisibilityHandler(
       [channel_pointer](bool visible) {
         if (channel_pointer == nullptr) return;
+        const int64_t epoch_us = EpochUs();
+        Trace("visibility", visible ? "visible=1" : "visible=0", -1, epoch_us);
         flutter::EncodableMap args;
         args[flutter::EncodableValue("visible")] =
             flutter::EncodableValue(visible);
+        args[flutter::EncodableValue("t")] = flutter::EncodableValue(epoch_us);
         channel_pointer->InvokeMethod(
             "toolbarVisibilityRequest",
             std::make_unique<flutter::EncodableValue>(args));
+      });
+  // 原生窗口内部状态（点击命中、锁定悬停）也纳入同一份埋点。
+  plugin->overlay_->SetTraceHandler(
+      [](const std::string& event, const std::string& extra) {
+        Trace(event, extra);
       });
   // 拖动结束回传窗口位置（设备本地记忆）。
   plugin->overlay_->SetBoundsCallback(
@@ -212,12 +279,16 @@ void DesktopLyricsPlugin::HandleMethodCall(
   const std::string &method = method_call.method_name();
 
   if (method == "show") {
+    const int64_t started = SteadyUs();
     overlay_->Show();
+    Trace("show", "", started);
     result->Success();
     return;
   }
   if (method == "hide") {
+    const int64_t started = SteadyUs();
     overlay_->Hide();
+    Trace("hide", "", started);
     result->Success();
     return;
   }
@@ -235,7 +306,11 @@ void DesktopLyricsPlugin::HandleMethodCall(
     int width = 0;
     int height = 0;
     if (ReadBitmapArgs(*arguments, &rgba, &width, &height)) {
+      const int64_t started = SteadyUs();
       overlay_->PresentBitmap(rgba.data(), width, height);
+      std::ostringstream extra;
+      extra << "w=" << width << " h=" << height;
+      Trace("presentBitmap", extra.str(), started);
     }
     result->Success();
     return;
@@ -256,12 +331,15 @@ void DesktopLyricsPlugin::HandleMethodCall(
       if (base != nullptr && top != nullptr && w > 0 && h > 0 &&
           base->size() >= static_cast<size_t>(w) * h * 4 &&
           top->size() >= static_cast<size_t>(w) * h * 4) {
+        const double progress = ReadDoubleFromMap(*arguments, "progress", 0.0);
+        const int64_t started = SteadyUs();
         overlay_->PresentBitmapLayers(
-            base->data(), top->data(), w, h,
-            ReadDoubleFromMap(*arguments, "progress", 0.0),
-            ReadBands(*arguments),
+            base->data(), top->data(), w, h, progress, ReadBands(*arguments),
             ReadDoubleFromMap(*arguments, "logicalWidth", 0.0),
             ReadDoubleFromMap(*arguments, "logicalHeight", 0.0));
+        std::ostringstream extra;
+        extra << "w=" << w << " h=" << h << " progress=" << progress;
+        Trace("presentBitmapLayers", extra.str(), started);
       }
     }
     result->Success();
@@ -269,9 +347,14 @@ void DesktopLyricsPlugin::HandleMethodCall(
   }
   if (method == "updateProgress") {
     if (arguments != nullptr) {
+      const int64_t started = SteadyUs();
       overlay_->UpdateProgress(
           ReadDoubleFromMap(*arguments, "progress", 0.0),
           ReadBands(*arguments));
+      // 正常进度帧很便宜；只记录偏慢的，避免日志本身干扰分析。
+      if (SteadyUs() - started >= 4000) {
+        Trace("updateProgress_slow", "", started);
+      }
     }
     result->Success();
     return;
@@ -289,12 +372,18 @@ void DesktopLyricsPlugin::HandleMethodCall(
             : nullptr;
     const int w = static_cast<int>(ReadInt64FromMap(*arguments, "width", 0));
     const int h = static_cast<int>(ReadInt64FromMap(*arguments, "height", 0));
-    if (rgba != nullptr && w > 0 && h > 0 &&
-        rgba->size() >= static_cast<size_t>(w) * h * 4) {
+    const bool has_pixels = rgba != nullptr && w > 0 && h > 0 &&
+                            rgba->size() >= static_cast<size_t>(w) * h * 4;
+    const int64_t started = SteadyUs();
+    if (has_pixels) {
       overlay_->PresentToolbar(rgba->data(), w, h, visible);
     } else {
       overlay_->PresentToolbar(nullptr, 0, 0, visible);
     }
+    std::ostringstream extra;
+    extra << "visible=" << (visible ? 1 : 0)
+          << " pixels=" << (has_pixels ? 1 : 0) << " w=" << w << " h=" << h;
+    Trace("presentToolbar", extra.str(), started);
     result->Success();
     return;
   }
@@ -303,9 +392,15 @@ void DesktopLyricsPlugin::HandleMethodCall(
       result->Success();
       return;
     }
+    const int64_t started = SteadyUs();
+    const auto rects = ReadToolbarRects(*arguments);
     overlay_->UpdateToolbarHitTest(
-        ReadToolbarRects(*arguments),
-        ReadBoolFromMap(*arguments, "toolbarVisible", false));
+        rects, ReadBoolFromMap(*arguments, "toolbarVisible", false));
+    if (!rects.empty() || TraceEnabled()) {
+      std::ostringstream extra;
+      extra << "buttons=" << rects.size();
+      Trace("updateToolbarHitTest", extra.str(), started);
+    }
     result->Success();
     return;
   }
@@ -321,7 +416,13 @@ void DesktopLyricsPlugin::HandleMethodCall(
     config.toolbar_auto_hide_sec = static_cast<int>(
         ReadInt64FromMap(*arguments, "toolbarAutoHideSec", 3));
     config.playing = ReadBoolFromMap(*arguments, "playing", false);
+    const int64_t started = SteadyUs();
     overlay_->UpdateConfig(config);
+    std::ostringstream extra;
+    extra << "enabled=" << (config.enabled ? 1 : 0)
+          << " click_through=" << (config.click_through ? 1 : 0)
+          << " auto_hide=" << config.toolbar_auto_hide_sec;
+    Trace("updateConfig", extra.str(), started);
     result->Success();
     return;
   }

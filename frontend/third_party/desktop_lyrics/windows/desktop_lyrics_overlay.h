@@ -107,6 +107,10 @@ class DesktopLyricsOverlay {
   void SetToolbarActionHandler(std::function<void(const std::string&)> handler);
   void SetBoundsCallback(std::function<void(int, int, int)> callback);
 
+  /// 原生埋点回调（由插件注入；参数为事件名 + 预格式化字段）。
+  void SetTraceHandler(
+      std::function<void(const std::string&, const std::string&)> handler);
+
   /// 悬停/离开/超时的统一信号：参数为「工具栏应显示」。
   void SetToolbarVisibilityHandler(std::function<void(bool)> handler);
 
@@ -118,6 +122,7 @@ class DesktopLyricsOverlay {
   void ApplyWindowStyles();
   void ArmToolbarHideTimer();
   void NotifyToolbarVisibility(bool visible);
+  void TraceEvent(const std::string& event, const std::string& extra = "");
 
   /// 锁定态下轮询光标位置：整窗点击穿透时收不到 WM_MOUSEMOVE，
   /// 只能主动查询光标是否落在窗口内，用来悬停唤出锁按钮。
@@ -163,12 +168,15 @@ class DesktopLyricsOverlay {
 
   bool has_custom_position_ = false;
   bool dragging_ = false;
+  bool drag_moved_ = false;
   POINT drag_start_cursor_{};
   POINT drag_start_window_{};
+  ULONGLONG drag_start_tick_ = 0;
   bool mouse_tracking_ = false;
   bool toolbar_visible_ = false;
   UINT_PTR toolbar_timer_ = 0;
   UINT_PTR lock_hover_timer_ = 0;
+  bool last_over_button_ = false;
 
   std::vector<ToolbarButtonRect> toolbar_buttons_;
 
@@ -264,6 +272,7 @@ class DesktopLyricsOverlay {
   std::function<void(const std::string&)> toolbar_action_handler_;
   std::function<void(int, int, int)> bounds_callback_;
   std::function<void(bool)> toolbar_visibility_handler_;
+  std::function<void(const std::string&, const std::string&)> trace_handler_;
 };
 
 }  // namespace desktop_lyrics

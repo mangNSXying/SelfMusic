@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <sstream>
 
 namespace desktop_lyrics {
 namespace {
@@ -62,6 +63,9 @@ bool DesktopLyricsOverlay::Create() {
   wc.hInstance = GetModuleHandle(nullptr);
   wc.lpszClassName = kLyricsWindowClassName;
   wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+  // 不加 CS_DBLCLKS 时，双击会变成两次 WM_LBUTTONDOWN：双击工具栏按钮
+  // 会把动作执行两次（锁定=锁上又解开），看起来像“点了没反应”。
+  wc.style = CS_DBLCLKS;
   RegisterClassW(&wc);
 
   hwnd_ = CreateWindowExW(
@@ -168,6 +172,7 @@ void DesktopLyricsOverlay::UpdateLockHoverPolling() {
     KillTimer(hwnd_, kLockHoverTimerId);
     lock_hover_timer_ = 0;
   }
+  if (!click_through_) last_over_button_ = false;
 }
 
 void DesktopLyricsOverlay::UpdateToolbarHitTest(
@@ -371,6 +376,13 @@ void DesktopLyricsOverlay::PresentToolbar(const uint8_t* rgba, int width,
     has_toolbar_layer_ = true;
   }
   toolbar_layer_visible_ = visible;
+  {
+    std::ostringstream extra;
+    extra << "visible=" << (toolbar_layer_visible_ ? 1 : 0)
+          << " has_layer=" << (has_toolbar_layer_ ? 1 : 0)
+          << " has_content=" << (has_layers_ ? 1 : 0);
+    TraceEvent("toolbar_layer", extra.str());
+  }
   if (!enabled_) return;
   // 拖动期间不重画：位置由 WM_MOUSEMOVE 控制，松手后再补合成。
   if (dragging_) {
@@ -509,6 +521,16 @@ void DesktopLyricsOverlay::SetBoundsCallback(
   bounds_callback_ = std::move(callback);
 }
 
+void DesktopLyricsOverlay::SetTraceHandler(
+    std::function<void(const std::string&, const std::string&)> handler) {
+  trace_handler_ = std::move(handler);
+}
+
+void DesktopLyricsOverlay::TraceEvent(const std::string& event,
+                                      const std::string& extra) {
+  if (trace_handler_) trace_handler_(event, extra);
+}
+
 void DesktopLyricsOverlay::SetToolbarVisibilityHandler(
     std::function<void(bool)> handler) {
   toolbar_visibility_handler_ = std::move(handler);
@@ -551,6 +573,9 @@ std::string DesktopLyricsOverlay::HitTestToolbar(int x, int y) const {
 
 void DesktopLyricsOverlay::PositionNearBottomCenter(bool force) {
   if (!hwnd_) return;
+  // 拖动中不要按锚点重排：解锁后紧跟着开始拖动时，异步的 apply/show 可能
+  // 在这里把窗口拽回默认位置，表现为「拖了一段才有反应」。
+  if (dragging_ && !force) return;
   if (has_custom_position_ && !force) return;
 
   MONITORINFO monitor_info{};
@@ -646,7 +671,16 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       if (wparam == kToolbarTimerId) {
         KillTimer(hwnd, kToolbarTimerId);
         toolbar_timer_ = 0;
-        if (toolbar_visible_) {
+        // 光标仍在窗口内时不自动隐藏：否则工具栏会在用户正要点时消失，
+        // 且旧的 WM_MOUSEMOVE 状态机无法把它重新唤出（表现为点击无反应）。
+        POINT cursor{};
+        RECT wr{};
+        bool inside = false;
+        if (GetCursorPos(&cursor) && GetWindowRect(hwnd, &wr)) {
+          inside = cursor.x >= wr.left && cursor.x < wr.right &&
+                   cursor.y >= wr.top && cursor.y < wr.bottom;
+        }
+        if (!inside && toolbar_visible_) {
           toolbar_visible_ = false;
           NotifyToolbarVisibility(false);
         }
@@ -666,6 +700,23 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
           if (inside != toolbar_visible_) {
             toolbar_visible_ = inside;
             NotifyToolbarVisibility(inside);
+          }
+          // 记录光标是否落在按钮命中区内（排查点击落空）。
+          bool over_button = false;
+          if (inside) {
+            POINT pt{cursor.x, cursor.y};
+            if (ScreenToClient(hwnd_, &pt)) {
+              over_button = HitToolbarArea(static_cast<int>(pt.x),
+                                           static_cast<int>(pt.y));
+            }
+          }
+          if (over_button != last_over_button_) {
+            std::ostringstream extra;
+            extra << "over_button=" << (over_button ? 1 : 0)
+                  << " inside=" << (inside ? 1 : 0)
+                  << " buttons=" << toolbar_buttons_.size();
+            TraceEvent("lock_hover", extra.str());
+            last_over_button_ = over_button;
           }
         }
         return 0;
@@ -712,10 +763,15 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       }
       return HTTRANSPARENT;
     }
-    case WM_LBUTTONDBLCLK:
+    case WM_LBUTTONDBLCLK: {
+      // 双击按钮不应当作「双击歌词复位位置」处理。
+      const int dbl_x = GET_X_LPARAM(lparam);
+      const int dbl_y = GET_Y_LPARAM(lparam);
+      if (!HitTestToolbar(dbl_x, dbl_y).empty()) return 0;
       has_custom_position_ = false;
       PositionNearBottomCenter(true);
       return 0;
+    }
     case WM_LBUTTONDOWN: {
       // 先看是否点中工具栏按钮（矩形由 Dart 下发）。
       // 锁定态也走这里：命中区域已被 WM_NCHITTEST 收窄到工具栏，所以能走到
@@ -723,6 +779,18 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       const int x = GET_X_LPARAM(lparam);
       const int y = GET_Y_LPARAM(lparam);
       const std::string hit = HitTestToolbar(x, y);
+      {
+        const DWORD msg_ms = static_cast<DWORD>(GetMessageTime());
+        const LONG queue_ms = static_cast<LONG>(GetTickCount() - msg_ms);
+        std::ostringstream extra;
+        extra << "hit=" << (hit.empty() ? "-" : hit)
+              << " buttons=" << toolbar_buttons_.size()
+              << " visible=" << (toolbar_visible_ ? 1 : 0)
+              << " locked=" << (click_through_ ? 1 : 0)
+              << " x=" << x << " y=" << y
+              << " queue_ms=" << queue_ms;
+        TraceEvent("click_down", extra.str());
+      }
       if (!hit.empty()) {
         if (toolbar_action_handler_) toolbar_action_handler_(hit);
         // 只有「关闭」收工具栏。锁/解锁要让用户看到图标变成对应状态，
@@ -744,11 +812,25 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
           // 整个工具栏横条都算「在工具栏上」：只看 y 是否落在按钮高度内，
           // 这样点在按钮之间的空隙也不会误触发拖动。
           const auto& first = toolbar_buttons_.front();
-          if (ly >= first.top && ly < first.bottom) return 0;
+          if (ly >= first.top && ly < first.bottom) {
+            TraceEvent("click_swallow", "reason=toolbar_gap");
+            return 0;
+          }
         }
       }
       // 不在工具栏上：开始拖动窗口。
+      {
+        const DWORD msg_ms = static_cast<DWORD>(GetMessageTime());
+        const LONG queue_ms = static_cast<LONG>(GetTickCount() - msg_ms);
+        std::ostringstream extra;
+        extra << "reason=toolbar_miss visible=" << (toolbar_visible_ ? 1 : 0)
+              << " buttons=" << toolbar_buttons_.size()
+              << " queue_ms=" << queue_ms;
+        TraceEvent("drag_start", extra.str());
+      }
       dragging_ = true;
+      drag_moved_ = false;
+      drag_start_tick_ = GetTickCount64();
       GetCursorPos(&drag_start_cursor_);
       RECT window_rect{};
       GetWindowRect(hwnd, &window_rect);
@@ -766,10 +848,13 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
         tme.dwFlags = TME_LEAVE;
         tme.hwndTrack = hwnd;
         if (TrackMouseEvent(&tme)) mouse_tracking_ = true;
-        if (!toolbar_visible_) {
-          toolbar_visible_ = true;
-          NotifyToolbarVisibility(true);
-        }
+      }
+      // 不可只依赖“首次跟踪”那一次：自动隐藏后 mouse_tracking_ 仍为真，
+      // 之前放在 if(!mouse_tracking_) 里会导致工具栏再也唤不出来。
+      // 锁定态由光标轮询负责，这里只处理未锁定。
+      if (!click_through_ && !toolbar_visible_) {
+        toolbar_visible_ = true;
+        NotifyToolbarVisibility(true);
       }
       if (click_through_) return 0;
       if (dragging_ && (wparam & MK_LBUTTON)) {
@@ -779,6 +864,13 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
         const int delta_y = cursor.y - drag_start_cursor_.y;
         const int left = drag_start_window_.x + delta_x;
         const int top = drag_start_window_.y + delta_y;
+        if (!drag_moved_) {
+          drag_moved_ = true;
+          std::ostringstream extra;
+          extra << "dt_ms=" << (GetTickCount64() - drag_start_tick_)
+                << " dx=" << delta_x << " dy=" << delta_y;
+          TraceEvent("drag_first_move", extra.str());
+        }
         has_custom_position_ = true;
         SetWindowPos(hwnd_, HWND_TOPMOST, left, top, 0, 0,
                      SWP_NOSIZE | SWP_NOACTIVATE);

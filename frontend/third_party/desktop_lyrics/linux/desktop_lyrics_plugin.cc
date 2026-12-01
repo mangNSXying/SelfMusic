@@ -5,9 +5,14 @@
 #include <flutter_linux/flutter_linux.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <sys/utsname.h>
 #include <vector>
@@ -23,6 +28,54 @@ struct _DesktopLyricsPlugin {
 G_DEFINE_TYPE(DesktopLyricsPlugin, desktop_lyrics_plugin, g_object_get_type())
 
 namespace {
+
+/// 桌面歌词原生日志。默认关闭；设置环境变量 SELFMUSIC_LYRICS_TRACE=1 开启。
+/// 输出到临时目录的 selfmusic-lyrics-native-trace.log，epoch 微秒时间戳与
+/// Dart 侧日志同口径，可直接按时间线对齐。
+bool TraceEnabled() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("SELFMUSIC_LYRICS_TRACE");
+    return value != nullptr && std::string(value) == "1";
+  }();
+  return enabled;
+}
+
+int64_t EpochUs() {
+  using namespace std::chrono;
+  return duration_cast<microseconds>(system_clock::now().time_since_epoch())
+      .count();
+}
+
+int64_t SteadyUs() {
+  using namespace std::chrono;
+  return duration_cast<microseconds>(steady_clock::now().time_since_epoch())
+      .count();
+}
+
+void Trace(const std::string& event, const std::string& extra = "",
+           int64_t started_steady_us = -1, int64_t epoch_us = -1) {
+  if (!TraceEnabled()) return;
+  static std::ofstream out = [] {
+    const char* tmp = g_get_tmp_dir();
+    const std::string dir = tmp != nullptr ? tmp : "/tmp";
+    std::ofstream file(dir + "/selfmusic-lyrics-native-trace.log",
+                       std::ios::app);
+    if (file.is_open()) {
+      file << "# selfmusic lyrics native trace start " << EpochUs() << "\n";
+      file.flush();
+    }
+    return file;
+  }();
+  if (!out.is_open()) return;
+  if (epoch_us < 0) epoch_us = EpochUs();
+  out << epoch_us << ' ' << event;
+  if (started_steady_us >= 0) {
+    out << " dur_us=" << (SteadyUs() - started_steady_us);
+  }
+  if (!extra.empty()) out << ' ' << extra;
+  out << '\n';
+  out.flush();
+}
 
 FlMethodResponse* BuildSuccessResponse() {
   return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
@@ -245,48 +298,81 @@ static void desktop_lyrics_plugin_handle_method_call(DesktopLyricsPlugin* self,
     g_autoptr(FlValue) result = fl_value_new_string(version);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   } else if (std::strcmp(method, "show") == 0) {
+    const int64_t started = SteadyUs();
     if (self->overlay != nullptr) self->overlay->Show();
+    Trace("show", "", started);
     response = BuildSuccessResponse();
   } else if (std::strcmp(method, "hide") == 0) {
+    const int64_t started = SteadyUs();
     if (self->overlay != nullptr) self->overlay->Hide();
+    Trace("hide", "", started);
     response = BuildSuccessResponse();
   } else if (std::strcmp(method, "dispose") == 0) {
     if (self->overlay != nullptr) self->overlay->Dispose();
     response = BuildSuccessResponse();
   } else if (std::strcmp(method, "presentBitmap") == 0) {
+    const int64_t started = SteadyUs();
     HandlePresentBitmap(self, arguments, &response);
+    Trace("presentBitmap", "", started);
   } else if (std::strcmp(method, "presentBitmapLayers") == 0) {
+    const int64_t started = SteadyUs();
     HandlePresentBitmapLayers(self, arguments, &response);
+    Trace("presentBitmapLayers", "", started);
   } else if (std::strcmp(method, "updateProgress") == 0) {
+    const int64_t started = SteadyUs();
     HandleUpdateProgress(self, arguments, &response);
+    if (SteadyUs() - started >= 4000) {
+      Trace("updateProgress_slow", "", started);
+    }
   } else if (std::strcmp(method, "presentToolbar") == 0) {
+    const int64_t started = SteadyUs();
+    bool visible = false;
+    bool has_pixels = false;
+    int w = 0;
+    int h = 0;
     if (self->overlay != nullptr && arguments != nullptr &&
         fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {
-      const bool visible = ReadBoolFromMap(arguments, "visible", false);
+      visible = ReadBoolFromMap(arguments, "visible", false);
       FlValue* rgba = ReadMapValue(arguments, "rgba");
-      const int w = static_cast<int>(ReadInt64FromMap(arguments, "width", 0));
-      const int h = static_cast<int>(ReadInt64FromMap(arguments, "height", 0));
-      if (rgba != nullptr && w > 0 && h > 0 &&
-          fl_value_get_type(rgba) == FL_VALUE_TYPE_UINT8_LIST &&
-          fl_value_get_length(rgba) >=
-              static_cast<size_t>(w) * h * 4) {
+      w = static_cast<int>(ReadInt64FromMap(arguments, "width", 0));
+      h = static_cast<int>(ReadInt64FromMap(arguments, "height", 0));
+      has_pixels = rgba != nullptr && w > 0 && h > 0 &&
+                   fl_value_get_type(rgba) == FL_VALUE_TYPE_UINT8_LIST &&
+                   fl_value_get_length(rgba) >=
+                       static_cast<size_t>(w) * h * 4;
+      if (has_pixels) {
         self->overlay->PresentToolbar(fl_value_get_uint8_list(rgba), w, h,
                                       visible);
       } else {
         self->overlay->PresentToolbar(nullptr, 0, 0, visible);
       }
     }
+    std::ostringstream extra;
+    extra << "visible=" << (visible ? 1 : 0)
+          << " pixels=" << (has_pixels ? 1 : 0) << " w=" << w << " h=" << h;
+    Trace("presentToolbar", extra.str(), started);
     response = BuildSuccessResponse();
   } else if (std::strcmp(method, "updateToolbarHitTest") == 0) {
+    const int64_t started = SteadyUs();
+    size_t buttons = 0;
     if (self->overlay != nullptr && arguments != nullptr &&
         fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {
+      const auto rects = ReadToolbarRects(arguments);
+      buttons = rects.size();
       self->overlay->UpdateToolbarHitTest(
-          ReadToolbarRects(arguments),
-          ReadBoolFromMap(arguments, "toolbarVisible", false));
+          rects, ReadBoolFromMap(arguments, "toolbarVisible", false));
     }
+    std::ostringstream extra;
+    extra << "buttons=" << buttons;
+    Trace("updateToolbarHitTest", extra.str(), started);
     response = BuildSuccessResponse();
   } else if (std::strcmp(method, "updateConfig") == 0) {
+    const int64_t started = SteadyUs();
     HandleUpdateConfig(self, arguments, &response);
+    std::ostringstream extra;
+    extra << "click_through="
+          << (ReadBoolFromMap(arguments, "clickThrough", false) ? 1 : 0);
+    Trace("updateConfig", extra.str(), started);
   } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   }
@@ -342,19 +428,31 @@ void desktop_lyrics_plugin_register_with_registrar(FlPluginRegistrar* registrar)
   if (plugin->overlay != nullptr) {
     plugin->overlay->SetToolbarActionHandler(
         [channel](const std::string& action_id) {
+          const int64_t epoch_us = EpochUs();
+          Trace("click", "action=" + action_id, -1, epoch_us);
           g_autoptr(FlValue) args = fl_value_new_map();
           fl_value_set_string_take(args, "action",
                                    fl_value_new_string(action_id.c_str()));
+          fl_value_set_string_take(args, "t", fl_value_new_int(epoch_us));
           fl_method_channel_invoke_method(channel, "toolbarAction", args,
                                           nullptr, nullptr);
         });
     // 悬停/离开/超时：显隐由 Dart 决定（样式与命中矩形都在那边）。
     plugin->overlay->SetToolbarVisibilityHandler(
         [channel](bool visible) {
+          const int64_t epoch_us = EpochUs();
+          Trace("visibility", visible ? "visible=1" : "visible=0", -1,
+                epoch_us);
           g_autoptr(FlValue) args = fl_value_new_map();
           fl_value_set_string_take(args, "visible", fl_value_new_bool(visible));
+          fl_value_set_string_take(args, "t", fl_value_new_int(epoch_us));
           fl_method_channel_invoke_method(channel, "toolbarVisibilityRequest",
                                           args, nullptr, nullptr);
+        });
+    // 原生窗口内部状态（点击命中、锁定悬停）也纳入同一份埋点。
+    plugin->overlay->SetTraceHandler(
+        [](const std::string& event, const std::string& extra) {
+          Trace(event, extra);
         });
     plugin->overlay->SetBoundsCallback(
         [channel](int x, int y, int width) {

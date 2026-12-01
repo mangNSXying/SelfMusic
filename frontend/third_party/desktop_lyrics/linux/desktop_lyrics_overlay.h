@@ -96,6 +96,10 @@ class DesktopLyricsOverlay {
   void SetBoundsCallback(std::function<void(int, int, int)> callback);
   void SetToolbarVisibilityHandler(std::function<void(bool)> handler);
 
+  /// 原生埋点回调（由插件注入；参数为事件名 + 预格式化字段）。
+  void SetTraceHandler(
+      std::function<void(const std::string&, const std::string&)> handler);
+
  private:
   /// 悬浮层距工作区底部的整体偏移（逻辑像素）。
   ///
@@ -122,6 +126,7 @@ class DesktopLyricsOverlay {
   void RequestRepaint();
   void NotifyToolbarVisibility(bool visible);
   void ArmToolbarHideTimer();
+  void TraceEvent(const std::string& event, const std::string& extra = "");
   void ResizeForBitmap(int width_px, int height_px);
 
   /// 锁定态下轮询光标位置：整窗点击穿透时收不到 enter/motion 事件，
@@ -178,6 +183,7 @@ class DesktopLyricsOverlay {
   std::function<void(const std::string&)> toolbar_action_handler_;
   std::function<void(int, int, int)> bounds_callback_;
   std::function<void(bool)> toolbar_visibility_handler_;
+  std::function<void(const std::string&, const std::string&)> trace_handler_;
 
   int overlay_width_ = 980;
   int overlay_height_ = kDefaultOverlayHeight;

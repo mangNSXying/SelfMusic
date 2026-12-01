@@ -12,6 +12,7 @@ import '../../utils/zh_variant.dart';
 import 'lyrics_frame.dart';
 import 'lyrics_platform.dart';
 import 'lyrics_platform_stub.dart';
+import 'lyrics_trace.dart';
 
 /// 桌面悬浮歌词统一控制器（帧泵）。
 ///
@@ -133,6 +134,20 @@ class DesktopLyricsController extends ChangeNotifier {
   }
 
   Future<void> _handlePlaybackEdge(bool playing) async {
+    final traceStart = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
+    try {
+      await _handlePlaybackEdgeInner(playing);
+    } finally {
+      if (LyricsTrace.enabled) {
+        LyricsTrace.elapsed('playback_edge', traceStart, fields: {
+          'playing': playing,
+          'hide_when_paused': hideWhenPaused,
+        });
+      }
+    }
+  }
+
+  Future<void> _handlePlaybackEdgeInner(bool playing) async {
     if (!playing) {
       // 暂停且「暂停时隐藏」生效：只需应用可见性，窗口已收起，不必再画。
       if (hideWhenPaused) {
@@ -273,6 +288,10 @@ class DesktopLyricsController extends ChangeNotifier {
     if (_pushInFlight) {
       _pendingPushPos = pos;
       _hasPendingPush = true;
+      if (LyricsTrace.enabled) {
+        LyricsTrace.event('push_coalesced',
+            fields: {'pos_ms': pos?.inMilliseconds});
+      }
       return;
     }
     _pushInFlight = true;
@@ -299,6 +318,22 @@ class DesktopLyricsController extends ChangeNotifier {
     // （`renderFrame` 走 show 语义），暂停时应该保持隐藏。
     if (!_effectiveVisible) return;
 
+    final traceStart = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
+    var submitted = false;
+    try {
+      await _pushNowInner(pos, () => submitted = true);
+    } finally {
+      if (LyricsTrace.enabled) {
+        LyricsTrace.elapsed('push', traceStart, fields: {
+          'pos_ms': pos?.inMilliseconds,
+          'submitted': submitted,
+        });
+      }
+    }
+  }
+
+  Future<void> _pushNowInner(Duration? pos, void Function() markSubmitted) async {
+    final player = _player!;
     final lines = player.lyricLines;
     final frame = _buildFrame(player, lines, pos ?? player.position);
 
@@ -316,6 +351,7 @@ class DesktopLyricsController extends ChangeNotifier {
 
     _lastFrame = frame;
     _lastPush = DateTime.now();
+    markSubmitted();
     try {
       await _platform.renderFrame(frame);
     } catch (e) {
@@ -533,7 +569,23 @@ class DesktopLyricsController extends ChangeNotifier {
 
   bool get _effectiveVisible => _visible && !_pausedHidden;
 
-  Future<void> _applyConfig() async {
+  /// 配置下发串行链。
+  ///
+  /// 连点锁定/快速切换时，多次 apply 并发会把「锁定→解锁」的中间状态
+  /// 乱序写进原生，最后可能留下与当前状态不符的按钮命中矩形（表现为
+  /// 图标显示正常但点击无反应）。这里把 apply 串成一条队列，后一次
+  /// 一定基于最新状态执行。
+  Future<void> _applyChain = Future<void>.value();
+
+  Future<void> _applyConfig() {
+    final next = _applyChain.then((_) => _applyConfigNow());
+    // apply 内部已吞异常；这里再做一层兜底，避免一次异常卡死后续队列。
+    _applyChain = next.then<void>((_) {}, onError: (_, __) {});
+    return next;
+  }
+
+  Future<void> _applyConfigNow() async {
+    final startUs = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
     try {
       await _platform.apply(
         enabled: _enabled,
@@ -545,6 +597,14 @@ class DesktopLyricsController extends ChangeNotifier {
       );
     } catch (e) {
       debugPrint('[desktop-lyrics] 应用配置失败（忽略）: $e');
+    } finally {
+      if (LyricsTrace.enabled) {
+        LyricsTrace.elapsed('apply_config', startUs, fields: {
+          'enabled': _enabled,
+          'visible': _effectiveVisible,
+          'locked': _locked,
+        });
+      }
     }
   }
 
@@ -569,7 +629,16 @@ class DesktopLyricsController extends ChangeNotifier {
         notifyListeners();
       }
       final action = e.action;
-      if (action != null) handleToolbarAction(action);
+      if (action != null) {
+        LyricsTrace.event('action_dispatch', fields: {
+          'action': action.id,
+          'native_us': e.nativeUs,
+          'lag_us': e.nativeUs == null
+              ? null
+              : LyricsTrace.nowUs() - e.nativeUs!,
+        });
+        handleToolbarAction(action);
+      }
     });
   }
 
@@ -584,6 +653,8 @@ class DesktopLyricsController extends ChangeNotifier {
   /// 任何一步失败都只记日志——歌词层的误操作不该影响播放。
   Future<void> handleToolbarAction(LyricsToolbarAction action) async {
     final player = _player;
+    final startUs = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
+    var failed = false;
     try {
       switch (action) {
         case LyricsToolbarAction.playPause:
@@ -608,7 +679,17 @@ class DesktopLyricsController extends ChangeNotifier {
           await setLocked(!_locked);
       }
     } catch (e) {
+      failed = true;
       debugPrint('[desktop-lyrics] 工具栏动作 ${action.id} 失败（忽略）: $e');
+    } finally {
+      if (LyricsTrace.enabled) {
+        LyricsTrace.elapsed('action_done', startUs, fields: {
+          'action': action.id,
+          'failed': failed,
+          'playing': player?.playing,
+          'locked': _locked,
+        });
+      }
     }
   }
 

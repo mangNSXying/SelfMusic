@@ -343,6 +343,9 @@ class LyricsPlatformEvent {
   /// 用户点了悬浮层工具栏的某个按钮。
   final LyricsToolbarAction? action;
 
+  /// 原生产生该事件时的 epoch 微秒（用于和原生日志对齐、计算派发延迟）。
+  final int? nativeUs;
+
   const LyricsPlatformEvent({
     this.x,
     this.y,
@@ -350,5 +353,6 @@ class LyricsPlatformEvent {
     this.visible,
     this.locked,
     this.action,
+    this.nativeUs,
   });
 }
