@@ -11,12 +11,16 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstdint>
+#include <deque>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -48,31 +52,79 @@ int64_t SteadyUs() {
       .count();
 }
 
-void Trace(const std::string& event, const std::string& extra = "",
-           int64_t started_steady_us = -1, int64_t epoch_us = -1) {
-  if (!TraceEnabled()) return;
-  static std::ofstream out = [] {
+/// 后台日志写线程：平台线程只做字符串拼装 + 入队，绝不碰文件 I/O。
+///
+/// 之前每条 trace 都在平台线程上 `flush()`；杀毒/索引一旦卡住磁盘，点击
+/// 消息就会在 Windows 消息队列里堆积数秒（日志里的 `queue_ms=10578`）。
+/// 这里把写入搬到独立线程，并批量 flush，避免埋点反过来制造卡顿。
+class TraceWriter {
+ public:
+  static TraceWriter& Instance() {
+    // 故意 leak：避免静态析构顺序问题，进程退出时允许丢尾部日志。
+    static TraceWriter* instance = new TraceWriter();
+    return *instance;
+  }
+
+  void Push(std::string line) {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      if (queue_.size() >= kMaxQueuedLines) queue_.pop_front();
+      queue_.push_back(std::move(line));
+    }
+    cv_.notify_one();
+  }
+
+ private:
+  static constexpr size_t kMaxQueuedLines = 8192;
+
+  TraceWriter() : worker_([this] { Run(); }) {}
+
+  void Run() {
     char path[MAX_PATH] = {};
     const DWORD len = GetTempPathA(MAX_PATH, path);
     const std::string dir =
         len > 0 ? std::string(path, len) : std::string(".\\");
-    std::ofstream file(dir + "selfmusic-lyrics-native-trace.log",
-                       std::ios::app);
-    if (file.is_open()) {
-      file << "# selfmusic lyrics native trace start " << EpochUs() << "\n";
-      file.flush();
+    std::ofstream out(dir + "selfmusic-lyrics-native-trace.log",
+                      std::ios::app);
+    if (!out.is_open()) return;
+    out << "# selfmusic lyrics native trace start " << EpochUs() << "\n";
+    out.flush();
+
+    for (;;) {
+      // batch 必须每轮新建：swap 进 batch 的行写完后要销毁，否则下一轮
+      // swap 会把已写过的旧行换回 queue_，造成同一批日志被反复写入。
+      std::deque<std::string> batch;
+      {
+        std::unique_lock<std::mutex> lock(mu_);
+        // 最多等 100ms：单个事件也能及时落盘，高频事件则合并成批。
+        cv_.wait_for(lock, std::chrono::milliseconds(100),
+                     [this] { return queue_.size() >= 64; });
+        batch.swap(queue_);
+      }
+      if (batch.empty()) continue;
+      for (const auto& line : batch) out << line;
+      out.flush();
     }
-    return file;
-  }();
-  if (!out.is_open()) return;
-  if (epoch_us < 0) epoch_us = EpochUs();
-  out << epoch_us << ' ' << event;
-  if (started_steady_us >= 0) {
-    out << " dur_us=" << (SteadyUs() - started_steady_us);
   }
-  if (!extra.empty()) out << ' ' << extra;
-  out << '\n';
-  out.flush();
+
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::deque<std::string> queue_;
+  std::thread worker_;
+};
+
+void Trace(const std::string& event, const std::string& extra = "",
+           int64_t started_steady_us = -1, int64_t epoch_us = -1) {
+  if (!TraceEnabled()) return;
+  if (epoch_us < 0) epoch_us = EpochUs();
+  std::ostringstream line;
+  line << epoch_us << ' ' << event;
+  if (started_steady_us >= 0) {
+    line << " dur_us=" << (SteadyUs() - started_steady_us);
+  }
+  if (!extra.empty()) line << ' ' << extra;
+  line << '\n';
+  TraceWriter::Instance().Push(line.str());
 }
 
 std::string ReadStringFromMap(const flutter::EncodableMap& map,

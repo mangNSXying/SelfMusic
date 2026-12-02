@@ -6,9 +6,11 @@
 #include <windowsx.h>  // GET_X_LPARAM / GET_Y_LPARAM
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <sstream>
+#include <thread>
 
 namespace desktop_lyrics {
 namespace {
@@ -28,6 +30,27 @@ constexpr UINT_PTR kToolbarTimerId = 1;
 /// 锁定态光标轮询计时器 id / 间隔（毫秒）。
 constexpr UINT_PTR kLockHoverTimerId = 2;
 constexpr UINT kLockHoverPollMs = 100;
+
+/// 拖动位置合并计时器 id / 最小应用间隔（毫秒）。
+///
+/// 日志里单次移动置顶分层窗口会出现 `drag_move_slow dur_ms=16`：8ms 的
+/// 间隔根本追不上，拖动期间平台线程会被窗口移动任务占满，点击只能排队。
+/// 放到约 30Hz（33ms）并禁止 WM_WINDOWPOSCHANGING，保证拖动期间始终留有
+/// 处理输入消息的空隙；松手补最终位置。
+constexpr UINT_PTR kDragMoveTimerId = 3;
+constexpr UINT kDragMoveIntervalMs = 33;
+
+/// 独立轮询线程检测到物理左键按下后投递的合成点击。
+/// wParam = 物理点击的 GetTickCount 时间，lParam = 屏幕坐标。
+constexpr UINT kSyntheticClickMessage = WM_APP + 0x52;
+constexpr UINT kSyntheticMoveMessage = WM_APP + 0x53;
+constexpr UINT kSyntheticUpMessage = WM_APP + 0x54;
+std::atomic<bool> g_synthetic_poll_started{false};
+
+bool TickNear(DWORD a, DWORD b, DWORD tolerance) {
+  const DWORD diff = a > b ? a - b : b - a;
+  return diff <= tolerance;
+}
 
 template <typename T>
 T ClampValue(T value, T min, T max) {
@@ -74,9 +97,12 @@ bool DesktopLyricsOverlay::Create() {
       // 「锁定（点击穿透）」态在 ApplyWindowStyles 里按需动态加回。
       WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE,
       kLyricsWindowClassName, L"DesktopLyrics", WS_POPUP, CW_USEDEFAULT,
-      CW_USEDEFAULT, overlay_width_, overlay_height_, nullptr, nullptr,
+      CW_USEDEFAULT, overlay_width_, overlay_height_,
+      /*hWndParent=*/nullptr, /*hMenu=*/nullptr,
       GetModuleHandle(nullptr), this);
   if (!hwnd_) return false;
+  hwnd_for_watch_.store(hwnd_);
+  StartSyntheticClickPolling();
 
   // 初始化 DPI：命中测试（工具栏矩形是逻辑像素、鼠标是物理像素）依赖它，
   // 而 WM_DPICHANGED 只会在 DPI **变化**时到来，窗口创建后若没变过就一直
@@ -99,9 +125,155 @@ void DesktopLyricsOverlay::Show() {
   UpdateLockHoverPolling();
 }
 
+void DesktopLyricsOverlay::StartSyntheticClickPolling() {
+  if (g_synthetic_poll_started.exchange(true)) return;
+  char env[16] = {};
+  if (GetEnvironmentVariableA("SELFMUSIC_LYRICS_SYNTH", env, sizeof(env)) > 0 &&
+      std::string(env) == "0") {
+    return;
+  }
+  // 某些系统/窗口组合下，NOACTIVATE 分层窗口的 WM_LBUTTONDOWN 会一直
+  // 扣到鼠标移出才投递（真实点击并未丢失）。独立线程直接读物理键状态，
+  // 在按下瞬间给窗口过程 post 一个合成点击，不再等 Windows 投递。
+  std::thread([this] {
+    bool was_down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    POINT last_pt{};
+    for (;;) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(8));
+      HWND hwnd = hwnd_for_watch_.load();
+      if (hwnd == nullptr || !IsWindow(hwnd)) {
+        was_down = false;
+        continue;
+      }
+      const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+      POINT pt{};
+      if (!GetCursorPos(&pt)) {
+        was_down = down;
+        continue;
+      }
+      const WPARAM tick = static_cast<WPARAM>(GetTickCount());
+      if (down && !was_down) {
+        PostMessageW(hwnd, kSyntheticClickMessage, tick,
+                     MAKELPARAM(pt.x, pt.y));
+        last_pt = pt;
+      } else if (down && (pt.x != last_pt.x || pt.y != last_pt.y)) {
+        PostMessageW(hwnd, kSyntheticMoveMessage, tick,
+                     MAKELPARAM(pt.x, pt.y));
+        last_pt = pt;
+      } else if (!down && was_down) {
+        PostMessageW(hwnd, kSyntheticUpMessage, tick,
+                     MAKELPARAM(pt.x, pt.y));
+      }
+      was_down = down;
+    }
+  }).detach();
+}
+
+void DesktopLyricsOverlay::BeginDrag(POINT screen_pt, bool synthetic) {
+  if (hwnd_ == nullptr) return;
+  dragging_ = true;
+  synthetic_drag_ = synthetic;
+  has_pending_drag_pos_ = false;
+  drag_last_apply_tick_ = 0;
+  drag_start_cursor_ = screen_pt;
+  RECT wr{};
+  if (GetWindowRect(hwnd_, &wr)) {
+    drag_start_window_.x = wr.left;
+    drag_start_window_.y = wr.top;
+  }
+  SetCapture(hwnd_);
+}
+
+void DesktopLyricsOverlay::UpdateDrag(POINT screen_pt) {
+  if (!dragging_ || hwnd_ == nullptr) return;
+  const int delta_x = screen_pt.x - drag_start_cursor_.x;
+  const int delta_y = screen_pt.y - drag_start_cursor_.y;
+  const int left = drag_start_window_.x + delta_x;
+  const int top = drag_start_window_.y + delta_y;
+  has_custom_position_ = true;
+  pending_drag_pos_.x = left;
+  pending_drag_pos_.y = top;
+  has_pending_drag_pos_ = true;
+  // 合并拖动位置：窗口移动本身可能很贵，不能每条鼠标消息都做。
+  const ULONGLONG now = GetTickCount64();
+  if (drag_move_timer_ != 0) return;
+  if (now - drag_last_apply_tick_ >= kDragMoveIntervalMs) {
+    has_pending_drag_pos_ = false;
+    SetWindowPos(hwnd_, nullptr, left, top, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+    drag_last_apply_tick_ = GetTickCount64();
+  } else {
+    drag_move_timer_ =
+        SetTimer(hwnd_, kDragMoveTimerId, kDragMoveIntervalMs, nullptr);
+  }
+}
+
+void DesktopLyricsOverlay::EndDrag() {
+  if (!dragging_) {
+    synthetic_drag_ = false;
+    return;
+  }
+  dragging_ = false;
+  synthetic_drag_ = false;
+  // 松手：先补上最后一条尚未应用的位置，再回传落库。
+  if (drag_move_timer_ != 0) {
+    KillTimer(hwnd_, kDragMoveTimerId);
+    drag_move_timer_ = 0;
+  }
+  if (has_pending_drag_pos_) {
+    has_pending_drag_pos_ = false;
+    SetWindowPos(hwnd_, nullptr, pending_drag_pos_.x, pending_drag_pos_.y, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+    drag_last_apply_tick_ = GetTickCount64();
+  }
+  ReleaseCapture();
+  // 拖动结束：把新位置回传 Dart 落库（设备本地记忆）。
+  if (has_custom_position_ && bounds_callback_) {
+    RECT wr{};
+    if (GetWindowRect(hwnd_, &wr)) {
+      bounds_callback_(wr.left, wr.top, wr.right - wr.left);
+    }
+  }
+  // 拖动期间被延后的位图现在落地（拖动中不重绘，见 PresentBitmap）。
+  if (has_pending_bitmap_) {
+    has_pending_bitmap_ = false;
+    std::vector<uint8_t> buf = std::move(pending_bitmap_);
+    pending_bitmap_.clear();
+    PresentBitmap(buf.data(), pending_width_, pending_height_);
+  }
+  // 分层帧优先级最高：它含最新的文字内容，落地后进度帧就多余了。
+  if (pending_layers_) {
+    pending_layers_ = false;
+    std::vector<uint8_t> b = std::move(pending_layer_base_);
+    std::vector<uint8_t> t = std::move(pending_layer_top_);
+    pending_layer_base_.clear();
+    pending_layer_top_.clear();
+    PresentBitmapLayers(b.data(), t.data(), pending_layer_w_, pending_layer_h_,
+                        pending_layer_progress_, pending_layer_bands_,
+                        pending_layer_logical_w_, pending_layer_logical_h_);
+    pending_progress_ = false;  // 已被这次合成覆盖
+  } else if (pending_progress_) {
+    pending_progress_ = false;
+    UpdateProgress(pending_progress_value_, pending_progress_bands_);
+  }
+  if (pending_toolbar_) {
+    pending_toolbar_ = false;
+    ComposeAndPresent(layer_progress_ < 0 ? 1.0 : layer_progress_);
+  }
+  // 拖动期间不响应悬停显隐，结束后重新挂计时。
+  if (toolbar_visible_) ArmToolbarHideTimer();
+}
+
 void DesktopLyricsOverlay::Hide() {
   if (!hwnd_) return;
   dragging_ = false;
+  has_pending_drag_pos_ = false;
+  if (drag_move_timer_ != 0) {
+    KillTimer(hwnd_, kDragMoveTimerId);
+    drag_move_timer_ = 0;
+  }
   ShowWindow(hwnd_, SW_HIDE);
   // 隐藏时停掉锁定态轮询，避免后台空转。
   if (lock_hover_timer_ != 0) {
@@ -115,7 +287,13 @@ void DesktopLyricsOverlay::Dispose() {
     KillTimer(hwnd_, kLockHoverTimerId);
     lock_hover_timer_ = 0;
   }
+  if (hwnd_ != nullptr && drag_move_timer_ != 0) {
+    KillTimer(hwnd_, kDragMoveTimerId);
+    drag_move_timer_ = 0;
+  }
+  has_pending_drag_pos_ = false;
   if (hwnd_) {
+    hwnd_for_watch_.store(nullptr);
     DestroyWindow(hwnd_);
     hwnd_ = nullptr;
   }
@@ -172,7 +350,6 @@ void DesktopLyricsOverlay::UpdateLockHoverPolling() {
     KillTimer(hwnd_, kLockHoverTimerId);
     lock_hover_timer_ = 0;
   }
-  if (!click_through_) last_over_button_ = false;
 }
 
 void DesktopLyricsOverlay::UpdateToolbarHitTest(
@@ -376,13 +553,6 @@ void DesktopLyricsOverlay::PresentToolbar(const uint8_t* rgba, int width,
     has_toolbar_layer_ = true;
   }
   toolbar_layer_visible_ = visible;
-  {
-    std::ostringstream extra;
-    extra << "visible=" << (toolbar_layer_visible_ ? 1 : 0)
-          << " has_layer=" << (has_toolbar_layer_ ? 1 : 0)
-          << " has_content=" << (has_layers_ ? 1 : 0);
-    TraceEvent("toolbar_layer", extra.str());
-  }
   if (!enabled_) return;
   // 拖动期间不重画：位置由 WM_MOUSEMOVE 控制，松手后再补合成。
   if (dragging_) {
@@ -656,6 +826,61 @@ LRESULT CALLBACK DesktopLyricsOverlay::WndProc(HWND hwnd, UINT message,
 
 LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
                                             WPARAM wparam, LPARAM lparam) {
+  if (message == kSyntheticClickMessage) {
+    if (!enabled_ || hwnd_ == nullptr || !IsWindowVisible(hwnd_)) return 0;
+    POINT screen_pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    POINT pt = screen_pt;
+    if (!ScreenToClient(hwnd, &pt)) return 0;
+    RECT client{};
+    if (!GetClientRect(hwnd, &client) ||
+        !PtInRect(&client, pt)) {
+      return 0;
+    }
+    const DWORD physical_ms = static_cast<DWORD>(wparam);
+    // 真实消息如果已经先到并处理过，合成点击不要再执行一次。
+    if (last_real_click_msg_ms_ != 0 &&
+        TickNear(physical_ms, last_real_click_msg_ms_, 120)) {
+      return 0;
+    }
+    const std::string hit =
+        toolbar_visible_ ? HitTestToolbar(pt.x, pt.y) : std::string();
+    if (!hit.empty()) {
+      recent_synthetic_clicks_.push_back({physical_ms, hit});
+      if (recent_synthetic_clicks_.size() > 16) {
+        recent_synthetic_clicks_.pop_front();
+      }
+      if (toolbar_action_handler_ != nullptr) toolbar_action_handler_(hit);
+      if (hit == "close") {
+        toolbar_visible_ = false;
+        NotifyToolbarVisibility(false);
+      } else {
+        ArmToolbarHideTimer();
+      }
+      std::ostringstream extra;
+      extra << "hit=" << hit << " physical_ms=" << physical_ms;
+      TraceEvent("synth_click", extra.str());
+      return 0;
+    }
+    // 正文：未锁定时直接开始拖动；锁定态整窗穿透，不接管。
+    if (click_through_) return 0;
+    recent_synthetic_clicks_.push_back({physical_ms, std::string()});
+    if (recent_synthetic_clicks_.size() > 16) {
+      recent_synthetic_clicks_.pop_front();
+    }
+    BeginDrag(screen_pt, true);
+    return 0;
+  }
+  if (message == kSyntheticMoveMessage) {
+    if (synthetic_drag_ && dragging_) {
+      POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      UpdateDrag(pt);
+    }
+    return 0;
+  }
+  if (message == kSyntheticUpMessage) {
+    if (synthetic_drag_) EndDrag();
+    return 0;
+  }
   switch (message) {
     case WM_ERASEBKGND:
       return 1;
@@ -668,6 +893,19 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       return 0;
     // 工具栏自动隐藏计时器。
     case WM_TIMER:
+      if (wparam == kDragMoveTimerId) {
+        KillTimer(hwnd, kDragMoveTimerId);
+        drag_move_timer_ = 0;
+        if (has_pending_drag_pos_) {
+          has_pending_drag_pos_ = false;
+          SetWindowPos(hwnd, nullptr, pending_drag_pos_.x,
+                       pending_drag_pos_.y, 0, 0,
+                       SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                           SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+          drag_last_apply_tick_ = GetTickCount64();
+        }
+        return 0;
+      }
       if (wparam == kToolbarTimerId) {
         KillTimer(hwnd, kToolbarTimerId);
         toolbar_timer_ = 0;
@@ -701,27 +939,15 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
             toolbar_visible_ = inside;
             NotifyToolbarVisibility(inside);
           }
-          // 记录光标是否落在按钮命中区内（排查点击落空）。
-          bool over_button = false;
-          if (inside) {
-            POINT pt{cursor.x, cursor.y};
-            if (ScreenToClient(hwnd_, &pt)) {
-              over_button = HitToolbarArea(static_cast<int>(pt.x),
-                                           static_cast<int>(pt.y));
-            }
-          }
-          if (over_button != last_over_button_) {
-            std::ostringstream extra;
-            extra << "over_button=" << (over_button ? 1 : 0)
-                  << " inside=" << (inside ? 1 : 0)
-                  << " buttons=" << toolbar_buttons_.size();
-            TraceEvent("lock_hover", extra.str());
-            last_over_button_ = over_button;
-          }
         }
         return 0;
       }
       break;
+    // 捕获被系统/其它窗口抢走：不能把 dragging_ 留在 true，否则后续
+    // PresentToolbar 会一直走「拖动中延后合成」，表现为图标状态不更新。
+    case WM_CAPTURECHANGED:
+      if (dragging_) EndDrag();
+      return 0;
     // 鼠标离开窗口：收起工具栏 + 停止跟踪（下次移入重新挂）。
     case WM_MOUSELEAVE: {
       mouse_tracking_ = false;
@@ -748,6 +974,11 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       }
       return 0;
     }
+    // 无激活悬浮窗：显式拒绝激活。仅靠 WS_EX_NOACTIVATE 时，某些
+    // Windows/前台窗口组合下首次点击仍会先走激活流程，导致这一下点击
+    // 不进入工具栏（表现：第一下没反应，移出再点才生效）。
+    case WM_MOUSEACTIVATE:
+      return MA_NOACTIVATE;
     case WM_NCHITTEST: {
       if (!click_through_) return HTCLIENT;
       // 锁定态：只有工具栏按钮可点，其余整窗穿透。
@@ -779,18 +1010,24 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       const int x = GET_X_LPARAM(lparam);
       const int y = GET_Y_LPARAM(lparam);
       const std::string hit = HitTestToolbar(x, y);
-      {
-        const DWORD msg_ms = static_cast<DWORD>(GetMessageTime());
-        const LONG queue_ms = static_cast<LONG>(GetTickCount() - msg_ms);
-        std::ostringstream extra;
-        extra << "hit=" << (hit.empty() ? "-" : hit)
-              << " buttons=" << toolbar_buttons_.size()
-              << " visible=" << (toolbar_visible_ ? 1 : 0)
-              << " locked=" << (click_through_ ? 1 : 0)
-              << " x=" << x << " y=" << y
-              << " queue_ms=" << queue_ms;
-        TraceEvent("click_down", extra.str());
+      const DWORD real_msg_ms = static_cast<DWORD>(GetMessageTime());
+      // 同一个物理点击已由轮询线程合成执行过：真实消息迟到时按原始
+      // 时间戳匹配并丢弃，避免执行两次。
+      for (auto it = recent_synthetic_clicks_.begin();
+           it != recent_synthetic_clicks_.end(); ++it) {
+        // 只按物理时间匹配，不看当前的 hit：锁/解锁会改变按钮集合，
+        // 同一个坐标在状态变化后可能命中另一个按钮，但仍然是同一次点击。
+        if (TickNear(real_msg_ms, it->msg_time_ms, 120)) {
+          const std::string synthetic_hit = it->hit;
+          recent_synthetic_clicks_.erase(it);
+          std::ostringstream extra;
+          extra << "hit=" << hit << " synthetic_hit=" << synthetic_hit
+                << " real_msg_ms=" << real_msg_ms;
+          TraceEvent("click_suppressed", extra.str());
+          return 0;
+        }
       }
+      last_real_click_msg_ms_ = real_msg_ms;
       if (!hit.empty()) {
         if (toolbar_action_handler_) toolbar_action_handler_(hit);
         // 只有「关闭」收工具栏。锁/解锁要让用户看到图标变成对应状态，
@@ -813,33 +1050,22 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
           // 这样点在按钮之间的空隙也不会误触发拖动。
           const auto& first = toolbar_buttons_.front();
           if (ly >= first.top && ly < first.bottom) {
-            TraceEvent("click_swallow", "reason=toolbar_gap");
             return 0;
           }
         }
       }
       // 不在工具栏上：开始拖动窗口。
-      {
-        const DWORD msg_ms = static_cast<DWORD>(GetMessageTime());
-        const LONG queue_ms = static_cast<LONG>(GetTickCount() - msg_ms);
-        std::ostringstream extra;
-        extra << "reason=toolbar_miss visible=" << (toolbar_visible_ ? 1 : 0)
-              << " buttons=" << toolbar_buttons_.size()
-              << " queue_ms=" << queue_ms;
-        TraceEvent("drag_start", extra.str());
-      }
-      dragging_ = true;
-      drag_moved_ = false;
-      drag_start_tick_ = GetTickCount64();
-      GetCursorPos(&drag_start_cursor_);
-      RECT window_rect{};
-      GetWindowRect(hwnd, &window_rect);
-      drag_start_window_.x = window_rect.left;
-      drag_start_window_.y = window_rect.top;
-      SetCapture(hwnd);
+      POINT cursor{};
+      if (GetCursorPos(&cursor)) BeginDrag(cursor, false);
       return 0;
     }
     case WM_MOUSEMOVE: {
+      // 合成拖动期间完全由轮询线程驱动；迟到的真实移动不能把窗口拽回去。
+      if (synthetic_drag_) return 0;
+      // 左键已经松开但没收到 WM_LBUTTONUP（焦点/捕获变化）：结束拖动。
+      if (dragging_ && !(wparam & MK_LBUTTON)) {
+        EndDrag();
+      }
       // 锁定态仍要能悬停出工具栏，否则锁按钮永远不可见、也就点不到。
       // 但拖动必须禁用（锁定 = 不可拖动）。
       if (!mouse_tracking_) {
@@ -860,64 +1086,12 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       if (dragging_ && (wparam & MK_LBUTTON)) {
         POINT cursor{};
         GetCursorPos(&cursor);
-        const int delta_x = cursor.x - drag_start_cursor_.x;
-        const int delta_y = cursor.y - drag_start_cursor_.y;
-        const int left = drag_start_window_.x + delta_x;
-        const int top = drag_start_window_.y + delta_y;
-        if (!drag_moved_) {
-          drag_moved_ = true;
-          std::ostringstream extra;
-          extra << "dt_ms=" << (GetTickCount64() - drag_start_tick_)
-                << " dx=" << delta_x << " dy=" << delta_y;
-          TraceEvent("drag_first_move", extra.str());
-        }
-        has_custom_position_ = true;
-        SetWindowPos(hwnd_, HWND_TOPMOST, left, top, 0, 0,
-                     SWP_NOSIZE | SWP_NOACTIVATE);
+        UpdateDrag(cursor);
       }
       return 0;
     }
     case WM_LBUTTONUP:
-      if (dragging_) {
-        dragging_ = false;
-        ReleaseCapture();
-        // 拖动结束：把新位置回传 Dart 落库（设备本地记忆）。
-        if (has_custom_position_ && bounds_callback_) {
-          RECT wr{};
-          if (GetWindowRect(hwnd, &wr)) {
-            bounds_callback_(wr.left, wr.top, wr.right - wr.left);
-          }
-        }
-        // 拖动期间被延后的位图现在落地（拖动中不重绘，见 PresentBitmap）。
-        if (has_pending_bitmap_) {
-          has_pending_bitmap_ = false;
-          std::vector<uint8_t> buf = std::move(pending_bitmap_);
-          pending_bitmap_.clear();
-          PresentBitmap(buf.data(), pending_width_, pending_height_);
-        }
-        // 分层帧优先级最高：它含最新的文字内容，落地后进度帧就多余了。
-        if (pending_layers_) {
-          pending_layers_ = false;
-          std::vector<uint8_t> b = std::move(pending_layer_base_);
-          std::vector<uint8_t> t = std::move(pending_layer_top_);
-          pending_layer_base_.clear();
-          pending_layer_top_.clear();
-          PresentBitmapLayers(b.data(), t.data(), pending_layer_w_,
-                              pending_layer_h_, pending_layer_progress_,
-                              pending_layer_bands_, pending_layer_logical_w_,
-                              pending_layer_logical_h_);
-          pending_progress_ = false;  // 已被这次合成覆盖
-        } else if (pending_progress_) {
-          pending_progress_ = false;
-          UpdateProgress(pending_progress_value_, pending_progress_bands_);
-        }
-        if (pending_toolbar_) {
-          pending_toolbar_ = false;
-          ComposeAndPresent(layer_progress_ < 0 ? 1.0 : layer_progress_);
-        }
-        // 拖动期间不响应悬停显隐，结束后重新挂计时。
-        if (toolbar_visible_) ArmToolbarHideTimer();
-      }
+      if (dragging_) EndDrag();
       return 0;
   }
   return DefWindowProcW(hwnd, message, wparam, lparam);
