@@ -977,7 +977,9 @@ public class SyncService {
         List<JsonNode> out = new ArrayList<>(list.size());
         boolean changed = false;
         for (JsonNode e : list) {
-            if (ref.equals(deepRef(e))) {
+            // 按原始 source_ref 比较：deepRef 对 local 返回「设备+ref」组合键，
+            // 而删除是按歌操作的（同一首歌在各设备的历史里都要剪）。
+            if (ref.equals(deepEntryRef(e))) {
                 changed = true;
                 continue;
             }
@@ -1310,13 +1312,21 @@ public class SyncService {
         // 只认 play_track 不够——历史合并/镜像采用后当前曲可能不是尾部，客户端
         // 融合队列「深层尾 = 当前曲」的前提会被打破（队列位置跳变、下一首错位）。
         if (headChanged && st.getSourceRef() != null && !st.getSourceRef().isBlank()) {
-            List<String> keys = deepKeys(mergedHistory);
             String ref = st.getSourceRef();
-            if (keys.isEmpty() || !ref.equals(keys.get(keys.size() - 1))) {
-                var e = STATIC_MAPPER.createObjectNode();
-                if (st.getSource() != null) e.put("source", st.getSource());
-                e.put("source_ref", ref);
-                mergedHistory.add(e);
+            String sourceKind = st.getSource();
+            // local 曲只在那台设备上：补尾必须带上产生该 head 的设备号，
+            // 否则条目无身份（见 deepRef），下次去重就被丢掉。
+            String device = DEEP_LOCAL_KIND.equals(sourceKind)
+                    ? st.getHeadDevice() : null;
+            var candidate = STATIC_MAPPER.createObjectNode();
+            if (sourceKind != null) candidate.put("source", sourceKind);
+            candidate.put("source_ref", ref);
+            if (device != null && !device.isBlank()) candidate.put("device", device);
+            String tailKey = deepRef(candidate);
+            List<String> keys = deepKeys(mergedHistory);
+            String lastKey = keys.isEmpty() ? null : keys.get(keys.size() - 1);
+            if (tailKey != null && !tailKey.equals(lastKey)) {
+                mergedHistory.add(candidate);
                 mergedHistory = dedupeDeep(mergedHistory, capacity);
                 historyChanged = true;
             }
@@ -1615,11 +1625,42 @@ public class SyncService {
     // 深层列表合并（纯函数，可单测）
     // ------------------------------------------------------------------
 
-    /** 深层列表元素身份：与客户端现有 `source_ref` 匹配口径一致。 */
+    /** local 条目的协议标记；这类条目的文件只存在于某台设备的硬盘上。 */
+    static final String DEEP_LOCAL_KIND = "local";
+
+    /**
+     * 深层列表元素身份键。
+     *
+     * <p>{@code local} 条目按设备隔离：文件只在那一台设备上，别机永远播不了，
+     * 两台机器路径相同的两首本地歌也不能当成同一首。键为
+     * {@code local\0<device>\0<source_ref>}，缺 {@code device} 的旧数据返回
+     * null（无身份，去重时直接丢弃，与客户端 {@code deepEntryKey} 同口径）。</p>
+     *
+     * <p>其它 kind 仍只用 {@code source_ref}：同一 ref 跨源视为同一首，
+     * 保持历史口径不变。</p>
+     */
     static String deepRef(JsonNode e) {
         if (e == null || !e.isObject()) return null;
         String ref = e.path("source_ref").asText(null);
+        if (ref == null || ref.isBlank()) return null;
+        if (!DEEP_LOCAL_KIND.equals(e.path("source").asText(null))) return ref;
+        String device = e.path("device").asText(null);
+        if (device == null || device.isBlank()) return null;
+        return DEEP_LOCAL_KIND + "\u0000" + device + "\u0000" + ref;
+    }
+
+    /** 条目的原始 source_ref（忽略设备维度）：删除/展示按歌操作时用。 */
+    static String deepEntryRef(JsonNode e) {
+        if (e == null || !e.isObject()) return null;
+        String ref = e.path("source_ref").asText(null);
         return (ref == null || ref.isBlank()) ? null : ref;
+    }
+
+    /** 是否为无身份的旧 local 条目（缺 device，按丢弃处理）。 */
+    static boolean isLegacyLocalDeepEntry(JsonNode e) {
+        return e != null && e.isObject()
+                && DEEP_LOCAL_KIND.equals(e.path("source").asText(null))
+                && e.path("device").asText("").isBlank();
     }
 
     /** 过滤无效元素后的深层列表节点。 */

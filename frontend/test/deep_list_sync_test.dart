@@ -73,4 +73,51 @@ void main() {
       ['/a'],
     );
   });
+
+  group('local 条目按设备隔离', () {
+    DeepEntry local(String ref, {String? device}) => <String, dynamic>{
+          'source': 'local',
+          'source_ref': ref,
+          if (device != null) 'device': device,
+        };
+
+    test('身份键：local 带 device 用组合键，缺 device 无身份', () {
+      expect(deepEntryKey(local('/m/a.flac', device: 'dev-a')),
+          'local\u0000dev-a\u0000/m/a.flac');
+      expect(deepEntryKey(local('/m/a.flac')), isNull);
+      // 非 local 仍只用 source_ref，不受设备维度影响
+      expect(deepEntryKey(<String, dynamic>{
+        'source': 'webdav',
+        'source_ref': '/d/a.flac',
+      }), '/d/a.flac');
+    });
+
+    test('两台设备路径相同的本地歌不是同一首', () {
+      expect(
+        deepEntryKey(local('/m/a.flac', device: 'dev-a')),
+        isNot(deepEntryKey(local('/m/a.flac', device: 'dev-b'))),
+      );
+    });
+
+    test('去重：不同设备同路径各留一条，缺 device 的旧数据被丢弃', () {
+      final merged = dedupeDeepEntries([
+        local('/m/a.flac', device: 'dev-a'),
+        local('/m/a.flac', device: 'dev-b'),
+        local('/m/legacy.flac'), // 旧数据，无 device
+      ], 10);
+      expect(merged.length, 2);
+      expect(merged.every((e) => e['device'] != null), isTrue);
+    });
+
+    test('三向合并：local 旧数据不参与，也不影响其它 kind', () {
+      final merged = mergeDeepLists(
+        base: entries(['/a']),
+        server: [...entries(['/a']), local('/m/legacy.flac')],
+        device: [...entries(['/a']), local('/m/a.flac', device: 'dev-a')],
+        capacity: 10,
+      );
+      expect(refsOf(merged), ['/a', '/m/a.flac']);
+      expect(merged.last['device'], 'dev-a');
+    });
+  });
 }

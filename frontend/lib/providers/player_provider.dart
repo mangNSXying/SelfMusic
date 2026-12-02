@@ -307,6 +307,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 关联转码 API（阶段6）。
   void attachApi(dynamic api) {
     _transcodeApi = api;
+    // 预热设备号：深层列表的 local 条目在恢复（同步前缀）阶段就要按设备过滤，
+    // 那时 await 不了，只能读这个缓存值。
+    unawaited(_primeClientId());
+  }
+
+  Future<void> _primeClientId() async {
+    final api = _transcodeApi;
+    if (api == null) return;
+    try {
+      final v = await api.getClientId() as String?;
+      if (v != null && v.isNotEmpty) _cachedClientId = v;
+    } catch (_) {}
   }
 
   /// 断点事件节流：同歌 25s 内不重复入队（切歌立即入队）。
@@ -5359,17 +5371,27 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _bpSkipLog.reset();
       final sourceId = idx.sourceUuidOf(cur.sourceKey);
       final dl = _deepList;
-      // 深层列表以身份数组随断点携带（有序 {source, source_ref}），对端按身份重建。
+      // local 源的文件只在本机硬盘上，别机永远播不了：身份必须带设备维度，
+      // 否则两台机器路径相同的两首本地歌会被服务端当成同一首，别机也无法把它
+      // 从自己的历史里剔除（会每轮被丢弃、钉住 deepLen）。
+      final localDevice = await _currentClientId();
+      // 深层列表以身份数组随断点携带（有序 {source, source_ref[, device]}）。
       final deepList = <DeepEntry>[
         for (final s in (dl?.entries ?? const <Song>[]))
           if (s.source.isNotEmpty && s.sourceRef.isNotEmpty)
-            <String, dynamic>{'source': s.source, 'source_ref': s.sourceRef},
+            <String, dynamic>{
+              'source': s.source,
+              'source_ref': s.sourceRef,
+              if (s.source == kDeepLocalKind && localDevice != null)
+                'device': localDevice,
+            },
       ];
       // base = 上次与服务端确认的深层列表。本地若只是在其后追加，合并只消费
       // deep_added 后缀，服务端保留另一设备并发的分支；pop/replace/clear 等
       // 非追加操作则带全量 base 走三向合并（第一版自动裁决，不做冲突弹窗）。
       // deep_list 仍随载荷携带：用于服务端首写兜底、无合并回执时确认 base。
-      final base = parseDeepEntries(idx.breakpointBaseDeepList(uuid));
+      final base = _withLocalDevice(
+          parseDeepEntries(idx.breakpointBaseDeepList(uuid)), localDevice);
       // 本机确认死掉的深层条目：随本次推送请服务端剪掉其历史里的同一 ref。
       // 不带上就会每轮被快照送回、又被本机丢弃，令本地历史恒少几条（切歌落点
       // 按 deepLen 切基座，长度钉住 = 落点钉住 = 两首歌打转）。
@@ -6348,20 +6370,45 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final seen = <String>{};
       var dropped = 0;
       final droppedRefs = <({String? kind, String ref})>[];
+      final hasLocal = _hasLocalSource();
+      final myDevice = _cachedClientId;
       List<DirectSourceRow>? sources;
       for (final e in raw) {
         if (e is! Map) continue;
         final ref = e['source_ref'];
         if (ref is! String || ref.isEmpty) continue;
-        // 服务端身份就是 source_ref（跨源同 ref 视为同一首），去重口径一致。
-        if (!seen.add(ref)) continue;
+        final kind = e['source'];
+        // local 条目按设备隔离：别机的本地歌永远播不了，旧数据（无 device）
+        // 也无身份。两者都在这里丢弃，不能让它们拉低本地历史长度。
+        if (kind == kDeepLocalKind) {
+          final reason = e['device'] is! String || (e['device'] as String).isEmpty
+              ? '无 device（旧数据）'
+              : (e['device'] as String) != myDevice
+                  ? '别机的 local（device=${e['device']}）'
+                  : !hasLocal
+                      ? '本机无 local 源'
+                      : null;
+          if (reason != null) {
+            dropped++;
+            perfLog('deep.dropDev', 'kind=local ref=$ref reason=$reason');
+            continue;
+          }
+        }
+        final entryKey =
+            deepEntryKey(<String, dynamic>{
+              if (kind is String) 'source': kind,
+              'source_ref': ref,
+              if (e['device'] is String) 'device': e['device'],
+            });
+        // 服务端身份就是 source_ref（跨源同 ref 视为同一首），去重口径一致；
+        // local 条目按设备+ref 区分，见 [deepEntryKey]。
+        if (entryKey == null || !seen.add(entryKey)) continue;
         final i = _refIndexOf(refIndex, ref);
         if (i >= 0) {
           out.add(songs[i]);
           continue;
         }
         sources ??= _index?.listSources() ?? const [];
-        final kind = e['source'];
         final ext = _resolveDeepRef(kind is String ? kind : null, ref, sources);
         if (ext != null) {
           out.add(ext);
@@ -6671,6 +6718,45 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final dl = _deepList;
     if (idx == null || key == null || dl == null) return;
     idx.saveDeepList(key, jsonEncode(dl.toJson()));
+  }
+
+  /// 本机配对后的设备号（clientId）：深层列表里 local 条目的设备维度。
+  ///
+  /// 未配对返回 null——此时本机不参与同步，不产生断点推送，也就无需过滤。
+  /// 复用 [attachApi] 注入的 ApiClient，不新增依赖。
+  String? _cachedClientId;
+
+  Future<String?> _currentClientId() async {
+    final cached = _cachedClientId;
+    if (cached != null) return cached;
+    final api = _transcodeApi;
+    if (api == null) return null;
+    try {
+      final v = await api.getClientId() as String?;
+      if (v == null || v.isEmpty) return null;
+      _cachedClientId = v;
+      return v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 给 local 条目补当前设备的 `device`（base 从库里读时缺该字段）。
+  List<DeepEntry> _withLocalDevice(List<DeepEntry> entries, String? device) {
+    if (device == null) return entries;
+    return [
+      for (final e in entries)
+        if (e['source'] == kDeepLocalKind && (e['device'] as String?) == null)
+          <String, dynamic>{...e, 'device': device}
+        else
+          e,
+    ];
+  }
+
+  /// 本机是否有 local 源（深层里 local 条目能否被表示的前提）。
+  bool _hasLocalSource() {
+    final sources = _index?.listSources() ?? const <DirectSourceRow>[];
+    return sources.any((s) => s.enabled && s.kind == kDeepLocalKind);
   }
 
   /// 深层列表状态埋点（排查「切歌在两首之间打转」）。
