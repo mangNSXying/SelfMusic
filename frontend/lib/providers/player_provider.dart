@@ -360,9 +360,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   String? _v2ServerEpoch;
 
-  /// 下一次断点事件的意图（由用户/播放器操作显式设置；null=自动判断）。
-  String? _nextBpIntent;
-
   /// 协议 v2 能力切换（SyncEngine 收到服务端声明后调用）。
   ///
   /// [serverEpoch] 变化意味着服务端 revision 空间重建：清本地已应用版本，
@@ -3328,9 +3325,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       unawaited(_equalizer?.apply(commit: true) ?? Future<void>.value());
       // 切歌即时同步：断点先落 outbox 再 poke（自动续播/手动点播同一路径）。
       // 恢复装载不产生 head 事件：启动恢复只是应用状态，不是用户操作。
+      //
+      // intent 必须**随本次调用直传**，不能用共享字段中转：`_saveState` 内部有
+      // await，让出期间位置流会插进来跑一轮 `_maybeSaveState`。共享字段会被它
+      // 抢先读走（且把 _lastBpKey 设好），等本次调用回来时又读到同一个值，
+      // 于是同一次切歌推出两条 play_track——第二条带着已经增长过的 deep_list
+      // 和没前进的 base，把同一格重复当成 deep_added 追加（abcd → abcdd）。
       if (emitBreakpoint) {
-        _nextBpIntent = 'play_track';
-        _pokeSyncAfterSave(() => _saveState(position, src: 'play'));
+        _pokeSyncAfterSave(
+            () => _saveState(position, intent: 'play_track', src: 'play'));
       } else {
         unawaited(_saveState(position, enqueueBreakpoint: false, src: 'play'));
       }
@@ -5261,10 +5264,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       String src = '-'}) async {
     final idx = _index;
     if (idx == null || _queue.isEmpty || _current == null) return;
-    // 诊断：谁发起的这一次落盘（play 即时 / 位置流 / 强制），以及此刻
-    // _nextBpIntent 是否还悬着——同一次切歌两条 play_track 的关键证据。
+    // 诊断：谁发起的这一次落盘（play 即时 / 位置流 / 强制），以及显式 intent。
     perfLog('bp.saveState',
-        'src=$src next=${_nextBpIntent ?? '-'} intent=${intent ?? '-'} '
+        'src=$src intent=${intent ?? '-'} '
         'pos=${pos.inMilliseconds}ms entries=${_deepList?.length ?? -1}');
     await idx.savePlayState(
       _encodedQueue(),
@@ -5333,8 +5335,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _logBpSkip('启动收敛未完成（暂不推送，防旧态盖新）');
       return;
     }
-    final requestedIntent = _nextBpIntent;
-    _nextBpIntent = null;
     final uuid = _syncPlaylistUuid;
     final cur = _current;
     if (uuid == null || cur == null) {
@@ -5353,15 +5353,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final key = '$uuid|${cur.source}|${cur.sourceRef}';
-    final autoIntent = key != _lastBpKey ? 'play_track' : 'progress';
-    final bpIntent =
-        _breakpointV2 ? (intent ?? requestedIntent ?? autoIntent) : null;
-    // 诊断：同一次切歌出现两条 play_track 的成因定位。三个来源谁生效要看清，
-    // 以及 _lastBpKey / 节流窗口当时的实际状态。
+    // head 意图只由显式参数给出（`_play` 的切歌是唯一需要产生 play_track 的
+    // 路径，且它已经直传 intent）。这里不再按「当前曲变了」反推意图：
+    // 位置流也会改 key，反推会把一条普通心跳升格成真实操作，重复参与 head 仲裁。
+    final bpIntent = _breakpointV2 ? (intent ?? 'progress') : null;
+    // 诊断：确认显式参数是否生效，以及节流窗口状态。
     perfLog(
         'bp.intent',
-        'requested=$requestedIntent param=$intent auto=$autoIntent '
-        'bpIntent=$bpIntent lastBpKeyHit=${_lastBpKey == key} '
+        'param=$intent bpIntent=$bpIntent '
+        'lastBpKeyHit=${_lastBpKey == key} '
         'sinceLastMs=${nowMs - _lastBpAtMs} pos=${pos.inMilliseconds}ms '
         'force=$force entries=${_deepList?.length ?? -1}');
     // occurred_at 语义=「最后操作时间」：非强制的落盘补写（回前台/退后台/退出
