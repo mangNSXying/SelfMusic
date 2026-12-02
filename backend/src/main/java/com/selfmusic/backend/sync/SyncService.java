@@ -1115,14 +1115,14 @@ public class SyncService {
                         : ApplyOutcome.none().withBreakpoint(signal);
             }
 
-            // 纯追加：服务端当前分支 + 设备新增后缀。服务端无历史时用设备全量
-            // 兜底（新库/旧行没有可追加的 base）。过期补推保持既有顺序，
+            // 纯追加：服务端历史原样保留，只接上设备新增的后缀。服务端无历史时
+            // 用设备全量兜底（新库/旧行没有可追加的 base）。过期补推保持既有顺序，
             // 只追加新条目（见 v2 分支同名注释）。
             List<JsonNode> merged = (serverMissing && incoming != null)
                     ? dedupeDeep(incoming, capacity)
                     : (staleEvent(ev, st)
                             ? appendNewOnly(server, added, capacity)
-                            : appendDeepAdded(server, added, capacity));
+                            : appendDeepAdded(server, added, legacyBase(p), capacity));
             boolean changedFromIncoming = incoming == null
                     || !sameDeepKeys(merged, incoming);
             st.setDeepListJson(deepJson(merged));
@@ -1199,7 +1199,7 @@ public class SyncService {
                     ? dedupeDeep(incoming, capacity)
                     : (staleEvent(ev, st)
                             ? appendNewOnly(server, added, capacity)
-                            : appendDeepAdded(server, added, capacity));
+                            : appendDeepAdded(server, added, legacyBase(p), capacity));
             historyChanged = !sameDeepKeys(mergedHistory, server);
         } else if (incoming != null) {
             // 没带 base 的 v2 客户端：以服务端为 base 做三向合并，避免整表覆盖；
@@ -1323,11 +1323,13 @@ public class SyncService {
             candidate.put("source_ref", ref);
             if (device != null && !device.isBlank()) candidate.put("device", device);
             String tailKey = deepRef(candidate);
-            List<String> keys = deepKeys(mergedHistory);
-            String lastKey = keys.isEmpty() ? null : keys.get(keys.size() - 1);
+            // 只比尾部：服务端历史是栈，同一首可在多处出现，建全表 set 既无意义又多 O(n)。
+            String lastKey = mergedHistory.isEmpty()
+                    ? null : deepRef(mergedHistory.get(mergedHistory.size() - 1));
             if (tailKey != null && !tailKey.equals(lastKey)) {
                 mergedHistory.add(candidate);
-                mergedHistory = dedupeDeep(mergedHistory, capacity);
+                // 只裁容量：补尾不得把历史里的重复压掉（栈语义）。
+                mergedHistory = trimDeep(mergedHistory, capacity);
                 historyChanged = true;
             }
         }
@@ -1716,30 +1718,78 @@ public class SyncService {
         return out;
     }
 
-    static List<JsonNode> dedupeDeep(List<JsonNode> list, int capacity) {
-        LinkedHashMap<String, JsonNode> byRef = new LinkedHashMap<>();
-        for (JsonNode e : list) {
-            String ref = deepRef(e);
-            if (ref == null) continue;
-            byRef.remove(ref);
-            byRef.put(ref, e);
-        }
-        List<JsonNode> out = new ArrayList<>(byRef.values());
+    /**
+     * 只按容量从最旧端裁剪，**保留重复**。
+     *
+     * <p>服务端深层历史是本地栈的原样副本（`DEVELOPER.md:1164` 的「有界历史栈」），
+     * 同一首歌允许出现多次。裁剪只发生在容量溢出时，从最旧端丢。</p>
+     */
+    static List<JsonNode> trimDeep(List<JsonNode> list, int capacity) {
         int cap = Math.max(0, capacity);
+        // 容量 0 = 歌单无条目：历史无意义，清空（沿用旧 dedupeDeep 的收尾语义）。
+        if (cap <= 0) return List.of();
+        List<JsonNode> out = new ArrayList<>(list.size());
+        for (JsonNode e : list) {
+            if (deepRef(e) == null) continue;
+            out.add(e);
+        }
         if (out.size() > cap) {
             out = new ArrayList<>(out.subList(out.size() - cap, out.size()));
         }
         return out;
     }
 
-    /** 纯追加：服务端当前分支 + 设备新增后缀。 */
+    /**
+     * 只对**变更段**去重：按 ref 保留最后一条。
+     *
+     * <p>用于分支拼接与追加后缀——这些是本次新产生的部分，同一首歌重复提交只应
+     * 生效一次。绝不作用于服务端已有历史（那是栈，重复是合法的）。</p>
+     */
+    static List<JsonNode> dedupeChanged(List<JsonNode> changed) {
+        LinkedHashMap<String, JsonNode> byRef = new LinkedHashMap<>();
+        for (JsonNode e : changed) {
+            String ref = deepRef(e);
+            if (ref == null) continue;
+            byRef.remove(ref);
+            byRef.put(ref, e);
+        }
+        return new ArrayList<>(byRef.values());
+    }
+
+    /**
+     * 按容量裁剪 + 对变更段去重（等价于旧的 {@code dedupeDeep}）。
+     *
+     * <p>保留给「整段都是新数据」的路径：首次写入种子、旧客户端整表覆盖。
+     * 历史合并路径一律改用 {@link #trimDeep} / {@link #dedupeChanged}。</p>
+     */
+    static List<JsonNode> dedupeDeep(List<JsonNode> list, int capacity) {
+        return trimDeep(dedupeChanged(list), capacity);
+    }
+
+    /**
+     * 纯追加：服务端已有历史**原样保留**，只把 {@code added} 里真正新增的部分
+     * 去重后接在尾部。
+     *
+     * <p>{@code base} 为双方确认过的共同前缀：{@code added} 中超出它的部分才是
+     * 本次新播。服务端历史不做任何去重——栈里的重复是合法的播放记录。</p>
+     */
     static List<JsonNode> appendDeepAdded(List<JsonNode> server,
                                           List<JsonNode> added,
+                                          List<JsonNode> base,
                                           int capacity) {
-        List<JsonNode> out = new ArrayList<>(server.size() + added.size());
-        out.addAll(server);
-        out.addAll(added);
-        return dedupeDeep(out, capacity);
+        Set<String> known = base == null
+                ? Set.of()
+                : new HashSet<>(deepKeys(base));
+        List<JsonNode> fresh = new ArrayList<>();
+        for (JsonNode e : added) {
+            String ref = deepRef(e);
+            if (ref == null) continue;
+            if (known.contains(ref)) continue;
+            fresh.add(e);
+        }
+        List<JsonNode> out = new ArrayList<>(server);
+        out.addAll(dedupeChanged(fresh));
+        return trimDeep(out, capacity);
     }
 
     /**
@@ -1751,6 +1801,17 @@ public class SyncService {
         return ev != null && ev.occurred_at() != null && st != null
                 && st.getLastEventAt() != null
                 && ev.occurred_at().isBefore(st.getLastEventAt());
+    }
+
+    /**
+     * legacy 追加路径的 base：客户端若带了 {@code base_deep_list} 就用它做
+     * 「哪些是真正新增」的判据；没带则返回 null（退化为「后缀整体当新增」）。
+     */
+    static List<JsonNode> legacyBase(JsonNode p) {
+        if (p == null || !p.has("base_deep_list") || !p.path("base_deep_list").isArray()) {
+            return null;
+        }
+        return deepNodes(p.path("base_deep_list"));
     }
 
     /** 追加服务端没有的新条目并保持既有顺序；容量溢出只裁最旧端。 */
@@ -1774,21 +1835,40 @@ public class SyncService {
 
     /**
      * 三向列表合并：C=base/server/device 最长公共前缀，
-     * result = C + server[C:] + device[C:]（去重保留最后、按容量裁头）。
+     * result = C + server[C:] + device[C:]，按容量裁头。
      *
-     * 快路径保证非追加操作可自动裁决：
-     * - server==base：设备分支（含 pop/replace/clear）胜出；
-     * - device==base：服务端分支胜出（本设备未改历史，不抹对端）；
-     * - server==device：幂等收敛。
-     * 两端都改时先保留服务端分支、再接设备分支，并以设备分支为末尾。
+     * <p>去重范围只限**拼接处**：{@code device[C:]} 里若出现与 {@code server[C:]}
+     * 相同的身份，说明两侧都记了同一首歌，只保留设备侧那条（更新）。公共前缀 {@code C}
+     * 与 {@code server[C:]} 内部**一律不去重**——服务端历史是栈，重复是合法的播放记录。</p>
+     *
+     * <p>快路径保证非追加操作可自动裁决：</p>
+     * <ul>
+     *   <li>server==base：设备分支（含 pop/replace/clear）胜出，追加到服务端历史尾部；</li>
+     *   <li>device==base：服务端分支胜出（本设备未改历史，不抹对端）；</li>
+     *   <li>server==device：幂等收敛。</li>
+     * </ul>
      */
     static List<JsonNode> mergeDeepLists(List<JsonNode> base,
                                          List<JsonNode> server,
                                          List<JsonNode> device,
                                          int capacity) {
-        if (sameDeepKeys(server, base)) return dedupeDeep(device, capacity);
-        if (sameDeepKeys(device, base)) return dedupeDeep(server, capacity);
-        if (sameDeepKeys(server, device)) return dedupeDeep(server, capacity);
+        if (sameDeepKeys(server, base)) {
+            // 服务端没动、本设备改了。改分两种：
+            // - 纯追加（device 以 base 为前缀）：后缀接到服务端历史尾部，
+            //   保住对端此期间可能合并过的内容；
+            // - 非追加（pop/clear/replace）：本分支就是权威状态，直接用 device。
+            List<String> bk = deepKeys(base);
+            List<String> dk = deepKeys(device);
+            boolean isAppend = bk.size() <= dk.size() && commonPrefix(bk, dk) == bk.size();
+            if (!isAppend) return trimDeep(device, capacity);
+            int c = commonPrefix(bk, dk);
+            List<JsonNode> out = new ArrayList<>(server);
+            out.addAll(withoutKeys(device.subList(c, device.size()),
+                    new HashSet<>(deepKeys(server))));
+            return trimDeep(out, capacity);
+        }
+        if (sameDeepKeys(device, base)) return trimDeep(server, capacity);
+        if (sameDeepKeys(server, device)) return trimDeep(server, capacity);
 
         List<String> bk = deepKeys(base);
         List<String> sk = deepKeys(server);
@@ -1801,8 +1881,30 @@ public class SyncService {
         List<JsonNode> out = new ArrayList<>();
         out.addAll(base.subList(0, c));
         out.addAll(server.subList(c, server.size()));
-        out.addAll(device.subList(c, device.size()));
-        return dedupeDeep(out, capacity);
+        // 只在拼接处去掉与服务端分支重复的身份；服务端分支内部保持原样。
+        out.addAll(withoutKeys(device.subList(c, device.size()),
+                new HashSet<>(sk.subList(c, sk.size()))));
+        return trimDeep(out, capacity);
+    }
+
+    /** 两串 key 的最长公共前缀长度。 */
+    static int commonPrefix(List<String> a, List<String> b) {
+        int max = Math.min(a.size(), b.size());
+        int c = 0;
+        while (c < max && a.get(c).equals(b.get(c))) c++;
+        return c;
+    }
+
+    /** 过滤掉 key 落在 {@code drop} 里的条目（保持顺序，保留重复中的首个之外的？否——全删）。 */
+    static List<JsonNode> withoutKeys(List<JsonNode> list, Set<String> drop) {
+        if (drop.isEmpty()) return new ArrayList<>(list);
+        List<JsonNode> out = new ArrayList<>(list.size());
+        for (JsonNode e : list) {
+            String ref = deepRef(e);
+            if (ref != null && drop.contains(ref)) continue;
+            out.add(e);
+        }
+        return out;
     }
 
     static String deepJson(List<JsonNode> list) {

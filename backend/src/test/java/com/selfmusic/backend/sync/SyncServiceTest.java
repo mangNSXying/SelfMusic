@@ -618,15 +618,29 @@ class SyncServiceTest {
     }
 
     @Test
-    void appendDeepAddedDedupesKeepLastAndTrimsOldest() throws Exception {
+    void appendDeepAddedKeepsServerStackAndTrimsOldest() throws Exception {
+        // 服务端历史是栈：重复合法，added 里的 b 不得抹掉 server 里较早的 b。
         List<JsonNode> merged = SyncService.appendDeepAdded(
-                nodes("a", "b", "c"), nodes("b", "d"), 4);
-        // b 在设备后缀中再次出现 → 去掉较早位置，保留最后位置（尾部最新）。
-        assertEquals(List.of("a", "c", "b", "d"), refs(merged));
+                nodes("a", "b", "c"), nodes("b", "d"), null, 4);
+        assertEquals(List.of("b", "c", "b", "d"), refs(merged));
 
-        // 容量溢出只裁最旧端，保留两设备最近的尾部。
+        // 有 base 时，added 里落在 base 内的不算新增。
+        assertEquals(List.of("a", "b", "c", "d"), refs(SyncService.appendDeepAdded(
+                nodes("a", "b", "c"), nodes("b", "d"), nodes("a", "b"), 10)));
+
+        // 容量溢出只裁最旧端。
         assertEquals(List.of("b", "c", "d"), refs(SyncService.appendDeepAdded(
-                nodes("a", "b", "c"), nodes("d"), 3)));
+                nodes("a", "b", "c"), nodes("d"), null, 3)));
+    }
+
+    @Test
+    void mergeDeepListsKeepsServerStackDuplicates() throws Exception {
+        // 服务端历史已有重复（a 出现两次）：合并不得把它压成集合。
+        assertEquals(List.of("a", "a", "b", "d"), refs(SyncService.mergeDeepLists(
+                nodes("a"), nodes("a", "a", "b"), nodes("a", "b", "d"), 10)));
+        // 设备分支与服务端尾部重复的身份只在拼接处去掉一份。
+        assertEquals(List.of("a", "b", "c"), refs(SyncService.mergeDeepLists(
+                nodes("a"), nodes("a", "b"), nodes("a", "b", "c"), 10)));
     }
 
     @Test

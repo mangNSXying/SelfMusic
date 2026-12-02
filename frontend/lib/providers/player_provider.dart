@@ -5721,11 +5721,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final songs =
         _deepListFromMirror(jsonEncode(merged), _fusedBase!, refIndex);
     if (songs.isEmpty && merged.isNotEmpty) return;
-    // 服务端已确认的分支（按本机歌单解析）；base 必须取它而不是本地 merged：
-    // push 在途期间新播的 X 只在本地，base=merged+X 会让下一轮误判成
-    // “无新增”而永远不把 X 推上去。base=server 时下一轮正好把 X 作为后缀补推。
-    final serverSongs =
-        _deepListFromMirror(jsonEncode(server), _fusedBase!, refIndex);
     _deepList = DeepListController(capacity: capacity, entries: songs);
     _persistDeepList();
     _rebuildFusedQueue(target: _current);
@@ -5748,15 +5743,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final idx = _index;
     if (idx != null) {
       try {
+        // base 取服务端已确认的原始条目（栈，逐条保序含重复、含 local 的
+        // device）；不能经 Song 解析——那会丢重复、也丢 device。
+        // 为什么取 server 而非本地 merged：push 在途期间新播的 X 只在本地，
+        // base=merged+X 会让下一轮误判成「无新增」而永远不把 X 推上去；
+        // base=server 时下一轮正好把 X 作为后缀补推。
         await idx.setBreakpointBaseDeepList(
             uuid,
-            jsonEncode([
-              for (final s in serverSongs)
-                <String, dynamic>{
-                  'source': s.source,
-                  'source_ref': s.sourceRef,
-                },
-            ]),
+            jsonEncode(server),
             historyRev: historyRev ?? (snapshot['history_rev'] as num?)?.toInt());
       } catch (_) {}
     }
@@ -6244,13 +6238,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           detail: 'mirrorSongs=${songs.length} cleared=$mirrorCleared '
               'uuid=${m.playlistUuid}');
       // base 只跟本机实际采用的深层列表对齐（空镜像=服务端明确清空）。
-      adoptedBaseJson = jsonEncode([
-        for (final s in dlEntries)
-          <String, dynamic>{
-            'source': s.source,
-            'source_ref': s.sourceRef,
-          },
-      ]);
+      // 直接取镜像原始条目（保留栈的重复与 local 的 device），只滤掉本机无法
+      // 表示的——经 Song 重建会丢这两样。
+      adoptedBaseJson = jsonEncode(
+          _deepEntriesFromMirror(rawDeep, songs, refIndex));
     }
     final swResolve = Stopwatch()..start();
     if (prevBase != null && _sameSongRefs(songs, prevBase)) {
@@ -6367,7 +6358,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final raw = jsonDecode(deepListJson);
       if (raw is! List) return const [];
       final out = <Song>[];
-      final seen = <String>{};
       var dropped = 0;
       final droppedRefs = <({String? kind, String ref})>[];
       final hasLocal = _hasLocalSource();
@@ -6394,15 +6384,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             continue;
           }
         }
+        // 不去重：深层列表是「有界历史栈」，同一首歌的多次播放是合法记录
+        // （DEVELOPER.md:1164）。这里只做 local 的设备归属过滤。
         final entryKey =
             deepEntryKey(<String, dynamic>{
               if (kind is String) 'source': kind,
               'source_ref': ref,
               if (e['device'] is String) 'device': e['device'],
             });
-        // 服务端身份就是 source_ref（跨源同 ref 视为同一首），去重口径一致；
-        // local 条目按设备+ref 区分，见 [deepEntryKey]。
-        if (entryKey == null || !seen.add(entryKey)) continue;
+        if (entryKey == null) continue;
         final i = _refIndexOf(refIndex, ref);
         if (i >= 0) {
           out.add(songs[i]);
@@ -6460,6 +6450,52 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (dead.isEmpty) return;
     perfLog('deep.reap', 'uuid=$uuid n=${dead.length} refs=${dead.join(",")}');
     unawaited(idx.recordDeepRemovals([uuid], dead));
+  }
+
+  /// 镜像身份列表 → 本机可表示的**原始条目**（保持顺序与重复）。
+  ///
+  /// 与 [_deepListFromMirror] 同过滤口径（local 按设备归属、本机解析不到的丢），
+  /// 但输出原始 `{source, source_ref[, device]}` 而非 Song：写 `breakpoint_sync_base`
+  /// 时必须保留栈的重复与 local 的设备维度，经 Song 重建会丢这两样。
+  List<DeepEntry> _deepEntriesFromMirror(
+      String? deepListJson, List<Song> songs, Map<String, int> refIndex) {
+    if (deepListJson == null || deepListJson.isEmpty) return const [];
+    try {
+      final raw = jsonDecode(deepListJson);
+      if (raw is! List) return const [];
+      final hasLocal = _hasLocalSource();
+      final myDevice = _cachedClientId;
+      List<DirectSourceRow>? sources;
+      final out = <DeepEntry>[];
+      for (final e in raw) {
+        if (e is! Map) continue;
+        final ref = e['source_ref'];
+        if (ref is! String || ref.isEmpty) continue;
+        final kind = e['source'];
+        if (kind == kDeepLocalKind) {
+          final device = e['device'];
+          if (device is! String || device.isEmpty) continue;
+          if (device != myDevice || !hasLocal) continue;
+        }
+        final entry = <String, dynamic>{
+          if (kind is String) 'source': kind,
+          'source_ref': ref,
+          if (e['device'] is String) 'device': e['device'],
+        };
+        if (deepEntryKey(entry) == null) continue;
+        final i = _refIndexOf(refIndex, ref);
+        if (i >= 0) {
+          out.add(entry);
+          continue;
+        }
+        sources ??= _index?.listSources() ?? const [];
+        final ext = _resolveDeepRef(kind is String ? kind : null, ref, sources);
+        if (ext != null) out.add(entry);
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// 歌单外的深层条目兜底：按协议 kind 在各启用源里按 ref（含编码变体）找歌。

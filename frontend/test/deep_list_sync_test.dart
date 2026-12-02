@@ -52,13 +52,25 @@ void main() {
     );
   });
 
-  test('纯追加去重保留最后，容量溢出只裁最旧端', () {
+  test('纯追加：已有历史原样保留，只接新增，容量溢出只裁最旧端', () {
+    // 服务端历史是栈，重复合法：server 里的 b 不会被 added 的 b 抹掉，
+    // 结果是 server + added 的追加，按容量从头部裁。
     final merged = appendDeepAdded(
       entries(['/a', '/b', '/c']),
       entries(['/b', '/d']),
       4,
     );
-    expect(refsOf(merged), ['/a', '/c', '/b', '/d']);
+    expect(refsOf(merged), ['/b', '/c', '/b', '/d']);
+    // 有 base 时，added 里落在 base 内的不算新增。
+    expect(
+      refsOf(appendDeepAdded(
+        entries(['/a', '/b', '/c']),
+        entries(['/b', '/d']),
+        10,
+        base: entries(['/a', '/b']),
+      )),
+      ['/a', '/b', '/c', '/d'],
+    );
     expect(
       refsOf(appendDeepAdded(entries(['/a', '/b', '/c']), entries(['/d']), 3)),
       ['/b', '/c', '/d'],
