@@ -1840,7 +1840,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (idx == null) return;
     try {
       await idx.flushWrites();
-      if (_hasPlayScene) await _saveState(position);
+      if (_hasPlayScene) await _saveState(position, src: 'background');
     } catch (e) {
       debugPrint('[play] 退后台落库失败（忽略）: $e');
     }
@@ -1850,7 +1850,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _saveStateNow() async {
     if (!_hasPlayScene) return;
     try {
-      await _saveState(position);
+      await _saveState(position, src: 'foreground');
     } catch (e) {
       debugPrint('[play] 回前台写断点失败（忽略）: $e');
     }
@@ -2004,7 +2004,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           await player.seek(pos);
         } catch (_) {}
       }
-      _saveState(player.position);
+      _saveState(player.position, src: 'reload');
       notifyListeners();
       _syncSystemMedia();
       return true;
@@ -3330,9 +3330,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 恢复装载不产生 head 事件：启动恢复只是应用状态，不是用户操作。
       if (emitBreakpoint) {
         _nextBpIntent = 'play_track';
-        _pokeSyncAfterSave(() => _saveState(position));
+        _pokeSyncAfterSave(() => _saveState(position, src: 'play'));
       } else {
-        unawaited(_saveState(position, enqueueBreakpoint: false));
+        unawaited(_saveState(position, enqueueBreakpoint: false, src: 'play'));
       }
       // 深层列表维护：歌单内播放推入末尾；外部点歌替换末尾。
       // 恢复装载（emitBreakpoint=false）不是真实播放操作，绝不能借 pushPlayed
@@ -5222,7 +5222,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         } catch (_) {}
       }
       if (!alive()) return;
-      _saveState(position);
+      _saveState(position, src: 'transcodeSeek');
       notifyListeners();
       _syncSystemMedia();
     } catch (e) {
@@ -5248,16 +5248,24 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         now.difference(_lastStateSave!) >= _stateSaveInterval) {
       _lastStateSave = now;
       _lastSavedSongKey = key;
-      unawaited(_saveState(pos));
+      perfLog('bp.saveState',
+          'src=position songChanged=$songChanged pos=${pos.inMilliseconds}ms');
+      unawaited(_saveState(pos, src: 'position'));
     }
   }
 
   Future<void> _saveState(Duration pos,
       {bool forceBreakpoint = false,
       bool enqueueBreakpoint = true,
-      String? intent}) async {
+      String? intent,
+      String src = '-'}) async {
     final idx = _index;
     if (idx == null || _queue.isEmpty || _current == null) return;
+    // 诊断：谁发起的这一次落盘（play 即时 / 位置流 / 强制），以及此刻
+    // _nextBpIntent 是否还悬着——同一次切歌两条 play_track 的关键证据。
+    perfLog('bp.saveState',
+        'src=$src next=${_nextBpIntent ?? '-'} intent=${intent ?? '-'} '
+        'pos=${pos.inMilliseconds}ms entries=${_deepList?.length ?? -1}');
     await idx.savePlayState(
       _encodedQueue(),
       _idx,
@@ -5285,7 +5293,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     _pokeSyncAfterSave(
-        () => _saveState(pos, forceBreakpoint: true, intent: intent));
+        () => _saveState(pos, forceBreakpoint: true, intent: intent, src: 'forced'));
   }
 
   /// 关闸（启动恢复发起时）：见 [_bootConverged]。兜底超时防「同步从未
@@ -5348,6 +5356,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final autoIntent = key != _lastBpKey ? 'play_track' : 'progress';
     final bpIntent =
         _breakpointV2 ? (intent ?? requestedIntent ?? autoIntent) : null;
+    // 诊断：同一次切歌出现两条 play_track 的成因定位。三个来源谁生效要看清，
+    // 以及 _lastBpKey / 节流窗口当时的实际状态。
+    perfLog(
+        'bp.intent',
+        'requested=$requestedIntent param=$intent auto=$autoIntent '
+        'bpIntent=$bpIntent lastBpKeyHit=${_lastBpKey == key} '
+        'sinceLastMs=${nowMs - _lastBpAtMs} pos=${pos.inMilliseconds}ms '
+        'force=$force entries=${_deepList?.length ?? -1}');
     // occurred_at 语义=「最后操作时间」：非强制的落盘补写（回前台/退后台/退出
     // 落盘、周期保存）只在断点**真的变了**（切歌/位置前进）时才入队；暂停态
     // 原样补写直接跳过——否则会把本机陈旧断点盖上 now 推上服务端。
@@ -7232,7 +7248,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 延迟装载态没有真实播放器位置（idle=0）：用乐观断点落库，否则
     // 冷启动后未播放就退出会把断点清零。播放页进度条会构造播放器，故
     // 不能只在 p == null 分支兜底。
-    await _saveState(_positionForPersist);
+    await _saveState(_positionForPersist, src: 'shutdown');
     // 退出前等写隔离队列落库（否则最后断点/设置随进程一起消失）。
     try {
       await _index?.flushWrites();
@@ -7277,7 +7293,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final p = _player;
     _player = null;
     if (p != null) {
-      unawaited(_saveState(_positionForPersist));
+      unawaited(_saveState(_positionForPersist, src: 'exit'));
       unawaited(p.dispose());
     }
     super.dispose();
