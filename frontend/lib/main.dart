@@ -665,6 +665,17 @@ class _RootState extends State<Root> with TickerProviderStateMixin {
       if (!mounted) return;
       await context.read<PlayerProvider>().onBreakpointAckedOps(ops);
     };
+    // 同步/SSE 的断网→恢复边沿：直播转码流在切网恢复后按当前位置重开，避免
+    // 原生无感重连同一条 start_sec 流把内容从起点重放（内容回退、进度条照常）。
+    _syncEngine.onNetworkEdge = (up) {
+      if (!mounted) return;
+      final p = context.read<PlayerProvider>();
+      if (up) {
+        unawaited(p.onSyncNetworkRecovered());
+      } else {
+        p.onSyncNetworkLost();
+      }
+    };
     _sheetAnim = PlayerSheetAnimator(
       vsync: this,
       progress: _nav.playerProgress,
@@ -806,6 +817,7 @@ class _RootState extends State<Root> with TickerProviderStateMixin {
     _syncEngine.onBreakpointProtocol = null;
     _syncEngine.onBreakpointRejected = null;
     _syncEngine.onBreakpointAcked = null;
+    _syncEngine.onNetworkEdge = null;
     _sheetAnim.dispose();
     _sheetLauncher.dispose();
     _gate?.setPlayerSheetDragging(false);

@@ -146,6 +146,53 @@ class SyncEngine {
   /// 播放器据此只清「对应的」pending head，不误清新开播的更新操作。
   Future<void> Function(Map<String, String> opByPlaylist)? onBreakpointAcked;
 
+  /// 网络边沿回调（复用同步/SSE 的断网信号，不引入系统网络监听依赖）：
+  /// [up]=false 表示检测到同步请求/SSE 网络失败（断网/服务不可达）；
+  /// [up]=true 表示从失败状态中恢复（同步成功或 SSE 重连 ready）。
+  /// 仅在 通↔断 切换时触发一次。供直播转码流在切网恢复后按当前位置重开，
+  /// 规避非 seek 流被原生无感重连后从起点回放（内容回退、进度条照常）。
+  void Function(bool up)? onNetworkEdge;
+  bool _netDown = false;
+
+  /// 记录一次网络结果并按需触发边沿（只在状态变化时回调）。
+  void _noteNetworkResult(bool ok, [Object? error]) {
+    if (ok) {
+      if (_netDown) {
+        _netDown = false;
+        onNetworkEdge?.call(true);
+      }
+      return;
+    }
+    if (_netDown) return;
+    if (!_looksNetworkError(error)) return;
+    _netDown = true;
+    onNetworkEdge?.call(false);
+  }
+
+  /// 粗略判定网络类错误（断网/解析失败/连接超时/被重置）：与播放侧的
+  /// [isNetworkFailure] 同口径，避免把 400/鉴权类错误误当断网。
+  static bool _looksNetworkError(Object? e) {
+    if (e == null) return false;
+    final s = e.toString().toLowerCase();
+    const keys = [
+      'socket',
+      'connection',
+      'connectexception',
+      'unknownhost',
+      'unreachable',
+      'network',
+      'timed out',
+      'timeout',
+      'broken pipe',
+      'reset by peer',
+      'failed to connect',
+      'unable to resolve',
+      'failed host lookup',
+      'name does not resolve',
+    ];
+    return keys.any(s.contains);
+  }
+
   Future<void> _noteBreakpointProtocol(Object? data) async {
     if (data is! Map) return;
     // 旧服务端完全没有该字段：不能回调 false 把刚识别出的 v2 又降级。
@@ -239,6 +286,7 @@ class SyncEngine {
         noteServerHello(data);
         _sseGotReady = true;
         _sseFailCount = 0;
+        _noteNetworkResult(true);
         perfLog('sse.ready',
             'push=${data['push_protocol']} epoch=${data['server_epoch']} cursor=${data['cursor']}');
       case 'breakpoint':
@@ -335,6 +383,7 @@ class SyncEngine {
       return;
     }
     perfLog('sse.error', error.toString());
+    _noteNetworkResult(false, error);
     _scheduleSseReconnect();
   }
 
@@ -703,12 +752,14 @@ class SyncEngine {
       _failCount = 0;
       _lastFailAt = null;
       lastError = '';
+      _noteNetworkResult(true);
       perfLog(
           'sync.run total', '${sw.elapsedMilliseconds}ms pullOnly=$pullOnly');
     } catch (e) {
       _lastFailAt = DateTime.now();
       _failCount++;
       lastError = e.toString();
+      _noteNetworkResult(false, e);
       perfLog('sync.run FAILED', '${sw.elapsedMilliseconds}ms $e');
       debugPrint('SyncEngine 同步失败（退避重试）：$e');
     }

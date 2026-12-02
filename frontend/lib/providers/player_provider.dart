@@ -1166,6 +1166,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final abs = (_liveTranscode && _transcodeStartSec > 0)
           ? pos + Duration(milliseconds: _transcodeOffsetMs)
           : pos;
+      // 断网等待重开期间：原生可能已无感重连同一条转码流、位置回退到起点，
+      // 这条回退的绝对位置不可信——不得覆盖断网落点或把断点写回 0。
+      // 恢复时 [_onSyncNetworkRecovered] 会按续播点重开流并重新落库。
+      final holdingOutage = _netOutageResumePos != null &&
+          _liveTranscode &&
+          abs + const Duration(seconds: 1) < _netOutageResumePos!;
+      if (holdingOutage) {
+        if (p.playing) _armStallWatchdog();
+        _playSecReconcile(playing: p.playing);
+        return;
+      }
       // 只在“确有音源”的态记录：装载失败会切到 idle 平台并上报 position=0，
       // 若照单全收会把最后真实位置清零，恢复/挂起就接不回原处。
       if (p.processingState == ProcessingState.ready ||
@@ -1524,6 +1535,82 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _netSuspendSong = null;
     _netSuspendSource = null;
     _netSuspendPos = Duration.zero;
+  }
+
+  // ---------- 同步/SSE 断网信号 → 直播转码流续播 ----------
+
+  /// 断网时直播转码流的续播点（绝对位置）与归属曲目。
+  /// 直播转码流不可 seek，原生在切网后会用同一条 URL 无感重连，后端按该 URL
+  /// 的 `start_sec`（首播多为 0）重新起 ffmpeg，导致「内容回到开头、进度条
+  /// 照常」。同步层探测到断网时记下当前位置，恢复时据此重开带 start_sec 的流。
+  Duration? _netOutageResumePos;
+  String? _netOutageKey;
+
+  /// 同步/SSE 探测到网络断开：仅直播转码流播放中记录续播点（其它链路由
+  /// 播放器自身按 Range 重连，无需干预）。记录后立即把落点写回本地断点，
+  /// 避免断点到真正重开之间被原生无感重连的回退位置覆盖。
+  void onSyncNetworkLost() {
+    if (_shuttingDown || _disposed) return;
+    if (!_liveTranscode) return;
+    final cur = _current;
+    if (cur == null || !player.playing) return;
+    final resume = position;
+    if (resume <= Duration.zero) return;
+    _netOutageResumePos = resume;
+    _netOutageKey = _positionKeyOf(cur);
+    _lastKnownPos = resume;
+    debugPrint('[play] 网络断开（转码流）记录续播点 '
+        '${resume.inMilliseconds}ms');
+    // 立即落盘本地断点（服务端推送会在网络恢复后退避重试）。
+    _saveForcedAndPoke();
+  }
+
+  /// 同步/SSE 探测到网络恢复：用断网时的绝对位置重开一条带 `start_sec` 的转码
+  /// 流（走 [seek] 同款 [_seekLiveTranscode]），把内容重新对齐到进度条，避免
+  /// 原生无感重连后从起点回放。等待重开期间由位置流守卫挡住回退位置落库。
+  Future<void> onSyncNetworkRecovered() async {
+    final resume = _netOutageResumePos;
+    final key = _netOutageKey;
+    if (resume == null || _shuttingDown || _disposed) {
+      _clearNetOutageHold();
+      return;
+    }
+    if (!_liveTranscode) {
+      _clearNetOutageHold();
+      return;
+    }
+    final cur = _current;
+    if (cur == null || _positionKeyOf(cur) != key) {
+      _clearNetOutageHold();
+      return;
+    }
+    if (!player.playing) {
+      _clearNetOutageHold();
+      return;
+    }
+    // 断网期间位置若仍在正常推进（原生时间轴未回退），用当前显示位置更贴近
+    // 听众预期；若已回退到起点（原生无感重连），则退回断网时刻的落点。
+    var target = resume;
+    final now = position;
+    if (now > target) target = now;
+    final dur = duration;
+    if (dur != null && dur > Duration.zero && target > dur) target = dur;
+    if (target <= Duration.zero) {
+      _clearNetOutageHold();
+      return;
+    }
+    debugPrint('[play] 网络恢复（转码流）按 ${target.inMilliseconds}ms 重开流');
+    try {
+      await _seekLiveTranscode(target);
+    } finally {
+      // 重开完成后才解除守卫：新流的 offset 已生效，回退位置不会再漏库。
+      _clearNetOutageHold();
+    }
+  }
+
+  void _clearNetOutageHold() {
+    _netOutageResumePos = null;
+    _netOutageKey = null;
   }
 
   /// 网络类失败判定（与鉴权/永久不可用区分开）：用于决定“跳歌”还是“挂起等待”。
@@ -3103,6 +3190,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _playSecPosBase = null; // 任何重新装载都换了位置基准
     _stallBufferedSeen = false;
     _stallPosSeen = false;
+    // 换曲/新装载：上一首的断网续播点作废（避免旧落点重开到新曲）。
+    _netOutageResumePos = null;
+    _netOutageKey = null;
     _sourceInvalid = false;
     // 用户手动起播新曲：恢复期等待中的播放/暂停目标态作废，避免旧意图
     // 在恢复收尾后又对新曲补一次 play。恢复自身的 `_play(play:false)` 不能
