@@ -5,6 +5,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1205,6 +1206,30 @@ public class SyncService {
             historyChanged = !sameDeepKeys(mergedHistory, server);
         }
 
+        // 合并之后再剪设备上报的死引用：放在合并前会被上面的赋值覆盖。
+        // 客户端确认已删/扫描判 missing 的歌仍留在历史里时，每轮快照都会被送回
+        // 该设备、又因解析不到被丢弃，令其本地深层列表长度恒少几条（融合队列按
+        // 该长度切基座 → 落点钉死 → 切歌在两首间打转）。
+        // 只认客户端**确认已死**的 ref；设备「解析不到」不等于歌没了（同一播放源
+        // 在不同设备可走不同路径），不能据此删对端有效历史。
+        List<String> removedRefs = deepRemovedRefs(p);
+        if (!removedRefs.isEmpty()) {
+            Set<String> dead = new HashSet<>(removedRefs);
+            List<JsonNode> pruned = new ArrayList<>(mergedHistory.size());
+            for (JsonNode e : mergedHistory) {
+                String r = deepRef(e);
+                if (r != null && dead.contains(r)) continue;
+                pruned.add(e);
+            }
+            if (pruned.size() != mergedHistory.size()) {
+                log.info("sync.deepList 按设备上报剪枝 playlist={} device={} before={} after={} refs={}",
+                        pl.getClientUuid(), ev.device_client_id(),
+                        mergedHistory.size(), pruned.size(), removedRefs);
+                mergedHistory = pruned;
+                historyChanged = true;
+            }
+        }
+
         String intent = p.path("intent").asText("play_track");
         JsonNode head = p.path("head").isObject() ? p.path("head") : p;
         Hlc incomingClock = eventClock(ev, p);
@@ -1633,9 +1658,23 @@ public class SyncService {
     }
 
     /**
-     * 去重保留最后出现项（深层列表“最近播放”在尾部），再按容量从头部裁剪。
-     * 容量来自歌单当前条目数；溢出只丢最旧端，两端新增的尾部都保留。
+     * 解析设备上报的死引用（`deep_removed`）：客户端已确认真删 / 扫描判 missing
+     * 的深层条目 ref 列表。缺失/非数组/空串一律忽略。
      */
+    static List<String> deepRemovedRefs(JsonNode p) {
+        if (p == null || !p.has("deep_removed") || !p.path("deep_removed").isArray()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (JsonNode n : p.path("deep_removed")) {
+            if (!n.isTextual()) continue;
+            String ref = n.asText();
+            if (ref == null || ref.isBlank()) continue;
+            out.add(ref);
+        }
+        return out;
+    }
+
     static List<JsonNode> dedupeDeep(List<JsonNode> list, int capacity) {
         LinkedHashMap<String, JsonNode> byRef = new LinkedHashMap<>();
         for (JsonNode e : list) {

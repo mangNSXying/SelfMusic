@@ -5370,6 +5370,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 非追加操作则带全量 base 走三向合并（第一版自动裁决，不做冲突弹窗）。
       // deep_list 仍随载荷携带：用于服务端首写兜底、无合并回执时确认 base。
       final base = parseDeepEntries(idx.breakpointBaseDeepList(uuid));
+      // 本机确认死掉的深层条目：随本次推送请服务端剪掉其历史里的同一 ref。
+      // 不带上就会每轮被快照送回、又被本机丢弃，令本地历史恒少几条（切歌落点
+      // 按 deepLen 切基座，长度钉住 = 落点钉住 = 两首歌打转）。
+      final deepRemoved = await idx.takeDeepRemovals(uuid);
       // base 为空（升级后首次/从未确认过）时不能把它当成“公共前缀为空”的
       // 三向 base：那会把本机整段历史当成对端没有的分支重复拼接。只发全量
       // deep_list，让服务端以自身历史为 base 做安全合并。
@@ -5384,6 +5388,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         'deep_list': deepList,
         if (appendMode) 'deep_added': deepList.sublist(base.length),
         if (hasBase && !appendMode) 'base_deep_list': base,
+        if (deepRemoved.isNotEmpty) 'deep_removed': deepRemoved,
       };
       String? pendingOpId;
       String? pendingSession;
@@ -6342,6 +6347,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final out = <Song>[];
       final seen = <String>{};
       var dropped = 0;
+      final droppedRefs = <({String? kind, String ref})>[];
       List<DirectSourceRow>? sources;
       for (final e in raw) {
         if (e is! Map) continue;
@@ -6361,16 +6367,52 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           out.add(ext);
         } else {
           dropped++;
+          droppedRefs.add((kind: kind is String ? kind : null, ref: ref));
+          // 逐条打印：定位「本地历史长度恒少几」时要知道丢的是谁——
+          // 是已删的歌、还是本机未配置的源的歌，两者处置完全不同。
+          perfLog('deep.drop',
+              'kind=${kind is String ? kind : '-'} ref=$ref');
         }
       }
       if (dropped > 0) {
         perfLog('restoreMirror deepUnmatched',
             'raw=${raw.length} entries=${out.length} dropped=$dropped');
+        _noteUnresolvedDeepRefs(
+            droppedRefs, sources ?? (_index?.listSources() ?? const []));
       }
       return out;
     } catch (_) {
       return const [];
     }
+  }
+
+  /// 快照里解析不到的深层条目：只把**本机确认已死**的登记为待上报。
+  ///
+  /// 解析不到有两种来源，处置必须区分：
+  /// - 该 ref 所属协议的源在本机**已配置**，但曲库里查不到它（删了/扫描判
+  ///   missing）→ 服务端历史里同样是死引用，登记后随下一次断点推送剪掉，
+  ///   本地长度才能追上；
+  /// - 该 ref 所属的源在本机**未配置**（同一播放源在不同设备可走不同路径，
+  ///   本机只配了代理源等）→ 歌没删，只是本机表示不出来。**绝不能上报**，
+  ///   否则会误删对端有效历史。
+  void _noteUnresolvedDeepRefs(List<({String? kind, String ref})> dropped,
+      List<DirectSourceRow> sources) {
+    final idx = _index;
+    final uuid = _syncPlaylistUuid;
+    if (idx == null || uuid == null || dropped.isEmpty) return;
+    final dead = <String>[];
+    for (final d in dropped) {
+      // 同协议（kind）在本机配置的源；kind 缺失时退化为全部已配源。
+      final peers = sources
+          .where((s) => s.enabled && (d.kind == null || s.kind == d.kind))
+          .toList(growable: false);
+      if (peers.isEmpty) continue; // 未配置的源：不是「已删」，不上报
+      final alive = peers.any((s) => idx.songByRef(s.key, d.ref) != null);
+      if (!alive) dead.add(d.ref);
+    }
+    if (dead.isEmpty) return;
+    perfLog('deep.reap', 'uuid=$uuid n=${dead.length} refs=${dead.join(",")}');
+    unawaited(idx.recordDeepRemovals([uuid], dead));
   }
 
   /// 歌单外的深层条目兜底：按协议 kind 在各启用源里按 ref（含编码变体）找歌。

@@ -1033,8 +1033,23 @@ class LocalIndex {
     return out;
   }
 
-  /// 扫描发现 missing 后清理队列/深层历史里的死引用（不动歌曲本体、
-  /// 收藏、歌词与歌单条目：文件恢复后仍可继续使用）。
+  /// 取出并清空该歌单待上报的死引用（随下一次断点推送的 `deep_removed` 发走）。
+  Future<List<String>> takeDeepRemovals(String playlistUuid) {
+    return _writer!
+        .op<List<String>>('takeDeepRemovals', {'playlistUuid': playlistUuid});
+  }
+
+  /// 记录本机确认死掉的深层条目 ref（真删歌 / 扫描判 missing 时由写连接内部调用，
+  /// 也供同步侧补记「快照里解析不到但本机确认已删」的情形）。
+  Future<void> recordDeepRemovals(
+      List<String> playlistUuids, List<String> refs) {
+    if (playlistUuids.isEmpty || refs.isEmpty) return Future.value();
+    return _writer!.op<void>('recordDeepRemovals', {
+      'playlistUuids': playlistUuids,
+      'refs': refs,
+    });
+  }
+
   Future<void> pruneUnavailable(String sourceKey, Set<String> refs) {
     if (refs.isEmpty) return Future.value();
     return _writer!.op<void>('pruneUnavailable', {

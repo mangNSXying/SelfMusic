@@ -722,6 +722,11 @@ Object? _runOp(Database db, String name, Map<String, dynamic> a) {
     case 'pruneUnavailable':
       _opPruneUnavailable(db, a);
       return null;
+    case 'recordDeepRemovals':
+      _opRecordDeepRemovals(db, a);
+      return null;
+    case 'takeDeepRemovals':
+      return _opTakeDeepRemovals(db, a['playlistUuid'] as String);
     case 'deleteSong':
       _opDeleteSong(db, a['sourceKey'] as String, a['ref'] as String);
       return null;
@@ -1776,9 +1781,61 @@ void _opPruneUnavailable(Database db, Map<String, dynamic> a) {
   bool dead(Map<dynamic, dynamic> e) =>
       e['sourceKey'] == sourceKey && refs.contains(e['sourceRef']);
   _inTx(db, () {
+    // 与 _opDeleteSong 同口径：先记录（剪完就扫不到哪些歌单含这些 ref 了）。
+    // 扫描判 missing 说明文件已不在源上，服务端历史里的同 ref 条目同样是死引用；
+    // 不上报的话每轮快照都会送回来、被丢弃，本地历史长度恒少几条。
+    _recordRemovalForAllPlaylists(db, refs.toList(growable: false));
     _prunePlayStateWhere(db, dead);
     _pruneDeepListsWhere(db, dead);
   });
+}
+
+/// 记录「本机已确认死掉」的深层条目 ref，待下一次断点推送上报服务端剪历史。
+///
+/// 判据只认**本机确认的删除**（真删歌 / 扫描判 missing），不认「本机解析不到」——
+/// 后者可能只是该 ref 属于本机未配置的源（同一播放源在不同设备可走不同路径），
+/// 服务端不该因此删条目。
+///
+/// 按 ref 记录而非 (sourceKey, ref)：服务端深层历史身份就是 source_ref
+/// （跨源同 ref 视为同一首），与 `dedupeDeep`/`pruneDeepListRef` 口径一致。
+/// 不带 playlist：同一 ref 可能出现在多个歌单的历史里（外部点播），
+/// 由调用方按「所有含该 ref 的歌单」展开写入。
+void _opRecordDeepRemovals(Database db, Map<String, dynamic> a) {
+  final uuids = (a['playlistUuids'] as List).cast<String>();
+  final refs = (a['refs'] as List).cast<String>();
+  if (uuids.isEmpty || refs.isEmpty) return;
+  _insertDeepRemovals(db, uuids, refs);
+}
+
+/// 无事务的写入体：可由 [op] 直接调用，也可在别的事务内复用
+/// （[Database.execute] 的 BEGIN 不支持嵌套）。
+void _insertDeepRemovals(
+    Database db, List<String> uuids, List<String> refs) {
+  final now = DateTime.now().toIso8601String();
+  for (final uuid in uuids) {
+    for (final ref in refs) {
+      db.execute(
+          'INSERT INTO deep_removal_outbox(playlist_uuid, source_ref, updated_at) '
+          'VALUES(?,?,?) ON CONFLICT(playlist_uuid, source_ref) DO UPDATE SET '
+          'updated_at=excluded.updated_at',
+          [uuid, ref, now]);
+    }
+  }
+}
+
+/// 取出并清空该歌单待上报的死引用（随本次 breakpoint.set 发出即视为已投递）。
+///
+/// 先取后删：即便本次推送失败，下一轮本地解析仍会丢弃同样的条目、重新记录一次，
+/// 不会永久丢失；反之若留着不清，每轮都会重复携带同一批 ref。
+List<String> _opTakeDeepRemovals(Database db, String playlistUuid) {
+  final rows = db.select(
+      'SELECT source_ref FROM deep_removal_outbox WHERE playlist_uuid=?',
+      [playlistUuid]);
+  if (rows.isEmpty) return const [];
+  final refs = [for (final r in rows) r['source_ref'] as String];
+  db.execute('DELETE FROM deep_removal_outbox WHERE playlist_uuid=?',
+      [playlistUuid]);
+  return refs;
 }
 
 void _opMovePlaylistItem(Database db, Map<String, dynamic> a) {
@@ -1966,9 +2023,49 @@ void _opDeleteSong(Database db, String sourceKey, String ref) {
         [sourceKey, ref]);
     db.execute('DELETE FROM artist_song_map WHERE source_key=? AND ref=?',
         [sourceKey, ref]);
+    // 必须在 prune 之前记录：剪完本地 deep_lists 就扫不到哪些歌单含该 ref 了。
+    // 服务端深层历史里它还在，不记下来随下次断点推送剪掉，下一轮快照又会把它
+    // 送回本机、因解析不到被丢弃，本地历史长度恒少一条。
+    _recordRemovalForAllPlaylists(db, [ref]);
     _prunePlayStateOfSong(db, sourceKey, ref);
     _pruneDeepListsOfSong(db, sourceKey, ref);
   });
+}
+
+/// 把「本机确认死掉」的 ref 记入所有含该 ref 历史的歌单。
+///
+/// 深层历史跨歌单共享同一首歌（外部点播会进别的歌单历史），只清理当前歌单会
+/// 留下同一个 ref 的其它副本，那些副本同样会每轮被丢弃、继续钉住长度。
+void _recordRemovalForAllPlaylists(Database db, List<String> refs) {
+  if (refs.isEmpty) return;
+  final wanted = refs.toSet();
+  final hit = <String>{};
+  for (final r in db.select('SELECT playlist_uuid, entries_json FROM deep_lists')) {
+    final anchor = r['playlist_uuid'] as String;
+    final String raw;
+    try {
+      raw = r['entries_json'] as String;
+    } catch (_) {
+      continue;
+    }
+    if (!wanted.any(raw.contains)) continue;
+    // 精确匹配 JSON 条目里的 source_ref，避免 contains 的误判。
+    try {
+      final v = jsonDecode(raw);
+      if (v is! List) continue;
+      for (final e in v) {
+        if (e is Map && wanted.contains(e['sourceRef'] ?? e['source_ref'])) {
+          hit.add(anchor);
+          break;
+        }
+      }
+    } catch (_) {}
+  }
+  // 只保留歌单锚定：服务端深层历史按 playlist_uuid 键控，其它锚定（liked/
+  // album/source 等）本就不同步。
+  final uuids = [for (final a in hit) if (a.startsWith('playlist:')) a.substring(9)];
+  if (uuids.isEmpty) return;
+  _insertDeepRemovals(db, uuids, refs);
 }
 
 void _opRenameSource(Database db, String oldKey, String newKey) {
