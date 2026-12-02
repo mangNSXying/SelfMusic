@@ -57,11 +57,6 @@ String? deepEntryRef(DeepEntry e) {
   return ref is String && ref.isNotEmpty ? ref : null;
 }
 
-List<String> deepEntryRefs(List<DeepEntry> list) => [
-      for (final e in list)
-        if (deepEntryRef(e) != null) deepEntryRef(e)!,
-    ];
-
 /// 身份键序列（比较/去重口径，见 [deepEntryKey]）。
 List<String?> deepEntryKeys(List<DeepEntry> list) =>
     [for (final e in list) deepEntryKey(e)];
@@ -98,42 +93,6 @@ List<DeepEntry> trimDeepEntries(List<DeepEntry> list, int capacity) {
       if (deepEntryKey(e) != null) e
   ];
   return out.length > cap ? out.sublist(out.length - cap) : out;
-}
-
-/// 只对**变更段**去重：按身份保留最后一条。
-///
-/// 用于分支拼接与追加后缀——这些是本次新产生的部分，同一首歌重复提交只应生效
-/// 一次。绝不作用于已有历史（那是栈，重复是合法的）。与服务端 `dedupeChanged`
-/// 同口径。
-List<DeepEntry> dedupeChangedEntries(List<DeepEntry> changed) {
-  final byKey = <String, DeepEntry>{};
-  for (final e in changed) {
-    final key = deepEntryKey(e);
-    if (key == null) continue;
-    byKey.remove(key);
-    byKey[key] = e;
-  }
-  return byKey.values.toList();
-}
-
-/// 纯追加：已有历史**原样保留**，只接上真正新增的部分。
-///
-/// [base] 为双方确认过的共同前缀：它之后的部分才算本次新播（按身份判重）。
-/// 已有历史不做任何去重——栈里的重复是合法的播放记录。
-List<DeepEntry> appendDeepAdded(
-    List<DeepEntry> server, List<DeepEntry> added, int capacity,
-    {List<DeepEntry>? base}) {
-  final known = base == null
-      ? const <String>{}
-      : <String>{
-          for (final e in base)
-            if (deepEntryKey(e) != null) deepEntryKey(e)!
-        };
-  final fresh = [
-    for (final e in added)
-      if (deepEntryKey(e) != null && !known.contains(deepEntryKey(e))) e
-  ];
-  return trimDeepEntries([...server, ...dedupeChangedEntries(fresh)], capacity);
 }
 
 /// 三向列表合并：C=最长公共前缀，result=C + server[C:] + device[C:]，按容量裁头。

@@ -52,28 +52,15 @@ void main() {
     );
   });
 
-  test('纯追加：已有历史原样保留，只接新增，容量溢出只裁最旧端', () {
-    // 服务端历史是栈，重复合法：server 里的 b 不会被 added 的 b 抹掉，
-    // 结果是 server + added 的追加，按容量从头部裁。
-    final merged = appendDeepAdded(
-      entries(['/a', '/b', '/c']),
-      entries(['/b', '/d']),
-      4,
-    );
-    expect(refsOf(merged), ['/b', '/c', '/b', '/d']);
-    // 有 base 时，added 里落在 base 内的不算新增。
+  test('裁剪：保留重复，容量溢出只裁最旧端', () {
+    // 栈语义：同一首歌出现多次是合法的播放记录，裁剪不去重。
     expect(
-      refsOf(appendDeepAdded(
-        entries(['/a', '/b', '/c']),
-        entries(['/b', '/d']),
-        10,
-        base: entries(['/a', '/b']),
-      )),
-      ['/a', '/b', '/c', '/d'],
+      refsOf(trimDeepEntries(entries(['/a', '/b', '/b']), 10)),
+      ['/a', '/b', '/b'],
     );
     expect(
-      refsOf(appendDeepAdded(entries(['/a', '/b', '/c']), entries(['/d']), 3)),
-      ['/b', '/c', '/d'],
+      refsOf(trimDeepEntries(entries(['/a', '/b', '/c']), 2)),
+      ['/b', '/c'],
     );
   });
 
