@@ -307,6 +307,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 关联转码 API（阶段6）。
   void attachApi(dynamic api) {
     _transcodeApi = api;
+    // 预热设备号：深层列表的 local 条目在恢复（同步前缀）阶段就要按设备过滤，
+    // 那时 await 不了，只能读这个缓存值。
+    unawaited(_primeClientId());
+  }
+
+  Future<void> _primeClientId() async {
+    final api = _transcodeApi;
+    if (api == null) return;
+    try {
+      final v = await api.getClientId() as String?;
+      if (v != null && v.isNotEmpty) _cachedClientId = v;
+    } catch (_) {}
   }
 
   /// 断点事件节流：同歌 25s 内不重复入队（切歌立即入队）。
@@ -1166,6 +1178,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final abs = (_liveTranscode && _transcodeStartSec > 0)
           ? pos + Duration(milliseconds: _transcodeOffsetMs)
           : pos;
+      // 断网等待重开期间：原生可能已无感重连同一条转码流、位置回退到起点，
+      // 这条回退的绝对位置不可信——不得覆盖断网落点或把断点写回 0。
+      // 恢复时 [_onSyncNetworkRecovered] 会按续播点重开流并重新落库。
+      final holdingOutage = _netOutageResumePos != null &&
+          _liveTranscode &&
+          abs + const Duration(seconds: 1) < _netOutageResumePos!;
+      if (holdingOutage) {
+        if (p.playing) _armStallWatchdog();
+        _playSecReconcile(playing: p.playing);
+        return;
+      }
       // 只在“确有音源”的态记录：装载失败会切到 idle 平台并上报 position=0，
       // 若照单全收会把最后真实位置清零，恢复/挂起就接不回原处。
       if (p.processingState == ProcessingState.ready ||
@@ -1524,6 +1547,82 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _netSuspendSong = null;
     _netSuspendSource = null;
     _netSuspendPos = Duration.zero;
+  }
+
+  // ---------- 同步/SSE 断网信号 → 直播转码流续播 ----------
+
+  /// 断网时直播转码流的续播点（绝对位置）与归属曲目。
+  /// 直播转码流不可 seek，原生在切网后会用同一条 URL 无感重连，后端按该 URL
+  /// 的 `start_sec`（首播多为 0）重新起 ffmpeg，导致「内容回到开头、进度条
+  /// 照常」。同步层探测到断网时记下当前位置，恢复时据此重开带 start_sec 的流。
+  Duration? _netOutageResumePos;
+  String? _netOutageKey;
+
+  /// 同步/SSE 探测到网络断开：仅直播转码流播放中记录续播点（其它链路由
+  /// 播放器自身按 Range 重连，无需干预）。记录后立即把落点写回本地断点，
+  /// 避免断点到真正重开之间被原生无感重连的回退位置覆盖。
+  void onSyncNetworkLost() {
+    if (_shuttingDown || _disposed) return;
+    if (!_liveTranscode) return;
+    final cur = _current;
+    if (cur == null || !player.playing) return;
+    final resume = position;
+    if (resume <= Duration.zero) return;
+    _netOutageResumePos = resume;
+    _netOutageKey = _positionKeyOf(cur);
+    _lastKnownPos = resume;
+    debugPrint('[play] 网络断开（转码流）记录续播点 '
+        '${resume.inMilliseconds}ms');
+    // 立即落盘本地断点（服务端推送会在网络恢复后退避重试）。
+    _saveForcedAndPoke();
+  }
+
+  /// 同步/SSE 探测到网络恢复：用断网时的绝对位置重开一条带 `start_sec` 的转码
+  /// 流（走 [seek] 同款 [_seekLiveTranscode]），把内容重新对齐到进度条，避免
+  /// 原生无感重连后从起点回放。等待重开期间由位置流守卫挡住回退位置落库。
+  Future<void> onSyncNetworkRecovered() async {
+    final resume = _netOutageResumePos;
+    final key = _netOutageKey;
+    if (resume == null || _shuttingDown || _disposed) {
+      _clearNetOutageHold();
+      return;
+    }
+    if (!_liveTranscode) {
+      _clearNetOutageHold();
+      return;
+    }
+    final cur = _current;
+    if (cur == null || _positionKeyOf(cur) != key) {
+      _clearNetOutageHold();
+      return;
+    }
+    if (!player.playing) {
+      _clearNetOutageHold();
+      return;
+    }
+    // 断网期间位置若仍在正常推进（原生时间轴未回退），用当前显示位置更贴近
+    // 听众预期；若已回退到起点（原生无感重连），则退回断网时刻的落点。
+    var target = resume;
+    final now = position;
+    if (now > target) target = now;
+    final dur = duration;
+    if (dur != null && dur > Duration.zero && target > dur) target = dur;
+    if (target <= Duration.zero) {
+      _clearNetOutageHold();
+      return;
+    }
+    debugPrint('[play] 网络恢复（转码流）按 ${target.inMilliseconds}ms 重开流');
+    try {
+      await _seekLiveTranscode(target);
+    } finally {
+      // 重开完成后才解除守卫：新流的 offset 已生效，回退位置不会再漏库。
+      _clearNetOutageHold();
+    }
+  }
+
+  void _clearNetOutageHold() {
+    _netOutageResumePos = null;
+    _netOutageKey = null;
   }
 
   /// 网络类失败判定（与鉴权/永久不可用区分开）：用于决定“跳歌”还是“挂起等待”。
@@ -3086,6 +3185,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugPrint('[play] 装载《${s.title}》'
         'startAt=${startAt?.inMilliseconds ?? -1}ms play=$play '
         'preload=$preloadOnly emitBp=$emitBreakpoint');
+    // 深层/队列现场（排查「切歌在两首之间打转」）：每次装载都记录队列形态，
+    // 便于把「谁调用的 _play」与「当时队列长什么样」对上。
+    _logDeepState('play',
+        detail: 'song=${_refTail(s.sourceRef)} fromPlaylist=$fromPlaylist '
+            'manual=$manual');
     // 任何新的装载都意味着用户/自动链路已接管：取消网络挂起探针，避免旧挂起
     // 在装载成功后又把播放器 reload 一次。
     if (_netSuspended) _clearNetworkSuspension();
@@ -3098,6 +3202,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _playSecPosBase = null; // 任何重新装载都换了位置基准
     _stallBufferedSeen = false;
     _stallPosSeen = false;
+    // 换曲/新装载：上一首的断网续播点作废（避免旧落点重开到新曲）。
+    _netOutageResumePos = null;
+    _netOutageKey = null;
     _sourceInvalid = false;
     // 用户手动起播新曲：恢复期等待中的播放/暂停目标态作废，避免旧意图
     // 在恢复收尾后又对新曲补一次 play。恢复自身的 `_play(play:false)` 不能
@@ -4222,6 +4329,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (landed < _queue.length) {
       _idx = landed;
+      _logDeepState('advance.seq',
+          detail: 'from=${_refTail(prevSeq?.sourceRef)} landed=$landed');
       await _play(_queue[_idx],
           source: _curSource,
           autoAdvanceOnFailure: autoAdvanceOnFailure,
@@ -4237,6 +4346,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _persistDeepList();
       _rebuildFusedQueue();
       _idx = 0;
+      _logDeepState('advance.clear', detail: '队尾清零重来');
       await _play(_queue[_idx],
           source: _curSource,
           autoAdvanceOnFailure: autoAdvanceOnFailure,
@@ -4309,6 +4419,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (_mode == PlayMode.loopOne) return _replay();
       dl.popTail();
       _persistDeepList();
+      _logDeepState('prev.pop');
       final target = dl.tail;
       if (target != null) {
         if (_fusedBase != null) _rebuildFusedQueue(target: target);
@@ -5260,17 +5371,31 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _bpSkipLog.reset();
       final sourceId = idx.sourceUuidOf(cur.sourceKey);
       final dl = _deepList;
-      // 深层列表以身份数组随断点携带（有序 {source, source_ref}），对端按身份重建。
+      // local 源的文件只在本机硬盘上，别机永远播不了：身份必须带设备维度，
+      // 否则两台机器路径相同的两首本地歌会被服务端当成同一首，别机也无法把它
+      // 从自己的历史里剔除（会每轮被丢弃、钉住 deepLen）。
+      final localDevice = await _currentClientId();
+      // 深层列表以身份数组随断点携带（有序 {source, source_ref[, device]}）。
       final deepList = <DeepEntry>[
         for (final s in (dl?.entries ?? const <Song>[]))
           if (s.source.isNotEmpty && s.sourceRef.isNotEmpty)
-            <String, dynamic>{'source': s.source, 'source_ref': s.sourceRef},
+            <String, dynamic>{
+              'source': s.source,
+              'source_ref': s.sourceRef,
+              if (s.source == kDeepLocalKind && localDevice != null)
+                'device': localDevice,
+            },
       ];
       // base = 上次与服务端确认的深层列表。本地若只是在其后追加，合并只消费
       // deep_added 后缀，服务端保留另一设备并发的分支；pop/replace/clear 等
       // 非追加操作则带全量 base 走三向合并（第一版自动裁决，不做冲突弹窗）。
       // deep_list 仍随载荷携带：用于服务端首写兜底、无合并回执时确认 base。
-      final base = parseDeepEntries(idx.breakpointBaseDeepList(uuid));
+      final base = _withLocalDevice(
+          parseDeepEntries(idx.breakpointBaseDeepList(uuid)), localDevice);
+      // 本机确认死掉的深层条目：随本次推送请服务端剪掉其历史里的同一 ref。
+      // 不带上就会每轮被快照送回、又被本机丢弃，令本地历史恒少几条（切歌落点
+      // 按 deepLen 切基座，长度钉住 = 落点钉住 = 两首歌打转）。
+      final deepRemoved = await idx.takeDeepRemovals(uuid);
       // base 为空（升级后首次/从未确认过）时不能把它当成“公共前缀为空”的
       // 三向 base：那会把本机整段历史当成对端没有的分支重复拼接。只发全量
       // deep_list，让服务端以自身历史为 base 做安全合并。
@@ -5285,6 +5410,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         'deep_list': deepList,
         if (appendMode) 'deep_added': deepList.sublist(base.length),
         if (hasBase && !appendMode) 'base_deep_list': base,
+        if (deepRemoved.isNotEmpty) 'deep_removed': deepRemoved,
       };
       String? pendingOpId;
       String? pendingSession;
@@ -5595,11 +5721,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final songs =
         _deepListFromMirror(jsonEncode(merged), _fusedBase!, refIndex);
     if (songs.isEmpty && merged.isNotEmpty) return;
-    // 服务端已确认的分支（按本机歌单解析）；base 必须取它而不是本地 merged：
-    // push 在途期间新播的 X 只在本地，base=merged+X 会让下一轮误判成
-    // “无新增”而永远不把 X 推上去。base=server 时下一轮正好把 X 作为后缀补推。
-    final serverSongs =
-        _deepListFromMirror(jsonEncode(server), _fusedBase!, refIndex);
     _deepList = DeepListController(capacity: capacity, entries: songs);
     _persistDeepList();
     _rebuildFusedQueue(target: _current);
@@ -5613,21 +5734,23 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (at != null) _breakpointBaselineAt = at;
     perfLog('bp.mergedHistory',
         'uuid=$uuid sent=${sent.length} server=${server.length} local=${local.length} merged=${merged.length}');
+    _logDeepState('merged.apply',
+        detail: 'sent=${sent.length} server=${server.length} '
+            'local=${local.length} merged=${merged.length}');
     notifyListeners();
     // 本地历史/队列已应用，base 落库放到最后：DB 慢或失败不能拖住/回滚
     // 运行时合并，下一轮仍可按全量重新收敛。
     final idx = _index;
     if (idx != null) {
       try {
+        // base 取服务端已确认的原始条目（栈，逐条保序含重复、含 local 的
+        // device）；不能经 Song 解析——那会丢重复、也丢 device。
+        // 为什么取 server 而非本地 merged：push 在途期间新播的 X 只在本地，
+        // base=merged+X 会让下一轮误判成「无新增」而永远不把 X 推上去；
+        // base=server 时下一轮正好把 X 作为后缀补推。
         await idx.setBreakpointBaseDeepList(
             uuid,
-            jsonEncode([
-              for (final s in serverSongs)
-                <String, dynamic>{
-                  'source': s.source,
-                  'source_ref': s.sourceRef,
-                },
-            ]),
+            jsonEncode(server),
             historyRev: historyRev ?? (snapshot['history_rev'] as num?)?.toInt());
       } catch (_) {}
     }
@@ -6111,14 +6234,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _deepList =
           DeepListController(capacity: songs.length, entries: dlEntries);
       _persistDeepList();
+      _logDeepState('mirror.adopt',
+          detail: 'mirrorSongs=${songs.length} cleared=$mirrorCleared '
+              'uuid=${m.playlistUuid}');
       // base 只跟本机实际采用的深层列表对齐（空镜像=服务端明确清空）。
-      adoptedBaseJson = jsonEncode([
-        for (final s in dlEntries)
-          <String, dynamic>{
-            'source': s.source,
-            'source_ref': s.sourceRef,
-          },
-      ]);
+      // 直接取镜像原始条目（保留栈的重复与 local 的 device），只滤掉本机无法
+      // 表示的——经 Song 重建会丢这两样。
+      adoptedBaseJson = jsonEncode(
+          _deepEntriesFromMirror(rawDeep, songs, refIndex));
     }
     final swResolve = Stopwatch()..start();
     if (prevBase != null && _sameSongRefs(songs, prevBase)) {
@@ -6235,32 +6358,139 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final raw = jsonDecode(deepListJson);
       if (raw is! List) return const [];
       final out = <Song>[];
-      final seen = <String>{};
       var dropped = 0;
+      final droppedRefs = <({String? kind, String ref})>[];
+      final hasLocal = _hasLocalSource();
+      final myDevice = _cachedClientId;
       List<DirectSourceRow>? sources;
       for (final e in raw) {
         if (e is! Map) continue;
         final ref = e['source_ref'];
         if (ref is! String || ref.isEmpty) continue;
-        // 服务端身份就是 source_ref（跨源同 ref 视为同一首），去重口径一致。
-        if (!seen.add(ref)) continue;
+        final kind = e['source'];
+        // local 条目按设备隔离：别机的本地歌永远播不了，旧数据（无 device）
+        // 也无身份。两者都在这里丢弃，不能让它们拉低本地历史长度。
+        if (kind == kDeepLocalKind) {
+          final reason = e['device'] is! String || (e['device'] as String).isEmpty
+              ? '无 device（旧数据）'
+              : (e['device'] as String) != myDevice
+                  ? '别机的 local（device=${e['device']}）'
+                  : !hasLocal
+                      ? '本机无 local 源'
+                      : null;
+          if (reason != null) {
+            dropped++;
+            perfLog('deep.dropDev', 'kind=local ref=$ref reason=$reason');
+            continue;
+          }
+        }
+        // 不去重：深层列表是「有界历史栈」，同一首歌的多次播放是合法记录
+        // （DEVELOPER.md:1164）。这里只做 local 的设备归属过滤。
+        final entryKey =
+            deepEntryKey(<String, dynamic>{
+              if (kind is String) 'source': kind,
+              'source_ref': ref,
+              if (e['device'] is String) 'device': e['device'],
+            });
+        if (entryKey == null) continue;
         final i = _refIndexOf(refIndex, ref);
         if (i >= 0) {
           out.add(songs[i]);
           continue;
         }
         sources ??= _index?.listSources() ?? const [];
-        final kind = e['source'];
         final ext = _resolveDeepRef(kind is String ? kind : null, ref, sources);
         if (ext != null) {
           out.add(ext);
         } else {
           dropped++;
+          droppedRefs.add((kind: kind is String ? kind : null, ref: ref));
+          // 逐条打印：定位「本地历史长度恒少几」时要知道丢的是谁——
+          // 是已删的歌、还是本机未配置的源的歌，两者处置完全不同。
+          perfLog('deep.drop',
+              'kind=${kind is String ? kind : '-'} ref=$ref');
         }
       }
       if (dropped > 0) {
         perfLog('restoreMirror deepUnmatched',
             'raw=${raw.length} entries=${out.length} dropped=$dropped');
+        _noteUnresolvedDeepRefs(
+            droppedRefs, sources ?? (_index?.listSources() ?? const []));
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 快照里解析不到的深层条目：只把**本机确认已死**的登记为待上报。
+  ///
+  /// 解析不到有两种来源，处置必须区分：
+  /// - 该 ref 所属协议的源在本机**已配置**，但曲库里查不到它（删了/扫描判
+  ///   missing）→ 服务端历史里同样是死引用，登记后随下一次断点推送剪掉，
+  ///   本地长度才能追上；
+  /// - 该 ref 所属的源在本机**未配置**（同一播放源在不同设备可走不同路径，
+  ///   本机只配了代理源等）→ 歌没删，只是本机表示不出来。**绝不能上报**，
+  ///   否则会误删对端有效历史。
+  void _noteUnresolvedDeepRefs(List<({String? kind, String ref})> dropped,
+      List<DirectSourceRow> sources) {
+    final idx = _index;
+    final uuid = _syncPlaylistUuid;
+    if (idx == null || uuid == null || dropped.isEmpty) return;
+    final dead = <String>[];
+    for (final d in dropped) {
+      // 同协议（kind）在本机配置的源；kind 缺失时退化为全部已配源。
+      final peers = sources
+          .where((s) => s.enabled && (d.kind == null || s.kind == d.kind))
+          .toList(growable: false);
+      if (peers.isEmpty) continue; // 未配置的源：不是「已删」，不上报
+      final alive = peers.any((s) => idx.songByRef(s.key, d.ref) != null);
+      if (!alive) dead.add(d.ref);
+    }
+    if (dead.isEmpty) return;
+    perfLog('deep.reap', 'uuid=$uuid n=${dead.length} refs=${dead.join(",")}');
+    unawaited(idx.recordDeepRemovals([uuid], dead));
+  }
+
+  /// 镜像身份列表 → 本机可表示的**原始条目**（保持顺序与重复）。
+  ///
+  /// 与 [_deepListFromMirror] 同过滤口径（local 按设备归属、本机解析不到的丢），
+  /// 但输出原始 `{source, source_ref[, device]}` 而非 Song：写 `breakpoint_sync_base`
+  /// 时必须保留栈的重复与 local 的设备维度，经 Song 重建会丢这两样。
+  List<DeepEntry> _deepEntriesFromMirror(
+      String? deepListJson, List<Song> songs, Map<String, int> refIndex) {
+    if (deepListJson == null || deepListJson.isEmpty) return const [];
+    try {
+      final raw = jsonDecode(deepListJson);
+      if (raw is! List) return const [];
+      final hasLocal = _hasLocalSource();
+      final myDevice = _cachedClientId;
+      List<DirectSourceRow>? sources;
+      final out = <DeepEntry>[];
+      for (final e in raw) {
+        if (e is! Map) continue;
+        final ref = e['source_ref'];
+        if (ref is! String || ref.isEmpty) continue;
+        final kind = e['source'];
+        if (kind == kDeepLocalKind) {
+          final device = e['device'];
+          if (device is! String || device.isEmpty) continue;
+          if (device != myDevice || !hasLocal) continue;
+        }
+        final entry = <String, dynamic>{
+          if (kind is String) 'source': kind,
+          'source_ref': ref,
+          if (e['device'] is String) 'device': e['device'],
+        };
+        if (deepEntryKey(entry) == null) continue;
+        final i = _refIndexOf(refIndex, ref);
+        if (i >= 0) {
+          out.add(entry);
+          continue;
+        }
+        sources ??= _index?.listSources() ?? const [];
+        final ext = _resolveDeepRef(kind is String ? kind : null, ref, sources);
+        if (ext != null) out.add(entry);
       }
       return out;
     } catch (_) {
@@ -6515,6 +6745,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     if (reset) _persistDeepList();
+    _logDeepState('bind', detail: 'anchor=$anchorKey listSize=$listSize reset=$reset');
   }
 
   void _persistDeepList() {
@@ -6523,6 +6754,70 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final dl = _deepList;
     if (idx == null || key == null || dl == null) return;
     idx.saveDeepList(key, jsonEncode(dl.toJson()));
+  }
+
+  /// 本机配对后的设备号（clientId）：深层列表里 local 条目的设备维度。
+  ///
+  /// 未配对返回 null——此时本机不参与同步，不产生断点推送，也就无需过滤。
+  /// 复用 [attachApi] 注入的 ApiClient，不新增依赖。
+  String? _cachedClientId;
+
+  Future<String?> _currentClientId() async {
+    final cached = _cachedClientId;
+    if (cached != null) return cached;
+    final api = _transcodeApi;
+    if (api == null) return null;
+    try {
+      final v = await api.getClientId() as String?;
+      if (v == null || v.isEmpty) return null;
+      _cachedClientId = v;
+      return v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 给 local 条目补当前设备的 `device`（base 从库里读时缺该字段）。
+  List<DeepEntry> _withLocalDevice(List<DeepEntry> entries, String? device) {
+    if (device == null) return entries;
+    return [
+      for (final e in entries)
+        if (e['source'] == kDeepLocalKind && (e['device'] as String?) == null)
+          <String, dynamic>{...e, 'device': device}
+        else
+          e,
+    ];
+  }
+
+  /// 本机是否有 local 源（深层里 local 条目能否被表示的前提）。
+  bool _hasLocalSource() {
+    final sources = _index?.listSources() ?? const <DirectSourceRow>[];
+    return sources.any((s) => s.enabled && s.kind == kDeepLocalKind);
+  }
+
+  /// 深层列表状态埋点（排查「切歌在两首之间打转」）。
+  ///
+  /// 一次打齐长度/容量/融合队列下标/尾部与当前曲是否同首，用于区分三类成因：
+  /// 历史被截断（entries 骤降）、容量未随歌单更新（cap 明显小于歌单曲数）、
+  /// 深层尾与当前曲脱节（tailIsCur=false 时下一首从错误的基座位续播）。
+  void _logDeepState(String op, {String? detail}) {
+    final dl = _deepList;
+    final tail = dl?.tail;
+    final cur = _current;
+    final sameTail = tail != null && cur != null && _same(tail, cur);
+    perfLog(
+        'deep.state',
+        'op=$op entries=${dl?.length ?? -1} cap=${dl?.capacity ?? -1} '
+        'queue=${_queue.length} idx=$_idx base=${_fusedBase?.length ?? -1} '
+        'tail=${_refTail(tail?.sourceRef)} cur=${_refTail(cur?.sourceRef)} '
+        'tailIsCur=$sameTail${detail == null ? '' : ' $detail'}');
+  }
+
+  /// ref 的文件名部分：日志可读性用，完整 ref 过长。
+  static String _refTail(String? ref) {
+    if (ref == null || ref.isEmpty) return '-';
+    final i = ref.lastIndexOf('/');
+    return i >= 0 && i + 1 < ref.length ? ref.substring(i + 1) : ref;
   }
 
   /// 播放成功后的深层列表维护：自动推进推入末尾，手动点播替换末尾。
@@ -6537,6 +6832,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _persistDeepList();
     // 深层列表变化 → 重建融合队列（深层占前 N，基座第 N+1 位起接续）。
     _rebuildFusedQueue(target: _current);
+    _logDeepState(push ? 'track.push' : 'track.replace',
+        detail: 'song=${_refTail(s.sourceRef)} anchor=$_anchorKey');
   }
 
   /// 融合队列：队列 = 深层列表（前 N 位）+ 基座第 N+1 位起（后 M-N 位），

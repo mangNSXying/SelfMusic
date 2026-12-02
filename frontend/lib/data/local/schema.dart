@@ -296,6 +296,18 @@ void applySchema(Database db) {
       updated_at    TEXT NOT NULL
     );
   ''');
+  // 待上报的死引用：本机确认已删/扫描判死的歌，其 ref 仍留在服务端深层历史里，
+  // 每轮快照都会把幽灵条目送回本机、又因解析不到被丢弃，令本地历史长度恒少几
+  // 条（融合队列按 deepLen 切基座 → 切点冻住 → 切歌在两首之间打转）。
+  // 随该歌单下一次 breakpoint.set 的 `deep_removed` 上报，服务端据此剪历史。
+  db.execute('''
+    CREATE TABLE IF NOT EXISTS deep_removal_outbox (
+      playlist_uuid TEXT NOT NULL,
+      source_ref    TEXT NOT NULL,
+      updated_at    TEXT NOT NULL,
+      PRIMARY KEY(playlist_uuid, source_ref)
+    );
+  ''');
   final mirrorCols = db
       .select('PRAGMA table_info(breakpoint_mirror)')
       .map((r) => r['name'] as String)
