@@ -111,8 +111,8 @@ void main() {
       );
     });
 
-    test('去重：不同设备同路径各留一条，缺 device 的旧数据被丢弃', () {
-      final merged = dedupeDeepEntries([
+    test('裁剪：不同设备同路径各留一条，缺 device 的旧数据被丢弃', () {
+      final merged = trimDeepEntries([
         local('/m/a.flac', device: 'dev-a'),
         local('/m/a.flac', device: 'dev-b'),
         local('/m/legacy.flac'), // 旧数据，无 device

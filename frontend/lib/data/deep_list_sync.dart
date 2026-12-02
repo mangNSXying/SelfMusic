@@ -85,13 +85,6 @@ bool deepListStartsWith(List<DeepEntry> base, List<DeepEntry> full) {
   return true;
 }
 
-/// 按容量裁剪 + 对变更段去重（= [trimDeepEntries] ( [dedupeChangedEntries] )）。
-///
-/// 保留给「整段都是新数据」的场景：首次写入种子、旧客户端整表覆盖。
-/// 历史合并路径一律用 [trimDeepEntries] / [dedupeChangedEntries]。
-List<DeepEntry> dedupeDeepEntries(List<DeepEntry> list, int capacity) =>
-    trimDeepEntries(dedupeChangedEntries(list), capacity);
-
 /// 只按容量从最旧端裁剪，**保留重复**。
 ///
 /// 深层列表是「有界历史栈」（DEVELOPER.md:1164），同一首歌允许出现多次；

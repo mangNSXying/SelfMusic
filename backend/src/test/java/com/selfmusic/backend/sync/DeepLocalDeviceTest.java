@@ -61,13 +61,22 @@ class DeepLocalDeviceTest {
     }
 
     @Test
-    void dedupeDropsLegacyLocal() {
-        List<JsonNode> out = SyncService.dedupeDeep(List.of(
+    void trimDropsLegacyLocalWithoutDevice() {
+        List<JsonNode> out = SyncService.trimDeep(List.of(
                 entry("local", "/m/a.flac", "dev-a"),
                 entry("local", "/m/a.flac", "dev-b"),
                 entry("local", "/m/legacy.flac", null)), 10);
-        assertEquals(2, out.size(), "只保留两台设备各一条，旧的缺 device 被丢弃");
+        assertEquals(2, out.size(), "缺 device 的旧数据被丢弃，两台设备各留一条");
         out.forEach(e -> assertFalse(e.path("device").asText("").isBlank()));
+    }
+
+    @Test
+    void trimKeepsSameDeviceDuplicates() {
+        // 栈语义：同一设备同一首歌出现两次是合法播放记录，裁剪不去重。
+        List<JsonNode> out = SyncService.trimDeep(List.of(
+                entry("local", "/m/a.flac", "dev-a"),
+                entry("local", "/m/a.flac", "dev-a")), 10);
+        assertEquals(2, out.size());
     }
 
     @Test

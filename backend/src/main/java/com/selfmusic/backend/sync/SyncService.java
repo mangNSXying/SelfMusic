@@ -1093,8 +1093,9 @@ public class SyncService {
                     return ApplyOutcome.correction(playstateSnapshot(st, pl.getClientUuid()));
                 }
                 // 服务端从未有过深层列表（旧行/首写）→ 用本次全量做种子。
+                // 只裁容量、不去重：来件是设备本地栈，重复是合法的播放记录。
                 if (serverMissing && incoming != null) {
-                    st.setDeepListJson(deepJson(dedupeDeep(incoming, capacity)));
+                    st.setDeepListJson(deepJson(trimDeep(incoming, capacity)));
                 }
                 applyBreakpointCurrent(st, ev, p, ref);
                 st.setLastEventAt(ev.occurred_at());
@@ -1119,7 +1120,7 @@ public class SyncService {
             // 用设备全量兜底（新库/旧行没有可追加的 base）。过期补推保持既有顺序，
             // 只追加新条目（见 v2 分支同名注释）。
             List<JsonNode> merged = (serverMissing && incoming != null)
-                    ? dedupeDeep(incoming, capacity)
+                    ? trimDeep(incoming, capacity)
                     : (staleEvent(ev, st)
                             ? appendNewOnly(server, added, capacity)
                             : appendDeepAdded(server, added, legacyBase(p), capacity));
@@ -1196,7 +1197,7 @@ public class SyncService {
             // 启动补推）只追加服务端没有的新条目，不把已存在的旧条目挪到
             // 尾部——否则一条很旧的播放会伪装成「最近播放」，历史顺序错乱。
             mergedHistory = (server.isEmpty() && incoming != null)
-                    ? dedupeDeep(incoming, capacity)
+                    ? trimDeep(incoming, capacity)
                     : (staleEvent(ev, st)
                             ? appendNewOnly(server, added, capacity)
                             : appendDeepAdded(server, added, legacyBase(p), capacity));
@@ -1754,16 +1755,6 @@ public class SyncService {
             byRef.put(ref, e);
         }
         return new ArrayList<>(byRef.values());
-    }
-
-    /**
-     * 按容量裁剪 + 对变更段去重（等价于旧的 {@code dedupeDeep}）。
-     *
-     * <p>保留给「整段都是新数据」的路径：首次写入种子、旧客户端整表覆盖。
-     * 历史合并路径一律改用 {@link #trimDeep} / {@link #dedupeChanged}。</p>
-     */
-    static List<JsonNode> dedupeDeep(List<JsonNode> list, int capacity) {
-        return trimDeep(dedupeChanged(list), capacity);
     }
 
     /**

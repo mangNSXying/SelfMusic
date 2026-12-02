@@ -644,6 +644,16 @@ class SyncServiceTest {
     }
 
     @Test
+    void trimDeepKeepsDuplicatesForFirstWriteSeed() throws Exception {
+        // 首写种子不再去重：来件是设备本地栈，重复是合法的播放记录。
+        assertEquals(List.of("a", "b", "a"), refs(SyncService.trimDeep(
+                nodes("a", "b", "a"), 10)));
+        // 容量溢出只裁最旧端。
+        assertEquals(List.of("b", "a"), refs(SyncService.trimDeep(
+                nodes("a", "b", "a"), 2)));
+    }
+
+    @Test
     void appendNewOnlyKeepsExistingOrderForStaleOfflineEvents() throws Exception {
         // 过期补推：已在历史里的 b 不得被挪到尾部，只追加真正的新条目 d。
         assertEquals(List.of("a", "b", "c", "d"), refs(SyncService.appendNewOnly(
