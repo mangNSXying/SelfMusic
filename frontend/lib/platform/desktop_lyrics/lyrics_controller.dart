@@ -288,10 +288,6 @@ class DesktopLyricsController extends ChangeNotifier {
     if (_pushInFlight) {
       _pendingPushPos = pos;
       _hasPendingPush = true;
-      if (LyricsTrace.enabled) {
-        LyricsTrace.event('push_coalesced',
-            fields: {'pos_ms': pos?.inMilliseconds});
-      }
       return;
     }
     _pushInFlight = true;
@@ -318,18 +314,7 @@ class DesktopLyricsController extends ChangeNotifier {
     // （`renderFrame` 走 show 语义），暂停时应该保持隐藏。
     if (!_effectiveVisible) return;
 
-    final traceStart = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
-    var submitted = false;
-    try {
-      await _pushNowInner(pos, () => submitted = true);
-    } finally {
-      if (LyricsTrace.enabled) {
-        LyricsTrace.elapsed('push', traceStart, fields: {
-          'pos_ms': pos?.inMilliseconds,
-          'submitted': submitted,
-        });
-      }
-    }
+    await _pushNowInner(pos, () {});
   }
 
   Future<void> _pushNowInner(Duration? pos, void Function() markSubmitted) async {

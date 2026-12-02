@@ -4,6 +4,8 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <atomic>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -123,6 +125,10 @@ class DesktopLyricsOverlay {
   void ArmToolbarHideTimer();
   void NotifyToolbarVisibility(bool visible);
   void TraceEvent(const std::string& event, const std::string& extra = "");
+  void StartSyntheticClickPolling();
+  void BeginDrag(POINT screen_pt, bool synthetic);
+  void UpdateDrag(POINT screen_pt);
+  void EndDrag();
 
   /// 锁定态下轮询光标位置：整窗点击穿透时收不到 WM_MOUSEMOVE，
   /// 只能主动查询光标是否落在窗口内，用来悬停唤出锁按钮。
@@ -168,15 +174,33 @@ class DesktopLyricsOverlay {
 
   bool has_custom_position_ = false;
   bool dragging_ = false;
-  bool drag_moved_ = false;
+  /// 当前拖动由物理轮询的合成消息驱动；此期间忽略迟到的真实鼠标移动，
+  /// 避免窗口被旧坐标拽回去。
+  bool synthetic_drag_ = false;
   POINT drag_start_cursor_{};
   POINT drag_start_window_{};
-  ULONGLONG drag_start_tick_ = 0;
+  /// 拖动位置合并：高回报率鼠标下不每条 WM_MOUSEMOVE 都 SetWindowPos，
+  /// 避免平台线程被窗口移动任务淹没、把点击消息挤到几秒后。
+  bool has_pending_drag_pos_ = false;
+  POINT pending_drag_pos_{};
+  UINT_PTR drag_move_timer_ = 0;
+  ULONGLONG drag_last_apply_tick_ = 0;
   bool mouse_tracking_ = false;
   bool toolbar_visible_ = false;
   UINT_PTR toolbar_timer_ = 0;
   UINT_PTR lock_hover_timer_ = 0;
-  bool last_over_button_ = false;
+
+  /// 合成输入轮询线程需要窗口句柄。
+  std::atomic<HWND> hwnd_for_watch_{nullptr};
+
+  struct SyntheticClickRecord {
+    DWORD msg_time_ms = 0;
+    std::string hit;
+  };
+  /// 合成点击记录：真实鼠标消息如果迟到，按原始时间戳匹配并丢弃，
+  /// 避免同一个物理点击执行两次。
+  std::deque<SyntheticClickRecord> recent_synthetic_clicks_;
+  DWORD last_real_click_msg_ms_ = 0;
 
   std::vector<ToolbarButtonRect> toolbar_buttons_;
 
