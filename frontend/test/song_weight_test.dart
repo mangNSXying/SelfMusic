@@ -6,7 +6,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/data/local/song_weight_store.dart';
 import 'package:selfmusic/models/song.dart';
-import 'package:selfmusic/providers/player_provider.dart';
+import 'package:selfmusic/utils/play_progress.dart';
 import 'package:sqlite3/open.dart';
 
 DynamicLibrary _openOnLinux() {
@@ -48,32 +48,32 @@ void main() {
   group('完播/跳过阈值分档（>95% 完播 / <30% 跳过 / 30%~95% 不记）', () {
     const dur = Duration(minutes: 4); // 240s
 
-    test('本轮实播 >95% 记完播 = 100%、96%', () {
-      expect(judgePlayedRatio(dur, 240), WeightJudgement.complete);
-      expect(judgePlayedRatio(dur, 231), WeightJudgement.complete);
+    test('本轮进度 >95% 记完播 = 100%、96%', () {
+      expect(judgeProgressRatio(dur, 240), WeightJudgement.complete);
+      expect(judgeProgressRatio(dur, 231), WeightJudgement.complete);
     });
 
     test('临界 95% 不记', () {
-      expect(judgePlayedRatio(dur, 228), WeightJudgement.none);
+      expect(judgeProgressRatio(dur, 228), WeightJudgement.none);
     });
 
     test('30%~95% 区间不记', () {
-      expect(judgePlayedRatio(dur, 120), WeightJudgement.none);
-      expect(judgePlayedRatio(dur, 136), WeightJudgement.none);
+      expect(judgeProgressRatio(dur, 120), WeightJudgement.none);
+      expect(judgeProgressRatio(dur, 136), WeightJudgement.none);
     });
 
     test('<30% 记跳过，临界 30% 不记', () {
-      expect(judgePlayedRatio(dur, 70), WeightJudgement.skip);
-      expect(judgePlayedRatio(dur, 72), WeightJudgement.none);
+      expect(judgeProgressRatio(dur, 70), WeightJudgement.skip);
+      expect(judgeProgressRatio(dur, 72), WeightJudgement.none);
     });
 
     test('时长无效（null/0）时无法判定', () {
-      expect(judgePlayedRatio(null, 30), WeightJudgement.none);
-      expect(judgePlayedRatio(Duration.zero, 30), WeightJudgement.none);
+      expect(judgeProgressRatio(null, 30), WeightJudgement.none);
+      expect(judgeProgressRatio(Duration.zero, 30), WeightJudgement.none);
     });
 
-    test('本轮实播 0 秒记跳过', () {
-      expect(judgePlayedRatio(dur, 0), WeightJudgement.skip);
+    test('本轮进度 0 秒记跳过', () {
+      expect(judgeProgressRatio(dur, 0), WeightJudgement.skip);
     });
   });
 

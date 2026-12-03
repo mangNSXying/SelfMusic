@@ -29,6 +29,11 @@ const String kPlaylistItemInsertSql =
 const String kPlaylistItemInsertIgnoreSql = '$kPlaylistItemInsertSql '
     'ON CONFLICT(playlist_id, source_key, song_ref) DO NOTHING';
 
+/// `play_state` 的完整列清单（单行断点，`id=1` 固定）。
+const String kPlayStateColumns =
+    'queue_json, idx, position_ms, updated_at, playlist_uuid, anchor_key, '
+    'session_id, round_played_sec, round_song_key';
+
 /// `breakpoint_mirror` 的完整列清单（v2）。
 const String kBreakpointMirrorColumns =
     'playlist_uuid, song_id, source_id, source, source_ref, position_ms, '

@@ -76,7 +76,9 @@ void main() {
     expect('?'.allMatches(kBreakpointMirrorV2UpsertSql).length, 18);
     expect('?'.allMatches(kBreakpointMirrorV1UpsertSql).length, 10);
     final playState = _columns(db, 'play_state');
-    expect(playState, containsAll(['round_played_sec', 'round_song_key']));
+    for (final c in _splitColumns(kPlayStateColumns)) {
+      expect(playState, contains(c), reason: 'play_state.$c');
+    }
   });
 
   test('play_meta 增量/掩码 upsert 只改指定列', () {

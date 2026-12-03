@@ -56,22 +56,22 @@ void main() {
     });
   });
 
-  group('本轮实播百分比', () {
+  group('本轮进度百分比', () {
     const dur = Duration(minutes: 4); // 240s
 
     test('按 本轮实播秒数/duration 向下取整', () {
-      expect(playedPercentOf(dur, 120), 50);
-      expect(playedPercentOf(dur, 1), 0);
-      expect(playedPercentOf(dur, 228), 95);
-      expect(playedPercentOf(dur, 240), 100);
+      expect(progressPercentOf(dur, 120), 50);
+      expect(progressPercentOf(dur, 1), 0);
+      expect(progressPercentOf(dur, 228), 95);
+      expect(progressPercentOf(dur, 240), 100);
     });
 
     test('越界钳制，未知时长返回 null', () {
-      expect(playedPercentOf(dur, 300), 100);
-      expect(playedPercentOf(dur, -1), 0);
-      expect(playedPercentOf(dur, 0), 0);
-      expect(playedPercentOf(null, 1), isNull);
-      expect(playedPercentOf(Duration.zero, 1), isNull);
+      expect(progressPercentOf(dur, 300), 100);
+      expect(progressPercentOf(dur, -1), 0);
+      expect(progressPercentOf(dur, 0), 0);
+      expect(progressPercentOf(null, 1), isNull);
+      expect(progressPercentOf(Duration.zero, 1), isNull);
     });
   });
 

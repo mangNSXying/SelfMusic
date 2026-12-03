@@ -2396,7 +2396,7 @@ class LocalIndex {
       int roundPlayedSec = 0,
       String? roundSongKey}) {
     return _writer!.exec(
-        'INSERT INTO play_state(id, queue_json, idx, position_ms, updated_at, playlist_uuid, anchor_key, session_id, round_played_sec, round_song_key) '
+        'INSERT INTO play_state(id, $kPlayStateColumns) '
         'VALUES(1,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
         'queue_json=excluded.queue_json, idx=excluded.idx, '
         'position_ms=excluded.position_ms, updated_at=excluded.updated_at, '
@@ -2419,7 +2419,7 @@ class LocalIndex {
 
   PlayStateRow? getPlayState() {
     final rs = _db!.select(
-        'SELECT queue_json, idx, position_ms, updated_at, playlist_uuid, anchor_key, session_id, round_played_sec, round_song_key FROM play_state WHERE id=1');
+        'SELECT $kPlayStateColumns FROM play_state WHERE id=1');
     if (rs.isEmpty) return null;
     final r = rs.first;
     return PlayStateRow(

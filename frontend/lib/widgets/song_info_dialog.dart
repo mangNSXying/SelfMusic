@@ -419,7 +419,7 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
         _ro('权重', direct.weight.effectiveFactorOf(song).toStringAsFixed(1)),
       _ro('播放次数', playCountLabel(playSec, song.duration)),
       _ro('播放时长', playSecLabel(playSec)),
-      _ro('中位实播率',
+      _ro('中位进度',
           formatMedianProgress(direct.weight.medianProgressPercentOf(song))),
     ];
 

@@ -424,7 +424,7 @@ void applySchema(Database db) {
     db.execute(
         'ALTER TABLE play_meta ADD COLUMN play_sec INTEGER NOT NULL DEFAULT 0');
   }
-  // 本轮实播率直方图（0..100 共 101 桶，JSON 数组）。空直方图留 NULL。
+  // 本轮进度直方图（0..100 共 101 桶，JSON 数组）。空直方图留 NULL。
   if (!metaCols.contains('progress_hist')) {
     db.execute('ALTER TABLE play_meta ADD COLUMN progress_hist TEXT');
   }

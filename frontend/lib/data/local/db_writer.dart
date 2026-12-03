@@ -922,6 +922,12 @@ void _opSetFavorite(Database db, Map<String, dynamic> a) {
 
 double _clampDb(double v, double lo, double hi) => v.clamp(lo, hi).toDouble();
 
+/// 读取现有直方图并记一条样本；[pct] 为空时保持原样。
+PlayProgressHistogram _histWithSample(PlayMetaRow cur, int? pct) {
+  final hist = PlayProgressHistogram.fromJson(cur.progressHist);
+  return pct == null ? hist : hist.record(pct);
+}
+
 /// 长期资格线：权重只能按长期中位下调，不能上调。
 ///
 /// 只处理权重 >1.0；favorite（手动喜欢）与 frozen（手动不喜欢）豁免；
@@ -955,9 +961,8 @@ void _opApplyWeightEvent(Database db, Map<String, dynamic> a) {
   final songJson = a['songJson'] as String?;
   _migrateRef(db, sourceKey, songRef);
   final cur = _curMeta(db, sourceKey, songRef);
-  var hist = PlayProgressHistogram.fromJson(cur.progressHist);
   final progressPct = a['progressPct'] as int?;
-  if (progressPct != null) hist = hist.record(progressPct);
+  final hist = _histWithSample(cur, progressPct);
   final tracked = (a['tracked'] as bool?) ?? false;
   var ls = cur.likeStreak;
   var ds = cur.dislikeStreak;
@@ -1067,7 +1072,7 @@ void _opRecordProgress(Database db, Map<String, dynamic> a) {
   final pct = clampProgressPercent(a['progressPct'] as int);
   _migrateRef(db, sourceKey, songRef);
   final cur = _curMeta(db, sourceKey, songRef);
-  final hist = PlayProgressHistogram.fromJson(cur.progressHist).record(pct);
+  final hist = _histWithSample(cur, pct);
   final factor = _applyLongTermCap(hist, cur.factor,
       frozen: cur.frozen, favorite: cur.favorite);
   upsertPlayMetaRow(

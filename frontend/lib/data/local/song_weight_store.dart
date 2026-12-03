@@ -469,7 +469,7 @@ class SongWeightStore {
 
   bool isFavorite(Song s) => metaOf(s).favorite;
 
-  /// 长期中位实播率（全历史直方图中位数）；无样本返回 null。
+  /// 长期中位进度（全历史直方图中位数）；无样本返回 null。
   double? medianProgressPercentOf(Song s) =>
       PlayProgressHistogram.fromJson(metaOf(s).progressHist).medianPercent;
 
@@ -484,7 +484,7 @@ class SongWeightStore {
     await _emit(s, SyncEventTypes.songProgress, {'progress_pct': pct});
   }
 
-  /// 完播（本轮实播率 >95%，通常为自然结束）：like_streak++，dislike 清零（覆盖先前跳过）；
+  /// 完播（本轮进度 >95%，通常为自然结束）：like_streak++，dislike 清零（覆盖先前跳过）；
   /// 连续完播≥3（中性离开会清零）且长期资格线通过 → factor+0.1（≤1.5）并清零；
   /// 闸门未过保留 streak。
   /// 「不喜欢」（frozen）态只记 streak，不自动调权（权重锁定 [dislikedFactor]）。
@@ -498,8 +498,8 @@ class SongWeightStore {
         progressPct == null ? null : {'progress_pct': progressPct});
   }
 
-  /// 中途跳过（本轮实播率 <30% 被打断）：dislike_streak++，like 清零（覆盖先前完播）；
-  /// streak≥3 → factor−0.1（≥0.5）并清零。降权不看长期中位实播率；30%~95%
+  /// 中途跳过（本轮进度 <30% 被打断）：dislike_streak++，like 清零（覆盖先前完播）；
+  /// streak≥3 → factor−0.1（≥0.5）并清零。降权不看长期中位进度；30%~95%
   /// 中性离开不清零 dislike_streak。
   /// 「不喜欢」（frozen）态只记 streak，不自动调权。
   Future<void> onSkipped(Song s, {int? progressPct}) async {
@@ -599,17 +599,8 @@ class SongWeightStore {
     }
     if (protocol.isEmpty || protocol == 'server') return false;
     final sourceId = index.sourceUuidOf(s.sourceKey);
-    await index.enqueueOutbox(SyncEventTypes.songState, {
-      'source': protocol,
-      'source_ref': s.sourceRef,
-      if (sourceId != null) 'source_id': sourceId,
-      'like_streak': m.likeStreak,
-      'dislike_streak': m.dislikeStreak,
-      'weight': m.factor,
-      'frozen': m.frozen,
-      'is_favorite': m.favorite,
-      'play_sec': m.playSec,
-    });
+    await index.enqueueOutbox(SyncEventTypes.songState,
+        _songStatePayload(m, protocol: protocol, sourceId: sourceId));
     if (_lastPlaySecPush.length > 20000) _lastPlaySecPush.clear();
     _lastPlaySecPush[key] = now;
     return true;
@@ -639,6 +630,45 @@ class SongWeightStore {
     _refreshMetaKey(s.sourceKey, s.sourceRef);
   }
 
+  /// 事件公共身份字段：source/source_ref/source_id。
+  Map<String, dynamic> _identityPayload({
+    required String sourceKey,
+    required String songRef,
+    required String protocol,
+    String? sourceId,
+    Map<String, dynamic>? extra,
+  }) {
+    final sid = sourceId ?? index.sourceUuidOf(sourceKey);
+    return {
+      'source': protocol,
+      'source_ref': songRef,
+      if (sid != null) 'source_id': sid,
+      if (extra != null) ...extra,
+    };
+  }
+
+  /// `song.state` 绝对态载荷（权重 + 累计播放时长）。
+  Map<String, dynamic> _songStatePayload(PlayMetaRow m,
+      {required String protocol, String? sourceId, bool backfill = false}) {
+    return {
+      if (backfill) 'backfill': true,
+      ..._identityPayload(
+        sourceKey: m.sourceKey,
+        songRef: m.songRef,
+        protocol: protocol,
+        sourceId: sourceId,
+        extra: {
+          'like_streak': m.likeStreak,
+          'dislike_streak': m.dislikeStreak,
+          'weight': m.factor,
+          'frozen': m.frozen,
+          'is_favorite': m.favorite,
+          'play_sec': m.playSec,
+        },
+      ),
+    };
+  }
+
   Future<void> _emit(Song s, String type, [Map<String, dynamic>? extra]) async {
     if (s.source.isEmpty || s.source == 'server' || s.sourceRef.isEmpty) {
       return;
@@ -646,13 +676,14 @@ class SongWeightStore {
     if (s.sourceKey != 'server' && !(serverAvailable?.call() ?? false)) {
       return;
     }
-    final sourceId = index.sourceUuidOf(s.sourceKey);
-    await index.enqueueOutbox(type, {
-      'source': s.source,
-      'source_ref': s.sourceRef,
-      if (sourceId != null) 'source_id': sourceId,
-      if (extra != null) ...extra,
-    });
+    await index.enqueueOutbox(
+        type,
+        _identityPayload(
+          sourceKey: s.sourceKey,
+          songRef: s.sourceRef,
+          protocol: s.source,
+          extra: extra,
+        ));
   }
 
   /// 补推存量权重（配对前数据无事件用）：为非默认 play_meta 行补 song.state
@@ -670,29 +701,30 @@ class SongWeightStore {
       if (protocol.isEmpty || protocol == 'server') continue;
       if (!(serverAvailable?.call() ?? false)) continue;
       final sourceId = index.sourceUuidOf(m.sourceKey);
-      await index.enqueueOutbox(SyncEventTypes.songState, {
-        'backfill': true,
-        'source': protocol,
-        'source_ref': m.songRef,
-        if (sourceId != null) 'source_id': sourceId,
-        'like_streak': m.likeStreak,
-        'dislike_streak': m.dislikeStreak,
-        'weight': m.factor,
-        'frozen': m.frozen,
-        'is_favorite': m.favorite,
-        'play_sec': m.playSec,
-      });
+      await index.enqueueOutbox(
+          SyncEventTypes.songState,
+          _songStatePayload(
+            m,
+            protocol: protocol,
+            sourceId: sourceId,
+            backfill: true,
+          ));
       // 配对前的进度样本没有逐条事件：补一条基线直方图（服务端按桶 max，
       // 与普通样本事件共存也不会重复计数）。
       final hist = PlayProgressHistogram.fromJson(m.progressHist);
       if (!hist.isEmpty) {
-        await index.enqueueOutbox(SyncEventTypes.songProgress, {
-          'baseline': true,
-          'source': protocol,
-          'source_ref': m.songRef,
-          if (sourceId != null) 'source_id': sourceId,
-          'progress_hist': hist.toList(),
-        });
+        await index.enqueueOutbox(
+            SyncEventTypes.songProgress,
+            _identityPayload(
+              sourceKey: m.sourceKey,
+              songRef: m.songRef,
+              protocol: protocol,
+              sourceId: sourceId,
+              extra: {
+                'baseline': true,
+                'progress_hist': hist.toList(),
+              },
+            ));
       }
       n++;
     }
