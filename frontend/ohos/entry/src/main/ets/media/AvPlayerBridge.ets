@@ -46,6 +46,16 @@ class PlayerEntry {
   onLoadError: ((message: string) => void) | null = null;
   /** error 事件与 error 状态可能先后到达，只上报一次。 */
   errorReported: boolean = false;
+  /**
+   * 「状态已进 error 但真实错误码还没到」的兜底定时器（-1 = 无）。
+   * AVPlayer 先发 stateChange('error')、随后才发 on('error')，后者才带真实码。
+   * 若 3s 内等不到，用 -1 兜底上报一次，避免上层完全收不到错误。
+   */
+  errorFallbackTimer: number = -1;
+
+  /** seek 看门狗的定时器（-1 = 无）与目标位置（-1 = 无）。 */
+  seekWatchdog: number = -1;
+  pendingSeekMs: number = -1;
   /** error 态 reset 不可靠，下次 load 直接 release + 重建。 */
   needsRecreate: boolean = false;
   released: boolean = false;
@@ -389,10 +399,58 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     }
     try {
       player.seek(ms, media.SeekMode.SEEK_CLOSEST);
+      // seek 看门狗：AVPlayer 对远程源（尤其大 FLAC）的 seek 可能永不回调
+      // seekDone 且不报错。没有这个看门狗，Dart 侧只能靠位置是否前进猜，
+      // 真机表现为「恢复重载后 16s 没有任何事件」（2026-12-03）。
+      this.armSeekWatchdog(entry, ms);
       result.success(null);
     } catch (e) {
       result.error(`${(e as BusinessError).code}`, (e as BusinessError).message, null);
     }
+  }
+
+  /**
+   * 布防 seek 看门狗：8s 内没收到 seekDone 就上报 seekTimeout，
+   * Dart 侧据此把本次恢复判为失败并强制重建原生实例。
+   *
+   * 幂等：重复 seek 会重置目标并重排定时器（只保留最新一次）。
+   */
+  private armSeekWatchdog(entry: PlayerEntry, targetMs: number): void {
+    this.clearSeekWatchdog(entry);
+    entry.pendingSeekMs = targetMs;
+    entry.seekWatchdog =
+        setTimeout((): void => {
+          entry.seekWatchdog = -1;
+          const pending = entry.pendingSeekMs;
+          entry.pendingSeekMs = -1;
+          if (pending < 0 || entry.released) {
+            return;
+          }
+          Log.w(TAG, `${entry.id} seek 超时 target=${pending}ms`);
+          this.emitSeekTimeout(entry.id, pending);
+        }, 8000);
+  }
+
+  private clearSeekWatchdog(entry: PlayerEntry): void {
+    if (entry.seekWatchdog !== -1) {
+      clearTimeout(entry.seekWatchdog);
+      entry.seekWatchdog = -1;
+    }
+    entry.pendingSeekMs = -1;
+  }
+
+  /** 原生确认 seek 完成：撤看门狗。 */
+  private onSeekDone(entry: PlayerEntry, positionMs: number): void {
+    this.clearSeekWatchdog(entry);
+    this.emitEvent(entry.id, 'seekDone', positionMs);
+  }
+
+  private emitSeekTimeout(playerId: string, targetMs: number): void {
+    const event: Map<string, string | number> = new Map();
+    event.set('type', 'seekTimeout');
+    event.set('playerId', playerId);
+    event.set('targetMs', targetMs);
+    this.sink?.success(event);
   }
 
   private handleSetVolume(call: MethodCall, result: MethodResult): void {
@@ -503,7 +561,7 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       this.emitBuffered(entry.id, infoType, value);
     });
     player.on('seekDone', (time: number): void => {
-      this.emitEvent(entry.id, 'seekDone', time);
+      this.onSeekDone(entry, time);
     });
     player.on('endOfStream', (): void => {
       this.emitEvent(entry.id, 'ended', 0);
@@ -577,10 +635,26 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     }
     if (state === 'error') {
       entry.playingIntent = false;
+      // 不在这里 emitError：AVPlayer 进 error 态时，紧随其后的 on('error')
+      // 才带着真实错误码（5400103 IO / 5400104 超时 / 5400106 格式不支持）。
+      // 旧实现抢先上报 code=-1「AVPlayer 进入 error 状态」，把 errorReported
+      // 置位，真实错误码因此永远到不了 Dart——分类只能看到 -1，网络类故障
+      // 被判成「不可恢复」直接跳歌（2026-12-03 真机）。
+      //
+      // 现在改为：本回调只标记需要重建 + 让在途装载失败；真实错误码由
+      // onError 上报。若 3s 内 on('error') 没来（部分机型/场景只发状态），
+      // 再用 -1 兜底一次，保证上层至少能触发恢复。
       if (!entry.errorReported) {
-        entry.errorReported = true;
         entry.needsRecreate = true;
-        this.emitError(entry.id, -1, 'AVPlayer 进入 error 状态');
+        if (entry.errorFallbackTimer === -1) {
+          entry.errorFallbackTimer = setTimeout((): void => {
+            entry.errorFallbackTimer = -1;
+            if (!entry.errorReported && !entry.released) {
+              entry.errorReported = true;
+              this.emitError(entry.id, -1, 'AVPlayer 进入 error 状态（无详细错误码）');
+            }
+          }, 3000);
+        }
       }
       this.failLoad(entry, 'AVPlayer 进入 error 状态', entry.loadSeq);
       return;
@@ -644,6 +718,19 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     // DUCK/UNDUCK 由系统调音量，播放状态不变；只记录日志。
   }
 
+  /**
+   * 撤掉「error 状态已到、真实错误码未到」的兜底定时器。
+   *
+   * 在装载/复位/释放时调用：旧场景的兜底若残留下来，会对着新场景的上报一次
+   * 过期错误，把刚装载成功的曲目误判成故障。
+   */
+  private clearErrorFallback(entry: PlayerEntry): void {
+    if (entry.errorFallbackTimer !== -1) {
+      clearTimeout(entry.errorFallbackTimer);
+      entry.errorFallbackTimer = -1;
+    }
+  }
+
   private onError(entry: PlayerEntry, err: BusinessError): void {
     Log.e(TAG, `${entry.id} error ${err.code}: ${err.message}`);
     // 5400102 = Operate Not Permit（如装载期 setVolume / 非法状态操作）。
@@ -651,6 +738,8 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     if (err.code === 5400102) {
       return;
     }
+    // 真实错误码到了：撤掉 stateChange 那边的兜底定时器，避免重复上报。
+    this.clearErrorFallback(entry);
     entry.playingIntent = false;
     if (!entry.errorReported) {
       entry.errorReported = true;
@@ -735,6 +824,9 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     this.ensureCurrentLoad(entry, seq);
     Log.w(TAG, `loadInternal ${entry.id} seq=${seq} state=${active.state} file=${filePath !== null} headerCount=${Object.keys(headers).length}`);
     this.closeFd(entry);
+    this.clearErrorFallback(entry);
+    // reset 会取消在途 seek：旧看门狗留着会对新装载误报 seekTimeout。
+    this.clearSeekWatchdog(entry);
     entry.errorReported = false;
     entry.needsRecreate = false;
     entry.preparing = true;
@@ -834,6 +926,7 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       if (player.state !== 'idle' && player.state !== 'released') {
         await player.reset();
       }
+      this.clearErrorFallback(entry);
       entry.errorReported = false;
       entry.needsRecreate = false;
     } catch (e) {
@@ -844,6 +937,9 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
 
   private async releaseEntry(entry: PlayerEntry): Promise<void> {
     this.closeFd(entry);
+    // 释放后兜底定时器再触发只会产生幽灵错误，必须先撤。
+    this.clearErrorFallback(entry);
+    this.clearSeekWatchdog(entry);
     const player = entry.player;
     entry.player = null;
     entry.released = true;

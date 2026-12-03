@@ -133,6 +133,20 @@ class AvPlayerHandle extends AudioPlayerPlatform {
   /// 适配层认为原生正在播放（用于 wasPlaying 缺失时仍能同步 UI）。
   bool _playing = false;
 
+  /// 已发出但原生尚未回调 seekDone 的目标位置（null = 无未决 seek）。
+  ///
+  /// just_audio 的 `seek()` Future 在消息送达 MethodChannel 后即完成，**不代
+  /// 表原生真的定位成功**。AVPlayer 对远程源的 seek 可能永久挂起且不报错，
+  /// 上层恢复阶梯需要这个信号来设定「等确认」的截止期。
+  Duration? _pendingSeekTarget;
+  DateTime? _pendingSeekAt;
+
+  /// 当前未决 seek 的目标与已等待时长（null = 无未决 seek）。
+  Duration? get pendingSeekTarget => _pendingSeekTarget;
+  Duration? get pendingSeekAge => _pendingSeekAt == null
+      ? null
+      : DateTime.now().difference(_pendingSeekAt!);
+
   @override
   Stream<PlaybackEventMessage> get playbackEventMessageStream => _events.stream;
 
@@ -153,6 +167,9 @@ class AvPlayerHandle extends AudioPlayerPlatform {
     _buffered = Duration.zero;
     _position = request.initialPosition ?? Duration.zero;
     _processingState = ProcessingStateMessage.loading;
+    // 新装载会 reset 原生实例，上一个 seek 的 pending 状态随实例一起失效。
+    _pendingSeekTarget = null;
+    _pendingSeekAt = null;
     _emit();
 
     String? filePath;
@@ -228,6 +245,12 @@ class AvPlayerHandle extends AudioPlayerPlatform {
     debugPrint('[avplayer] seek id=$id target=${pos.inMilliseconds}ms '
         'before=${_position.inMilliseconds}ms');
     _position = pos;
+    // 记录未确认的 seek：原生 seekDone 到达前，上层无法区分「还在 seek」和
+    // 「seek 死了」。真机曾出现 AVPlayer 对远程 FLAC 的 seek 永不回调
+    // （2026-12-03 07:05:54 → 07:06:10 挂了 16s），导致恢复流程误判为再次卡死
+    // 并触发第二次重载。这里把「已发出、等确认」暴露给 Provider 的恢复阶梯。
+    _pendingSeekTarget = pos;
+    _pendingSeekAt = DateTime.now();
     _emit();
     await _channel.invokeMethod<void>('seek', {
       'playerId': id,
@@ -355,8 +378,35 @@ class AvPlayerHandle extends AudioPlayerPlatform {
         if (value is num) {
           debugPrint('[avplayer] seekDone id=$id pos=${value.toInt()}ms');
           _position = Duration(milliseconds: value.toInt());
+          // 只在确认位置与目标相符时清除；原生若回了别的位置（被新 seek 覆盖、
+          // 或被服务端重定向到起点），保留未决状态让上层按超时处理。
+          final target = _pendingSeekTarget;
+          if (target == null ||
+              (_position - target).abs() <= const Duration(seconds: 2)) {
+            _pendingSeekTarget = null;
+            _pendingSeekAt = null;
+          }
           _emit();
         }
+        break;
+      case 'seekTimeout':
+        // 原生 seek 看门狗到期：AVPlayer 对远程源的 seek 可能永不回调且不报错。
+        // 保留 _pendingSeekTarget（不当作成功），并把错误投出去让恢复阶梯
+        // 立刻升级到「重建实例」，而不是继续等位置前进。
+        final target = event['targetMs'];
+        final waited = _pendingSeekAt == null
+            ? Duration.zero
+            : DateTime.now().difference(_pendingSeekAt!);
+        debugPrint('[avplayer] seekTimeout id=$id '
+            'target=${target is num ? target.toInt() : -1}ms '
+            'waited=${waited.inMilliseconds}ms');
+        _pendingSeekTarget = null;
+        _pendingSeekAt = null;
+        _events.addError(PlatformException(
+          code: 'seekTimeout',
+          message: '原生 seek 未在预期时间内完成'
+              '${target is num ? '（目标 ${target.toInt()}ms）' : ''}',
+        ));
         break;
       case 'audioInterrupt':
         _onAudioInterrupt(event);
@@ -365,9 +415,17 @@ class AvPlayerHandle extends AudioPlayerPlatform {
         final code = event['code'];
         final message = event['message'];
         debugPrint('[avplayer] error id=$id code=$code msg=$message');
-        _processingState = ProcessingStateMessage.idle;
-        _emit();
-        // 播中错误的唯一出口（PlayerProvider 的恢复/冷却/跳曲链路依赖它）。
+        // 顺序关键：必须先投错误、后发 idle。
+        //
+        // just_audio 收到 processingState=idle 会在同一拍同步调用
+        // `_setPlatformActive(false)`（just_audio.dart `_playbackEventSubject`
+        // 监听器），它开头就 `_playbackEventSubscription?.cancel()`——紧随其后
+        // 排队的 addError 因订阅已取消而永久丢失。真机表现：AVPlayer 报错后
+        // PlayerProvider 的 `_onPlaybackError` 一次都没被调用，只能等 12s 看门狗
+        // 兜底（2026-12-03 日志 07:05:40 → 07:05:54，13.9s 无声）。
+        //
+        // 这里不再改 idle：错误本身已足以让上层重新装载，而 idle 会触发平台
+        // 停用、dispose 原生实例，把「可恢复的错误」变成「必须重建」。
         _events.addError(PlatformException(
           code: '$code',
           message: message is String ? message : 'AVPlayer 错误',

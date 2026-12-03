@@ -186,6 +186,10 @@ void main() {
   final savedStallTick = PlayerProvider.stallCheckInterval;
   final savedProbeInterval = PlayerProvider.netProbeInterval;
   final savedProbeTimeout = PlayerProvider.netProbeTimeout;
+  final savedReseek = PlayerProvider.recoveryReseekDeadline;
+  final savedReopenLoad = PlayerProvider.recoveryReopenLoadDeadline;
+  final savedReopenSeek = PlayerProvider.recoveryReopenSeekDeadline;
+  final savedVerifyWindow = PlayerProvider.recoveryVerifyWindow;
 
   setUp(() {
     savedPlatform = JustAudioPlatform.instance;
@@ -195,6 +199,12 @@ void main() {
     PlayerProvider.stallCheckInterval = const Duration(seconds: 2);
     PlayerProvider.netProbeInterval = const Duration(seconds: 4);
     PlayerProvider.netProbeTimeout = const Duration(seconds: 1);
+    // 恢复阶梯截止期调小到测试量级：真机默认 5s/15s，测试里白等会拖慢并留下
+    // 未收敛的异步循环，污染后续用例。
+    PlayerProvider.recoveryReseekDeadline = const Duration(milliseconds: 250);
+    PlayerProvider.recoveryReopenLoadDeadline = const Duration(milliseconds: 500);
+    PlayerProvider.recoveryReopenSeekDeadline = const Duration(milliseconds: 250);
+    PlayerProvider.recoveryVerifyWindow = const Duration(milliseconds: 300);
   });
 
   tearDown(() {
@@ -204,6 +214,10 @@ void main() {
     PlayerProvider.stallCheckInterval = savedStallTick;
     PlayerProvider.netProbeInterval = savedProbeInterval;
     PlayerProvider.netProbeTimeout = savedProbeTimeout;
+    PlayerProvider.recoveryReseekDeadline = savedReseek;
+    PlayerProvider.recoveryReopenLoadDeadline = savedReopenLoad;
+    PlayerProvider.recoveryReopenSeekDeadline = savedReopenSeek;
+    PlayerProvider.recoveryVerifyWindow = savedVerifyWindow;
   });
 
   test('网络类失败判定：连接/超时为真，鉴权/永久不可用为假', () {
