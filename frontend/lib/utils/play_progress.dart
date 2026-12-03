@@ -1,8 +1,8 @@
-/// 播放进度统计（长期中位进度）：101 桶直方图 + 升权资格线。
+/// 播放实播率统计（长期中位实播率）：101 桶直方图 + 升权资格线。
 ///
-/// 一次播放占用在离开曲目时记一个最终进度样本（0..100%）。直方图只保存
-/// 每桶次数，不保存逐条明细；跨设备同步时按桶取 max（服务端为事件累加的
-/// 权威值，客户端快照合并不会重复计数）。
+/// 一轮播放（跨暂停/冷启动/同曲切歌单累计，切歌时结束）在离开曲目时记一个
+/// 本轮实播率样本（0..100%）。直方图只保存每桶次数，不保存逐条明细；跨设备
+/// 同步时按桶取 max（服务端为事件累加的权威值，客户端快照合并不会重复计数）。
 library;
 
 import 'dart:convert';
@@ -97,19 +97,15 @@ class PlayProgressHistogram {
 
 int clampProgressPercent(int percent) => percent.clamp(0, 100).toInt();
 
-/// 离开曲目时的最终进度百分比；自然结束固定 100%。
+/// 本轮实播率百分比：本轮实播秒数 ÷ 歌曲时长。
 ///
-/// 时长未知且非自然结束返回 null（无法采样）。与 `judgeWeightRatio` 同口径：
-/// 调用方传播放器实际时长，不用歌曲元数据兜底。
-int? progressPercentOf(
-  Duration? duration,
-  Duration position, {
-  bool completed = false,
-}) {
-  if (completed) return 100;
+/// 与位置无关：seek 跳过的部分不计，暂停/冷启动后继续累计到同一轮。
+/// 时长未知返回 null（无法采样）。与 `judgePlayedRatio` 同口径：
+/// 调用方优先传播放器实际时长，缺失时回退歌曲元数据。
+int? playedPercentOf(Duration? duration, int playedSec) {
   if (duration == null || duration.inMilliseconds <= 0) return null;
-  final pct = (position.inMilliseconds * 100) ~/ duration.inMilliseconds;
-  return pct.clamp(0, 100).toInt();
+  final pct = (playedSec * 100000) ~/ duration.inMilliseconds;
+  return clampProgressPercent(pct);
 }
 
 /// 目标权重对应的升权中位门槛；目标 <= 1.0 不设闸门（返回 null）。

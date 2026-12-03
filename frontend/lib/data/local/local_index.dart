@@ -2135,6 +2135,7 @@ class LocalIndex {
     String? headSession,
     bool headPlaying = false,
     String? headUpdatedAt,
+    int roundPlayedSec = 0,
   }) {
     return _writer!.exec(
         kBreakpointMirrorV2UpsertSql,
@@ -2156,6 +2157,7 @@ class LocalIndex {
           headSession,
           headPlaying ? 1 : 0,
           headUpdatedAt,
+          roundPlayedSec,
         ]);
   }
 
@@ -2388,14 +2390,20 @@ class LocalIndex {
   // ---------- 断点（stage2.md §1.4） ----------
 
   Future<void> savePlayState(String queueJson, int idx, int positionMs,
-      {String? playlistUuid, String? anchorKey, String? sessionId}) {
+      {String? playlistUuid,
+      String? anchorKey,
+      String? sessionId,
+      int roundPlayedSec = 0,
+      String? roundSongKey}) {
     return _writer!.exec(
-        'INSERT INTO play_state(id, queue_json, idx, position_ms, updated_at, playlist_uuid, anchor_key, session_id) '
-        'VALUES(1,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
+        'INSERT INTO play_state(id, queue_json, idx, position_ms, updated_at, playlist_uuid, anchor_key, session_id, round_played_sec, round_song_key) '
+        'VALUES(1,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
         'queue_json=excluded.queue_json, idx=excluded.idx, '
         'position_ms=excluded.position_ms, updated_at=excluded.updated_at, '
         'playlist_uuid=excluded.playlist_uuid, anchor_key=excluded.anchor_key, '
-        'session_id=COALESCE(excluded.session_id, play_state.session_id)',
+        'session_id=COALESCE(excluded.session_id, play_state.session_id), '
+        'round_played_sec=excluded.round_played_sec, '
+        'round_song_key=excluded.round_song_key',
         [
           queueJson,
           idx,
@@ -2404,12 +2412,14 @@ class LocalIndex {
           playlistUuid,
           anchorKey,
           sessionId,
+          roundPlayedSec,
+          roundSongKey,
         ]);
   }
 
   PlayStateRow? getPlayState() {
     final rs = _db!.select(
-        'SELECT queue_json, idx, position_ms, updated_at, playlist_uuid, anchor_key, session_id FROM play_state WHERE id=1');
+        'SELECT queue_json, idx, position_ms, updated_at, playlist_uuid, anchor_key, session_id, round_played_sec, round_song_key FROM play_state WHERE id=1');
     if (rs.isEmpty) return null;
     final r = rs.first;
     return PlayStateRow(
@@ -2420,6 +2430,8 @@ class LocalIndex {
       playlistUuid: r['playlist_uuid'] as String?,
       anchorKey: r['anchor_key'] as String?,
       sessionId: r['session_id'] as String?,
+      roundPlayedSec: r['round_played_sec'] as int? ?? 0,
+      roundSongKey: r['round_song_key'] as String?,
     );
   }
 
@@ -3375,6 +3387,12 @@ class PlayStateRow {
 
   /// v2 播放会话 id（旧数据为空）。
   final String? sessionId;
+
+  /// 本轮实播秒数：跨暂停/关软件/冷启动/同曲切歌单累计，切歌时结算并清零。
+  final int roundPlayedSec;
+
+  /// 本轮归属歌曲（`sourceKey\0sourceRef`）：恢复出的当前曲不一致时不得回填。
+  final String? roundSongKey;
   const PlayStateRow({
     required this.queueJson,
     required this.idx,
@@ -3383,6 +3401,8 @@ class PlayStateRow {
     this.playlistUuid,
     this.anchorKey,
     this.sessionId,
+    this.roundPlayedSec = 0,
+    this.roundSongKey,
   });
 }
 
@@ -3446,6 +3466,9 @@ class BreakpointMirrorRow {
   final bool headPlaying;
   final String? headUpdatedAt;
 
+  /// 本轮实播秒数（跨设备续播同一首时作为本地起点）。
+  final int roundPlayedSec;
+
   const BreakpointMirrorRow({
     required this.playlistUuid,
     this.songId,
@@ -3464,6 +3487,7 @@ class BreakpointMirrorRow {
     this.headSession,
     this.headPlaying = false,
     this.headUpdatedAt,
+    this.roundPlayedSec = 0,
   });
 
   factory BreakpointMirrorRow.fromMap(Map<String, dynamic> r) {
@@ -3485,6 +3509,7 @@ class BreakpointMirrorRow {
       headSession: r['head_session'] as String?,
       headPlaying: (r['head_playing'] as int? ?? 0) != 0,
       headUpdatedAt: r['head_updated_at'] as String?,
+      roundPlayedSec: r['round_played_sec'] as int? ?? 0,
     );
   }
 

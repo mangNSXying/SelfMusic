@@ -266,4 +266,22 @@ void main() {
       expect(playSecLabel(45000), '12 小时 30 分');
     });
   });
+
+  group('play_state 本轮实播秒数', () {
+    test('savePlayState/getPlayState 往返', () async {
+      final (index, _) = await _openStore();
+      addTearDown(index.close);
+      await index.savePlayState('[]', 0, 1234,
+          roundPlayedSec: 120, roundSongKey: 'webdav:test\u0000a.mp3');
+      final st = index.getPlayState()!;
+      expect(st.positionMs, 1234);
+      expect(st.roundPlayedSec, 120);
+      expect(st.roundSongKey, 'webdav:test\u0000a.mp3');
+
+      await index.savePlayState('[]', 0, 1300,
+          roundPlayedSec: 126, roundSongKey: 'webdav:test\u0000a.mp3');
+      final next = index.getPlayState()!;
+      expect(next.roundPlayedSec, 126);
+    });
+  });
 }

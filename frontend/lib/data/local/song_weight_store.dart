@@ -469,7 +469,7 @@ class SongWeightStore {
 
   bool isFavorite(Song s) => metaOf(s).favorite;
 
-  /// 长期中位进度（全历史直方图中位数）；无样本返回 null。
+  /// 长期中位实播率（全历史直方图中位数）；无样本返回 null。
   double? medianProgressPercentOf(Song s) =>
       PlayProgressHistogram.fromJson(metaOf(s).progressHist).medianPercent;
 
@@ -484,7 +484,7 @@ class SongWeightStore {
     await _emit(s, SyncEventTypes.songProgress, {'progress_pct': pct});
   }
 
-  /// 完播（播放时长 >95%，通常为自然结束）：like_streak++，dislike 清零（覆盖先前跳过）；
+  /// 完播（本轮实播率 >95%，通常为自然结束）：like_streak++，dislike 清零（覆盖先前跳过）；
   /// 连续完播≥3（中性离开会清零）且长期资格线通过 → factor+0.1（≤1.5）并清零；
   /// 闸门未过保留 streak。
   /// 「不喜欢」（frozen）态只记 streak，不自动调权（权重锁定 [dislikedFactor]）。
@@ -498,8 +498,8 @@ class SongWeightStore {
         progressPct == null ? null : {'progress_pct': progressPct});
   }
 
-  /// 中途跳过（播放时长 <30% 被打断）：dislike_streak++，like 清零（覆盖先前完播）；
-  /// streak≥3 → factor−0.1（≥0.5）并清零。降权不看长期中位进度；30%~95%
+  /// 中途跳过（本轮实播率 <30% 被打断）：dislike_streak++，like 清零（覆盖先前完播）；
+  /// streak≥3 → factor−0.1（≥0.5）并清零。降权不看长期中位实播率；30%~95%
   /// 中性离开不清零 dislike_streak。
   /// 「不喜欢」（frozen）态只记 streak，不自动调权。
   Future<void> onSkipped(Song s, {int? progressPct}) async {

@@ -122,7 +122,9 @@ void applySchema(Database db) {
       updated_at  TEXT NOT NULL,
       playlist_uuid TEXT,
       anchor_key    TEXT,
-      session_id    TEXT
+      session_id    TEXT,
+      round_played_sec INTEGER NOT NULL DEFAULT 0,
+      round_song_key   TEXT
     );
   ''');
   final stateCols = db
@@ -139,6 +141,14 @@ void applySchema(Database db) {
   // v2 播放会话 id：pause/resume/seek/progress 复用；新起播换新会话。
   if (!stateCols.contains('session_id')) {
     db.execute('ALTER TABLE play_state ADD COLUMN session_id TEXT');
+  }
+  // 本轮实播秒数：跨暂停/关软件/冷启动/同曲切歌单累计，切歌时结算并清零。
+  if (!stateCols.contains('round_played_sec')) {
+    db.execute(
+        'ALTER TABLE play_state ADD COLUMN round_played_sec INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!stateCols.contains('round_song_key')) {
+    db.execute('ALTER TABLE play_state ADD COLUMN round_song_key TEXT');
   }
   final cacheCols = db
       .select('PRAGMA table_info(cache)')
@@ -258,7 +268,8 @@ void applySchema(Database db) {
       head_op_id    TEXT,
       head_session  TEXT,
       head_playing  INTEGER NOT NULL DEFAULT 0,
-      head_updated_at TEXT
+      head_updated_at TEXT,
+      round_played_sec INTEGER NOT NULL DEFAULT 0
     );
   ''');
   // 断点深层列表同步 base：每个歌单本机已采用且与服务端确认的深层列表
@@ -352,6 +363,10 @@ void applySchema(Database db) {
   if (!mirrorCols.contains('head_updated_at')) {
     db.execute('ALTER TABLE breakpoint_mirror ADD COLUMN head_updated_at TEXT');
   }
+  if (!mirrorCols.contains('round_played_sec')) {
+    db.execute(
+        'ALTER TABLE breakpoint_mirror ADD COLUMN round_played_sec INTEGER NOT NULL DEFAULT 0');
+  }
   final baseCols = db
       .select('PRAGMA table_info(breakpoint_sync_base)')
       .map((r) => r['name'] as String)
@@ -409,7 +424,7 @@ void applySchema(Database db) {
     db.execute(
         'ALTER TABLE play_meta ADD COLUMN play_sec INTEGER NOT NULL DEFAULT 0');
   }
-  // 播放进度直方图（0..100 共 101 桶，JSON 数组）。空直方图留 NULL。
+  // 本轮实播率直方图（0..100 共 101 桶，JSON 数组）。空直方图留 NULL。
   if (!metaCols.contains('progress_hist')) {
     db.execute('ALTER TABLE play_meta ADD COLUMN progress_hist TEXT');
   }

@@ -34,13 +34,13 @@ const String kBreakpointMirrorColumns =
     'playlist_uuid, song_id, source_id, source, source_ref, position_ms, '
     'deep_list_json, updated_at, device_id, last_event_at, head_rev, '
     'history_rev, head_clock, head_op_id, head_session, head_playing, '
-    'head_updated_at';
+    'head_updated_at, round_played_sec';
 
 /// 断点镜像 v2 upsert：head 字段只跟随更高 `head_rev`，历史只跟随更高
 /// `history_rev`（乱序旧快照不会覆盖新值）。
 const String kBreakpointMirrorV2UpsertSql =
     'INSERT INTO breakpoint_mirror($kBreakpointMirrorColumns) '
-    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) '
+    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) '
     'ON CONFLICT(playlist_uuid) DO UPDATE SET '
     'song_id=CASE WHEN excluded.head_rev >= breakpoint_mirror.head_rev THEN excluded.song_id ELSE breakpoint_mirror.song_id END, '
     'source_id=CASE WHEN excluded.head_rev >= breakpoint_mirror.head_rev THEN excluded.source_id ELSE breakpoint_mirror.source_id END, '
@@ -57,7 +57,8 @@ const String kBreakpointMirrorV2UpsertSql =
     'head_op_id=CASE WHEN excluded.head_rev >= breakpoint_mirror.head_rev THEN excluded.head_op_id ELSE breakpoint_mirror.head_op_id END, '
     'head_session=CASE WHEN excluded.head_rev >= breakpoint_mirror.head_rev THEN excluded.head_session ELSE breakpoint_mirror.head_session END, '
     'head_playing=CASE WHEN excluded.head_rev >= breakpoint_mirror.head_rev THEN excluded.head_playing ELSE breakpoint_mirror.head_playing END, '
-    'head_updated_at=CASE WHEN excluded.head_rev >= breakpoint_mirror.head_rev THEN excluded.head_updated_at ELSE breakpoint_mirror.head_updated_at END';
+    'head_updated_at=CASE WHEN excluded.head_rev >= breakpoint_mirror.head_rev THEN excluded.head_updated_at ELSE breakpoint_mirror.head_updated_at END, '
+    'round_played_sec=CASE WHEN excluded.head_rev >= breakpoint_mirror.head_rev THEN excluded.round_played_sec ELSE breakpoint_mirror.round_played_sec END';
 
 /// 断点镜像 legacy（无 v2 head/history）upsert。
 const String kBreakpointMirrorV1UpsertSql =

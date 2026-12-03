@@ -482,6 +482,8 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 30));
 
       // s6 自然播完：complete_manual 直接 +0.1，不走三次完播门槛。
+      // fake 播放器不会推进位置流，这里直接注入“已听满整首”的本轮秒数。
+      player.debugSetRoundPlayedSec(180);
       fake.players.values.last.emitCompleted();
       await pumpUntil(() => index.playMetaOf('webdav:test', 's6').factor > 1.0);
 

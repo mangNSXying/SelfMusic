@@ -56,28 +56,22 @@ void main() {
     });
   });
 
-  group('离开进度百分比', () {
-    const dur = Duration(minutes: 4);
+  group('本轮实播百分比', () {
+    const dur = Duration(minutes: 4); // 240s
 
-    test('自然结束固定 100%，即使时长未知', () {
-      expect(progressPercentOf(null, Duration.zero, completed: true), 100);
-      expect(
-          progressPercentOf(dur, const Duration(seconds: 1), completed: true),
-          100);
+    test('按 本轮实播秒数/duration 向下取整', () {
+      expect(playedPercentOf(dur, 120), 50);
+      expect(playedPercentOf(dur, 1), 0);
+      expect(playedPercentOf(dur, 228), 95);
+      expect(playedPercentOf(dur, 240), 100);
     });
 
-    test('按 position/duration 向下取整', () {
-      expect(progressPercentOf(dur, const Duration(minutes: 2)), 50);
-      expect(
-          progressPercentOf(dur, const Duration(minutes: 3, seconds: 50)), 95);
-    });
-
-    test('越界钳制，未知时长且非结束返回 null', () {
-      expect(progressPercentOf(dur, const Duration(minutes: 10)), 100);
-      expect(progressPercentOf(dur, const Duration(seconds: -1)), 0);
-      expect(progressPercentOf(null, const Duration(seconds: 1)), isNull);
-      expect(
-          progressPercentOf(Duration.zero, const Duration(seconds: 1)), isNull);
+    test('越界钳制，未知时长返回 null', () {
+      expect(playedPercentOf(dur, 300), 100);
+      expect(playedPercentOf(dur, -1), 0);
+      expect(playedPercentOf(dur, 0), 0);
+      expect(playedPercentOf(null, 1), isNull);
+      expect(playedPercentOf(Duration.zero, 1), isNull);
     });
   });
 

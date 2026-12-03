@@ -47,18 +47,20 @@ import '../widgets/app_toast.dart';
 // 共用同一口径）；经本文件 re-export，单测 import 本文件即可。
 export '../data/sources/transcode_variant.dart' show shouldUseTranscode;
 
-/// 播放时长对一次播放的完播/跳过分档（stage2.md §2.3）：
+/// 本轮实播率对一次播放的完播/跳过分档（stage2.md §2.3）：
 /// - >95% 记一次完播；<30% 记一次跳过；30%~95% 不记；
-/// - 时长无效（null 或 0）无法判定（自然结束时由调用方补偿记完播）。
+/// - 时长无效（null 或 0）无法判定，不记录任何事件。
 enum WeightJudgement { complete, skip, none }
 
-/// 按播放时长判定完播/跳过（毫秒比值，临界严格按「大于 95% / 小于 30%」）。
+/// 按本轮实播秒数判定完播/跳过（临界严格按「大于 95% / 小于 30%」）。
+///
+/// 与位置无关：seek 跳过的部分不计；暂停/冷启动后续播继续累计到同一轮。
 @visibleForTesting
-WeightJudgement judgeWeightRatio(Duration? duration, Duration position) {
+WeightJudgement judgePlayedRatio(Duration? duration, int playedSec) {
   if (duration == null || duration.inMilliseconds <= 0) {
     return WeightJudgement.none;
   }
-  final ratio = position.inMilliseconds / duration.inMilliseconds;
+  final ratio = playedSec * 1000 / duration.inMilliseconds;
   if (ratio > PlayerProvider.completeRatio) return WeightJudgement.complete;
   if (ratio < PlayerProvider.skipRatio) return WeightJudgement.skip;
   return WeightJudgement.none;
@@ -330,6 +332,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 上次入队（或恢复/采用）的断点位置：`occurred_at` 语义=「最后操作时间」，
   /// 暂停态原样补写（生命周期/退出落盘）不刷新时钟不重推（[-1]=从未上报）。
   int _lastBpPosMs = -1;
+
+  /// 上次入队（或恢复/采用）的本轮实播秒数：位置没前进但本轮增长时仍要上报。
+  int _lastBpRoundSec = -1;
 
   /// 断点跳过原因去重（诊断日志）：同因连续出现只打一条，
   /// 原因变化或成功入队即重置（本方法约每 10s 被调一次，逐次打会刷屏）。
@@ -1166,8 +1171,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint('[play] 播放完成《${finished.title}》'
           'pos=${p.position.inMilliseconds}ms '
           'dur=${p.duration?.inMilliseconds ?? -1}ms mode=${_mode.name}');
-      _emitWeight(finished, completed: true,
-          position: player.duration ?? Duration.zero);
+      _emitWeight(finished);
       if (_handleTrackCompletedSleep()) return;
       _advance(autoAdvanceOnFailure: true);
     });
@@ -1733,6 +1737,59 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 本次曲目占用是否已记录离开样本/权重事件：自然结束与 next/prev 竞态下
   /// 只允许结算一次。换曲（[_play]）时重置。
   bool _departureSampled = false;
+
+  /// 本轮实播秒数：跨暂停/关软件/冷启动/同曲切歌单累计，切歌时结算并清零。
+  int _roundPlayedSec = 0;
+
+  /// 本轮归属歌曲（`sourceKey\0sourceRef`）：恢复出的当前曲不一致时不得回填。
+  String? _roundSongKey;
+
+  String _roundKeyOf(Song s) => _positionKeyOf(s);
+
+  void _resetRound(Song s) {
+    _roundPlayedSec = 0;
+    _roundSongKey = _roundKeyOf(s);
+  }
+
+  void _addRoundSec(int sec) {
+    if (sec <= 0) return;
+    final s = _playSecSong;
+    if (s == null || _roundSongKey != _roundKeyOf(s)) return;
+    _roundPlayedSec += sec;
+  }
+
+  /// 测试用：直接注入本轮已实播秒数（fake 时钟不推进位置流）。
+  @visibleForTesting
+  void debugSetRoundPlayedSec(int sec) {
+    _roundPlayedSec = sec < 0 ? 0 : sec;
+  }
+
+  /// 结算当前挂钟窗口：整秒同时进入累计播放时长（落 play_meta）和本轮实播。
+  void _settlePlaySecWindow() {
+    final win = _playSecWindow;
+    if (win == null) return;
+    final r = settlePlaySecWindow(
+      win,
+      DateTime.now(),
+      position: _lastPlatformPos,
+      lastPosition: _playSecPosBase,
+    );
+    _playSecWindow = r.window;
+    _playSecPosBase = _lastPlatformPos;
+    if (r.sec > 0) {
+      _playSecPending += r.sec;
+      _addRoundSec(r.sec);
+    }
+  }
+
+  /// 完播/实播率的分母：播放器实际时长优先，缺失回退歌曲元数据。
+  Duration? _meteringDuration(Song s) {
+    final loaded = _player?.duration;
+    if (loaded != null && loaded.inMilliseconds > 0) return loaded;
+    final sec = s.duration;
+    if (sec == null || sec <= 0) return null;
+    return Duration(seconds: sec);
+  }
 
   // ---------- 装载失败与播放错误（改进.txt：后台有概率停止播放） ----------
 
@@ -2494,35 +2551,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       unawaited(_playSecFlush(forcePush: true)); // 换歌：先结清上一首并强制推送
       _playSecSong = s;
       _playSecPosBase = null; // 换了音源，旧位置基准不再可比
+      // 同曲恢复/切歌单不重置本轮；真正换歌才清零。
+      if (_roundSongKey != _roundKeyOf(s)) _resetRound(s);
     }
-    final win = _playSecWindow ??= DateTime.now();
-    final r = settlePlaySecWindow(
-      win,
-      DateTime.now(),
-      position: _lastPlatformPos,
-      lastPosition: _playSecPosBase,
-    );
-    _playSecWindow = r.window;
-    _playSecPosBase = _lastPlatformPos;
-    if (r.sec > 0) {
-      _playSecPending += r.sec;
-      if (_playSecPending >= _playSecFlushAt) unawaited(_playSecFlush());
-    }
+    _playSecWindow ??= DateTime.now();
+    _settlePlaySecWindow();
+    if (_playSecPending >= _playSecFlushAt) unawaited(_playSecFlush());
   }
 
   /// 暂停/停止/退出：结清窗口并立即落库 + 强制推送播放时长。
   Future<void> _playSecStop() async {
-    final win = _playSecWindow;
-    if (win != null) {
-      final r = settlePlaySecWindow(
-        win,
-        DateTime.now(),
-        position: _lastPlatformPos,
-        lastPosition: _playSecPosBase,
-      );
-      _playSecPending += r.sec;
-      _playSecWindow = null;
-    }
+    _settlePlaySecWindow();
+    _playSecWindow = null;
     _playSecPosBase = null;
     await _playSecFlush(forcePush: true);
   }
@@ -3301,6 +3341,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _lastKnownPos = startAt ?? Duration.zero;
     _lastPlatformPos = startAt ?? Duration.zero;
     _playSecPosBase = null; // 任何重新装载都换了位置基准
+    // 旧挂钟窗口不跨装载沿用，避免换歌后把上一首的零头记到新轮。
+    _playSecWindow = null;
     _stallBufferedSeen = false;
     _stallPosSeen = false;
     // 换曲/新装载：上一首的断网续播点作废（避免旧落点重开到新曲）。
@@ -3350,6 +3392,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 记录本次起始是否用户手动点播（改进.txt 功能7 完播判定用；任何新起始都会覆盖）。
       _startedManual = manual;
       _departureSampled = false;
+      // 同曲（冷启动恢复/错误重载/切歌单但歌没变）保留本轮；换歌才清零。
+      final roundKey = _roundKeyOf(cur);
+      if (_roundSongKey != roundKey) {
+        _roundPlayedSec = 0;
+        _roundSongKey = roundKey;
+      }
       // 用户主动起播 → 首轮同步晚到的远端断点不再回切。
       if (manual) {
         _userTookOver = true;
@@ -4567,15 +4615,27 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _completedKey = null;
     // 单曲循环的新一轮占用：允许再次记录离开样本/权重事件。
     _departureSampled = false;
+    // 先把上一轮的零头结清，再开新的一轮。
+    _settlePlaySecWindow();
+    // 同一首重播也开新的一轮：本轮实播从 0 重新累计。
+    final replaying = _current;
+    if (replaying != null) {
+      _resetRound(replaying);
+      _lastBpRoundSec = -1;
+    }
     if (_hasDeferredRestore) {
       final cur = _current;
       if (cur != null) {
         _clearRestorePosition();
-        await _play(cur,
+        final ok = await _play(cur,
             fromPlaylist: false,
             emitBreakpoint: false,
             play: play,
             startAt: Duration.zero);
+        if (ok && play && _breakpointV2) {
+          _v2SessionId = null; // 新一轮：用新 session/head 让 round 清零同步出去
+          _saveForcedAndPoke(intent: 'play_track');
+        }
         return;
       }
     }
@@ -4584,6 +4644,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await player.seek(Duration.zero);
     if (play) {
       await player.play();
+      if (_breakpointV2) {
+        _v2SessionId = null; // 新一轮：用新 session/head 让 round 清零同步出去
+        _saveForcedAndPoke(intent: 'play_track');
+      }
     } else if (player.playing) {
       await player.pause();
     }
@@ -4864,33 +4928,33 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   // ---------- 事件采集（stage2.md §2.3） ----------
 
-  void _emitWeight(Song s,
-      {required bool completed, required Duration position}) {
+  void _emitWeight(Song s) {
     final w = _weight;
     if (w == null || _departureSampled) return;
-    final j = judgeWeightRatio(player.duration, position);
-    // 离开时的最终进度（自然结束固定 100%，与 judgeWeightRatio 同用播放器时长）。
-    final pct = progressPercentOf(player.duration, position, completed: completed);
+    // 采样前先结清当前挂钟窗口，确保最后一秒也计入本轮。
+    _settlePlaySecWindow();
+    final playedSec = _roundPlayedSec;
+    final dur = _meteringDuration(s);
+    final j = judgePlayedRatio(dur, playedSec);
+    final pct = playedPercentOf(dur, playedSec);
     // 用户手动点播 / 「下一首播放」并自然完播（>95%）：额外记一次 complete_manual——
     // 权重 +0.1 一档并清空双 streak（改进.txt 功能7）。非手动起点（next/prev/自动/
     // 失败重试）不触发。
     final manual = _startedManual;
     _startedManual = false;
+    _departureSampled = true;
     if (j == WeightJudgement.complete) {
-      _departureSampled = true;
       unawaited(_emitCompleted(w, s, pct, manual));
     } else if (j == WeightJudgement.skip) {
-      _departureSampled = true;
       unawaited(w.onSkipped(s, progressPct: pct));
-    } else if (j == WeightJudgement.none && completed) {
-      // 时长不可判定但自然结束：补偿记一次完播（进度固定 100%）。
-      _departureSampled = true;
-      unawaited(_emitCompleted(w, s, pct, manual));
     } else if (pct != null) {
-      // 30%~95% 等无权重事件的离开：只记进度样本，不动 streak/权重。
-      _departureSampled = true;
+      // 30%~95% 等无权重事件的离开：只记实播率样本，不动 streak/权重。
       unawaited(w.recordProgress(s, pct));
     }
+    // 本轮结束：下一次起播（包括同一首重播）重新累计。
+    _roundPlayedSec = 0;
+    _roundSongKey = null;
+    _lastBpRoundSec = -1;
   }
 
   /// complete 必须先落库/入队，manual 再沿用同一批直方图评比，避免 outbox 乱序。
@@ -4905,7 +4969,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final c = _current;
     if (c == null) return;
     if (target != null && _same(c, target)) return;
-    _emitWeight(c, completed: false, position: position);
+    _emitWeight(c);
   }
 
   // ---------- 播放控制 ----------
@@ -5404,9 +5468,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final idx = _index;
     if (idx == null || _queue.isEmpty || _current == null) return;
     // 诊断：谁发起的这一次落盘（play 即时 / 位置流 / 强制），以及显式 intent。
+    // 本轮秒数随断点一起落盘：冷启动恢复同一首时接着累计。
+    _settlePlaySecWindow();
     perfLog('bp.saveState',
         'src=$src intent=${intent ?? '-'} '
-        'pos=${pos.inMilliseconds}ms entries=${_deepList?.length ?? -1}');
+        'pos=${pos.inMilliseconds}ms round=${_roundPlayedSec}s '
+        'entries=${_deepList?.length ?? -1}');
     await idx.savePlayState(
       _encodedQueue(),
       _idx,
@@ -5414,6 +5481,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       playlistUuid: _syncPlaylistUuid,
       anchorKey: _anchorKey,
       sessionId: _v2SessionId,
+      roundPlayedSec: _roundPlayedSec,
+      roundSongKey: _roundSongKey,
     );
     if (!enqueueBreakpoint) return;
     await _maybeEnqueueBreakpoint(idx, pos,
@@ -5511,6 +5580,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (!force &&
         key == _lastBpKey &&
         pos.inMilliseconds == _lastBpPosMs &&
+        _roundPlayedSec == _lastBpRoundSec &&
         (!_breakpointV2 || bpIntent == 'progress')) {
       _logBpSkip('断点无变化（补写不刷新 occurred_at）');
       return;
@@ -5522,6 +5592,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (allowed) {
       _lastBpKey = key;
       _lastBpPosMs = pos.inMilliseconds;
+      _lastBpRoundSec = _roundPlayedSec;
       _lastBpAtMs = nowMs;
       _bpSkipLog.reset();
       final sourceId = idx.sourceUuidOf(cur.sourceKey);
@@ -5562,6 +5633,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         'source_ref': cur.sourceRef,
         if (sourceId != null) 'source_id': sourceId,
         'position_ms': pos.inMilliseconds,
+        'round_played_sec': _roundPlayedSec,
         'deep_list': deepList,
         if (appendMode) 'deep_added': deepList.sublist(base.length),
         if (hasBase && !appendMode) 'base_deep_list': base,
@@ -5591,6 +5663,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             'source_ref': cur.sourceRef,
             if (sourceId != null) 'source_id': sourceId,
             'position_ms': pos.inMilliseconds,
+            'round_played_sec': _roundPlayedSec,
             'playing': headPlaying,
             'session_id': session,
           },
@@ -6306,6 +6379,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         preloadPosMs = posMs;
         perfLog('restoreLocal deferred', 'pos=$posMs');
       }
+      // 本轮实播秒数随断点恢复：只有当前曲与落盘时一致才回填。
+      if (_current != null) {
+        final roundKey = _roundKeyOf(_current!);
+        _roundSongKey = roundKey;
+        _roundPlayedSec =
+            st.roundSongKey == roundKey ? st.roundPlayedSec : 0;
+        _lastBpRoundSec = _roundPlayedSec;
+      }
       await Future<void>.value();
       final restored = _current!;
       _curSource = _resolver?.call(restored.sourceKey) ?? _curSource;
@@ -6459,8 +6540,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     // 乐观位置（同步前缀即设）：退到断点曲之后的首曲时为 0。
     final pos = (found >= 0 && start == found) ? m.positionMs : 0;
+    // 本轮实播秒数随断点采用：同一首歌才回填，退到别的歌则从 0 开始。
+    final roundSec = (found >= 0 && start == found) ? m.roundPlayedSec : 0;
+    _roundSongKey = _roundKeyOf(adopted);
+    _roundPlayedSec = roundSec;
+    _lastBpRoundSec = roundSec;
     perfLog('restoreMirror adopt',
-        'uuid=${m.playlistUuid} device=${m.deviceId} ref=${m.sourceRef} pos=${pos}ms base=${m.compareClock} lastEvent=${m.lastEventAt} updated=${m.updatedAt} found=$found');
+        'uuid=${m.playlistUuid} device=${m.deviceId} ref=${m.sourceRef} pos=${pos}ms round=${roundSec}s base=${m.compareClock} lastEvent=${m.lastEventAt} updated=${m.updatedAt} found=$found');
     _deferRestoreLoad(adopted, pos);
     // base 写库放在同步前缀（当前曲/乐观位置就绪）之后：启动恢复首帧不能被
     // 写隔离阻塞，否则会先闪占位再跳曲。base 仍只跟本机实际采用的列表对齐。
@@ -6475,7 +6561,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     _lastBpPosMs = pos;
-    perfLog('restoreMirror deferred', 'pos=$pos');
+    _lastBpRoundSec = roundSec;
+    perfLog('restoreMirror deferred', 'pos=$pos round=${roundSec}s');
     await Future<void>.value();
     _curSource = _resolver?.call(adopted.sourceKey) ?? _curSource;
     notifyListeners();

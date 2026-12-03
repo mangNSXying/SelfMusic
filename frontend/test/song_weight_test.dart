@@ -48,41 +48,32 @@ void main() {
   group('完播/跳过阈值分档（>95% 完播 / <30% 跳过 / 30%~95% 不记）', () {
     const dur = Duration(minutes: 4); // 240s
 
-    test('播放时长 >95% 记完播 = 100%、96%', () {
-      expect(judgeWeightRatio(dur, const Duration(minutes: 4)),
-          WeightJudgement.complete);
-      expect(judgeWeightRatio(dur, const Duration(seconds: 230, milliseconds: 500)),
-          WeightJudgement.complete);
+    test('本轮实播 >95% 记完播 = 100%、96%', () {
+      expect(judgePlayedRatio(dur, 240), WeightJudgement.complete);
+      expect(judgePlayedRatio(dur, 231), WeightJudgement.complete);
     });
 
     test('临界 95% 不记', () {
-      expect(judgeWeightRatio(dur, const Duration(seconds: 228)),
-          WeightJudgement.none);
+      expect(judgePlayedRatio(dur, 228), WeightJudgement.none);
     });
 
     test('30%~95% 区间不记', () {
-      expect(judgeWeightRatio(dur, const Duration(seconds: 120)),
-          WeightJudgement.none);
-      expect(judgeWeightRatio(dur, const Duration(minutes: 2, seconds: 16)),
-          WeightJudgement.none);
+      expect(judgePlayedRatio(dur, 120), WeightJudgement.none);
+      expect(judgePlayedRatio(dur, 136), WeightJudgement.none);
     });
 
     test('<30% 记跳过，临界 30% 不记', () {
-      expect(judgeWeightRatio(dur, const Duration(seconds: 70)),
-          WeightJudgement.skip);
-      expect(judgeWeightRatio(dur, const Duration(seconds: 72)),
-          WeightJudgement.none);
+      expect(judgePlayedRatio(dur, 70), WeightJudgement.skip);
+      expect(judgePlayedRatio(dur, 72), WeightJudgement.none);
     });
 
     test('时长无效（null/0）时无法判定', () {
-      expect(judgeWeightRatio(null, const Duration(seconds: 30)),
-          WeightJudgement.none);
-      expect(judgeWeightRatio(Duration.zero, const Duration(seconds: 30)),
-          WeightJudgement.none);
+      expect(judgePlayedRatio(null, 30), WeightJudgement.none);
+      expect(judgePlayedRatio(Duration.zero, 30), WeightJudgement.none);
     });
 
-    test('0 播放进度（未开始）记跳过', () {
-      expect(judgeWeightRatio(dur, Duration.zero), WeightJudgement.skip);
+    test('本轮实播 0 秒记跳过', () {
+      expect(judgePlayedRatio(dur, 0), WeightJudgement.skip);
     });
   });
 

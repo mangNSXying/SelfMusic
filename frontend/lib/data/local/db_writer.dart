@@ -1404,6 +1404,7 @@ void _opApplyPlaystateMirror(Database db, Map<String, dynamic> a) {
           a['head_session'],
           (a['head_playing'] == true) ? 1 : 0,
           a['head_updated_at'],
+          (a['round_played_sec'] as num?)?.toInt() ?? 0,
         ]);
   } else {
     db.execute(kBreakpointMirrorV1UpsertSql,

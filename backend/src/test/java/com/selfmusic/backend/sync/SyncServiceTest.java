@@ -275,6 +275,7 @@ class SyncServiceTest {
         st.setSourceRef("/music/a.mp3");
         st.setDeviceClientId("dev-a");
         st.setPositionMs(42000);
+        st.setRoundPlayedSec(120);
         st.setLastEventAt(LocalDateTime.of(2026, 10, 9, 11, 59, 30));
         st.setUpdatedAt(LocalDateTime.of(2026, 10, 9, 12, 0, 0));
 
@@ -283,6 +284,8 @@ class SyncServiceTest {
         // updated_at 是服务端写入/上传时间，仅作诊断。
         assertEquals("2026-10-09T11:59:30", m.get("last_event_at"));
         assertEquals("2026-10-09T12:00", m.get("updated_at"));
+        // 本轮实播秒数随断点快照下发，跨设备续播同一首时作为本地起点。
+        assertEquals(120, m.get("round_played_sec"));
 
         // 旧行缺 last_event_at → 字段为 null（客户端回退 updated_at 比较）。
         st.setLastEventAt(null);

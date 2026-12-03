@@ -99,7 +99,7 @@ void main() {
     expect(find.text('歌曲时长'), findsOneWidget);
     // 排序改为单一下拉菜单，展开卡片后只剩明细行这一处。
     expect(find.text('排序：次数 ↓'), findsOneWidget);
-    expect(find.text('长期中位进度'), findsOneWidget);
+    expect(find.text('长期中位实播率'), findsOneWidget);
     expect(find.text('100%'), findsOneWidget);
   });
 
@@ -114,7 +114,7 @@ void main() {
     expect(find.byKey(const Key('play-detail-table')), findsOneWidget);
     expect(find.text('歌曲 249'), findsOneWidget);
     expect(find.textContaining('/ 250'), findsOneWidget);
-    expect(find.text('长期中位进度'), findsOneWidget);
+    expect(find.text('长期中位实播率'), findsOneWidget);
     expect(find.text('100%'), findsOneWidget);
     // 第 26 名不在当前页，未被构建。
     expect(find.text('歌曲 224'), findsNothing);

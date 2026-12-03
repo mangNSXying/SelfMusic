@@ -72,9 +72,11 @@ void main() {
     expect('?'.allMatches(kPlaylistItemInsertIgnoreSql).length, 10);
 
     final mirrorCols = _splitColumns(kBreakpointMirrorColumns);
-    expect(mirrorCols.length, 17);
-    expect('?'.allMatches(kBreakpointMirrorV2UpsertSql).length, 17);
+    expect(mirrorCols.length, 18);
+    expect('?'.allMatches(kBreakpointMirrorV2UpsertSql).length, 18);
     expect('?'.allMatches(kBreakpointMirrorV1UpsertSql).length, 10);
+    final playState = _columns(db, 'play_state');
+    expect(playState, containsAll(['round_played_sec', 'round_song_key']));
   });
 
   test('play_meta 增量/掩码 upsert 只改指定列', () {

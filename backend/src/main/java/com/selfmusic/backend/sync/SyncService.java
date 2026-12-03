@@ -1284,6 +1284,12 @@ public class SyncService {
                 if (head.has("position_ms")) {
                     st.setPositionMs(head.path("position_ms").asInt(0));
                 }
+                if (head.has("round_played_sec")) {
+                    st.setRoundPlayedSec(Math.max(0, head.path("round_played_sec").asInt(0)));
+                } else if (!sameTrack || "play_track".equals(intent)) {
+                    // 新曲/新一轮：旧客户端不带本轮字段时清零，避免上一轮串到新歌。
+                    st.setRoundPlayedSec(0);
+                }
                 if (head.has("playing")) {
                     st.setHeadPlaying(head.path("playing").asBoolean(false));
                 } else if ("pause".equals(intent)) {
@@ -1352,11 +1358,19 @@ public class SyncService {
 
     private static void applyBreakpointCurrent(PlayState st, PushEvent ev, JsonNode p,
                                                String ref) {
+        boolean trackChanged = st.getSourceRef() != null && ref != null
+                && !ref.equals(st.getSourceRef());
         st.setSourceId(sourceIdOf(p));
         st.setSource(protocolOf(p));
         st.setSourceRef(ref);
         st.setDeviceClientId(ev.device_client_id());
         st.setPositionMs(p == null ? 0 : p.path("position_ms").asInt(0));
+        if (p != null && p.has("round_played_sec")) {
+            st.setRoundPlayedSec(Math.max(0, p.path("round_played_sec").asInt(0)));
+        } else if (trackChanged) {
+            // 旧客户端/旧协议不带本轮字段：换曲时清零，同曲保留。
+            st.setRoundPlayedSec(0);
+        }
     }
 
     private int playlistCapacity(Playlist pl) {
@@ -1603,6 +1617,7 @@ public class SyncService {
         m.put("source_ref", st.getSourceRef());
         m.put("device_client_id", st.getDeviceClientId());
         m.put("position_ms", st.getPositionMs());
+        m.put("round_played_sec", st.getRoundPlayedSec());
         // v2：head 版本与历史版本分开；客户端只用 rev 判断是否应用，
         // head_clock 仅用于服务端仲裁/诊断，不再让客户端比较墙钟。
         m.put("head_rev", st.getHeadRev());

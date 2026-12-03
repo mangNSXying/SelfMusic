@@ -113,6 +113,10 @@ public class PlayStateController {
         payload.put("source_ref", sourceRef.toString());
         Object pos = body.get("position_ms");
         payload.put("position_ms", pos == null ? 0 : toInt(pos));
+        Object round = body.get("round_played_sec");
+        if (round != null) {
+            payload.put("round_played_sec", Math.max(0, toInt(round)));
+        }
         // 可选携带深层列表（播放历史）：缺失则置空（与 push 断点事件同口径）。
         Object deep = body.get("deep_list");
         if (deep instanceof List<?> dl) {

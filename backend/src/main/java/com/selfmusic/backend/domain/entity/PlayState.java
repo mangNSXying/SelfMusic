@@ -34,6 +34,10 @@ public class PlayState {
     @Column(name = "position_ms")
     private Integer positionMs = 0;
 
+    /** 本轮实播秒数：跨暂停/冷启动/同曲切歌单累计，切歌时清零。 */
+    @Column(name = "round_played_sec")
+    private Integer roundPlayedSec = 0;
+
     /** 深层列表（播放历史，JSON 数组，元素为 {source, source_ref} 身份），跨设备续播重建队列用。大歌单可超过 TEXT 64 KiB，故用 MEDIUMTEXT。 */
     @Column(name = "deep_list_json", columnDefinition = "MEDIUMTEXT")
     private String deepListJson;
@@ -102,6 +106,9 @@ public class PlayState {
 
     public Integer getPositionMs() { return positionMs; }
     public void setPositionMs(Integer positionMs) { this.positionMs = positionMs; }
+
+    public Integer getRoundPlayedSec() { return roundPlayedSec == null ? 0 : roundPlayedSec; }
+    public void setRoundPlayedSec(Integer roundPlayedSec) { this.roundPlayedSec = roundPlayedSec; }
 
     public String getDeepListJson() { return deepListJson; }
     public void setDeepListJson(String deepListJson) { this.deepListJson = deepListJson; }
