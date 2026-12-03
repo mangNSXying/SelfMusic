@@ -36,7 +36,8 @@ class SourceFallbackSlot {
   });
 
   factory SourceFallbackSlot.empty() =>
-      SourceFallbackSlot(form: SourceFormModel(kind: SourceKind.webdav));
+      SourceFallbackSlot(
+          form: SourceFormModel(kind: SourceKind.webdav, isFallback: true));
 
   factory SourceFallbackSlot.fromRaw(Map<String, dynamic> raw) {
     final kind = switch ((raw['kind'] as String? ?? '').trim()) {
@@ -44,7 +45,8 @@ class SourceFallbackSlot {
       'smb' => SourceKind.smb,
       _ => SourceKind.webdav,
     };
-    return SourceFallbackSlot(form: SourceFormModel(kind: kind, cfg: raw));
+    return SourceFallbackSlot(
+        form: SourceFormModel(kind: kind, isFallback: true, cfg: raw));
   }
 
   void focusError(SourceFieldId? field) => errorField = field;
@@ -197,7 +199,6 @@ class SourceFallbackPanel extends StatelessWidget {
                   const SizedBox(height: kSpace12),
                   SourceFormBuilder(
                     model: slot.form,
-                    isFallback: true,
                     enabled: enabled,
                     errors: slot.errorField == null
                         ? const {}

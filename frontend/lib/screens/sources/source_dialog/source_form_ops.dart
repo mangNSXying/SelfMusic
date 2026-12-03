@@ -60,7 +60,9 @@ SourceValidation validateSource(
   final result = _validateFields(model, allowInsecureHttp: allowInsecureHttp);
   if (result is! SourceValid) return result;
   // 名称：备用源没有名称字段（名称继承主源），只在字段存在时校验。
-  if (model.has(SourceFieldId.name) && model.text(SourceFieldId.name).isEmpty) {
+  if (!model.isFallback &&
+      model.has(SourceFieldId.name) &&
+      model.text(SourceFieldId.name).isEmpty) {
     return const SourceInvalid('请填写名称', field: SourceFieldId.name);
   }
   return result;

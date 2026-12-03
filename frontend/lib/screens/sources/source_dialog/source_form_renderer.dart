@@ -79,7 +79,6 @@ class SourceFormBuilder extends StatelessWidget {
   const SourceFormBuilder({
     super.key,
     required this.model,
-    required this.isFallback,
     required this.onChanged,
     this.errors = const {},
     this.enabled = true,
@@ -95,9 +94,6 @@ class SourceFormBuilder extends StatelessWidget {
   });
 
   final SourceFormModel model;
-
-  /// 备用源：无名称字段，且类型由外层卡头控制。
-  final bool isFallback;
 
   /// 任意字段变化（用于清空旧的测试结果）。
   final VoidCallback onChanged;
@@ -134,7 +130,8 @@ class SourceFormBuilder extends StatelessWidget {
   Widget build(BuildContext context) {
     final sections = sourceSectionsOf(
       model.kind,
-      isFallback: isFallback,
+      // 单一真源：备用源与否由 model 自己持有，不再另传一个参数。
+      isFallback: model.isFallback,
       authMethod: model.authMethod,
       filesMode: model.filesMode,
     );

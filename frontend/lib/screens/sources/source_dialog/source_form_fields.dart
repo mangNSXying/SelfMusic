@@ -263,7 +263,19 @@ List<SourceSectionSpec> sourceSectionsOf(
 
 /// 该协议的可编辑文本字段 id 全集（含按认证方式隐藏的），供表单模型建立
 /// controller —— 隐藏字段的值也必须能回填与提交（切回密码认证时不能丢）。
-Set<SourceFieldId> editableFieldIdsOf(SourceKind kind) => switch (kind) {
+///
+/// [isFallback] 时不含「名称」：备用源的名称继承主源，没有这个字段。若不
+/// 排除，备用源的 model 里会有一个恒为空的 name controller，校验据此判定
+/// 「名称为空」——备用源永远存不下去。
+Set<SourceFieldId> editableFieldIdsOf(
+  SourceKind kind, {
+  bool isFallback = false,
+}) {
+  final ids = _fieldIdsOf(kind);
+  return isFallback ? (ids..remove(SourceFieldId.name)) : ids;
+}
+
+Set<SourceFieldId> _fieldIdsOf(SourceKind kind) => switch (kind) {
       SourceKind.local => {SourceFieldId.name, SourceFieldId.path},
       SourceKind.webdav => {
           SourceFieldId.name,

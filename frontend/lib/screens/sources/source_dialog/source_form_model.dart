@@ -19,6 +19,10 @@ class SourceFormModel {
   final Map<SourceFieldId, TextEditingController> _fields;
 
   SourceKind kind;
+
+  /// 备用源：没有「名称」字段（名称继承主源），也不参与名称校验。
+  final bool isFallback;
+
   SourceRoute route;
 
   /// SFTP 认证方式（其他协议忽略）。
@@ -32,12 +36,13 @@ class SourceFormModel {
 
   SourceFormModel({
     required this.kind,
+    this.isFallback = false,
     Map<String, dynamic> cfg = const {},
   })  : route = parseSourceRoute(cfg['route']),
         authMethod = parseSftpAuthMethod(cfg['authMethod']),
         localFiles = parseLocalFileEntries(cfg),
         _fields = {
-          for (final id in editableFieldIdsOf(kind))
+          for (final id in editableFieldIdsOf(kind, isFallback: isFallback))
             id: TextEditingController(text: _initialText(kind, id, cfg)),
         };
 
@@ -111,7 +116,7 @@ class SourceFormModel {
       c.dispose();
     }
     _fields.clear();
-    for (final id in editableFieldIdsOf(next)) {
+    for (final id in editableFieldIdsOf(next, isFallback: isFallback)) {
       _fields[id] = TextEditingController(text: keep[id] ?? '');
     }
     kind = next;
@@ -137,7 +142,8 @@ class SourceFormModel {
     }
     return <String, dynamic>{
       'kind': kind.name,
-      'name': text(SourceFieldId.name),
+      // 备用源没有名称字段（名称继承主源），不写空名覆盖主源的名称。
+      if (!isFallback) 'name': text(SourceFieldId.name),
       'baseUrl': text(SourceFieldId.baseUrl),
       'host': text(SourceFieldId.host),
       'port': int.tryParse(text(SourceFieldId.port)) ?? 22,

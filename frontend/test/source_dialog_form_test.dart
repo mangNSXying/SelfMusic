@@ -288,4 +288,52 @@ void main() {
       expect(normalizeSourceError('普通错误'), '普通错误');
     });
   });
+
+  group('备用源的 model 不持有名称', () {
+    test('isFallback 的 model 没有 name controller', () {
+      for (final kind in SourceKind.values) {
+        final m = SourceFormModel(kind: kind, isFallback: true);
+        expect(m.has(SourceFieldId.name), isFalse, reason: '$kind');
+        m.dispose();
+      }
+    });
+
+    test('主源的 model 有 name controller', () {
+      for (final kind in SourceKind.values) {
+        final m = SourceFormModel(kind: kind);
+        expect(m.has(SourceFieldId.name), isTrue, reason: '$kind');
+        m.dispose();
+      }
+    });
+
+    test('备用源不必填名称即可通过校验', () {
+      // 这条是回归：备用源的 model 原先也有一个恒为空的 name controller，
+      // 校验据此判「请填写名称」，备用源永远保存不了。
+      final m = SourceFormModel(kind: SourceKind.webdav, isFallback: true)
+        ..kind = SourceKind.webdav;
+      m[SourceFieldId.baseUrl].text = 'https://nas.local/dav';
+      expect(validateSource(m, allowInsecureHttp: true), isA<SourceValid>());
+      m.dispose();
+    });
+
+    test('备用源切换类型后仍不生成 name', () {
+      final m = SourceFormModel(kind: SourceKind.webdav, isFallback: true);
+      m.changeKind(SourceKind.smb);
+      expect(m.has(SourceFieldId.name), isFalse);
+      m.dispose();
+    });
+
+    test('toRawMap 不写 name（避免空名覆盖主源）', () {
+      final m = SourceFormModel(kind: SourceKind.webdav, isFallback: true);
+      expect(m.toRawMap().containsKey('name'), isFalse);
+      m.dispose();
+    });
+
+    test('主源 toRawMap 仍写 name', () {
+      final m = SourceFormModel(kind: SourceKind.webdav);
+      m[SourceFieldId.name].text = '我的 NAS';
+      expect(m.toRawMap()['name'], '我的 NAS');
+      m.dispose();
+    });
+  });
 }
