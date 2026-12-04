@@ -15,6 +15,7 @@ import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/providers/playlists_provider.dart';
 import 'package:selfmusic/screens/player/player_screen.dart';
 import 'package:selfmusic/screens/player/player_layouts.dart';
+import 'package:selfmusic/widgets/lyrics_content_fab.dart';
 import 'package:selfmusic/widgets/lyrics_view.dart';
 import 'package:sqlite3/open.dart';
 import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
@@ -904,5 +905,62 @@ void main() {
     await tester.pump();
     expect(dragged, isFalse);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('横屏两套布局的歌词列都挂载切换按钮', (tester) async {
+    late final DirectSourceManager direct;
+    late final PlayerProvider player;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      player = await _playerWithCurrent();
+    });
+    addTearDown(() {
+      player.dispose();
+      direct.dispose();
+    });
+    tester.view.physicalSize = const Size(1000, 600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 有译文才显示按钮。
+    player.debugApplyLyrics('[00:01.00]Hello / 你好\n[00:03.00]World');
+    await tester.runAsync(() async {});
+
+    for (final desktop in [false, true]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MultiProvider(
+            providers: [
+              ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+              ChangeNotifierProvider<PlayerProvider>.value(value: player),
+            ],
+            child: Scaffold(
+              body: desktop
+                  ? DesktopLandscapePlayer(
+                      player: player,
+                      direct: direct,
+                      cs: const ColorScheme.light())
+                  : LandscapePlayer(
+                      player: player,
+                      direct: direct,
+                      cs: const ColorScheme.light()),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(LyricsContentFab), findsOneWidget,
+          reason: 'desktop=$desktop 横屏歌词列应有切换按钮');
+      expect(tester.getSize(find.byType(LyricsContentFab)).width,
+          greaterThan(0),
+          reason: 'desktop=$desktop 非空尺寸');
+      // 按钮必须落在歌词区而不是被 EdgeFade 的 ShaderMask 吃掉。
+      expect(
+          tester.getRect(find.byType(LyricsView)).overlaps(
+              tester.getRect(find.byType(LyricsContentFab))),
+          isTrue,
+          reason: 'desktop=$desktop 按钮应浮在歌词区上');
+    }
   });
 }

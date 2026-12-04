@@ -294,6 +294,20 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
           ),
         ),
         _anchor(
+          '歌词切换按钮',
+          SettingsTile.toggle(
+            title: '歌词切换按钮',
+            description: _settings.lyricShowSwitchButton
+                ? '歌词页右下方适时显示 歌词/译文/罗马音 切换按钮'
+                : '歌词页右下方不显示 歌词/译文/罗马音 切换按钮',
+            value: _settings.lyricShowSwitchButton,
+            onChanged: (v) {
+              setState(() => _settings.lyricShowSwitchButton = v);
+              context.read<DirectSourceManager>().refresh();
+            },
+          ),
+        ),
+        _anchor(
           '播放页控件隐藏',
           SettingsTile.value(
             title: '播放页控件隐藏',

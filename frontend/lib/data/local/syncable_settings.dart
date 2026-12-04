@@ -41,6 +41,7 @@ abstract final class SyncableSettings {
     'lyrics_show_cover',
     'lyric_show_translation',
     'lyric_show_romaji',
+    'lyric_show_switch_button',
     'player_auto_hide_idle_sec',
     'long_press_collapse_groups',
   };

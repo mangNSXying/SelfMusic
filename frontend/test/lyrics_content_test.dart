@@ -122,7 +122,7 @@ void main() {
     expect(find.text('Hello'), findsOneWidget, reason: '原文仍在');
   });
 
-  testWidgets('悬浮按钮三档循环并写回两个开关', (tester) async {
+  testWidgets('悬浮按钮按可用内容裁剪档位：仅译文时两档循环', (tester) async {
     late final DirectSourceManager direct;
     late final PlayerProvider player;
     await tester.runAsync(() async {
@@ -136,6 +136,11 @@ void main() {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
+
+    player.debugApplyLyrics(_lrc);
+    await tester.runAsync(() async {});
+    expect(player.lyricHasTranslation, isTrue);
+    expect(player.lyricHasRomaji, isFalse);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -151,24 +156,91 @@ void main() {
     await tester.pump();
 
     expect(find.byType(LyricsContentFab), findsOneWidget);
-    // 默认：译文开、罗马音关 → 中间档；点一次进「+译文+罗马音」。
+    // 只有译文：档位是 [仅原文, +译文]，点两次回到起点。
     expect(direct.settings.lyricShowTranslation, isTrue);
     expect(direct.settings.lyricShowRomaji, isFalse);
-
-    await tester.tap(find.byType(LyricsContentFab));
-    await tester.pump();
-    expect(direct.settings.lyricShowTranslation, isTrue);
-    expect(direct.settings.lyricShowRomaji, isTrue);
 
     await tester.tap(find.byType(LyricsContentFab));
     await tester.pump();
     expect(direct.settings.lyricShowTranslation, isFalse,
-        reason: '循环回「仅原文」');
+        reason: '两档循环：+译文 → 仅原文');
     expect(direct.settings.lyricShowRomaji, isFalse);
 
     await tester.tap(find.byType(LyricsContentFab));
     await tester.pump();
-    expect(direct.settings.lyricShowTranslation, isTrue);
+    expect(direct.settings.lyricShowTranslation, isTrue,
+        reason: '仅原文 → +译文');
     expect(direct.settings.lyricShowRomaji, isFalse);
+  });
+
+  testWidgets('无译文也无罗马音时不显示切换按钮', (tester) async {
+    late final DirectSourceManager direct;
+    late final PlayerProvider player;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      player = await _playerWithCurrent();
+    });
+    addTearDown(() {
+      player.dispose();
+      direct.dispose();
+    });
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 纯单语歌词：切换没有任何可见差异，按钮应是空尺寸。
+    player.debugApplyLyrics('[00:01.00]Only\n[00:03.00]Original');
+    await tester.runAsync(() async {});
+    expect(player.lyricHasSecondaryContent, isFalse);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+            ChangeNotifierProvider<PlayerProvider>.value(value: player),
+          ],
+          child: const Scaffold(body: LyricsPage()),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(tester.getSize(find.byType(LyricsContentFab)), Size.zero);
+  });
+
+  testWidgets('设置项关闭时不显示切换按钮', (tester) async {
+    late final DirectSourceManager direct;
+    late final PlayerProvider player;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      player = await _playerWithCurrent();
+    });
+    addTearDown(() {
+      player.dispose();
+      direct.dispose();
+    });
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    direct.settings.lyricShowSwitchButton = false;
+    player.debugApplyLyrics(_lrc);
+    await tester.runAsync(() async {});
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+            ChangeNotifierProvider<PlayerProvider>.value(value: player),
+          ],
+          child: const Scaffold(body: LyricsPage()),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(tester.getSize(find.byType(LyricsContentFab)), Size.zero);
   });
 }

@@ -4066,6 +4066,31 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   List<String> get lyricHeader => _lyricHeader;
   bool get lyricsLoading => _lyricsLoading;
 
+  /// 当前歌词是否有译文 / 罗马音可切（供歌词页右下角切换按钮决定档位）。
+  ///
+  /// 缓存而非每次遍历：[_applyLyrics] / [_applyRomaji] 末尾各扫一次，
+  /// 之后读取为 O(1)——按钮在 build 里读，每帧都调用。
+  bool _hasTranslation = false;
+  bool _hasRomaji = false;
+  bool get lyricHasTranslation => _hasTranslation;
+  bool get lyricHasRomaji => _hasRomaji;
+
+  /// 是否有任何可切换的次级内容（两者皆无时切换按钮不显示）。
+  bool get lyricHasSecondaryContent => _hasTranslation || _hasRomaji;
+
+  /// 重算次级内容标记（歌词内容变化后必须调用）。
+  void _rescanLyricContentFlags() {
+    var t = false;
+    var r = false;
+    for (final line in _lyricLines) {
+      if (!t && line.translation != null) t = true;
+      if (!r && line.romaji != null) r = true;
+      if (t && r) break;
+    }
+    _hasTranslation = t;
+    _hasRomaji = r;
+  }
+
   /// 歌词页位置流（生产走 [player]，懒构造不额外建播放器）。
   /// 直播转码态叠加服务端偏移（歌词按绝对时间轴对齐）。
   Stream<Duration> get lyricPositionStream {
@@ -4130,6 +4155,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _plainLyrics = null;
     _lyricHeader = const [];
     _lyricsLoading = true;
+    _rescanLyricContentFlags();
     notifyListeners();
 
     String? content = idx?.lyricsOf(s.sourceKey, s.sourceRef);
@@ -4173,6 +4199,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _lyricHeader = parsed.header;
     }
     _lyricsLoading = false;
+    _rescanLyricContentFlags();
     notifyListeners();
   }
 
@@ -4185,6 +4212,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final merged = mergeRomaji(_lyricLines, romaLrc);
     if (identical(merged, _lyricLines)) return;
     _lyricLines = merged;
+    _rescanLyricContentFlags();
     notifyListeners();
   }
 

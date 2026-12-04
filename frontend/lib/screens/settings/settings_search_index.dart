@@ -121,6 +121,12 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   SettingsSearchEntry(
     section: SettingsItem.appearance,
     group: '显示',
+    label: '歌词切换按钮',
+    aliases: ['切换按钮', '悬浮按钮', '歌词按钮', '译文切换'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '显示',
     label: '播放页控件隐藏',
     aliases: ['播放页控件自动隐藏', '自动隐藏', '控件'],
   ),

@@ -1,24 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../data/local/app_settings.dart';
 import '../providers/direct_source_manager.dart';
+import '../providers/player_provider.dart';
 import '../services/haptics.dart';
 import '../theme/app_spacing.dart';
 import 'app_toast.dart';
 
-/// 歌词页右下的「展示内容」悬浮按钮：单击在三档之间循环切换。
+/// 歌词页右下的「展示内容」悬浮按钮：单击在当前曲**实际支持**的档位间循环。
 ///
-/// 三档与两个设置开关的映射：
-/// - 仅原文：译文关、罗马音关
-/// - +译文：译文开、罗马音关
-/// - +译文+罗马音：两者都开
+/// 档位按数据动态裁剪，不做无用循环：
+/// - 只有译文 → 仅原文 / 原文+译文
+/// - 只有罗马音 → 仅原文 / 原文+罗马音
+/// - 两者都有 → 仅原文 / 原文+译文 / 原文+译文+罗马音
+/// - 都没有 → 由调用方不显示本按钮（这里再兜一道，返回空尺寸）
 ///
-/// 开关组合出的非标准态（如「译文关 + 罗马音开」）不在循环里，按钮显示为
-/// 中间档图标，点一下即归入标准循环——罗马音单独显示没有意义（它与译文
-/// 同为次级行，脱离译文时只是多一行噪声）。
+/// 「原文+罗马音」这一档是必要的：网易 `romalrc` 与 `tlyric` 完全独立，
+/// 存在有罗马音但无译文的曲子。但「都有」时不再单列「仅罗马音」一档——
+/// 罗马音脱离译文只是多一行噪声，四档循环也更难记。
 ///
-/// 状态存 [AppSettings]（参与多设备同步），本组件无内部状态：改完调
+/// 状态存 `AppSettings`（参与多设备同步），本组件无内部状态：改完调
 /// `DirectSourceManager.refresh()` 让歌词页重建即可。
 class LyricsContentFab extends StatelessWidget {
   /// 与歌词视图一致的缩放口径（4K/大屏按视口放大）。
@@ -30,11 +31,24 @@ class LyricsContentFab extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final direct = context.watch<DirectSourceManager>();
+    final player = context.watch<PlayerProvider>();
     final settings = direct.settings;
-    final step = _LyricsContentStep.of(
+
+    // 设置项关掉 → 不显示（用户显式要求隐藏）。
+    if (!settings.lyricShowSwitchButton) return const SizedBox.shrink();
+    // 当前曲没有可切的次级内容 → 不显示（纯单语下切换无任何视觉差异）。
+    if (!player.lyricHasSecondaryContent) return const SizedBox.shrink();
+
+    final steps = _LyricsContentStep.availableFor(
+      hasTranslation: player.lyricHasTranslation,
+      hasRomaji: player.lyricHasRomaji,
+    );
+    final current = _LyricsContentStep.currentOf(
+      steps: steps,
       showTranslation: settings.lyricShowTranslation,
       showRomaji: settings.lyricShowRomaji,
     );
+
     final size = 44 * scale;
     return Material(
       color: cs.surface.withValues(alpha: 0.82),
@@ -42,17 +56,17 @@ class LyricsContentFab extends StatelessWidget {
       shape: const CircleBorder(),
       clipBehavior: Clip.antiAlias,
       child: IconButton(
-        tooltip: '歌词显示：${step.label}（点击切换）',
+        tooltip: '歌词显示：${current.label}（点击切换）',
         iconSize: 22 * scale,
-        color: step == _LyricsContentStep.plain
+        color: current == _LyricsContentStep.plain
             ? cs.onSurface.withValues(alpha: 0.55)
             : cs.primary,
         padding: EdgeInsets.zero,
         constraints: BoxConstraints.tightFor(width: size, height: size),
-        icon: Icon(step.icon),
+        icon: Icon(current.icon),
         onPressed: () {
           Haptics.fire(HapticStrength.light);
-          final next = step.next;
+          final next = steps[(steps.indexOf(current) + 1) % steps.length];
           settings.lyricShowTranslation = next.showTranslation;
           settings.lyricShowRomaji = next.showRomaji;
           direct.refresh();
@@ -63,11 +77,12 @@ class LyricsContentFab extends StatelessWidget {
   }
 }
 
-/// 歌词展示内容的三个标准档位。
+/// 歌词展示内容的档位。`plain` 恒为第一档。
 enum _LyricsContentStep {
   plain('仅原文', Icons.subtitles_off_outlined, false, false),
   withTranslation('原文 + 译文', Icons.subtitles_outlined, true, false),
-  withRomaji('原文 + 译文 + 罗马音', Icons.translate, true, true);
+  withRomaji('原文 + 罗马音', Icons.translate, false, true),
+  withTranslationRomaji('原文 + 译文 + 罗马音', Icons.translate, true, true);
 
   const _LyricsContentStep(
       this.label, this.icon, this.showTranslation, this.showRomaji);
@@ -77,20 +92,55 @@ enum _LyricsContentStep {
   final bool showTranslation;
   final bool showRomaji;
 
-  /// 当前开关组合对应的档位。非标准组合（译文关 + 罗马音开）按中间档处理，
-  /// 使单击一次即可回到「原文 + 译文」的标准态。
-  static _LyricsContentStep of({
+  /// 按当前曲实际数据裁剪出可循环的档位（恒含 `plain`）。
+  static List<_LyricsContentStep> availableFor({
+    required bool hasTranslation,
+    required bool hasRomaji,
+  }) {
+    if (hasTranslation && hasRomaji) {
+      return const [
+        _LyricsContentStep.plain,
+        _LyricsContentStep.withTranslation,
+        _LyricsContentStep.withTranslationRomaji,
+      ];
+    }
+    if (hasTranslation) {
+      return const [
+        _LyricsContentStep.plain,
+        _LyricsContentStep.withTranslation,
+      ];
+    }
+    if (hasRomaji) {
+      return const [_LyricsContentStep.plain, _LyricsContentStep.withRomaji];
+    }
+    return const [_LyricsContentStep.plain];
+  }
+
+  /// 把持久化的两个开关映射回档位。
+  ///
+  /// 精确命中优先；否则回落到最接近的合法档位——设置是跨设备同步的，
+  /// 可能出现「开关为罗马音开，但当前曲没有罗马音」。回落只影响本次显示，
+  /// **不静默改写设置**（否则会把别的设备写入的值冲掉），点一下即归一化。
+  static _LyricsContentStep currentOf({
+    required List<_LyricsContentStep> steps,
     required bool showTranslation,
     required bool showRomaji,
   }) {
-    if (!showTranslation) return _LyricsContentStep.plain;
-    return showRomaji
-        ? _LyricsContentStep.withRomaji
-        : _LyricsContentStep.withTranslation;
+    for (final s in steps) {
+      if (s.showTranslation == showTranslation &&
+          s.showRomaji == showRomaji) {
+        return s;
+      }
+    }
+    // 最接近：能保留的次级行优先（译文 > 罗马音），都保留不了就回原文。
+    if (showTranslation && steps.contains(_LyricsContentStep.withTranslation)) {
+      return _LyricsContentStep.withTranslation;
+    }
+    if (showRomaji && steps.contains(_LyricsContentStep.withRomaji)) {
+      return _LyricsContentStep.withRomaji;
+    }
+    return _LyricsContentStep.plain;
   }
-
-  _LyricsContentStep get next =>
-      _LyricsContentStep.values[(index + 1) % _LyricsContentStep.values.length];
 }
 
 /// 悬浮按钮的位置口径（歌词页 Stack 里用它定位，保持两处偏移一致）。

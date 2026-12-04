@@ -251,6 +251,9 @@ class AppSettings {
 
   /// 歌词页显示罗马音行（设置 → 界面 → 显示，默认关：只有日语歌才有）。
   static const String kLyricShowRomaji = 'lyric_show_romaji';
+
+  /// 歌词页右下角「歌词/译文/罗马音」切换按钮（默认开）。
+  static const String kLyricShowSwitchButton = 'lyric_show_switch_button';
   static const String kSleepPlayThroughDefault = 'sleep_play_through_default';
   static const String kSleepDefaultDurationMinutes =
       'sleep_default_duration_minutes';
@@ -632,6 +635,8 @@ class AppSettings {
         lyricShowTranslation = value == '1';
       } else if (key == kLyricShowRomaji) {
         lyricShowRomaji = value == '1';
+      } else if (key == kLyricShowSwitchButton) {
+        lyricShowSwitchButton = value == '1';
       } else if (key == kPlayerAutoHideIdleSec) {
         final n = int.tryParse(value);
         if (n == null ||
@@ -1147,6 +1152,15 @@ class AppSettings {
       (index.settingsGet(kLyricShowRomaji) ?? '0') == '1';
   set lyricShowRomaji(bool v) =>
       _syncedSet(kLyricShowRomaji, v ? '1' : '0');
+
+  /// 歌词页右下角是否显示「歌词/译文/罗马音」切换按钮（默认开）。
+  ///
+  /// 仅当当前歌词确有译文或罗马音可切时才会真正出现——纯单语歌词下三档
+  /// 切换没有任何可见差异，按钮只是噪声。
+  bool get lyricShowSwitchButton =>
+      (index.settingsGet(kLyricShowSwitchButton) ?? '1') == '1';
+  set lyricShowSwitchButton(bool v) =>
+      _syncedSet(kLyricShowSwitchButton, v ? '1' : '0');
 
   // ---------- 歌曲分区·扫描过滤（settings.md §3.4） ----------
 
@@ -1697,6 +1711,7 @@ class AppSettings {
     kLyricsShowCover,
     kLyricShowTranslation,
     kLyricShowRomaji,
+    kLyricShowSwitchButton,
     kSleepPlayThroughDefault,
     kSleepDefaultDurationMinutes,
     kSleepDefaultCount,

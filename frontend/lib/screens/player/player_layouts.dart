@@ -9,6 +9,7 @@ import '../../models/song.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../theme/app_metrics.dart';
+import '../../widgets/lyrics_content_fab.dart';
 import '../../widgets/lyrics_view.dart';
 import '../../widgets/player_controls.dart';
 import '../../widgets/pressable.dart';
@@ -135,11 +136,26 @@ class LandscapePlayer extends StatelessWidget {
             ),
             // 第二列：歌词区，上下边缘渐隐（参照稿 mask-image）；横屏两页
             // 布局里歌词内嵌在播放页，高亮行居中。
+            //
+            // 切换按钮浮在**歌词列**右下角（不是屏幕右下角）：放在 EdgeFade
+            // 之外是必须的——ShaderMask 会把子树的上下边缘裁成透明，按钮放
+            // 进去会被切掉一半。
             Expanded(
-              child: EdgeFade(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 20, vertical: kSpace12),
-                child: LyricsView(player: player, align: 0.47),
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: EdgeFade(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: kSpace12),
+                      child: LyricsView(player: player, align: 0.47),
+                    ),
+                  ),
+                  const Positioned(
+                    right: kSpace16,
+                    bottom: kSpace16,
+                    child: LyricsContentFab(),
+                  ),
+                ],
               ),
             ),
             // 第三列：竖向主控制区（顶部定时 / 中部切歌播放 / 底部模式，
@@ -363,18 +379,35 @@ class DesktopLandscapePlayer extends StatelessWidget {
                 width: m.leftColumnWidth,
                 metrics: m),
             // 右栏：歌词限宽居中 + 上下边缘渐隐（改进.txt：去掉两栏中间分割线）。
+            //
+            // 切换按钮浮在右栏歌词区右下角；放在 EdgeFade 之外是必须的——
+            // ShaderMask 会把子树的上下边缘裁成透明，按钮放进去会被切掉一半。
             Expanded(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                      maxWidth: m.lyricsMaxWidth + m.lyricsPadding * 2),
-                  child: EdgeFade(
-                    padding: EdgeInsets.symmetric(
-                        horizontal: m.lyricsPadding, vertical: 12 * m.uiScale),
-                    child: LyricsView(
-                        player: player, scale: m.uiScale, align: 0.47),
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                            maxWidth: m.lyricsMaxWidth + m.lyricsPadding * 2),
+                        child: EdgeFade(
+                          padding: EdgeInsets.symmetric(
+                              horizontal: m.lyricsPadding,
+                              vertical: 12 * m.uiScale),
+                          child: LyricsView(
+                              player: player,
+                              scale: m.uiScale,
+                              align: 0.47),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                  Positioned(
+                    right: kSpace16 * m.uiScale,
+                    bottom: kSpace16 * m.uiScale,
+                    child: LyricsContentFab(scale: m.uiScale),
+                  ),
+                ],
               ),
             ),
           ],
