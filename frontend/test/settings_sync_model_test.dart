@@ -76,6 +76,7 @@ void main() {
       AppSettings.kOnlineMetaLyricSource,
       AppSettings.kOnlineMetaCoverSource,
       AppSettings.kOnlineMetaSaveMode,
+      AppSettings.kLyricShiftStepMs,
       AppSettings.kArtistResolveAuto,
       AppSettings.kFallbackAutoRepair,
     });
@@ -93,7 +94,7 @@ void main() {
       ThemeProvider.syncKeyAccent,
       ThemeProvider.syncKeyBackground,
     });
-    expect(SyncableSettings.keys, hasLength(31));
+    expect(SyncableSettings.keys, hasLength(32));
 
     for (final key in SyncableSettings.keys) {
       // 主题存在 ThemeProvider(secure storage)，不在 app_settings.knownKeys。
@@ -198,6 +199,14 @@ void main() {
     expect(settings.lyricFocusIdleSec, 17);
     expect(settings.applyRemoteSetting(AppSettings.kLyricFocusIdleSec, '0'),
         isFalse);
+    expect(
+        settings.applyRemoteSetting(AppSettings.kLyricShiftStepMs, '300'),
+        isTrue);
+    expect(settings.lyricShiftStepMs, 300);
+    expect(
+        settings.applyRemoteSetting(AppSettings.kLyricShiftStepMs, '50'),
+        isFalse);
+    expect(settings.lyricShiftStepMs, 300);
     expect(
         settings.applyRemoteSetting(AppSettings.kLongPressCollapseGroups, '1'),
         isTrue);

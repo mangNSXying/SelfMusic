@@ -140,6 +140,48 @@ void main() {
     });
   });
 
+  group('整体平移时间轴', () {
+    const raw = '[ti:标题]\n[offset:100]\n'
+        '[00:01.00]第一行\n[00:02.5]第二行\n[00:03]第三行';
+
+    test('推迟保留原有精度与元信息', () {
+      expect(
+        shiftLyricTimeline(raw, const Duration(milliseconds: 500)),
+        '[ti:标题]\n[offset:100]\n'
+        '[00:01.50]第一行\n[00:03.0]第二行\n[00:03.50]第三行',
+      );
+    });
+
+    test('提前以最早时间戳为界，不压缩行间间距', () {
+      expect(
+        shiftLyricTimeline(raw, const Duration(seconds: -5)),
+        '[ti:标题]\n[offset:100]\n'
+        '[00:00.00]第一行\n[00:01.5]第二行\n[00:02]第三行',
+      );
+    });
+
+    test('一行多标签全部平移', () {
+      expect(
+        shiftLyricTimeline(
+            '[00:01.00][00:05.00]重复', const Duration(seconds: 1)),
+        '[00:02.00][00:06.00]重复',
+      );
+    });
+
+    test('无时间标签的纯文本原样返回', () {
+      const plain = '第一行\n第二行';
+      expect(shiftLyricTimeline(plain, const Duration(seconds: 1)), plain);
+      expect(shiftLyricTimeline('', const Duration(seconds: 1)), '');
+    });
+
+    test('冒号小数的旧格式保持冒号', () {
+      expect(
+        shiftLyricTimeline('[00:01:50]歌词', const Duration(milliseconds: 100)),
+        '[00:01:60]歌词',
+      );
+    });
+  });
+
   group('lyricIndexAt', () {
     final lines = [
       const LyricLine(Duration(seconds: 1), 'a'),

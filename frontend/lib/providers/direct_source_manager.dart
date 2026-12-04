@@ -27,6 +27,8 @@ import '../models/artist.dart';
 import '../services/api_client.dart';
 import '../services/artist_resolver.dart';
 import '../services/secret_store.dart';
+import '../services/online_meta/online_meta_service.dart';
+import '../services/tag_embed_service.dart';
 import '../utils/backoff.dart';
 import '../utils/cover_thumb.dart';
 import '../utils/chunked_scheduler.dart';
@@ -37,6 +39,7 @@ import '../utils/source_ref.dart';
 import '../utils/perf_log.dart';
 import '../utils/main_thread_probe.dart';
 import '../utils/interaction_gate.dart';
+import '../utils/lrc_parser.dart';
 import '../utils/thumb_gen_stats.dart';
 import '../platform/harmonyos/ohos_bootstrap.dart' show isOhos;
 import '../platform/harmonyos/ohos_platform_bridge.dart';
@@ -2499,12 +2502,109 @@ class DirectSourceManager extends ChangeNotifier {
     return k == null ? null : index.cachedPath(k);
   }
 
+  // ---------- 歌词时间轴平移（桌面歌词工具栏 / 切歌写回） ----------
+
+  /// 待按保存方式写回的歌曲（`sourceKey\u0000sourceRef`）。
+  ///
+  /// 桌面歌词工具栏只先写应用缓存，保证播放页/悬浮层立即对齐；真正的
+  /// `.lrc` / 内嵌写回留到切歌后执行（不在播放中触碰源文件）。
+  final Set<String> _pendingLyricWrites = {};
+
+  /// 写回串行链：内嵌可能很慢，连切多首时按顺序处理，避免并发改写文件。
+  Future<void> _lyricWriteChain = Future<void>.value();
+
+  static String _lyricWriteKey(Song s) => '${s.sourceKey}\u0000${s.sourceRef}';
+
+  /// 整体平移歌词时间轴：delta 为正推迟、为负提前。
+  ///
+  /// 只写应用缓存并登记待写回；返回是否实际发生变化（无歌词、纯文本、
+  /// 已到最早时间戳时返回 false）。
+  Future<bool> shiftLyricsTimeline(Song song, Duration delta) async {
+    final raw = index.lyricsOf(song.sourceKey, song.sourceRef);
+    if (raw == null || raw.isEmpty) return false;
+    final shifted = shiftLyricTimeline(raw, delta);
+    if (shifted == raw) return false;
+    await index.setLyrics(song.sourceKey, song.sourceRef, shifted);
+    _pendingLyricWrites.add(_lyricWriteKey(song));
+    notifySongMetaChanged();
+    return true;
+  }
+
+  /// 切歌后触发一次待写回队列；不阻塞切歌本身。
+  void _scheduleLyricWriteback() {
+    if (_pendingLyricWrites.isEmpty) return;
+    _lyricWriteChain = _lyricWriteChain.then((_) => _flushPendingLyricWrites());
+    // 兜底：队列本身异常也不能卡死后续切歌的写回。
+    _lyricWriteChain = _lyricWriteChain.catchError((Object e) {
+      debugPrint('[lyrics] 切歌写回队列异常（忽略）: $e');
+    });
+  }
+
+  /// 按当前保存方式写回：sidecar 写 `.lrc`，embed 内嵌到音频文件。
+  ///
+  /// 正在播放的歌曲跳过（留到下次切歌）；失败保留待写回，下次再试。
+  Future<void> _flushPendingLyricWrites() async {
+    if (_pendingLyricWrites.isEmpty) return;
+    final keys = _pendingLyricWrites.toList(growable: false);
+    for (final key in keys) {
+      final sep = key.indexOf('\u0000');
+      if (sep <= 0) {
+        _pendingLyricWrites.remove(key);
+        continue;
+      }
+      final sourceKey = key.substring(0, sep);
+      final ref = key.substring(sep + 1);
+      if (sourceKey == _playingSourceKey && ref == _playingRef) continue;
+
+      _pendingLyricWrites.remove(key);
+      final song = index.songByRef(sourceKey, ref);
+      final content = index.lyricsOf(sourceKey, ref);
+      if (song == null || content == null || content.isEmpty) continue;
+      final src = sourceByKey(sourceKey);
+      if (src == null) continue;
+
+      try {
+        switch (settings.onlineMetaSaveMode) {
+          case OnlineMetaSaveMode.appCache:
+            break;
+          case OnlineMetaSaveMode.sidecar:
+            await OnlineMetaService(index: index, settings: settings)
+                .applyLyrics(song, content, src: src);
+          case OnlineMetaSaveMode.embed:
+            if (!song.isDirect ||
+                !src.supportsWrite ||
+                !TagEmbedService.supportsFormat(song)) {
+              break;
+            }
+            await TagEmbedService(index: index, settings: settings).embedSong(
+              song,
+              src,
+              // 下载/改标签期间用户切回本曲：写盘前放弃，避免改正在播放的文件。
+              beforeWrite: () async {
+                if (_playingSourceKey == song.sourceKey &&
+                    _playingRef == song.sourceRef) {
+                  throw StateError('歌曲重新开始播放');
+                }
+              },
+            );
+            notifySongMetaChanged();
+        }
+      } catch (e) {
+        // 网络/源站临时失败：留到下一次切歌再试。
+        _pendingLyricWrites.add(key);
+        debugPrint('[lyrics] 切歌写回失败（稍后重试）《${song.title}》: $e');
+      }
+    }
+  }
+
   /// 播放某直连歌时登记其缓存访问时间与当前 key（LRU 保留当前播放），
   /// 并按优先级重排「下一首」与全库后台补读（[DirectTaskQueue]）。
   ///
   /// [next] 是当前模式下接下来会播的那首（单曲循环为 null）：它要排在当前曲
   /// 元数据之后、全库后台补读之前。接线见 main.dart，由播放器算出后传入。
   void onTrackPlaying(MusicSource src, Song s, {Song? next}) {
+    // 新曲起播：把上一首待写回的歌词按当前保存方式落到源上（异步，不阻塞）。
+    _scheduleLyricWriteback();
     // 按播放装载顺序确定实际在用的缓存 key：用户缓存 → 当前设置变体 →
     // 预载原文件/无缓存（base）。正在播放的变体也必须由 currentCacheKey 保护，
     // 否则下一首预载完成、preloadCacheKey 移走后它会被 LRU 清掉。

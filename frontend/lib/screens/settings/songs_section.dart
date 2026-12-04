@@ -42,6 +42,9 @@ class _SongsSettingsState extends State<SongsSection> {
         child: child,
       );
 
+  String get _lyricShiftStepLabel =>
+      '${(_settings.lyricShiftStepMs / 1000).toStringAsFixed(1)} 秒';
+
   @override
   Widget build(BuildContext context) {
     return SettingsPage(
@@ -169,6 +172,16 @@ class _SongsSettingsState extends State<SongsSection> {
                 : () => _pickLyricDir(context),
           ),
         ),
+        const SettingsSubgroupHeader('歌词编辑'),
+        _anchor(
+          '歌词时间调整步长',
+          SettingsTile.value(
+            title: '歌词时间调整步长',
+            description: '整体提前/推迟歌词时间轴的单次调整量',
+            value: _lyricShiftStepLabel,
+            onTap: () => _editLyricShiftStep(context),
+          ),
+        ),
         const SettingsSubgroupHeader('歌手解析'),
         _anchor(
           '自动解析',
@@ -287,6 +300,21 @@ class _SongsSettingsState extends State<SongsSection> {
     if (chosen == null || !context.mounted) return;
     setState(() => _settings.onlineMetaCoverSource = chosen);
     context.read<DirectSourceManager>().refresh();
+  }
+
+  Future<void> _editLyricShiftStep(BuildContext context) async {
+    final current = _settings.lyricShiftStepMs;
+    final picked = await showNumberWheelDialog(
+      context: context,
+      title: '歌词时间调整步长',
+      value: current,
+      values: wheelRange(AppSettings.lyricShiftStepMinMs,
+          AppSettings.lyricShiftStepMaxMs, 100),
+      labelOf: (ms) => '${(ms / 1000).toStringAsFixed(1)} 秒',
+      hint: '整体提前/推迟歌词时间轴时的单次调整量',
+    );
+    if (picked == null || picked == current || !context.mounted) return;
+    setState(() => _settings.lyricShiftStepMs = picked);
   }
 
   Future<void> _editIgnoreDuration(BuildContext context) async {

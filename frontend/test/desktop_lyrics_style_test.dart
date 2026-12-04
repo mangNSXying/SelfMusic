@@ -32,6 +32,8 @@ void main() {
         LyricsToolbarAction.favorite,
         LyricsToolbarAction.settings,
         LyricsToolbarAction.lock,
+        LyricsToolbarAction.lyricAdvance,
+        LyricsToolbarAction.lyricDelay,
         LyricsToolbarAction.close,
       ]);
       // 全选 = 枚举全量，避免以后新增按钮却漏了默认值。

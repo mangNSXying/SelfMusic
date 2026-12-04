@@ -25,7 +25,9 @@ enum LyricsToolbarAction {
   favorite('favorite', '喜欢'),
   settings('settings', '歌词设置'),
   close('close', '关闭歌词'),
-  lock('lock', '锁定');
+  lock('lock', '锁定'),
+  lyricAdvance('lyricAdvance', '整体提前'),
+  lyricDelay('lyricDelay', '整体推迟');
 
   const LyricsToolbarAction(this.id, this.label);
 
@@ -65,8 +67,29 @@ enum LyricsToolbarAction {
     favorite,
     settings,
     lock,
+    lyricAdvance,
+    lyricDelay,
     close,
   ];
+
+  /// 旧版默认按钮集合（新增「整体提前/推迟」之前）。
+  ///
+  /// 仅用于升级迁移：旧安装的样式 JSON 里若仍是这套集合，读取侧一次性
+  /// 补成 [defaultActions]，否则老用户看不到新按钮。
+  static const List<LyricsToolbarAction> legacyDefaultActions = [
+    previous,
+    playPause,
+    next,
+    favorite,
+    settings,
+    lock,
+    close,
+  ];
+
+  /// 是否是旧版默认按钮集合（顺序无关）。
+  static bool isLegacyDefaultList(List<LyricsToolbarAction> actions) =>
+      actions.length == legacyDefaultActions.length &&
+      actions.toSet().containsAll(legacyDefaultActions);
 
   /// 序列化为配置串。
   static String encodeList(List<LyricsToolbarAction> actions) =>

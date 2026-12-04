@@ -403,6 +403,12 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   ),
   SettingsSearchEntry(
     section: SettingsItem.songs,
+    group: '元数据 · 歌词编辑',
+    label: '歌词时间调整步长',
+    aliases: ['歌词偏移', '歌词快进', '歌词快退', '时间轴', '步长'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.songs,
     group: '元数据 · 歌手解析',
     label: '自动解析',
     aliases: ['自动后台解析', '歌手解析', 'MusicBrainz'],

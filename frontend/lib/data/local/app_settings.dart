@@ -404,6 +404,9 @@ class AppSettings {
   /// 歌词追焦等待秒数（用户拖动歌词后多久恢复自动跟随；播放设置可调）。
   static const String kLyricFocusIdleSec = 'lyric_focus_idle_sec';
 
+  /// 歌词时间轴整体提前/推迟的单次调整步长（毫秒）。
+  static const String kLyricShiftStepMs = 'lyric_shift_step_ms';
+
   /// 歌词最大行数（设置 → 界面 → 文字）：0=不限制；>0 时按歌词区可用高度
   /// 只放大字号，使屏幕最多约显示 N 行。
   static const String kLyricMaxLines = 'lyric_max_lines';
@@ -462,6 +465,11 @@ class AppSettings {
   static const int lyricFocusIdleMinSec = 1;
   static const int lyricFocusIdleMaxSec = 60;
 
+  /// 歌词时间轴调整步长范围（毫秒，0.1~1 秒，步进 100ms）。
+  static const int lyricShiftStepMinMs = 100;
+  static const int lyricShiftStepMaxMs = 1000;
+  static const int defaultLyricShiftStepMs = 500;
+
   /// 播放页控件静置自动隐藏秒数范围（0=不隐藏）。
   static const int playerAutoHideIdleMinSec = 0;
   static const int playerAutoHideIdleMaxSec = 60;
@@ -475,6 +483,7 @@ class AppSettings {
   final LocalIndex index;
   AppSettings(this.index) {
     _migrateEqBands();
+    _migrateLyricsToolbarActions();
   }
 
   /// 本地可同步设置变更回调（SyncEngine 注入；远端应用时抑制）。
@@ -532,6 +541,14 @@ class AppSettings {
           return false;
         }
         lyricFocusIdleSec = n;
+      } else if (key == kLyricShiftStepMs) {
+        final n = int.tryParse(value);
+        if (n == null ||
+            n < lyricShiftStepMinMs ||
+            n > lyricShiftStepMaxMs) {
+          return false;
+        }
+        lyricShiftStepMs = n;
       } else if (key == kWeightedRandomEnabled) {
         weightedRandomEnabled = value == '1';
       } else if (key == kWeightedDrawCooldown) {
@@ -648,6 +665,26 @@ class AppSettings {
   }
 
   static double _round1(double v) => (v * 10).round() / 10;
+
+  /// 旧版默认工具栏按钮集合不含「整体提前/推迟」。升级后若用户从未单独
+  /// 改过工具栏按钮（独立键为空），且样式 JSON 里仍是旧默认集合，则一次性
+  /// 补成新默认；之后用户取消勾选不会再被补回。
+  void _migrateLyricsToolbarActions() {
+    if (index.settingsGet(kDesktopLyricsToolbarActions) != null) return;
+    final raw = index.settingsGet(kDesktopLyricsStyle);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      final stored = m['toolbarActions'];
+      if (stored is! String || stored.isEmpty) return;
+      final actions = LyricsToolbarAction.parseList(stored);
+      if (!LyricsToolbarAction.isLegacyDefaultList(actions)) return;
+      index.settingsSet(kDesktopLyricsToolbarActions,
+          LyricsToolbarAction.encodeList(LyricsToolbarAction.defaultActions));
+    } catch (_) {
+      // 损坏数据保持原样；读取侧会回退默认样式。
+    }
+  }
 
   // ---------- 缓存（settings.md §3.3） ----------
 
@@ -860,6 +897,21 @@ class AppSettings {
           .toInt();
   set lyricFocusIdleSec(int v) => _syncedSet(kLyricFocusIdleSec,
       v.clamp(lyricFocusIdleMinSec, lyricFocusIdleMaxSec).toString());
+
+  /// 歌词时间轴整体提前/推迟的单次步长（默认 0.5 秒）。
+  ///
+  /// 存毫秒而不是秒：数字滚轮只接受整数，100ms 粒度也能避免浮点误差。
+  int get lyricShiftStepMs => _normalizeLyricShiftStepMs(
+      int.tryParse(index.settingsGet(kLyricShiftStepMs) ?? '') ??
+          defaultLyricShiftStepMs);
+
+  set lyricShiftStepMs(int v) =>
+      _syncedSet(kLyricShiftStepMs, _normalizeLyricShiftStepMs(v).toString());
+
+  static int _normalizeLyricShiftStepMs(int v) =>
+      (((v / 100).round()) * 100)
+          .clamp(lyricShiftStepMinMs, lyricShiftStepMaxMs)
+          .toInt();
 
   /// 歌词最大行数范围（0=不限制）。
   static const int lyricMaxLinesMin = 6;
@@ -1624,6 +1676,7 @@ class AppSettings {
     kPlayerAutoHideIdleSec,
     kPreloadNext,
     kLyricFocusIdleSec,
+    kLyricShiftStepMs,
     kLyricMaxLines,
     kDesktopLyricsEnabled,
     kDesktopLyricHighlight,

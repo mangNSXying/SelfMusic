@@ -154,7 +154,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 类目 | 同步项 |
 |------|--------|
 | 播放偏好 | `play_mode_default`、`resume_on_startup`、`preload_next`、`sleep_play_through_default`、`sleep_default_duration_minutes`、`sleep_default_count`、`lyric_focus_idle_sec`、`weighted_random_enabled`、`weighted_draw_cooldown`、`weighted_count_cooldown_ratio`、`curve_weight_enabled`、`curve_weight_segments`、`fade_enabled`、`fade_duration_ms` |
-| 媒体库规则 | `scan_ignore_min_duration_sec`、`scan_ignore_min_size_bytes`、`online_meta_lyric_source`、`online_meta_cover_source`、`online_meta_save_mode`、`artist_resolve_auto`、`fallback_auto_repair` |
+| 媒体库规则 | `scan_ignore_min_duration_sec`、`scan_ignore_min_size_bytes`、`online_meta_lyric_source`、`online_meta_cover_source`、`online_meta_save_mode`、`lyric_shift_step_ms`、`artist_resolve_auto`、`fallback_auto_repair` |
 | 界面偏好（v2，默认关） | `song_title_format`、`zh_variant`、`player_transition`、`player_show_weight`、`lyrics_show_cover`、`player_auto_hide_idle_sec`、`long_press_collapse_groups` |
 | 主题外观（v2，默认关） | `theme_mode`、`theme_accent`、`theme_background`（自动背景=`''`） |
 
@@ -177,6 +177,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 扫描方式 | —（已写死） | 快速：只建索引 | **无设置项**：固定「快速：只建索引」，只用枚举拿到的 ref/size/mtime/etag 落库，不读任何音频内容（零读头请求）。原 `scan_mode`/`scan_head_bytes`/`scan_embed_cover` 三项已删除——它们让首扫在整库上盲目读头，代价与收益倒挂。元数据与封面由播放时补读、后台补读按结构定位后精确读取 |
 | 扫描间隔 | `scan_auto_interval_min` | `0`（关） | 按固定周期对全部直连源增量扫描（指纹未变零下载）；本地目录变化即使未开启也会自动触发 |
 | 备用源同步 | `fallback_auto_repair` | `false`（关） | 主源播放成功后，把当前曲复制到缺失该歌的备用源（需备用读写权限） |
+| 歌词时间调整步长 | `lyric_shift_step_ms` | `500`（毫秒） | 歌词编辑窗与桌面歌词工具栏「整体提前/推迟」的单次调整量；数字滚轮 0.1~1.0 秒（100ms 步进）。工具栏只先写应用缓存，切歌后按保存方式写回（sidecar 写 `.lrc`，内嵌改音频标签） |
 
 ### 3.5 备份与迁移（动作型，非键值，位于「存储」分区）
 

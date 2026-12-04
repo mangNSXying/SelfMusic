@@ -69,6 +69,10 @@ IconData lyricsToolbarIcon(
       return Icons.close_rounded;
     case LyricsToolbarAction.lock:
       return locked ? Icons.lock_rounded : Icons.lock_open_rounded;
+    case LyricsToolbarAction.lyricAdvance:
+      return Icons.fast_rewind_rounded;
+    case LyricsToolbarAction.lyricDelay:
+      return Icons.fast_forward_rounded;
   }
 }
 
@@ -85,7 +89,7 @@ List<LyricsButtonBox> buildToolbarButtons({
 }) {
   if (actions.isEmpty) return const [];
   final count = actions.length;
-  // 按钮数多 + 面板窄时（例如全选 7 个按钮、宽度只设 30%），按 40px 排会
+  // 按钮数多 + 面板窄时（例如全选 9 个按钮、宽度只设 30%），按 40px 排会
   // 溢出面板两侧。这里把单键尺寸压到能放下为止，并相应缩小图标。
   final available = math.max(width - kLyricsPaddingH * 2, 1.0);
   final natural = count * kLyricsToolbarButton + (count - 1) * kSpace4;

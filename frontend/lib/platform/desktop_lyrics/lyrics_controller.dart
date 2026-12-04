@@ -630,6 +630,33 @@ class DesktopLyricsController extends ChangeNotifier {
   /// 打开「歌词设置」的回调（由 main.dart 注入，避免平台层依赖导航/托盘）。
   Future<void> Function()? settingsOpener;
 
+  /// 整体平移当前歌词时间轴的回调（由 main.dart 注入）。
+  ///
+  /// 平台层不直接依赖 `DirectSourceManager`：平移要读写歌词缓存并登记
+  /// 切歌写回，只能由业务层执行。delta 为正推迟、为负提前。
+  Future<bool> Function(Duration delta)? lyricsShifter;
+
+  /// 平移串行链：连点「提前/推迟」时逐次基于上一次结果执行，避免并发读
+  /// 同一份旧文本导致漏加/覆盖。
+  Future<void> _lyricShiftChain = Future<void>.value();
+
+  /// 当前单次调整步长（设置 → 歌曲 → 元数据）。
+  Duration get _lyricShiftStep => Duration(
+      milliseconds:
+          _settings?.lyricShiftStepMs ?? AppSettings.defaultLyricShiftStepMs);
+
+  void _queueLyricShift(Duration delta) {
+    final shifter = lyricsShifter;
+    if (shifter == null) return;
+    _lyricShiftChain = _lyricShiftChain.then((_) async {
+      try {
+        await shifter(delta);
+      } catch (e) {
+        debugPrint('[desktop-lyrics] 歌词时间轴平移失败（忽略）: $e');
+      }
+    });
+  }
+
   /// 执行悬浮层工具栏上的动作。
   ///
   /// 原生层只回传「点了哪个」，业务全部在这里收口：
@@ -662,6 +689,10 @@ class DesktopLyricsController extends ChangeNotifier {
           // 已锁时工具栏仍显示在桌面端（穿透只收窄到工具栏以外），
           // 所以这个分支必须在锁定态也能被点到。
           await setLocked(!_locked);
+        case LyricsToolbarAction.lyricAdvance:
+          _queueLyricShift(-_lyricShiftStep);
+        case LyricsToolbarAction.lyricDelay:
+          _queueLyricShift(_lyricShiftStep);
       }
     } catch (e) {
       failed = true;

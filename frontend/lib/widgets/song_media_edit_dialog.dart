@@ -15,6 +15,7 @@ import 'app_dialog_actions.dart';
 import 'app_toast.dart';
 import 'online_meta_dialog.dart';
 import '../theme/app_spacing.dart';
+import '../utils/lrc_parser.dart';
 
 /// 封面查看/更换窗口：显示当前封面，支持选择本地图片与在线获取。
 ///
@@ -192,6 +193,7 @@ class LyricsEditWindow extends StatefulWidget {
 
 class _LyricsEditWindowState extends State<LyricsEditWindow> {
   late final TextEditingController _controller;
+  late final int _shiftStepMs;
   bool _busy = false;
   bool _dirty = false;
 
@@ -204,11 +206,11 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
   @override
   void initState() {
     super.initState();
-    final initial = context
-            .read<DirectSourceManager>()
-            .index
-            .lyricsOf(widget.song.sourceKey, widget.song.sourceRef) ??
-        '';
+    final direct = context.read<DirectSourceManager>();
+    final initial =
+        direct.index.lyricsOf(widget.song.sourceKey, widget.song.sourceRef) ??
+            '';
+    _shiftStepMs = direct.settings.lyricShiftStepMs;
     _controller = TextEditingController(text: initial);
     _lastText = initial;
     _controller.addListener(_onChanged);
@@ -252,6 +254,24 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
     _undo.add(_controller.text);
     _setText(_redo.removeLast());
     setState(() => _dirty = true);
+  }
+
+  String get _shiftStepLabel =>
+      '${(_shiftStepMs / 1000).toStringAsFixed(1)} 秒';
+
+  /// 整体提前（[deltaMs] < 0）/ 推迟（> 0）歌词时间轴。
+  ///
+  /// 直接写控件而不是 [_setText]：让 [TextEditingController] 的监听走
+  /// [_onChanged]，这次平移才会进入撤回栈。
+  void _shiftLyrics(int deltaMs) {
+    final current = _controller.text;
+    final next =
+        shiftLyricTimeline(current, Duration(milliseconds: deltaMs));
+    if (next == current) {
+      AppToast.show('没有可调整的歌词时间轴', isError: false);
+      return;
+    }
+    _controller.text = next;
   }
 
   Future<void> _pickFile() async {
@@ -348,8 +368,20 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
         child: Column(
           children: [
             Row(
-              mainAxisAlignment: MainAxisAlignment.end,
               children: [
+                IconButton(
+                  onPressed: () => _shiftLyrics(-_shiftStepMs),
+                  icon: const Icon(Icons.fast_rewind_rounded),
+                  tooltip: '整体提前 $_shiftStepLabel',
+                  visualDensity: VisualDensity.compact,
+                ),
+                IconButton(
+                  onPressed: () => _shiftLyrics(_shiftStepMs),
+                  icon: const Icon(Icons.fast_forward_rounded),
+                  tooltip: '整体推迟 $_shiftStepLabel',
+                  visualDensity: VisualDensity.compact,
+                ),
+                const Spacer(),
                 IconButton(
                   onPressed: _undo.isEmpty ? null : _undoOnce,
                   icon: const Icon(Icons.undo),

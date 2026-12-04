@@ -33,6 +33,7 @@ public final class SyncableSettings {
             "online_meta_lyric_source",
             "online_meta_cover_source",
             "online_meta_save_mode",
+            "lyric_shift_step_ms",
             "artist_resolve_auto",
             "fallback_auto_repair",
             // 界面偏好（v2）

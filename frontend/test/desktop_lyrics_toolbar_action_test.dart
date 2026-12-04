@@ -87,6 +87,53 @@ void main() {
       c.dispose();
     });
 
+    test('整体提前/推迟按设置步长回调注入的平移器', () async {
+      final platform = _EventPlatform();
+      final c = DesktopLyricsController(platform: platform);
+      c.listenPlatformEvents();
+      final deltas = <Duration>[];
+      c.lyricsShifter = (delta) async {
+        deltas.add(delta);
+        return true;
+      };
+
+      platform.emit(const LyricsPlatformEvent(
+          action: LyricsToolbarAction.lyricAdvance));
+      await Future<void>.delayed(Duration.zero);
+      platform.emit(
+          const LyricsPlatformEvent(action: LyricsToolbarAction.lyricDelay));
+      await Future<void>.delayed(Duration.zero);
+
+      // 未注入 AppSettings 时按默认步长 500ms。
+      expect(deltas, const [
+        Duration(milliseconds: -500),
+        Duration(milliseconds: 500),
+      ]);
+      c.dispose();
+    });
+
+    test('连续点击按顺序逐次执行（不并发读旧文本）', () async {
+      final platform = _EventPlatform();
+      final c = DesktopLyricsController(platform: platform);
+      c.listenPlatformEvents();
+      final order = <int>[];
+      c.lyricsShifter = (delta) async {
+        order.add(delta.inMilliseconds);
+        if (order.length == 1) await Future<void>.delayed(Duration.zero);
+        order.add(0);
+        return true;
+      };
+
+      platform.emit(const LyricsPlatformEvent(
+          action: LyricsToolbarAction.lyricDelay));
+      platform.emit(const LyricsPlatformEvent(
+          action: LyricsToolbarAction.lyricDelay));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(order, [500, 0, 500, 0]);
+      c.dispose();
+    });
+
     test('settings 动作调用注入的 opener', () async {
       final platform = _EventPlatform();
       final c = DesktopLyricsController(platform: platform);

@@ -53,6 +53,64 @@ int _timeMsOf(RegExpMatch m) {
   return minutes * 60000 + seconds * 1000 + fracMs;
 }
 
+/// 整体平移歌词时间轴：[delta] 为正表示推迟（所有时间标签后移），为负表示提前。
+///
+/// - 只改 `[mm:ss.xx]` 时间标签，其余文本（含 `[offset:]` 等元信息）原样保留；
+/// - 保留每个标签原有小数位数（`.0` / `.00` / `.000`）；原本没有小数位、
+///   平移后出现毫秒时补两位（`[00:03]` → `[00:03.50]`）；
+/// - 提前量以最早时间标签为界：不会把前面的行压到 0 而改变行间相对间距；
+/// - 没有任何时间标签时原样返回（纯文本歌词无可调时间轴）。
+String shiftLyricTimeline(String raw, Duration delta) {
+  int? earliestMs;
+  for (final m in _timeTag.allMatches(raw)) {
+    final ms = _timeMsOf(m);
+    if (earliestMs == null || ms < earliestMs) earliestMs = ms;
+  }
+  if (earliestMs == null) return raw;
+
+  var deltaMs = delta.inMilliseconds;
+  if (deltaMs == 0) return raw;
+  if (deltaMs < 0 && earliestMs + deltaMs < 0) {
+    deltaMs = -earliestMs;
+  }
+  if (deltaMs == 0) return raw;
+
+  return raw.split('\n').map((line) {
+    if (line.isEmpty) return line;
+    return line.replaceAllMapped(_timeTag, (match) {
+      final m = match as RegExpMatch;
+      final fracRaw = m.group(3);
+      final digits = fracRaw?.length ?? 0;
+      // 部分 LRC 用 `[mm:ss:xx]` 表示小数：沿用原分隔符，无小数时补 `.`。
+      final tag = m.group(0)!;
+      final sep = fracRaw == null
+          ? '.'
+          : tag[tag.lastIndexOf(fracRaw) - 1];
+      var ms = _timeMsOf(m) + deltaMs;
+      if (ms < 0) ms = 0;
+      return _formatTimeTag(ms, digits, sep);
+    });
+  }).join('\n');
+}
+
+String _formatTimeTag(int ms, int digits, String sep) {
+  final totalSec = ms ~/ 1000;
+  final fracMs = ms % 1000;
+  final minutes = totalSec ~/ 60;
+  final seconds = totalSec % 60;
+  final frac = switch (digits) {
+    // 原本没有小数：整秒时不加，否则补到两位（10ms 精度）。
+    0 => fracMs == 0
+        ? ''
+        : '$sep${(fracMs ~/ 10).toString().padLeft(2, '0')}',
+    1 => '$sep${fracMs ~/ 100}',
+    2 => '$sep${(fracMs ~/ 10).toString().padLeft(2, '0')}',
+    _ => '$sep${fracMs.toString().padLeft(3, '0')}',
+  };
+  return '[${minutes.toString().padLeft(2, '0')}:'
+      '${seconds.toString().padLeft(2, '0')}$frac]';
+}
+
 /// 把译文 LRC 按时间轴合并进原文 LRC，命中行输出 `[mm:ss.xx]原文 / 译文`。
 ///
 /// - 时间容差 300ms（各源 lyric/trans 时间戳口径基本一致，避免相邻行串译）；

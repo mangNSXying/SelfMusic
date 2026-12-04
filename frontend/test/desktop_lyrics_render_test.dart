@@ -209,7 +209,7 @@ void main() {
   });
 
   testWidgets('窄面板 + 全选按钮时工具栏不溢出面板', (tester) async {
-    // 7 个按钮 × 40px + 间距 = 304px，窄面板（30% × 800 = 240px）放不下。
+    // 9 个按钮 × 40px + 间距 = 392px，窄面板（30% × 800 = 240px）放不下。
     // 不收缩的话按钮会画到面板外面、甚至命中区落到窗口外。
     const all = LyricsToolbarAction.defaultActions;
     final layout = buildLyricsLayout(
