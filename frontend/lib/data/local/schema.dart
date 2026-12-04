@@ -258,9 +258,13 @@ void applySchema(Database db) {
     );
   ''');
   // 未确认事件扫描（2s tick 的 COUNT 与上推 SELECT 的 acked=0 过滤）：
-  // 无索引会全表扫；已确认行删除后表通常很小，但死信行会长期留存。
+  // 无索引会全表扫；已确认行删除后表通常很小。
   db.execute(
       'CREATE INDEX IF NOT EXISTS idx_outbox_acked ON weight_outbox(acked);');
+  // 历史墓碑清理：旧实现把服务端拒绝的事件置 acked=2 留作死信，但全仓库
+  // 没有任何代码读它，只会让表只增不减。现在拒绝即删（见 LocalIndex
+  // .deadLetterOutbox），这里把存量墓碑一次性清掉，幂等且走 acked 索引。
+  db.execute('DELETE FROM weight_outbox WHERE acked=2');
   db.execute('''
     CREATE TABLE IF NOT EXISTS breakpoint_mirror (
       playlist_uuid TEXT PRIMARY KEY,

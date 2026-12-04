@@ -892,7 +892,9 @@ class SyncEngine {
       ];
       await index.deadLetterOutbox(uuids);
       if (uuids.isNotEmpty) {
-        debugPrint('SyncEngine 死信事件：$uuids');
+        // 拒绝是终态：事件已从 outbox 删除，不会重发（见
+        // LocalIndex.deadLetterOutbox）。这里只留诊断日志与断点回调。
+        debugPrint('SyncEngine 服务端拒绝并丢弃事件：$uuids');
         perfLog(
             'push.rejected',
             [

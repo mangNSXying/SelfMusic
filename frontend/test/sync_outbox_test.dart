@@ -2,15 +2,18 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:selfmusic/data/local/app_settings.dart';
 import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/data/local/playlist_store.dart';
+import 'package:selfmusic/data/local/schema.dart';
 import 'package:selfmusic/data/local/song_weight_store.dart';
 import 'package:selfmusic/data/local/sync_event_types.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/utils/play_progress.dart';
 import 'package:sqlite3/open.dart';
+import 'package:sqlite3/sqlite3.dart';
 
 DynamicLibrary _openOnLinux() {
   try {
@@ -39,7 +42,7 @@ Future<LocalIndex> _openIndex() async {
 }
 
 void main() {
-  test('outbox：入队 / 待推 / 确认删除 / 死信隔离', () async {
+  test('outbox：入队 / 待推 / 确认删除 / 拒绝即删', () async {
     final index = await _openIndex();
 
     expect(await index.pendingOutboxCount(), 0);
@@ -62,12 +65,73 @@ void main() {
     await index.deleteOutbox([u1]);
     expect(await index.pendingOutboxCount(), 1);
 
-    // 服务端拒绝 → 死信，不再出现在待推里
+    // 服务端拒绝 → 同样删队（拒绝是终态，不留死信墓碑）
     await index.deadLetterOutbox([u2]);
     expect(await index.pendingOutboxCount(), 0);
     expect(await index.pendingOutbox(), isEmpty);
 
     index.close();
+  });
+
+  test('拒绝即删：weight_outbox 真实行数不增长（无 acked=2 墓碑）', () async {
+    open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
+    final dir = await Directory.systemTemp.createTemp('selfmusic_deadletter_');
+    PathProviderPlatform.instance = _FakePathProvider(dir.path);
+    final dbPath = p.join(dir.path, 'selfmusic', 'selfmusic.db');
+
+    final index = LocalIndex();
+    await index.open();
+    final u1 = await index.enqueueOutbox(SyncEventTypes.songLiked,
+        {'source': 'webdav', 'source_ref': 'a/b.flac'});
+    final u2 = await index.enqueueOutbox(SyncEventTypes.songLiked,
+        {'source': 'webdav', 'source_ref': 'c/d.flac'});
+    await index.flushWrites();
+
+    await index.deleteOutbox([u1]);
+    await index.deadLetterOutbox([u2]);
+    await index.flushWrites();
+    index.close();
+
+    // 直接查库：两条事件都必须是物理删除，不能留下 acked=2 的墓碑行。
+    final db = sqlite3.open(dbPath);
+    addTearDown(db.dispose);
+    final total = db
+        .select('SELECT COUNT(*) c FROM weight_outbox')
+        .first['c'] as int;
+    expect(total, 0, reason: '拒绝的行必须删掉，否则表只增不减');
+    final dead = db.select('SELECT COUNT(*) c FROM weight_outbox WHERE acked=2')
+        .first['c'] as int;
+    expect(dead, 0, reason: '不再写入任何死信墓碑');
+  });
+
+  test('旧库遗留的 acked=2 墓碑在 open 时被清理', () async {
+    open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
+    final dir = await Directory.systemTemp.createTemp('selfmusic_tombstone_');
+    PathProviderPlatform.instance = _FakePathProvider(dir.path);
+    final dbPath = p.join(dir.path, 'selfmusic', 'selfmusic.db');
+    Directory(p.dirname(dbPath)).createSync(recursive: true);
+
+    // 模拟旧版本留下的墓碑行：必须在 open（applySchema 迁移）之前写入。
+    final legacy = sqlite3.open(dbPath);
+    applySchema(legacy);
+    legacy.execute(
+        "INSERT INTO weight_outbox(event_uuid, type, payload, occurred_at, "
+        "acked, created_at) VALUES(?,?,?,?,2,?)",
+        ['old-tombstone', SyncEventTypes.songLiked, '{}', '2026-01-01T00:00',
+            '2026-01-01T00:00']);
+    legacy.dispose();
+
+    final index = LocalIndex();
+    await index.open();
+    await index.flushWrites();
+    index.close();
+
+    final db = sqlite3.open(dbPath);
+    addTearDown(db.dispose);
+    final total = db
+        .select('SELECT COUNT(*) c FROM weight_outbox')
+        .first['c'] as int;
+    expect(total, 0, reason: '升级时清掉存量墓碑');
   });
 
   test('歌单 uuid：新建即带；重复 ensure 不再生', () async {

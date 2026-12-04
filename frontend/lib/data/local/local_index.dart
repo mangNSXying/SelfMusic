@@ -1867,12 +1867,17 @@ class LocalIndex {
         list);
   }
 
-  /// 服务端明确拒绝（游离引用等）：进死信，不再重试，避免毒丸循环。
+  /// 服务端明确拒绝（游离引用 / 旧服务端不认识的键等）：**直接删队**。
+  ///
+  /// 拒绝是终态——`pendingOutbox` 只看 `acked=0`，被拒的事件永远不会再发，
+  /// 留墓碑（原实现置 `acked=2`）只会让表只增不减，而且全仓库没有任何代码
+  /// 读 `acked=2`。要恢复被拒的数据靠的是重新入队（如设置项的冷启动补种），
+  /// 不是靠死信行。
   Future<void> deadLetterOutbox(Iterable<String> uuids) {
     final list = uuids.toList();
     if (list.isEmpty) return Future.value();
     return _writer!.exec(
-        'UPDATE weight_outbox SET acked=2 WHERE event_uuid IN '
+        'DELETE FROM weight_outbox WHERE event_uuid IN '
         '(${sql_util.sqlPlaceholders(list.length)})',
         list);
   }
