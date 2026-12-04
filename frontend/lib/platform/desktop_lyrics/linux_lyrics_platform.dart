@@ -19,7 +19,8 @@ import 'render/lyrics_render.dart';
 ///   合成器上不生效）；同理 hover 事件可能不稳，降级为「单击出工具栏」；
 /// - 窗口不跟随系统缩放/分辨率变化（本层已按 `scaleFactor` 出图，
 ///   但窗口移动仍需原生配合）。
-class LinuxLyricsPlatform implements DesktopLyricsPlatform {
+class LinuxLyricsPlatform
+    implements DesktopLyricsPlatform, DesktopLyricsPositioning {
   static const _channel = MethodChannel('desktop_lyrics');
 
   LinuxLyricsPlatform() {
@@ -61,6 +62,8 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
             width: (args['width'] as num?)?.toDouble(),
           ));
         }
+      case 'boundsReset':
+        _events.add(const LyricsPlatformEvent(resetPosition: true));
       case 'toolbarVisibilityRequest':
         // 同 Windows 侧：**不能 await**，否则整块光栅化会占住 channel
         // handler，紧随其后的工具栏点击要排队等它画完。
@@ -341,6 +344,12 @@ class LinuxLyricsPlatform implements DesktopLyricsPlatform {
       a.currentSide == b.currentSide &&
       LyricsToolbarAction.encodeList(a.toolbarActions) ==
           LyricsToolbarAction.encodeList(b.toolbarActions);
+
+  @override
+  Future<void> setPosition(double? x, double? y) async {
+    if (x == null || y == null) return;
+    await _invoke('setPosition', {'x': x.round(), 'y': y.round()});
+  }
 
   @override
   Stream<LyricsPlatformEvent> get events => _events.stream;

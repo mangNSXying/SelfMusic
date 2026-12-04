@@ -62,3 +62,13 @@ abstract class DesktopLyricsPlatform {
   /// 释放原生资源（窗口销毁、服务停止）。
   Future<void> dispose();
 }
+
+/// 可选能力：桌面悬浮窗支持显式定位（逻辑像素）。
+///
+/// 仅 Windows/Linux 的窗口级实现实现该接口；Android/鸿蒙由系统承载，
+/// 不参与本地位置记忆。控制器用 `platform is DesktopLyricsPositioning`
+/// 做能力探测，避免给所有平台加空实现。
+abstract interface class DesktopLyricsPositioning {
+  /// 恢复上次保存的窗口左上角位置；[x]/[y] 为空时不做任何事。
+  Future<void> setPosition(double? x, double? y);
+}

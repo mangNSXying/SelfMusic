@@ -90,8 +90,29 @@ class DesktopLyricsController extends ChangeNotifier {
     _visible = s.desktopLyricsVisible;
     _locked = s.desktopLyricsLocked;
     _style = s.desktopLyricsStyle;
+    await _restoreSavedPosition();
     await _applyConfig();
     notifyListeners();
+  }
+
+  /// 冷启动时把上次拖动的窗口位置交给原生；必须在首次 apply/show 之前，
+  /// 否则原生会先按默认位置显示，再跳一次。
+  Future<void> _restoreSavedPosition() async {
+    final platform = _platform;
+    if (platform is! DesktopLyricsPositioning) return;
+    final positioning = platform as DesktopLyricsPositioning;
+    final raw = _settings?.desktopLyricsBounds ?? '';
+    if (raw.isEmpty) return;
+    final parts = raw.split(',');
+    if (parts.length < 2) return;
+    final x = double.tryParse(parts[0]);
+    final y = double.tryParse(parts[1]);
+    if (x == null || y == null || !x.isFinite || !y.isFinite) return;
+    try {
+      await positioning.setPosition(x, y);
+    } catch (e) {
+      debugPrint('[desktop-lyrics] 恢复窗口位置失败（忽略）: $e');
+    }
   }
 
   /// 绑定播放器：订阅位置流并在设置变化时重推。
@@ -599,6 +620,9 @@ class DesktopLyricsController extends ChangeNotifier {
   /// 系统侧可见性变化同步回应用内 UI，工具栏动作转发给播放器/设置。
   void listenPlatformEvents() {
     _eventSub = _platform.events.listen((e) {
+      if (e.resetPosition) {
+        _settings?.desktopLyricsBounds = '';
+      }
       if (e.x != null && e.y != null) {
         _settings?.desktopLyricsBounds =
             '${e.x},${e.y},${e.width ?? 0}';

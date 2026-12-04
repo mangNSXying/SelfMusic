@@ -68,6 +68,12 @@ class DesktopLyricsOverlay {
   void Hide();
   void Dispose();
 
+  /// 恢复用户上次保存的窗口左上角（逻辑像素，屏幕坐标）。
+  ///
+  /// 冷启动时必须在首次 Show 之前调用；超出当前显示器工作区时会被夹回
+  /// 可见范围。
+  void SetPosition(int x, int y);
+
   void UpdateConfig(const OverlayConfig& config);
 
   /// 贴一帧位图。`rgba` 为预乘 RGBA（row-major, top-down），
@@ -94,6 +100,10 @@ class DesktopLyricsOverlay {
 
   void SetToolbarActionHandler(std::function<void(const std::string&)> handler);
   void SetBoundsCallback(std::function<void(int, int, int)> callback);
+
+  /// 双击复位默认位置后通知 Dart 清空本地保存的坐标。
+  void SetBoundsResetCallback(std::function<void()> callback);
+
   void SetToolbarVisibilityHandler(std::function<void(bool)> handler);
 
   /// 原生埋点回调（由插件注入；参数为事件名 + 预格式化字段）。
@@ -182,6 +192,7 @@ class DesktopLyricsOverlay {
 
   std::function<void(const std::string&)> toolbar_action_handler_;
   std::function<void(int, int, int)> bounds_callback_;
+  std::function<void()> bounds_reset_callback_;
   std::function<void(bool)> toolbar_visibility_handler_;
   std::function<void(const std::string&, const std::string&)> trace_handler_;
 

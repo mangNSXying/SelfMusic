@@ -23,7 +23,8 @@ import 'render/lyrics_render.dart';
 /// - Dart → 原生：`presentBitmap`（位图）/ `updateConfig`（窗口级参数）/
 ///   `show` / `hide` / `dispose`；
 /// - 原生 → Dart：`toolbarAction` / `boundsChanged`。
-class WindowsLyricsPlatform implements DesktopLyricsPlatform {
+class WindowsLyricsPlatform
+    implements DesktopLyricsPlatform, DesktopLyricsPositioning {
   static const _channel = MethodChannel('desktop_lyrics');
 
   WindowsLyricsPlatform() {
@@ -65,6 +66,8 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
             width: (args['width'] as num?)?.toDouble(),
           ));
         }
+      case 'boundsReset':
+        _events.add(const LyricsPlatformEvent(resetPosition: true));
       case 'toolbarVisibilityRequest':
         // 原生侧判定鼠标进入/离开或超时：显隐由 Dart 决定（样式与命中
         // 矩形都在这边），所以这里只是「请重画一帧」的信号。
@@ -331,6 +334,12 @@ class WindowsLyricsPlatform implements DesktopLyricsPlatform {
       'progress': progress,
       'bands': [for (final b in bands) b.toMap()],
     });
+  }
+
+  @override
+  Future<void> setPosition(double? x, double? y) async {
+    if (x == null || y == null) return;
+    await _invoke('setPosition', {'x': x.round(), 'y': y.round()});
   }
 
   @override

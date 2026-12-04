@@ -366,6 +366,9 @@ class LyricsPlatformEvent {
   /// 用户点了悬浮层工具栏的某个按钮。
   final LyricsToolbarAction? action;
 
+  /// 用户在悬浮层双击复位了位置，应清空本地保存的坐标。
+  final bool resetPosition;
+
   /// 原生产生该事件时的 epoch 微秒（用于和原生日志对齐、计算派发延迟）。
   final int? nativeUs;
 
@@ -376,6 +379,7 @@ class LyricsPlatformEvent {
     this.visible,
     this.locked,
     this.action,
+    this.resetPosition = false,
     this.nativeUs,
   });
 }

@@ -118,6 +118,15 @@ bool DesktopLyricsOverlay::Create() {
   return true;
 }
 
+void DesktopLyricsOverlay::SetPosition(int x, int y) {
+  if (!Create()) return;
+  if (dragging_) return;
+  // 此刻还没收到位图，宽高是默认估值；先按原坐标摆放，等首帧拿到真实
+  // 尺寸后再判断是否完全在屏外（见 ResizeForBitmap）。
+  has_custom_position_ = true;
+  gtk_window_move(GTK_WINDOW(window_), x, y);
+}
+
 void DesktopLyricsOverlay::Show() {
   if (!enabled_) return;
   if (!Create()) return;
@@ -444,6 +453,31 @@ void DesktopLyricsOverlay::ResizeForBitmap(int width_px, int height_px) {
   if (has_custom_position_) {
     // 用户拖过窗口后**顶边才是锚点**：底边锚定意味着工具栏弹出的瞬间
     // 窗口被「当前底边 - 新高度」拽走，手感是拖动时窗口乱跳。
+    //
+    // 显示器拔插/分辨率变化后旧坐标可能完全在屏外：仅在窗口与工作区
+    // 完全没有交集时夹回，保留用户故意贴边/少量出屏的位置。
+    GdkDisplay* display = gdk_display_get_default();
+    if (display != nullptr) {
+      GdkMonitor* monitor =
+          gdk_display_get_monitor_at_point(display, current_x, current_y);
+      if (monitor != nullptr) {
+        GdkRectangle work{};
+        gdk_monitor_get_workarea(monitor, &work);
+        const bool intersects =
+            current_x < work.x + work.width &&
+            current_x + overlay_width_ > work.x &&
+            current_y < work.y + work.height &&
+            current_y + overlay_height_ > work.y;
+        if (!intersects) {
+          const int max_x =
+              std::max(work.x, work.x + work.width - overlay_width_);
+          const int max_y =
+              std::max(work.y, work.y + work.height - overlay_height_);
+          current_x = std::max(work.x, std::min(current_x, max_x));
+          current_y = std::max(work.y, std::min(current_y, max_y));
+        }
+      }
+    }
     gtk_window_move(GTK_WINDOW(window_), current_x, current_y);
   } else {
     PositionNearBottomCenter(true);
@@ -458,6 +492,11 @@ void DesktopLyricsOverlay::SetToolbarActionHandler(
 void DesktopLyricsOverlay::SetBoundsCallback(
     std::function<void(int, int, int)> callback) {
   bounds_callback_ = std::move(callback);
+}
+
+void DesktopLyricsOverlay::SetBoundsResetCallback(
+    std::function<void()> callback) {
+  bounds_reset_callback_ = std::move(callback);
 }
 
 void DesktopLyricsOverlay::SetToolbarVisibilityHandler(
@@ -614,6 +653,7 @@ gboolean DesktopLyricsOverlay::OnButtonPress(GtkWidget*, GdkEventButton* event,
   if (event->type == GDK_2BUTTON_PRESS) {
     self->has_custom_position_ = false;
     self->PositionNearBottomCenter(true);
+    if (self->bounds_reset_callback_) self->bounds_reset_callback_();
     return TRUE;
   }
 

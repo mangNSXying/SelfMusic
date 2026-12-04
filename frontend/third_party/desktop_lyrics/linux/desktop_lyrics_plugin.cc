@@ -366,6 +366,14 @@ static void desktop_lyrics_plugin_handle_method_call(DesktopLyricsPlugin* self,
     extra << "buttons=" << buttons;
     Trace("updateToolbarHitTest", extra.str(), started);
     response = BuildSuccessResponse();
+  } else if (std::strcmp(method, "setPosition") == 0) {
+    if (self->overlay != nullptr && arguments != nullptr &&
+        fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {
+      self->overlay->SetPosition(
+          static_cast<int>(ReadInt64FromMap(arguments, "x", 0)),
+          static_cast<int>(ReadInt64FromMap(arguments, "y", 0)));
+    }
+    response = BuildSuccessResponse();
   } else if (std::strcmp(method, "updateConfig") == 0) {
     const int64_t started = SteadyUs();
     HandleUpdateConfig(self, arguments, &response);
@@ -463,6 +471,11 @@ void desktop_lyrics_plugin_register_with_registrar(FlPluginRegistrar* registrar)
           fl_method_channel_invoke_method(channel, "boundsChanged", args,
                                           nullptr, nullptr);
         });
+    // 双击复位默认位置：通知 Dart 清掉本地保存的坐标。
+    plugin->overlay->SetBoundsResetCallback([channel] {
+      fl_method_channel_invoke_method(channel, "boundsReset", nullptr, nullptr,
+                                      nullptr);
+    });
   }
 
   g_object_unref(plugin);

@@ -115,6 +115,16 @@ bool DesktopLyricsOverlay::Create() {
   return true;
 }
 
+void DesktopLyricsOverlay::SetPosition(int x, int y) {
+  if (!Create()) return;
+  if (dragging_) return;
+  // 不在此时做“完整可见”夹取：此刻还没收到位图，窗口宽高是默认估值，
+  // 会把本来合法的坐标挤走。等首帧拿到真实尺寸后由 PresentDib 校验。
+  has_custom_position_ = true;
+  SetWindowPos(hwnd_, nullptr, x, y, 0, 0,
+               SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 void DesktopLyricsOverlay::Show() {
   if (!enabled_) return;
   if (!hwnd_ && !Create()) return;
@@ -633,7 +643,7 @@ void DesktopLyricsOverlay::PresentDib(int width, int height) {
   // 单位：UpdateLayeredWindow 的 dst/psize 用**物理像素**（进程是
   // PerMonitorV2 DPI aware，GetWindowRect 也返回物理像素），所以直接用
   // 位图尺寸与窗口底边，不再经过 dpi_scale_ 换算。
-  const int dst_left = static_cast<int>(window_rect.left);
+  int dst_left = static_cast<int>(window_rect.left);
   // 用户拖过窗口后，**顶边才是锚点**：底边锚定在拖动中意味着每收到一帧
   // 都按「当前底边 - 新高度」重算，工具栏弹出的瞬间窗口就被拽走，手感
   // 就是拖不动/一顿一顿。
@@ -641,16 +651,40 @@ void DesktopLyricsOverlay::PresentDib(int width, int height) {
   // 但顶边锚定有个副作用：工具栏出现让面板变高时会**向下**长，可能出屏。
   // 所以只在「高度没变」或「没拖动过」时才按底边锚定；拖动中的尺寸变化
   // 用顶边锚定，保证光标下的窗口不跑。
-  const int dst_top = has_custom_position_
-                          ? static_cast<int>(window_rect.top)
-                          : (std::max)(
-                                static_cast<int>(window_rect.bottom) - height,
-                                0);
+  int dst_top = has_custom_position_
+                    ? static_cast<int>(window_rect.top)
+                    : (std::max)(static_cast<int>(window_rect.bottom) - height,
+                                 0);
   overlay_width_ =
       (std::max)(static_cast<int>(std::lround(width / dpi_scale_)), 1);
   overlay_height_ =
       (std::max)(static_cast<int>(std::lround(height / dpi_scale_)), 1);
   has_bitmap_size_ = true;
+
+  // 显示器拔插/分辨率变化后旧坐标可能完全在屏外。只有窗口与工作区
+  // **完全没有交集**时才夹回，避免把用户故意贴边/少量出屏的位置挪走。
+  // 必须用真实位图尺寸判断，不能用 SetPosition 时的默认宽高。
+  if (has_custom_position_) {
+    HMONITOR monitor =
+        MonitorFromPoint(POINT{dst_left, dst_top}, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{};
+    info.cbSize = sizeof(MONITORINFO);
+    if (GetMonitorInfoW(monitor, &info)) {
+      const int work_left = static_cast<int>(info.rcWork.left);
+      const int work_top = static_cast<int>(info.rcWork.top);
+      const int work_right = static_cast<int>(info.rcWork.right);
+      const int work_bottom = static_cast<int>(info.rcWork.bottom);
+      const bool intersects =
+          dst_left < work_right && dst_left + width > work_left &&
+          dst_top < work_bottom && dst_top + height > work_top;
+      if (!intersects) {
+        const int max_left = (std::max)(work_left, work_right - width);
+        const int max_top = (std::max)(work_top, work_bottom - height);
+        dst_left = (std::max)(work_left, (std::min)(dst_left, max_left));
+        dst_top = (std::max)(work_top, (std::min)(dst_top, max_top));
+      }
+    }
+  }
 
   // 记录命中测试用的映射基准。
   //
@@ -689,6 +723,11 @@ void DesktopLyricsOverlay::SetToolbarActionHandler(
 void DesktopLyricsOverlay::SetBoundsCallback(
     std::function<void(int, int, int)> callback) {
   bounds_callback_ = std::move(callback);
+}
+
+void DesktopLyricsOverlay::SetBoundsResetCallback(
+    std::function<void()> callback) {
+  bounds_reset_callback_ = std::move(callback);
 }
 
 void DesktopLyricsOverlay::SetTraceHandler(
@@ -1001,6 +1040,7 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       if (!HitTestToolbar(dbl_x, dbl_y).empty()) return 0;
       has_custom_position_ = false;
       PositionNearBottomCenter(true);
+      if (bounds_reset_callback_) bounds_reset_callback_();
       return 0;
     }
     case WM_LBUTTONDOWN: {

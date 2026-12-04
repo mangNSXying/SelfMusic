@@ -299,6 +299,11 @@ void DesktopLyricsPlugin::RegisterWithRegistrar(
             "boundsChanged",
             std::make_unique<flutter::EncodableValue>(args));
       });
+  // 双击复位默认位置：通知 Dart 清掉本地保存的坐标。
+  plugin->overlay_->SetBoundsResetCallback([channel_pointer] {
+    if (channel_pointer == nullptr) return;
+    channel_pointer->InvokeMethod("boundsReset", nullptr);
+  });
 
   channel_pointer->SetMethodCallHandler(
       [plugin_pointer = plugin.get()](const auto &call, auto result) {
@@ -456,6 +461,18 @@ void DesktopLyricsPlugin::HandleMethodCall(
     result->Success();
     return;
   }
+  if (method == "setPosition") {
+    if (arguments == nullptr) {
+      result->Success();
+      return;
+    }
+    overlay_->SetPosition(
+        static_cast<int>(ReadInt64FromMap(*arguments, "x", 0)),
+        static_cast<int>(ReadInt64FromMap(*arguments, "y", 0)));
+    result->Success();
+    return;
+  }
+
   if (method == "updateConfig") {
     if (arguments == nullptr) {
       result->Success();
