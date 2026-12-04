@@ -8,6 +8,7 @@
 #include <deque>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace desktop_lyrics {
@@ -146,6 +147,12 @@ class DesktopLyricsOverlay {
   void BeginDrag(POINT screen_pt, bool synthetic);
   void UpdateDrag(POINT screen_pt);
   void EndDrag();
+  void CompleteDrag();
+
+  /// 独立窗口移动线程：拖动期间用 SWP_ASYNCWINDOWPOS 投递最新目标位置，
+  /// 避免 SetWindowPos 阻塞平台线程。松手后确认最终请求落地，再通知 UI。
+  void StartDragMover();
+  void RunDragMover();
 
   /// 锁定态下轮询光标位置：整窗点击穿透时收不到 WM_MOUSEMOVE，
   /// 只能主动查询光标是否落在窗口内，用来悬停唤出锁按钮。
@@ -196,12 +203,17 @@ class DesktopLyricsOverlay {
   bool synthetic_drag_ = false;
   POINT drag_start_cursor_{};
   POINT drag_start_window_{};
-  /// 拖动位置合并：高回报率鼠标下不每条 WM_MOUSEMOVE 都 SetWindowPos，
-  /// 避免平台线程被窗口移动任务淹没、把点击消息挤到几秒后。
-  bool has_pending_drag_pos_ = false;
-  POINT pending_drag_pos_{};
-  UINT_PTR drag_move_timer_ = 0;
-  ULONGLONG drag_last_apply_tick_ = 0;
+
+  /// 拖动位置由独立移动线程应用；UI 线程只更新目标原子量。
+  std::atomic<bool> drag_active_{false};
+  std::atomic<bool> drag_ending_{false};
+  std::atomic<int> drag_target_seq_{0};
+  std::atomic<int> drag_target_x_{0};
+  std::atomic<int> drag_target_y_{0};
+  std::atomic<int> drag_ack_seq_{0};
+  std::atomic<bool> drag_mover_stop_{false};
+  std::thread drag_mover_;
+
   bool mouse_tracking_ = false;
   bool toolbar_visible_ = false;
   bool toolbar_menu_open_ = false;

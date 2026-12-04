@@ -31,14 +31,14 @@ constexpr UINT_PTR kToolbarTimerId = 1;
 constexpr UINT_PTR kLockHoverTimerId = 2;
 constexpr UINT kLockHoverPollMs = 100;
 
-/// 拖动位置合并计时器 id / 最小应用间隔（毫秒）。
-///
-/// 日志里单次移动置顶分层窗口会出现 `drag_move_slow dur_ms=16`：8ms 的
-/// 间隔根本追不上，拖动期间平台线程会被窗口移动任务占满，点击只能排队。
-/// 放到约 30Hz（33ms）并禁止 WM_WINDOWPOSCHANGING，保证拖动期间始终留有
-/// 处理输入消息的空隙；松手补最终位置。
-constexpr UINT_PTR kDragMoveTimerId = 3;
-constexpr UINT kDragMoveIntervalMs = 33;
+/// 拖动位置合并：独立移动线程按这个周期检查最新目标并投递异步移动。
+constexpr UINT kDragMoverSleepMs = 4;
+constexpr ULONGLONG kDragAckTimeoutMs = 150;
+
+/// 独立移动线程 → 窗口线程：一次异步移动已被处理的确认。
+constexpr UINT kDragMoveAckMessage = WM_APP + 0x55;
+/// 独立移动线程 → 窗口线程：拖动最终位置已确认，可以落库/补绘。
+constexpr UINT kDragSettledMessage = WM_APP + 0x56;
 
 /// 桌面端始终为「窗口位置」行预留的逻辑高度（与 Dart kLyricsToolbarHeight
 /// 一致）。收起时这一行全透明，展开时画六个对齐按钮。
@@ -111,6 +111,7 @@ bool DesktopLyricsOverlay::Create() {
   if (!hwnd_) return false;
   hwnd_for_watch_.store(hwnd_);
   StartSyntheticClickPolling();
+  StartDragMover();
 
   // 初始化 DPI：命中测试（工具栏矩形是逻辑像素、鼠标是物理像素）依赖它，
   // 而 WM_DPICHANGED 只会在 DPI **变化**时到来，窗口创建后若没变过就一直
@@ -259,44 +260,107 @@ void DesktopLyricsOverlay::StartSyntheticClickPolling() {
   }).detach();
 }
 
+void DesktopLyricsOverlay::StartDragMover() {
+  if (drag_mover_.joinable()) return;
+  drag_mover_stop_.store(false, std::memory_order_release);
+  try {
+    drag_mover_ = std::thread([this] { RunDragMover(); });
+  } catch (...) {
+    // 线程创建失败时 EndDrag 会退回同步完成，不影响功能。
+  }
+}
+
+void DesktopLyricsOverlay::RunDragMover() {
+  int sent_seq = 0;
+  int awaiting_seq = 0;
+  bool awaiting_ack = false;
+  ULONGLONG sent_at = 0;
+
+  while (!drag_mover_stop_.load(std::memory_order_acquire)) {
+    HWND hwnd = hwnd_for_watch_.load(std::memory_order_acquire);
+    if (hwnd == nullptr || !IsWindow(hwnd)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(8));
+      continue;
+    }
+
+    const bool active = drag_active_.load(std::memory_order_acquire);
+    const bool ending = drag_ending_.load(std::memory_order_acquire);
+    if (!active && !ending) {
+      sent_seq = 0;
+      awaiting_ack = false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(8));
+      continue;
+    }
+
+    const int target_seq = drag_target_seq_.load(std::memory_order_acquire);
+    if (target_seq > sent_seq && !awaiting_ack) {
+      const int x = drag_target_x_.load(std::memory_order_relaxed);
+      const int y = drag_target_y_.load(std::memory_order_relaxed);
+      // 独立线程不拥有窗口：ASYNC 会把请求投递给窗口线程后立即返回，
+      // 平台线程不会因为 SetWindowPos 本身被卡住。
+      SetWindowPos(hwnd, nullptr, x, y, 0, 0,
+                   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                       SWP_NOOWNERZORDER | SWP_NOSENDCHANGING |
+                       SWP_ASYNCWINDOWPOS);
+      sent_seq = target_seq;
+      awaiting_seq = target_seq;
+      awaiting_ack = true;
+      sent_at = GetTickCount64();
+      PostMessageW(hwnd, kDragMoveAckMessage,
+                   static_cast<WPARAM>(target_seq), 0);
+    }
+
+    if (awaiting_ack) {
+      const int ack = drag_ack_seq_.load(std::memory_order_acquire);
+      if (ack >= awaiting_seq ||
+          GetTickCount64() - sent_at > kDragAckTimeoutMs) {
+        awaiting_ack = false;
+      }
+    }
+
+    // 松手后必须等最后一次异步移动的确认，再让 UI 线程同步补最终位置，
+    // 否则补绘/落库可能读到旧坐标，或排队的旧请求把窗口拽回去。
+    if (ending && !awaiting_ack && sent_seq >= target_seq) {
+      PostMessageW(hwnd, kDragSettledMessage, 0, 0);
+      drag_active_.store(false, std::memory_order_release);
+      drag_ending_.store(false, std::memory_order_release);
+      sent_seq = 0;
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(kDragMoverSleepMs));
+  }
+}
+
 void DesktopLyricsOverlay::BeginDrag(POINT screen_pt, bool synthetic) {
-  if (hwnd_ == nullptr) return;
+  if (hwnd_ == nullptr || dragging_) return;
   dragging_ = true;
   synthetic_drag_ = synthetic;
-  has_pending_drag_pos_ = false;
-  drag_last_apply_tick_ = 0;
   drag_start_cursor_ = screen_pt;
   RECT wr{};
   if (GetWindowRect(hwnd_, &wr)) {
     drag_start_window_.x = wr.left;
     drag_start_window_.y = wr.top;
+  } else {
+    drag_start_window_ = {0, 0};
   }
+  drag_target_x_.store(drag_start_window_.x, std::memory_order_relaxed);
+  drag_target_y_.store(drag_start_window_.y, std::memory_order_relaxed);
+  drag_target_seq_.store(0, std::memory_order_release);
+  drag_ack_seq_.store(0, std::memory_order_relaxed);
+  drag_ending_.store(false, std::memory_order_release);
+  drag_active_.store(true, std::memory_order_release);
   SetCapture(hwnd_);
 }
 
 void DesktopLyricsOverlay::UpdateDrag(POINT screen_pt) {
   if (!dragging_ || hwnd_ == nullptr) return;
-  const int delta_x = screen_pt.x - drag_start_cursor_.x;
-  const int delta_y = screen_pt.y - drag_start_cursor_.y;
-  const int left = drag_start_window_.x + delta_x;
-  const int top = drag_start_window_.y + delta_y;
+  const int left = drag_start_window_.x + (screen_pt.x - drag_start_cursor_.x);
+  const int top = drag_start_window_.y + (screen_pt.y - drag_start_cursor_.y);
   has_custom_position_ = true;
-  pending_drag_pos_.x = left;
-  pending_drag_pos_.y = top;
-  has_pending_drag_pos_ = true;
-  // 合并拖动位置：窗口移动本身可能很贵，不能每条鼠标消息都做。
-  const ULONGLONG now = GetTickCount64();
-  if (drag_move_timer_ != 0) return;
-  if (now - drag_last_apply_tick_ >= kDragMoveIntervalMs) {
-    has_pending_drag_pos_ = false;
-    SetWindowPos(hwnd_, nullptr, left, top, 0, 0,
-                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
-                     SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
-    drag_last_apply_tick_ = GetTickCount64();
-  } else {
-    drag_move_timer_ =
-        SetTimer(hwnd_, kDragMoveTimerId, kDragMoveIntervalMs, nullptr);
-  }
+  // 只发布最新目标；真正的 SetWindowPos 由独立移动线程异步投递。
+  drag_target_x_.store(left, std::memory_order_relaxed);
+  drag_target_y_.store(top, std::memory_order_relaxed);
+  drag_target_seq_.fetch_add(1, std::memory_order_release);
 }
 
 void DesktopLyricsOverlay::EndDrag() {
@@ -304,40 +368,50 @@ void DesktopLyricsOverlay::EndDrag() {
     synthetic_drag_ = false;
     return;
   }
+  if (drag_ending_.load(std::memory_order_acquire)) return;
+  drag_ending_.store(true, std::memory_order_release);
+  ReleaseCapture();
+
+  // 移动线程不可用时退回同步完成，保证拖动不会永远停在“结束中”。
+  if (!drag_mover_.joinable()) {
+    CompleteDrag();
+  }
+}
+
+void DesktopLyricsOverlay::CompleteDrag() {
+  if (!dragging_) return;
   dragging_ = false;
   synthetic_drag_ = false;
-  // 松手：先补上最后一条尚未应用的位置，再回传落库。
-  if (drag_move_timer_ != 0) {
-    KillTimer(hwnd_, kDragMoveTimerId);
-    drag_move_timer_ = 0;
-  }
-  if (has_pending_drag_pos_) {
-    has_pending_drag_pos_ = false;
-    SetWindowPos(hwnd_, nullptr, pending_drag_pos_.x, pending_drag_pos_.y, 0, 0,
+  drag_ending_.store(false, std::memory_order_release);
+
+  // 移动线程已经确认最后一条异步请求；这里再同步落一次最终位置，
+  // 然后才读窗口矩形/落库，避免异步请求与补绘/保存交错。
+  if (has_custom_position_ && hwnd_ != nullptr) {
+    const int x = drag_target_x_.load(std::memory_order_relaxed);
+    const int y = drag_target_y_.load(std::memory_order_relaxed);
+    SetWindowPos(hwnd_, nullptr, x, y, 0, 0,
                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
                      SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
-    drag_last_apply_tick_ = GetTickCount64();
-  }
-  ReleaseCapture();
-  // 拖动结束：把新位置回传 Dart 落库（设备本地记忆）。
-  if (has_custom_position_ && bounds_callback_) {
-    RECT wr{};
-    if (GetWindowRect(hwnd_, &wr)) {
-      // 保存可见区域顶边（窗口实际顶边 + 透明预留行），保证冷启动时
-      // 普通工具栏和歌词的视觉位置不变。
-      const int reserved =
-          static_cast<int>(std::lround(kPositionRowLogical * dpi_scale_));
-      bounds_callback_(wr.left, wr.top + reserved, wr.right - wr.left);
+    if (bounds_callback_) {
+      RECT wr{};
+      if (GetWindowRect(hwnd_, &wr)) {
+        const int reserved =
+            static_cast<int>(std::lround(kPositionRowLogical * dpi_scale_));
+        bounds_callback_(wr.left, wr.top + reserved, wr.right - wr.left);
+      }
     }
   }
-  // 拖动期间被延后的位图现在落地（拖动中不重绘，见 PresentBitmap）。
+
+  drag_active_.store(false, std::memory_order_release);
+  drag_ack_seq_.store(0, std::memory_order_relaxed);
+
+  // 拖动期间被延后的位图/进度/工具栏现在落地。
   if (has_pending_bitmap_) {
     has_pending_bitmap_ = false;
     std::vector<uint8_t> buf = std::move(pending_bitmap_);
     pending_bitmap_.clear();
     PresentBitmap(buf.data(), pending_width_, pending_height_);
   }
-  // 分层帧优先级最高：它含最新的文字内容，落地后进度帧就多余了。
   if (pending_layers_) {
     pending_layers_ = false;
     std::vector<uint8_t> b = std::move(pending_layer_base_);
@@ -347,7 +421,7 @@ void DesktopLyricsOverlay::EndDrag() {
     PresentBitmapLayers(b.data(), t.data(), pending_layer_w_, pending_layer_h_,
                         pending_layer_progress_, pending_layer_bands_,
                         pending_layer_logical_w_, pending_layer_logical_h_);
-    pending_progress_ = false;  // 已被这次合成覆盖
+    pending_progress_ = false;
   } else if (pending_progress_) {
     pending_progress_ = false;
     UpdateProgress(pending_progress_value_, pending_progress_bands_);
@@ -356,19 +430,16 @@ void DesktopLyricsOverlay::EndDrag() {
     pending_toolbar_ = false;
     ComposeAndPresent(layer_progress_ < 0 ? 1.0 : layer_progress_);
   }
-  // 拖动期间不响应悬停显隐，结束后重新挂计时。
   if (toolbar_visible_) ArmToolbarHideTimer();
 }
 
 void DesktopLyricsOverlay::Hide() {
   if (!hwnd_) return;
   dragging_ = false;
+  synthetic_drag_ = false;
+  drag_active_.store(false, std::memory_order_release);
+  drag_ending_.store(false, std::memory_order_release);
   toolbar_menu_open_ = false;
-  has_pending_drag_pos_ = false;
-  if (drag_move_timer_ != 0) {
-    KillTimer(hwnd_, kDragMoveTimerId);
-    drag_move_timer_ = 0;
-  }
   ShowWindow(hwnd_, SW_HIDE);
   // 隐藏时停掉锁定态轮询，避免后台空转。
   if (lock_hover_timer_ != 0) {
@@ -378,15 +449,15 @@ void DesktopLyricsOverlay::Hide() {
 }
 
 void DesktopLyricsOverlay::Dispose() {
+  drag_mover_stop_.store(true, std::memory_order_release);
+  drag_active_.store(false, std::memory_order_release);
+  drag_ending_.store(false, std::memory_order_release);
+  if (drag_mover_.joinable()) drag_mover_.join();
+
   if (hwnd_ != nullptr && lock_hover_timer_ != 0) {
     KillTimer(hwnd_, kLockHoverTimerId);
     lock_hover_timer_ = 0;
   }
-  if (hwnd_ != nullptr && drag_move_timer_ != 0) {
-    KillTimer(hwnd_, kDragMoveTimerId);
-    drag_move_timer_ = 0;
-  }
-  has_pending_drag_pos_ = false;
   if (hwnd_) {
     hwnd_for_watch_.store(nullptr);
     DestroyWindow(hwnd_);
@@ -953,6 +1024,15 @@ LRESULT CALLBACK DesktopLyricsOverlay::WndProc(HWND hwnd, UINT message,
 
 LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
                                             WPARAM wparam, LPARAM lparam) {
+  if (message == kDragMoveAckMessage) {
+    drag_ack_seq_.store(static_cast<int>(wparam), std::memory_order_release);
+    return 0;
+  }
+  if (message == kDragSettledMessage) {
+    // 移动线程已确认最终异步请求；这里在窗口线程同步落最终位置并补绘/落库。
+    CompleteDrag();
+    return 0;
+  }
   if (message == kSyntheticClickMessage) {
     if (!enabled_ || hwnd_ == nullptr || !IsWindowVisible(hwnd_)) return 0;
     POINT screen_pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
@@ -1042,19 +1122,6 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       return 0;
     // 工具栏自动隐藏计时器。
     case WM_TIMER:
-      if (wparam == kDragMoveTimerId) {
-        KillTimer(hwnd, kDragMoveTimerId);
-        drag_move_timer_ = 0;
-        if (has_pending_drag_pos_) {
-          has_pending_drag_pos_ = false;
-          SetWindowPos(hwnd, nullptr, pending_drag_pos_.x,
-                       pending_drag_pos_.y, 0, 0,
-                       SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
-                           SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
-          drag_last_apply_tick_ = GetTickCount64();
-        }
-        return 0;
-      }
       if (wparam == kToolbarTimerId) {
         KillTimer(hwnd, kToolbarTimerId);
         toolbar_timer_ = 0;
