@@ -245,6 +245,12 @@ class AppSettings {
 
   /// 竖屏歌词页显示专辑封面（设置 → 界面 → 显示，默认开）。
   static const String kLyricsShowCover = 'lyrics_show_cover';
+
+  /// 歌词页显示译文行（设置 → 界面 → 显示，默认开）。
+  static const String kLyricShowTranslation = 'lyric_show_translation';
+
+  /// 歌词页显示罗马音行（设置 → 界面 → 显示，默认关：只有日语歌才有）。
+  static const String kLyricShowRomaji = 'lyric_show_romaji';
   static const String kSleepPlayThroughDefault = 'sleep_play_through_default';
   static const String kSleepDefaultDurationMinutes =
       'sleep_default_duration_minutes';
@@ -622,6 +628,10 @@ class AppSettings {
         playerShowWeight = value == '1';
       } else if (key == kLyricsShowCover) {
         lyricsShowCover = value == '1';
+      } else if (key == kLyricShowTranslation) {
+        lyricShowTranslation = value == '1';
+      } else if (key == kLyricShowRomaji) {
+        lyricShowRomaji = value == '1';
       } else if (key == kPlayerAutoHideIdleSec) {
         final n = int.tryParse(value);
         if (n == null ||
@@ -1125,6 +1135,18 @@ class AppSettings {
   bool get lyricsShowCover =>
       (index.settingsGet(kLyricsShowCover) ?? '1') == '1';
   set lyricsShowCover(bool v) => _syncedSet(kLyricsShowCover, v ? '1' : '0');
+
+  /// 歌词页是否显示译文行（默认开）。
+  bool get lyricShowTranslation =>
+      (index.settingsGet(kLyricShowTranslation) ?? '1') == '1';
+  set lyricShowTranslation(bool v) =>
+      _syncedSet(kLyricShowTranslation, v ? '1' : '0');
+
+  /// 歌词页是否显示罗马音行（默认关；只有网易源取到的日语歌才有数据）。
+  bool get lyricShowRomaji =>
+      (index.settingsGet(kLyricShowRomaji) ?? '0') == '1';
+  set lyricShowRomaji(bool v) =>
+      _syncedSet(kLyricShowRomaji, v ? '1' : '0');
 
   // ---------- 歌曲分区·扫描过滤（settings.md §3.4） ----------
 
@@ -1673,6 +1695,8 @@ class AppSettings {
     kResumeOnStartup,
     kPlayerShowWeight,
     kLyricsShowCover,
+    kLyricShowTranslation,
+    kLyricShowRomaji,
     kSleepPlayThroughDefault,
     kSleepDefaultDurationMinutes,
     kSleepDefaultCount,

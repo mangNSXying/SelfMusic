@@ -100,11 +100,16 @@ class NeteaseProvider {
     }
   }
 
-  /// 取歌词：`lrc.lyric` → 同步，`tlyric.lyric` → 按时间轴并入同步正文。
-  Future<({String? syncedLyrics, String? plainLyrics})> fetchLyric(
-      String onlineId) async {
+  /// 取歌词：`lrc.lyric` → 同步，`tlyric.lyric` → 按时间轴并入同步正文，
+  /// `romalrc.lyric` → 罗马音（单独返回，不并入正文）。
+  ///
+  /// `rv=-1` 才会返回 `romalrc`；无罗马音的曲子该字段为空/缺失。
+  Future<({String? syncedLyrics, String? plainLyrics, String? romaLyrics})>
+      fetchLyric(String onlineId) async {
     final id = onlineId.trim();
-    if (id.isEmpty) return (syncedLyrics: null, plainLyrics: null);
+    if (id.isEmpty) {
+      return (syncedLyrics: null, plainLyrics: null, romaLyrics: null);
+    }
     final resp = await dio.get(
       '$apiBase/api/song/lyric',
       queryParameters: {
@@ -113,11 +118,12 @@ class NeteaseProvider {
         'lv': '-1',
         'kv': '-1',
         'tv': '-1',
+        'rv': '-1',
       },
     );
     final data = resp.data;
     if (data is! Map<String, dynamic>) {
-      return (syncedLyrics: null, plainLyrics: null);
+      return (syncedLyrics: null, plainLyrics: null, romaLyrics: null);
     }
     _throwIfBlocked(data, '歌词');
     final lrc = data['lrc'] is Map
@@ -126,12 +132,17 @@ class NeteaseProvider {
     final tlyric = data['tlyric'] is Map
         ? ((data['tlyric'] as Map)['lyric'] as String?)?.trim() ?? ''
         : '';
+    final romalrc = data['romalrc'] is Map
+        ? ((data['romalrc'] as Map)['lyric'] as String?)?.trim() ?? ''
+        : '';
     final hasSync = lrc.isNotEmpty && lrc.contains('[');
     return (
       syncedLyrics: hasSync ? mergeLyricTranslation(lrc, tlyric) : null,
       plainLyrics: hasSync
           ? null
           : (lrc.isEmpty ? (tlyric.isEmpty ? null : tlyric) : lrc),
+      // 罗马音只在有同步正文时才有意义（要按时间轴对齐）。
+      romaLyrics: hasSync && romalrc.isNotEmpty ? romalrc : null,
     );
   }
 

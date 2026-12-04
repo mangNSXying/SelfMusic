@@ -109,6 +109,18 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   SettingsSearchEntry(
     section: SettingsItem.appearance,
     group: '显示',
+    label: '歌词页显示译文',
+    aliases: ['歌词译文', '翻译', '歌词翻译', '译文'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '显示',
+    label: '歌词页显示罗马音',
+    aliases: ['罗马音', 'romaji', '音译', '假名'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '显示',
     label: '播放页控件隐藏',
     aliases: ['播放页控件自动隐藏', '自动隐藏', '控件'],
   ),

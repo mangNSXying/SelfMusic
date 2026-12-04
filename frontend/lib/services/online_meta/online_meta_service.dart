@@ -218,11 +218,15 @@ class OnlineMetaService {
       case OnlineMetaSource.qq:
         final r = await qq.fetchLyric(candidate.onlineId);
         return candidate.withLyrics(
-            syncedLyrics: r.syncedLyrics, plainLyrics: r.plainLyrics);
+            syncedLyrics: r.syncedLyrics,
+            plainLyrics: r.plainLyrics,
+            romaLyrics: r.romaLyrics);
       case OnlineMetaSource.netease:
         final r = await netease.fetchLyric(candidate.onlineId);
         return candidate.withLyrics(
-            syncedLyrics: r.syncedLyrics, plainLyrics: r.plainLyrics);
+            syncedLyrics: r.syncedLyrics,
+            plainLyrics: r.plainLyrics,
+            romaLyrics: r.romaLyrics);
       default:
         return candidate;
     }
@@ -308,14 +312,27 @@ class OnlineMetaService {
   /// 保存歌词：必写 DB；sidecar 模式下额外写 `.lrc`（embed 模式不在本层
   /// 触碰源文件，由“歌曲信息”保存时统一内嵌）。
   /// 返回 sidecar 实际落盘路径（未写时为 null）。
+  ///
+  /// [romaji] 为网易 `romalrc` 原文，单独写 `song_lyrics.romaji` 列：它不进
+  /// `content`（content 是 sidecar/内嵌/鸿蒙系统歌词的唯一来源，必须保持
+  /// 纯净 LRC）。
+  ///
+  /// [replaceRomaji] 决定是否动罗马音列：只有「在线获取」路径显式传 true
+  /// （换候选时 `romaji` 为 null 即清除旧值）；手工编辑歌词、时间轴平移等
+  /// 路径不传，避免把已存的罗马音顺手抹掉。
   Future<({String? sidecarPath, bool sidecarSkipped})> applyLyrics(
     Song song,
     String content, {
     MusicSource? src,
+    String? romaji,
+    bool replaceRomaji = false,
   }) async {
     final text = content.trim();
     if (text.isEmpty) throw StateError('歌词内容为空');
     await index.setLyrics(song.sourceKey, song.sourceRef, content);
+    if (replaceRomaji) {
+      await index.setRomaji(song.sourceKey, song.sourceRef, romaji);
+    }
     if (settings.onlineMetaSaveMode != OnlineMetaSaveMode.sidecar) {
       return (sidecarPath: null, sidecarSkipped: false);
     }

@@ -204,10 +204,14 @@ class QqProvider {
 
   /// 取歌词：musicu（base64 主）→ 旧接口（明文备）。
   /// `lyric` → 同步（无时间轴时退为纯文本），`trans` → 按时间轴并入同步正文。
-  Future<({String? syncedLyrics, String? plainLyrics})> fetchLyric(
-      String songmid) async {
+  ///
+  /// QQ 接口不提供罗马音（`romaLyrics` 恒为 null），与网易同签名以统一调用方。
+  Future<({String? syncedLyrics, String? plainLyrics, String? romaLyrics})>
+      fetchLyric(String songmid) async {
     final mid = songmid.trim();
-    if (mid.isEmpty) return (syncedLyrics: null, plainLyrics: null);
+    if (mid.isEmpty) {
+      return (syncedLyrics: null, plainLyrics: null, romaLyrics: null);
+    }
 
     Object? primaryError;
     try {
@@ -224,8 +228,8 @@ class QqProvider {
     }
   }
 
-  Future<({String? syncedLyrics, String? plainLyrics})?> _lyricMusicu(
-      String mid) async {
+  Future<({String? syncedLyrics, String? plainLyrics, String? romaLyrics})?>
+      _lyricMusicu(String mid) async {
     final resp = await dio.post(
       musicuUrl,
       data: {
@@ -252,8 +256,8 @@ class QqProvider {
     return _mapLyric(lyric, _b64(d['trans']));
   }
 
-  Future<({String? syncedLyrics, String? plainLyrics})> _lyricLegacy(
-      String mid) async {
+  Future<({String? syncedLyrics, String? plainLyrics, String? romaLyrics})>
+      _lyricLegacy(String mid) async {
     final resp = await dio.get(
       '$apiBase/lyric/fcgi-bin/fcg_query_lyric_new.fcg',
       queryParameters: {
@@ -265,7 +269,7 @@ class QqProvider {
     );
     final data = _asMap(resp.data);
     if (data == null) {
-      return (syncedLyrics: null, plainLyrics: null);
+      return (syncedLyrics: null, plainLyrics: null, romaLyrics: null);
     }
     final lyric = _decodeMaybe(_str(data['lyric']));
     final trans = _decodeMaybe(_str(data['trans']));
@@ -273,19 +277,21 @@ class QqProvider {
   }
 
   /// 同步/纯文本映射（与网易云同口径）：有 LRC 时间轴取同步（译文按时间轴
-  /// 合并为同行 `原文 / 译文`），否则退为纯文本。
-  static ({String? syncedLyrics, String? plainLyrics}) _mapLyric(
-      String lyric, String trans) {
+  /// 合并为同行 `原文 / 译文`），否则退为纯文本。QQ 无罗马音来源。
+  static ({String? syncedLyrics, String? plainLyrics, String? romaLyrics})
+      _mapLyric(String lyric, String trans) {
     final hasSync = lyric.isNotEmpty && lyric.contains('[');
     if (hasSync) {
       return (
         syncedLyrics: mergeLyricTranslation(lyric, trans),
         plainLyrics: null,
+        romaLyrics: null,
       );
     }
     return (
       syncedLyrics: null,
       plainLyrics: lyric.isEmpty ? (trans.isEmpty ? null : trans) : lyric,
+      romaLyrics: null,
     );
   }
 

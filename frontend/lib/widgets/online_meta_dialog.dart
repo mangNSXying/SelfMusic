@@ -345,7 +345,15 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
       final player = context.read<PlayerProvider>();
       final src = direct.sourceByKey(widget.song.sourceKey);
       final content = _withLyricTags(c.saveContent);
-      final r = await _svc.applyLyrics(widget.song, content, src: src);
+      // 只有在线获取路径替换罗马音：换候选时 c.romaLyrics 为空即清除旧值，
+      // 避免上一首/上一候选的罗马音残留到新歌词上。
+      final r = await _svc.applyLyrics(
+        widget.song,
+        content,
+        src: src,
+        romaji: c.romaLyrics,
+        replaceRomaji: true,
+      );
       // 先通知再判 mounted：保存后立刻关窗也不能丢掉全局刷新信号。
       direct.notifySongMetaChanged();
       player.reloadLyricsIfCurrent(widget.song);

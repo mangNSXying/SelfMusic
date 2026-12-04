@@ -20,6 +20,7 @@ import '../../utils/zh_variant.dart';
 import '../../widgets/add_to_playlist.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/app_volume_control.dart';
+import '../../widgets/lyrics_content_fab.dart';
 import '../../widgets/lyrics_view.dart';
 import '../../widgets/marquee_text.dart';
 import '../../widgets/player_controls.dart';
@@ -67,60 +68,73 @@ class LyricsPage extends StatelessWidget {
     final maxWidth = math.min(size.width, math.max(480.0, 720.0 * scale));
     final showCover = direct.settings.lyricsShowCover;
 
-    return Center(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            // 封面尺寸同时受宽、高与缩放口径约束，矮屏不挤压歌词区。
-            final coverSize = math.min(
-              math.min(
-                  constraints.maxWidth * 0.42, constraints.maxHeight * 0.24),
-              180.0 * scale,
-            );
-            return Column(
-              children: [
-                if (s != null)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(kSpace24 * scale,
-                        (showCover ? 16 : 28) * scale, kSpace24 * scale, 0),
-                    child: Column(
-                      children: [
-                        if (showCover) ...[
-                          CoverArt(
-                            coverPath: s.coverPath,
-                            song: s,
-                            cs: cs,
-                            size: coverSize,
-                            scale: scale,
-                          ),
-                          SizedBox(height: kSpace12 * scale),
-                        ],
-                        TitleBlock(
-                            player: player,
-                            direct: direct,
-                            compact: true,
-                            scale: scale),
-                      ],
+    return Stack(
+      children: [
+        Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxWidth),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // 封面尺寸同时受宽、高与缩放口径约束，矮屏不挤压歌词区。
+                final coverSize = math.min(
+                  math.min(constraints.maxWidth * 0.42,
+                      constraints.maxHeight * 0.24),
+                  180.0 * scale,
+                );
+                return Column(
+                  children: [
+                    if (s != null)
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(kSpace24 * scale,
+                            (showCover ? 16 : 28) * scale, kSpace24 * scale, 0),
+                        child: Column(
+                          children: [
+                            if (showCover) ...[
+                              CoverArt(
+                                coverPath: s.coverPath,
+                                song: s,
+                                cs: cs,
+                                size: coverSize,
+                                scale: scale,
+                              ),
+                              SizedBox(height: kSpace12 * scale),
+                            ],
+                            TitleBlock(
+                                player: player,
+                                direct: direct,
+                                compact: true,
+                                scale: scale),
+                          ],
+                        ),
+                      ),
+                    SizedBox(height: kSpace8 * scale),
+                    Expanded(
+                      child: s == null
+                          ? Center(
+                              child: Text('暂无歌曲',
+                                  style: TextStyle(
+                                      fontSize: kSpace16 * scale,
+                                      color: cs.onSurface
+                                          .withValues(alpha: 0.5))),
+                            )
+                          : LyricsView(player: player, scale: scale, align: 0.42),
                     ),
-                  ),
-                SizedBox(height: kSpace8 * scale),
-                Expanded(
-                  child: s == null
-                      ? Center(
-                          child: Text('暂无歌曲',
-                              style: TextStyle(
-                                  fontSize: kSpace16 * scale,
-                                  color: cs.onSurface.withValues(alpha: 0.5))),
-                        )
-                      : LyricsView(player: player, scale: scale, align: 0.42),
-                ),
-                SizedBox(height: kSpace8 * scale),
-              ],
-            );
-          },
+                    SizedBox(height: kSpace8 * scale),
+                  ],
+                );
+              },
+            ),
+          ),
         ),
-      ),
+        // 歌词展示内容切换（仅原文 / +译文 / +译文+罗马音）。
+        // 不放进 EdgeFade 等遮罩子树，也不覆盖歌词区手势：IconButton 的
+        // tap 与 ListView 纵向 drag、PageView 横向 drag 互不抢占。
+        Positioned(
+          right: lyricsContentFabOffset(scale).dx,
+          bottom: lyricsContentFabOffset(scale).dy,
+          child: LyricsContentFab(scale: scale),
+        ),
+      ],
     );
   }
 }

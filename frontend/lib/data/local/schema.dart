@@ -236,6 +236,16 @@ void applySchema(Database db) {
       PRIMARY KEY (source_key, ref)
     );
   ''');
+  // 罗马音（网易 `romalrc`）单独一列：content 必须保持纯净 LRC——它是
+  // sidecar `.lrc`、ID3 USLT、FLAC LYRICS、鸿蒙 AVMetadata.lyric 的唯一来源，
+  // 混入罗马音会污染外部播放器与系统歌词组件。
+  final lyricCols = db
+      .select('PRAGMA table_info(song_lyrics)')
+      .map((r) => r['name'] as String)
+      .toSet();
+  if (!lyricCols.contains('romaji')) {
+    db.execute('ALTER TABLE song_lyrics ADD COLUMN romaji TEXT');
+  }
   // 阶段5 同步：本地变更流水（weight_outbox）+ 远端断点镜像（breakpoint_mirror）。
   db.execute('''
     CREATE TABLE IF NOT EXISTS weight_outbox (

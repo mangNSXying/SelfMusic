@@ -78,6 +78,25 @@ void main() {
       expect(p.lines.single.translation, isNull);
     });
 
+    test('首块收进 header 而不是丢弃', () {
+      final p = parseLyrics('作词 : 某某\n作曲 : 某某\n[00:01.00]Hello');
+      expect(p.header, ['作词 : 某某', '作曲 : 某某']);
+      expect(p.lines.single.text, 'Hello');
+      expect(p.lines.single.translation, isNull);
+    });
+
+    test('纯文本歌词不填 header（整体走 plain）', () {
+      final p = parseLyrics('第一行\n第二行');
+      expect(p.header, isEmpty);
+      expect(p.plain, '第一行\n第二行');
+    });
+
+    test('未知 [tag:value] 行不被当作译文', () {
+      final p = parseLyrics('[00:01.00]Hello\n[kana:こんにちは]\n[00:05.00]World');
+      expect(p.lines[0].translation, isNull);
+      expect(p.lines.length, 2);
+    });
+
     test('分隔符两侧为空时不当译文拆分', () {
       final (t1, tr1) = splitLyricTranslation('A / ');
       expect(tr1, isNull);
@@ -179,6 +198,60 @@ void main() {
         shiftLyricTimeline('[00:01:50]歌词', const Duration(milliseconds: 100)),
         '[00:01:60]歌词',
       );
+    });
+  });
+
+  group('罗马音合并', () {
+    const lines = [
+      LyricLine(Duration(seconds: 1), 'Hello'),
+      LyricLine(Duration(seconds: 5), 'World'),
+    ];
+
+    test('按时间轴并入，容差内对齐', () {
+      final merged = mergeRomaji(lines, '[00:01.05]herro\n[00:05.00]waarudo');
+      expect(merged[0].romaji, 'herro');
+      expect(merged[1].romaji, 'waarudo');
+      expect(merged[0].text, 'Hello');
+    });
+
+    test('超出容差保持 null（不发明内容）', () {
+      final merged = mergeRomaji(lines, '[00:01.80]herro');
+      expect(merged[0].romaji, isNull);
+      expect(merged[1].romaji, isNull);
+    });
+
+    test('空输入原样返回', () {
+      expect(mergeRomaji(lines, null)[0].romaji, isNull);
+      expect(mergeRomaji(lines, '')[0].romaji, isNull);
+      expect(mergeRomaji(const [], '[00:01.00]x'), isEmpty);
+    });
+
+    test('罗马音侧元信息与纯时间行跳过', () {
+      final merged = mergeRomaji(lines, '[ti:x]\n[00:05.00]');
+      expect(merged[1].romaji, isNull);
+    });
+
+    test('保留已有译文', () {
+      const withTr = [LyricLine(Duration(seconds: 1), 'Hello', '你好')];
+      final merged = mergeRomaji(withTr, '[00:01.00]herro');
+      expect(merged.single.translation, '你好');
+      expect(merged.single.romaji, 'herro');
+    });
+  });
+
+  group('详情预览纯文本投影', () {
+    test('去时间标签、保留首块与元信息以外的内容', () {
+      const raw = '[ti:标题]\n[ar:歌手]\n作词 : 某某\n'
+          '[00:01.00]Hello / 你好\n[00:02.00]\n[00:03.00]World';
+      expect(stripLrcForDisplay(raw), '作词 : 某某\nHello / 你好\n\nWorld');
+    });
+
+    test('纯文本原样返回', () {
+      expect(stripLrcForDisplay('第一行\n第二行'), '第一行\n第二行');
+    });
+
+    test('未知标签也去掉', () {
+      expect(stripLrcForDisplay('[kana:か]\n[00:01.00]x'), 'x');
     });
   });
 

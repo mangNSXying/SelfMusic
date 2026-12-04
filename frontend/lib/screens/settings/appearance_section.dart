@@ -270,6 +270,30 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
           ),
         ),
         _anchor(
+          '歌词页显示译文',
+          SettingsTile.toggle(
+            title: '歌词页显示译文',
+            description: '在当前句下方显示译文行（歌词页右下角按钮可快速切换）',
+            value: _settings.lyricShowTranslation,
+            onChanged: (v) {
+              setState(() => _settings.lyricShowTranslation = v);
+              context.read<DirectSourceManager>().refresh();
+            },
+          ),
+        ),
+        _anchor(
+          '歌词页显示罗马音',
+          SettingsTile.toggle(
+            title: '歌词页显示罗马音',
+            description: '在译文下方显示罗马音行；仅网易源获取的日语歌有此数据',
+            value: _settings.lyricShowRomaji,
+            onChanged: (v) {
+              setState(() => _settings.lyricShowRomaji = v);
+              context.read<DirectSourceManager>().refresh();
+            },
+          ),
+        ),
+        _anchor(
           '播放页控件隐藏',
           SettingsTile.value(
             title: '播放页控件隐藏',

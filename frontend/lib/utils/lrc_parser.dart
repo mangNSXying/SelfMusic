@@ -1,21 +1,29 @@
 /// LRC 歌词解析（纯函数，供播放页歌词视图使用）。
 library;
 
-/// 一行带时间轴的歌词（[translation] 为译文，可空）。
+/// 一行带时间轴的歌词（[translation] 为译文，[romaji] 为罗马音，均可空）。
 class LyricLine {
   final Duration time;
   final String text;
 
   /// 译文（同行 `原文 / 译文` 拆分，或紧随的无时间轴译文行）。
   final String? translation;
-  const LyricLine(this.time, this.text, [this.translation]);
+
+  /// 罗马音（由 [mergeRomaji] 从独立的罗马音 LRC 并入，非 LRC 原文自带）。
+  final String? romaji;
+  const LyricLine(this.time, this.text, [this.translation, this.romaji]);
 }
 
 /// 解析结果：带时间轴的 [lines]，或退化为纯文本 [plain]（二者至多一个有值）。
+///
+/// [header] 是首个时间标签**之前**的无时间轴行（网络歌词常见的
+/// `作词 : X` / `作曲 : Y` 块）。它只在有同步歌词时才有值——纯文本歌词
+/// 整体走 [plain]，不重复放这里。
 class ParsedLyrics {
   final List<LyricLine> lines;
   final String? plain;
-  const ParsedLyrics({this.lines = const [], this.plain});
+  final List<String> header;
+  const ParsedLyrics({this.lines = const [], this.plain, this.header = const []});
 
   bool get isEmpty => lines.isEmpty && (plain == null || plain!.trim().isEmpty);
 }
@@ -195,11 +203,79 @@ String? _nearestTranslation(List<(int, String)> items, int ms) {
   return best;
 }
 
+/// 把罗马音 LRC 按时间轴并入已解析的歌词行（容差 300ms，与译文同口径）。
+///
+/// 罗马音只有一个来源（网易 `romalrc.lyric`），不含译文语义，因此：
+/// - 只在时间对得上时填入 [LyricLine.romaji]，对不上保持 null（不发明内容）；
+/// - 纯时间行（间奏标记）与未知 `[tag:value]` 一律跳过；
+/// - 原文为空的行（解析时已跳过）不参与，天然不会出现空罗马音行。
+List<LyricLine> mergeRomaji(List<LyricLine> lines, String? romaLrc) {
+  if (lines.isEmpty) return lines;
+  final raw = (romaLrc ?? '').trim();
+  if (raw.isEmpty) return lines;
+
+  final timed = <(int, String)>[];
+  for (final line in raw.replaceFirst('\uFEFF', '').split(RegExp(r'\r?\n'))) {
+    final text = line.trim();
+    if (text.isEmpty || _anyMetaTag.hasMatch(text)) continue;
+    final tags = _timeTag.allMatches(text).toList();
+    if (tags.isEmpty) continue;
+    final body = text.substring(tags.last.end).trim();
+    if (body.isEmpty) continue;
+    for (final tag in tags) {
+      timed.add((_timeMsOf(tag), body));
+    }
+  }
+  if (timed.isEmpty) return lines;
+
+  return lines
+      .map((l) => LyricLine(
+            l.time,
+            l.text,
+            l.translation,
+            _nearestTranslation(timed, l.time.inMilliseconds),
+          ))
+      .toList();
+}
+
+/// 歌词原文 → 纯文本展示（在线候选详情预览用）：去掉时间标签与元信息行，
+/// 保留其余全部内容（含首个时间标签之前的 `作词/作曲` 块与空行结构）。
+///
+/// 刻意**不**复用 [parseLyrics]：那个函数是给播放用的有损投影（丢元信息、
+/// 丢纯时间行、合并译文），只读预览要的是「原文去掉时间轴的完整样子」。
+String stripLrcForDisplay(String raw) {
+  final src = raw.replaceFirst('\uFEFF', '');
+  final out = <String>[];
+  for (final rawLine in src.split(RegExp(r'\r?\n'))) {
+    final line = rawLine.trim();
+    if (line.isEmpty) {
+      out.add('');
+      continue;
+    }
+    // 元信息行（含 [offset:]）不展示，它们的值不会出现在正文里。
+    if (_metaTag.hasMatch(line)) continue;
+    final tags = _timeTag.allMatches(line).toList();
+    if (tags.isEmpty) {
+      // 未知 `[tag:value]` 也跳过（与解析口径一致，避免露出内部标签）。
+      if (_anyMetaTag.hasMatch(line)) continue;
+      out.add(line);
+      continue;
+    }
+    // 纯时间行保留为空行，维持「间奏有留白」的阅读节奏。
+    out.add(line.substring(tags.last.end).trim());
+  }
+  while (out.isNotEmpty && out.last.isEmpty) {
+    out.removeLast();
+  }
+  return out.join('\n').trim();
+}
+
 /// 解析歌词原文（LRC 或纯文本）。
 ///
 /// - 支持一行多个时间标签 `[mm:ss.xx][mm:ss.xx]文本`；
 /// - 支持 `[offset:±ms]` 全局偏移；
-/// - 其余 `[ti:]/[ar:]` 等元信息行忽略；
+/// - `[ti:]/[ar:]` 等元信息行忽略；
+/// - 首个时间标签之前的无时间轴行收进 [ParsedLyrics.header]（不再丢弃）；
 /// - 同行 `原文 / 译文` 拆分为译文（作为同一行整体展示）；
 /// - 有时间轴歌词后出现的无时间轴行视为上一行的独立译文行；
 /// - 无任何时间标签时退化为纯文本（按原换行保留）。
@@ -219,6 +295,9 @@ ParsedLyrics parseLyrics(String raw) {
       }
       continue;
     }
+    // 未知 `[tag:value]`（`[kana:...]` / `[romaji:...]` 等）：既不是歌词也不是
+    // 译文，跳过。否则会被下面的「无时间轴行」分支当成上一句的译文。
+    if (_anyMetaTag.hasMatch(line)) continue;
     final tags = _timeTag.allMatches(line).toList();
     if (tags.isEmpty) {
       // 有时间轴歌词后出现的无时间轴行：作为上一行的独立译文（多行译文换行拼接）。
@@ -228,8 +307,11 @@ ParsedLyrics parseLyrics(String raw) {
           last.time,
           last.text,
           last.translation == null ? line : '${last.translation}\n$line',
+          last.romaji,
         );
       } else {
+        // 首个时间标签之前：既可能是纯文本歌词，也可能是同步歌词的头部块。
+        // 两者都先收着，最后按「有没有时间轴行」二选一。
         plainLines.add(line);
       }
       continue;
@@ -249,7 +331,7 @@ ParsedLyrics parseLyrics(String raw) {
     return ParsedLyrics(plain: plain.isEmpty ? null : plain);
   }
   lines.sort((a, b) => a.time.compareTo(b.time));
-  return ParsedLyrics(lines: lines);
+  return ParsedLyrics(lines: lines, header: plainLines);
 }
 
 /// 返回 [pos] 时刻应高亮的行下标：最后一个 time ≤ pos；早于首行返回 -1。

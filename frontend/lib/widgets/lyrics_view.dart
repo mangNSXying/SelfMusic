@@ -44,6 +44,9 @@ class _LyricsViewState extends State<LyricsView> {
   /// 歌词内容标识：变化时重建行 key（切歌/重新加载）。
   String? _contentKey;
 
+  /// 译文/罗马音开关快照：变化时补一次跟焦复核（行高已变）。
+  String? _subRowsKey;
+
   /// 当前高亮行（-1 = 尚无高亮行，如播放位置早于第一句歌词）。
   int _current = -1;
 
@@ -200,7 +203,8 @@ class _LyricsViewState extends State<LyricsView> {
     }
 
     final key = '${p.current?.sourceKey}|${p.current?.sourceRef}'
-        '|${lines.length}|${lines.first.time.inMilliseconds}';
+        '|${lines.length}|${lines.first.time.inMilliseconds}'
+        '|${p.lyricHeader.length}';
     if (key != _contentKey) {
       _contentKey = key;
       _current = -1;
@@ -213,6 +217,23 @@ class _LyricsViewState extends State<LyricsView> {
       // 切歌/重载不预跳顶部：本次内容的第一帧会瞬时归位到当前行；
       // 位置早于第一句（LRC 首句不在 0 秒）时没有行可归位，由
       // [_followCurrent] 强制回到列表开头。
+    }
+
+    // 首个时间标签之前的无时间轴块（作词/作曲等）：占列表第 0 项，不参与
+    // 高亮与 seek。用独立布尔而不是把 header 塞进 lines，避免索引偏移
+    // 波及 _keys / _current / lyricIndexAt 的整套映射。
+    final header = p.lyricHeader;
+    final hasHeader = header.isNotEmpty;
+    final showTranslation = direct.settings.lyricShowTranslation;
+    final showRomaji = direct.settings.lyricShowRomaji;
+
+    // 译文/罗马音开关会增删行内子行，行高随之变化——切换后必须复核一次
+    // 跟焦，否则当前行会因高度变化偏离对齐位（与字号缩放同类的漂移）。
+    final contentToggles = '$showTranslation|$showRomaji';
+    if (contentToggles != _subRowsKey) {
+      final first = _subRowsKey == null;
+      _subRowsKey = contentToggles;
+      if (!first) _scheduleFollow();
     }
 
     return Listener(
@@ -261,26 +282,52 @@ class _LyricsViewState extends State<LyricsView> {
                 controller: _scroll,
                 padding: EdgeInsets.symmetric(vertical: pad),
                 scrollCacheExtent: _wideCache ? _wideCacheExtent : null,
-                itemCount: lines.length,
+                itemCount: lines.length + (hasHeader ? 1 : 0),
                 itemBuilder: (context, i) {
-                  final active = i == _current;
-                  final near = (i - _current).abs() <= 1;
+                  if (hasHeader && i == 0) {
+                    // 首块（作词/作曲等）：非高亮、不可点击，与歌词行同口径
+                    // 缩进，但整体压暗，避免与正文抢注意力。
+                    return Padding(
+                      key: const ValueKey('lyrics-header'),
+                      padding: EdgeInsets.symmetric(
+                          horizontal: kSpace24 * scale,
+                          vertical: kLyricRowVerticalPadding * scale),
+                      child: Text(
+                        zhDisplay(header.join('\n')),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13 * scale,
+                          height: kLyricLineHeight,
+                          color: cs.onSurface.withValues(alpha: 0.45),
+                        ),
+                      ),
+                    );
+                  }
+                  final li = hasHeader ? i - 1 : i;
+                  final line = lines[li];
+                  final active = li == _current;
+                  final near = (li - _current).abs() <= 1;
+                  final translation = line.translation;
+                  final romaji = line.romaji;
                   return InkWell(
-                    key: _keys[i],
+                    key: _keys[li],
                     borderRadius: BorderRadius.circular(kSpace12 * scale),
                     onTap: () {
                       Haptics.fire(HapticStrength.light);
-                      p.seek(lines[i].time);
+                      p.seek(line.time);
                     },
                     child: Padding(
                       padding: EdgeInsets.symmetric(
                           horizontal: kSpace24 * scale,
                           vertical: kLyricRowVerticalPadding * scale),
                       child: _LyricRowText(
-                        text: zhDisplay(lines[i].text),
-                        translation: lines[i].translation == null
-                            ? null
-                            : zhDisplay(lines[i].translation!),
+                        text: zhDisplay(line.text),
+                        translation: (showTranslation && translation != null)
+                            ? zhDisplay(translation)
+                            : null,
+                        romaji: (showRomaji && romaji != null)
+                            ? zhDisplay(romaji)
+                            : null,
                         scale: scale,
                         mainStyle: TextStyle(
                           fontSize: (active
@@ -295,17 +342,22 @@ class _LyricsViewState extends State<LyricsView> {
                               : cs.onSurface
                                   .withValues(alpha: near ? 0.72 : 0.38),
                         ),
-                        subStyle: lines[i].translation == null
-                            ? null
-                            : TextStyle(
-                                fontSize: (active ? 16 : 14) * scale,
-                                height: 1.4,
-                                fontWeight: FontWeight.w400,
-                                color: active
-                                    ? cs.primary.withValues(alpha: 0.85)
-                                    : cs.onSurface
-                                        .withValues(alpha: near ? 0.62 : 0.32),
-                              ),
+                        subStyle: (showTranslation && translation != null)
+                            ? _LyricSubStyle.of(
+                                active: active,
+                                near: near,
+                                scale: scale,
+                                primary: cs.primary,
+                                onSurface: cs.onSurface)
+                            : null,
+                        romajiStyle: (showRomaji && romaji != null)
+                            ? _LyricSubStyle.of(
+                                active: active,
+                                near: near,
+                                scale: scale,
+                                primary: cs.primary,
+                                onSurface: cs.onSurface)
+                            : null,
                       ),
                     ),
                   );
@@ -478,6 +530,25 @@ class _LyricsViewState extends State<LyricsView> {
   }
 }
 
+/// 译文与罗马音共用的次级行样式：比原文小一号，颜色跟当前行状态走。
+class _LyricSubStyle {
+  static TextStyle of({
+    required bool active,
+    required bool near,
+    required double scale,
+    required Color primary,
+    required Color onSurface,
+  }) =>
+      TextStyle(
+        fontSize: (active ? 16 : 14) * scale,
+        height: 1.4,
+        fontWeight: FontWeight.w400,
+        color: active
+            ? primary.withValues(alpha: 0.85)
+            : onSurface.withValues(alpha: near ? 0.62 : 0.32),
+      );
+}
+
 /// 歌词行文本：**布局属性（字号/字重）同帧切换，只有颜色补间**（200ms）。
 ///
 /// 为什么不让字号参与补间：字号/字重一变，该行的折行与行高就变（当前行变高
@@ -489,12 +560,16 @@ class _LyricsViewState extends State<LyricsView> {
 class _LyricRowText extends StatelessWidget {
   final String text;
   final String? translation;
+  final String? romaji;
 
   /// 主文本样式（含当前状态的字号/字重/颜色）。
   final TextStyle mainStyle;
 
   /// 译文样式（无译文为 null）。
   final TextStyle? subStyle;
+
+  /// 罗马音样式（无罗马音为 null）。与 [subStyle] 同字号，排在译文之后。
+  final TextStyle? romajiStyle;
 
   /// 行间距缩放（与 [LyricsView.scale] 一致）。
   final double scale;
@@ -504,6 +579,8 @@ class _LyricRowText extends StatelessWidget {
     required this.translation,
     required this.mainStyle,
     required this.subStyle,
+    this.romaji,
+    this.romajiStyle,
     this.scale = 1.0,
   });
 
@@ -513,13 +590,22 @@ class _LyricRowText extends StatelessWidget {
   Widget build(BuildContext context) {
     final main = _FadingText(text: text, style: mainStyle);
     final sub = subStyle;
-    if (translation == null || sub == null) return main;
+    final romajiSub = romajiStyle;
+    final showSub = translation != null && sub != null;
+    final showRomaji = romaji != null && romajiSub != null;
+    if (!showSub && !showRomaji) return main;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         main,
-        SizedBox(height: kSpace4 * scale),
-        _FadingText(text: translation!, style: sub),
+        if (showSub) ...[
+          SizedBox(height: kSpace4 * scale),
+          _FadingText(text: translation!, style: sub),
+        ],
+        if (showRomaji) ...[
+          SizedBox(height: kSpace4 * scale),
+          _FadingText(text: romaji!, style: romajiSub),
+        ],
       ],
     );
   }

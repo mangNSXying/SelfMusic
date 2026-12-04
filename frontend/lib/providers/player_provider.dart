@@ -4050,6 +4050,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   List<LyricLine> _lyricLines = const [];
   String? _plainLyrics;
+
+  /// 首个时间标签之前的无时间轴块（`作词/作曲` 等）。
+  ///
+  /// 编辑窗口/详情窗能看到它，播放页此前会丢掉；现在单独保留，由
+  /// `LyricsView` 作为列表首项渲染（不参与高亮/seek）。
+  List<String> _lyricHeader = const [];
   bool _lyricsLoading = false;
 
   /// 当前歌词加载目标（sourceKey\0sourceRef）：异步结果回填时的切歌竞态守卫。
@@ -4057,6 +4063,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   List<LyricLine> get lyricLines => _lyricLines;
   String? get plainLyrics => _plainLyrics;
+  List<String> get lyricHeader => _lyricHeader;
   bool get lyricsLoading => _lyricsLoading;
 
   /// 歌词页位置流（生产走 [player]，懒构造不额外建播放器）。
@@ -4121,6 +4128,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _lyricsKey = key;
     _lyricLines = const [];
     _plainLyrics = null;
+    _lyricHeader = const [];
     _lyricsLoading = true;
     notifyListeners();
 
@@ -4140,25 +4148,43 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_lyricsKey != key) return;
     _applyLyrics(content);
+    _applyRomaji(idx?.romajiOf(s.sourceKey, s.sourceRef));
   }
 
   /// 内嵌补读成功后调用：当前曲有新歌词且尚未展示时即时刷新。
   void _applyLyricsIfCurrent(Song s) {
     if (_lyricsKey != _songKey(s)) return;
     final content = _index?.lyricsOf(s.sourceKey, s.sourceRef);
-    if (content != null && content.isNotEmpty) _applyLyrics(content);
+    if (content != null && content.isNotEmpty) {
+      _applyLyrics(content);
+      _applyRomaji(_index?.romajiOf(s.sourceKey, s.sourceRef));
+    }
   }
 
   void _applyLyrics(String? content) {
     if (content == null || content.isEmpty) {
       _lyricLines = const [];
       _plainLyrics = null;
+      _lyricHeader = const [];
     } else {
       final parsed = parseLyrics(content);
       _lyricLines = parsed.lines;
       _plainLyrics = parsed.plain;
+      _lyricHeader = parsed.header;
     }
     _lyricsLoading = false;
+    notifyListeners();
+  }
+
+  /// 并入罗马音（网易 `romalrc` 单独存的列，不进 LRC 正文）。
+  ///
+  /// 与 [_applyLyrics] 分开：罗马音是可选增强，读库是同步操作，失败/缺失
+  /// 时保持原文不动，不影响歌词主体展示。
+  void _applyRomaji(String? romaLrc) {
+    if (_lyricLines.isEmpty) return;
+    final merged = mergeRomaji(_lyricLines, romaLrc);
+    if (identical(merged, _lyricLines)) return;
+    _lyricLines = merged;
     notifyListeners();
   }
 

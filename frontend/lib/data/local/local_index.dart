@@ -738,6 +738,34 @@ class LocalIndex {
     ''', [sourceKey, ref, content, DateTime.now().millisecondsSinceEpoch]);
   }
 
+  /// 读取罗马音歌词（网易 `romalrc` 原文）。无记录返回 null。
+  ///
+  /// 与 [lyricsOf] 分开存：`content` 必须保持纯净 LRC（它是 sidecar/内嵌/
+  /// 鸿蒙系统歌词的唯一来源），罗马音只在本应用内展示。
+  String? romajiOf(String sourceKey, String ref) {
+    for (final variant in webdavRefVariants(ref)) {
+      final rows = _db!.select(
+          'SELECT romaji FROM song_lyrics WHERE source_key=? AND ref=?',
+          [sourceKey, variant]);
+      if (rows.isNotEmpty) {
+        final v = rows.first['romaji'] as String?;
+        if (v != null && v.isNotEmpty) return v;
+      }
+    }
+    return null;
+  }
+
+  /// 写入罗马音歌词：只更新 `romaji` 列，不碰 `content`，也不新建空歌词行。
+  ///
+  /// [romaji] 为空表示清除。无既有歌词行时直接忽略——罗马音离不开原文，
+  /// 单独存在没有意义。
+  Future<void> setRomaji(String sourceKey, String ref, String? romaji) {
+    final v = (romaji ?? '').trim();
+    return _writer!.exec('''
+      UPDATE song_lyrics SET romaji=? WHERE source_key=? AND ref=?
+    ''', [v.isEmpty ? null : v, sourceKey, ref]);
+  }
+
   /// 标记「已查过但无歌词」：仅在没有记录时写入空串，
   /// 不覆盖并发补读写回的内嵌歌词。
   Future<void> markLyricsMissing(String sourceKey, String ref) {

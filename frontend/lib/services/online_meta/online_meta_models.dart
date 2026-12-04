@@ -25,6 +25,12 @@ class OnlineLyricCandidate {
   /// 同步歌词（LRC，可空）；为空时用 [plainLyrics]。
   final String? syncedLyrics;
   final String? plainLyrics;
+
+  /// 罗马音歌词（LRC，可空）。目前只有网易 `romalrc` 提供；QQ/LRCLIB 恒为 null。
+  ///
+  /// 单独字段而不是并入 [syncedLyrics]：罗马音要按时间轴对齐到行上单独展示，
+  /// 且不能进 sidecar/内嵌（那会污染标准 LRC）。
+  final String? romaLyrics;
   final bool instrumental;
 
   /// 匹配权重（调用方按 MusicPlayer2 权重公式填充，用于最佳匹配高亮）。
@@ -39,6 +45,7 @@ class OnlineLyricCandidate {
     this.durationSec,
     this.syncedLyrics,
     this.plainLyrics,
+    this.romaLyrics,
     this.instrumental = false,
     this.matchWeight = 0,
   });
@@ -52,12 +59,17 @@ class OnlineLyricCandidate {
         durationSec: durationSec,
         syncedLyrics: syncedLyrics,
         plainLyrics: plainLyrics,
+        romaLyrics: romaLyrics,
         instrumental: instrumental,
         matchWeight: w,
       );
 
   /// 回填懒取到的歌词正文（QQ/网易搜索后按需取词用）。
-  OnlineLyricCandidate withLyrics({String? syncedLyrics, String? plainLyrics}) =>
+  OnlineLyricCandidate withLyrics({
+    String? syncedLyrics,
+    String? plainLyrics,
+    String? romaLyrics,
+  }) =>
       OnlineLyricCandidate(
         onlineId: onlineId,
         source: source,
@@ -67,6 +79,7 @@ class OnlineLyricCandidate {
         durationSec: durationSec,
         syncedLyrics: syncedLyrics ?? this.syncedLyrics,
         plainLyrics: plainLyrics ?? this.plainLyrics,
+        romaLyrics: romaLyrics ?? this.romaLyrics,
         instrumental: instrumental,
         matchWeight: matchWeight,
       );
@@ -79,6 +92,10 @@ class OnlineLyricCandidate {
   }
 
   bool get hasContent => saveContent.isNotEmpty;
+
+  /// 是否有可用罗马音（仅同步歌词才有意义）。
+  bool get hasRomaji =>
+      (romaLyrics ?? '').trim().isNotEmpty && saveContent.contains('[');
 }
 
 /// MB 录音候选（封面链用：recording -> release MBID）。

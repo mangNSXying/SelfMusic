@@ -75,18 +75,24 @@ class _LyricDetailDialogState extends State<LyricDetailDialog> {
   }
 
   /// 解析歌词并拼接展示文本（去时间轴；有译文时附在下一行）。
+  ///
+  /// 不复用 [parseLyrics]：那是给播放用的有损投影（丢元信息、丢纯时间行、
+  /// 合并译文），而只读预览要的是「原文去掉时间轴的完整样子」——尤其不能
+  /// 丢掉首个时间标签之前的 `作词/作曲` 块。
   static String _renderLyrics(OnlineLyricCandidate c) {
     final content = c.saveContent;
     if (content.isEmpty) return '';
     try {
-      final p = parseLyrics(content);
-      return p.lines.isNotEmpty
-          ? p.lines
-              .map((e) => e.translation == null
-                  ? zhDisplay(e.text)
-                  : '${zhDisplay(e.text)}\n${zhDisplay(e.translation!)}')
-              .join('\n')
-          : zhDisplay((p.plain ?? content).trim());
+      final text = stripLrcForDisplay(content);
+      return text
+          .split('\n')
+          .map((line) {
+            final (original, translation) = splitLyricTranslation(line);
+            return translation == null
+                ? zhDisplay(line)
+                : '${zhDisplay(original)}\n${zhDisplay(translation)}';
+          })
+          .join('\n');
     } catch (_) {
       return zhDisplay(content.trim());
     }
