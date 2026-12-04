@@ -164,6 +164,19 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 
 实现：`lib/data/local/syncable_settings.dart`、`lib/services/sync_engine.dart`、`lib/theme/theme_provider.dart`、`lib/screens/settings/sync_section.dart`；后端 `SyncableSettings` / `SyncService` / `V5__client_settings.sql`。测试：`settings_sync_model_test.dart`、`theme_sync_test.dart`、`settings_sync_dialog_test.dart`、后端 `SyncableSettingsTest` / `SyncServiceTest`。
 
+#### 3.3.3.1 新增同步键时的版本混用行为
+
+客户端白名单是**过滤**（不认识的键跳过），服务端白名单是**准入**（不认识的键拒绝）。这个不对称决定了两个方向的行为完全不同：
+
+| 组合 | 表现 |
+|------|------|
+| **旧客户端 ← 新服务端** | ✅ 安全。pull 回的 `settings` 数组里新键被 `sync_engine` 的 `SyncableSettings.isSyncable` 闸门跳过（但仍记入 `serverSettingKeys`，故不会被误判为「服务端缺失」而补种覆盖）。旧客户端升级后下一轮 pull 自动收敛。 |
+| **新客户端 → 旧服务端** | ⚠️ 该键的值被丢弃且不收敛。服务端 `isSyncable` 返回 false → 进 `rejected[]` → 客户端删队（`LocalIndex.deadLetterOutbox`）。同批其它事件不受影响，服务端也不落库（`save` 在 `applyEvent` 之后）。 |
+
+注意 `setting.set` 事件**不携带设置值**给其它设备：`collectPulls` 对 `setting.set` 没有分支，它进不了任何快照集合，只让 cursor 前进。设置值走的是 pull 时全量回包那条独立通道。
+
+因此**扩大白名单前先确认服务端已部署**。若必须先进客户端，接受该键在旧服务端期间不同步——它不会报错、不会阻塞、不会累积垃圾，只是静默不生效。
+
 ### 3.4 歌曲分区 · 扫描过滤 / 元数据 / 播放源（已实现）
 
 > 收藏自动缓存已迁入「存储 → 离线缓存」；标题格式已迁入「界面 → 显示」；时长削弱与权重曲线已迁入「播放 → 随机权重」。
