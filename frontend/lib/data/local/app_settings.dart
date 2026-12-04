@@ -968,6 +968,9 @@ class AppSettings {
       index.settingsSet(kDesktopLyricsHideWhenPaused, v ? '1' : '0');
 
   /// 悬浮歌词窗口位置/宽度（设备本地，`x,y,width`；空=由平台决定默认位置）。
+  ///
+  /// y 是**可见区域顶边**：桌面端窗口顶部还有一行透明的位置预留区，
+  /// 原生在恢复/保存时会自动换算成实际窗口坐标。
   String get desktopLyricsBounds => index.settingsGet(kDesktopLyricsBounds) ?? '';
 
   set desktopLyricsBounds(String v) => index.settingsSet(kDesktopLyricsBounds, v);

@@ -36,9 +36,10 @@ void main() {
         LyricsToolbarAction.lyricDelay,
         LyricsToolbarAction.close,
       ]);
-      // 全选 = 枚举全量，避免以后新增按钮却漏了默认值。
+      // 全选 = 所有用户可选按钮，避免以后新增按钮却漏了默认值。
+      // 位置/对齐属于系统动作，不进入设置页多选。
       expect(LyricsToolbarAction.defaultActions.toSet(),
-          LyricsToolbarAction.values.toSet());
+          LyricsToolbarAction.userSelectableActions.toSet());
     });
   });
 

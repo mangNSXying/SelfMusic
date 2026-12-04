@@ -48,10 +48,14 @@ class DesktopLyricsBitmapPipeline {
             Uint8List? rgba, int width, int height, bool visible)?
         presentToolbar,
     this.onLayout,
+    this.showPositionButton = false,
   })  : _present = present,
         _presentLayers = presentLayers,
         _updateProgress = updateProgress,
         _presentToolbar = presentToolbar;
+
+  /// 桌面窗口级平台显示常驻的「窗口位置」按钮；Android 独立引擎不显示。
+  final bool showPositionButton;
 
   final Future<void> Function(Uint8List rgba, int width, int height) _present;
 
@@ -202,6 +206,7 @@ class DesktopLyricsBitmapPipeline {
     String? fontFamily,
     bool locked = false,
     bool urgent = false,
+    bool positionMenuOpen = false,
   }) async {
     if (_disposed) return;
     await _ensureDisplayInfo();
@@ -262,6 +267,8 @@ class DesktopLyricsBitmapPipeline {
         toolbarVisible: toolbarVisible,
         toolbarActions: toolbarActions,
         locked: locked,
+        showPositionButton: showPositionButton,
+        positionMenuOpen: positionMenuOpen,
       ),
       logicalWidth: width,
       pixelRatio: _pixelRatio,
@@ -315,6 +322,7 @@ class DesktopLyricsBitmapPipeline {
     required List<LyricsToolbarAction> actions,
     required bool locked,
     required bool visible,
+    bool positionMenuOpen = false,
   }) async {
     if (_disposed) return;
     final present = _presentToolbar;
@@ -322,12 +330,16 @@ class DesktopLyricsBitmapPipeline {
     await _ensureDisplayInfo();
     final width = (_logicalWidth ?? 1920) * style.widthPercent.clamp(0.3, 1.0);
     // 锁定态只保留锁按钮（与歌词布局同一规则）。
-    final effectiveActions =
-        locked ? const [LyricsToolbarAction.lock] : actions;
+    final effectiveActions = locked
+        ? const [LyricsToolbarAction.lock]
+        : (showPositionButton
+            ? LyricsToolbarAction.withPositionButton(actions)
+            : actions);
+    final menuOpen = positionMenuOpen && !locked;
     final signature =
         '${LyricsToolbarAction.encodeList(effectiveActions)}\u0001'
         '$locked\u0001$playing\u0001${style.textColor}\u0001'
-        '${width.round()}\u0001$_pixelRatio';
+        '${width.round()}\u0001$_pixelRatio\u0001$menuOpen';
 
     Uint8List? rgba;
     if (visible && (signature != _toolbarSignature || !_toolbarPixelsReady)) {
@@ -339,6 +351,9 @@ class DesktopLyricsBitmapPipeline {
           locked: locked,
           color: Color(style.textColor),
           pixelRatio: _pixelRatio,
+          showPositionButton: false, // effectiveActions 已包含位置按钮
+          positionMenuOpen: menuOpen,
+          reservePositionRow: showPositionButton,
         );
         if (_disposed) return;
         rgba = Uint8List.view(data.buffer);
@@ -355,7 +370,13 @@ class DesktopLyricsBitmapPipeline {
         : (width * _pixelRatio).round().clamp(1, 1 << 14);
     final heightPx = rgba == null
         ? 0
-        : (kLyricsToolbarStripHeight * _pixelRatio).round().clamp(1, 1 << 14);
+        : (lyricsToolbarStripHeight(
+                  reservePositionRow: showPositionButton,
+                  positionMenuOpen: menuOpen,
+                ) *
+                _pixelRatio)
+            .round()
+            .clamp(1, 1 << 14);
     try {
       await present(rgba, widthPx, heightPx, visible);
     } catch (e) {
@@ -374,6 +395,7 @@ class DesktopLyricsBitmapPipeline {
     required List<LyricsToolbarAction> actions,
     required String? fontFamily,
     required bool locked,
+    bool positionMenuOpen = false,
   }) async {
     if (_disposed) return;
     final callback = onLayout;
@@ -395,6 +417,8 @@ class DesktopLyricsBitmapPipeline {
         toolbarVisible: toolbarVisible,
         toolbarActions: actions,
         locked: locked,
+        showPositionButton: showPositionButton,
+        positionMenuOpen: positionMenuOpen,
       ),
       width: width,
     );

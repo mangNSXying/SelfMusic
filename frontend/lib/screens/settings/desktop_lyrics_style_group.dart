@@ -510,7 +510,7 @@ class _ToolbarActionsDialogState extends State<_ToolbarActionsDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (final a in LyricsToolbarAction.values)
+            for (final a in LyricsToolbarAction.userSelectableActions)
               CheckboxListTile(
                 value: _picked.contains(a),
                 title: Text(a.label),
@@ -534,7 +534,7 @@ class _ToolbarActionsDialogState extends State<_ToolbarActionsDialog> {
           onPressed: () {
             // 按枚举顺序输出，保证配置串稳定（不随勾选顺序变）。
             final ordered = [
-              for (final a in LyricsToolbarAction.values)
+              for (final a in LyricsToolbarAction.userSelectableActions)
                 if (_picked.contains(a)) a,
             ];
             Navigator.of(context).pop(ordered);

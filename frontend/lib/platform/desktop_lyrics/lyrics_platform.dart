@@ -71,4 +71,31 @@ abstract class DesktopLyricsPlatform {
 abstract interface class DesktopLyricsPositioning {
   /// 恢复上次保存的窗口左上角位置；[x]/[y] 为空时不做任何事。
   Future<void> setPosition(double? x, double? y);
+
+  /// 展开/收起工具栏第二行的六个对齐动作。
+  Future<void> togglePositionMenu();
+
+  /// 执行一次单轴对齐；另一轴保持当前坐标不变。
+  Future<void> align(LyricsWindowAlign align);
+}
+
+/// 窗口的单轴对齐动作。
+enum LyricsWindowAlign {
+  /// 顶边贴工作区顶部，x 不变。
+  top,
+
+  /// 底边贴工作区底部，x 不变。
+  bottom,
+
+  /// 左边贴工作区左侧，y 不变。
+  left,
+
+  /// 右边贴工作区右侧，y 不变。
+  right,
+
+  /// x 居中，y 不变。
+  centerX,
+
+  /// y 居中，x 不变。
+  centerY,
 }

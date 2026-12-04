@@ -21,6 +21,8 @@ void main() {
     bool showNextLine = true,
     bool showTranslation = true,
     bool locked = false,
+    bool showPositionButton = false,
+    bool positionMenuOpen = false,
   }) {
     return LyricsRenderSpec(
       style: style.copyWith(
@@ -37,6 +39,8 @@ void main() {
       toolbarActions: toolbarActions,
       lineProgress: progress,
       locked: locked,
+      showPositionButton: showPositionButton,
+      positionMenuOpen: positionMenuOpen,
     );
   }
 
@@ -206,6 +210,61 @@ void main() {
     // 有单独的淡化版供未唱段铺底，才可能做裁剪。
     expect(column.subDim, isNotNull);
     expect(column.subDim!.text!.style!.color, isNot(column.sub!.text!.style!.color));
+  });
+
+  testWidgets('位置按钮常驻，展开第二行不改变面板高度', (tester) async {
+    const actions = [LyricsToolbarAction.playPause, LyricsToolbarAction.close];
+    final closed = buildLyricsLayout(
+      spec(
+        toolbarVisible: true,
+        toolbarActions: actions,
+        showPositionButton: true,
+      ),
+      width: 1000,
+    );
+    final open = buildLyricsLayout(
+      spec(
+        toolbarVisible: true,
+        toolbarActions: actions,
+        showPositionButton: true,
+        positionMenuOpen: true,
+      ),
+      width: 1000,
+    );
+
+    // 第二行是覆盖层：面板高度必须与收起时完全一致。
+    expect(open.height, closed.height);
+    expect(
+      closed.buttons.map((b) => b.action),
+      contains(LyricsToolbarAction.position),
+    );
+    expect(closed.buttons.map((b) => b.action),
+        isNot(contains(LyricsToolbarAction.alignTop)));
+
+    final positionRow =
+        open.buttons.take(LyricsToolbarAction.positionActions.length).toList();
+    final normalRow = open.buttons
+        .skip(LyricsToolbarAction.positionActions.length)
+        .toList();
+    expect(positionRow.map((b) => b.action).toList(),
+        LyricsToolbarAction.positionActions);
+    expect(normalRow.map((b) => b.action).toList(),
+        closed.buttons.map((b) => b.action).toList());
+    // 位置行永久预留：普通工具栏行始终在第二行，不会因展开/收起而移动。
+    const normalRowTop = kLyricsPaddingV + kLyricsToolbarHeight;
+    expect(closed.buttons.first.rect.top, normalRowTop);
+    expect(normalRow.first.rect.top, normalRowTop);
+    // 位置行在上，原工具栏行在其下方。
+    expect(positionRow.first.rect.top, lessThan(normalRow.first.rect.top));
+    expect(positionRow.first.rect.bottom,
+        lessThanOrEqualTo(normalRow.first.rect.top));
+    // 位置按钮在展开态有激活标记（它在原工具栏行里）。
+    expect(
+      normalRow
+          .firstWhere((b) => b.action == LyricsToolbarAction.position)
+          .active,
+      isTrue,
+    );
   });
 
   testWidgets('窄面板 + 全选按钮时工具栏不溢出面板', (tester) async {

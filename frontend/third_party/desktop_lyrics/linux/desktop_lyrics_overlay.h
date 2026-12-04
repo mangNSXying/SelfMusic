@@ -68,11 +68,19 @@ class DesktopLyricsOverlay {
   void Hide();
   void Dispose();
 
-  /// 恢复用户上次保存的窗口左上角（逻辑像素，屏幕坐标）。
+  /// 恢复用户上次保存的**可见区域**左上角（逻辑像素，屏幕坐标）。
   ///
+  /// 窗口顶部还有一行透明的位置预留区，原生会把它换算成实际窗口坐标。
   /// 冷启动时必须在首次 Show 之前调用；超出当前显示器工作区时会被夹回
   /// 可见范围。
   void SetPosition(int x, int y);
+
+  /// 单轴对齐：0=上 1=下 2=左 3=右 4=水平居中 5=竖直居中。
+  /// 上下只改 y，左右只改 x；居中只改一个轴。
+  void AlignWindow(int anchor);
+
+  /// 工具栏第二行（位置菜单）是否展开：展开期间暂停自动隐藏。
+  void SetToolbarMenuOpen(bool open);
 
   void UpdateConfig(const OverlayConfig& config);
 
@@ -189,6 +197,7 @@ class DesktopLyricsOverlay {
 
   std::vector<ToolbarButtonRect> toolbar_buttons_;
   bool toolbar_visible_ = false;
+  bool toolbar_menu_open_ = false;
 
   std::function<void(const std::string&)> toolbar_action_handler_;
   std::function<void(int, int, int)> bounds_callback_;

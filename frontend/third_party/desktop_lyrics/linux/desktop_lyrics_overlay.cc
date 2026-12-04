@@ -11,6 +11,14 @@ namespace desktop_lyrics {
 
 namespace {
 
+/// 桌面端始终为「窗口位置」行预留的逻辑高度（与 Dart kLyricsToolbarHeight
+/// 一致）。收起时这一行全透明，展开时画六个对齐按钮。
+constexpr int kPositionRowLogical = 48;
+
+/// 位置行 + 上方内边距的底部（逻辑像素）。收起态这条带以上必须让鼠标
+/// 穿透到下层，避免透明窗口挡住其它应用。
+constexpr int kPositionInputTopLogical = 72;
+
 double Clamp(double value, double min, double max) {
   return std::max(min, std::min(max, value));
 }
@@ -121,10 +129,77 @@ bool DesktopLyricsOverlay::Create() {
 void DesktopLyricsOverlay::SetPosition(int x, int y) {
   if (!Create()) return;
   if (dragging_) return;
+  // Dart 保存的是**可见区域顶边**（不含预留的透明位置行）。窗口实际顶边
+  // 要再上移一行，这样冷启动时普通工具栏和歌词的屏幕位置与保存时一致。
+  const int actual_y = y - kPositionRowLogical;
   // 此刻还没收到位图，宽高是默认估值；先按原坐标摆放，等首帧拿到真实
   // 尺寸后再判断是否完全在屏外（见 ResizeForBitmap）。
   has_custom_position_ = true;
+  gtk_window_move(GTK_WINDOW(window_), x, actual_y);
+}
+
+void DesktopLyricsOverlay::AlignWindow(int anchor) {
+  if (!Create()) return;
+  if (dragging_) return;
+  int width = 0;
+  int height = 0;
+  int x = 0;
+  int y = 0;
+  gtk_window_get_position(GTK_WINDOW(window_), &x, &y);
+  gtk_window_get_size(GTK_WINDOW(window_), &width, &height);
+  if (width <= 0 || height <= 0) return;
+  const int visible_height = height - kPositionRowLogical;
+  if (visible_height <= 0) return;
+
+  GdkDisplay* display = gdk_display_get_default();
+  if (display == nullptr) return;
+  GdkMonitor* monitor = gdk_display_get_monitor_at_point(display, x, y);
+  if (monitor == nullptr) return;
+  GdkRectangle work{};
+  gdk_monitor_get_workarea(monitor, &work);
+
+  switch (anchor) {
+    case 0:  // 上：可见区域贴顶（透明预留行在屏幕外），x 不变
+      y = work.y - kPositionRowLogical;
+      break;
+    case 1:  // 下：x 不变
+      y = work.y + work.height - height;
+      break;
+    case 2:  // 左：y 不变
+      x = work.x;
+      break;
+    case 3:  // 右：y 不变
+      x = work.x + work.width - width;
+      break;
+    case 4:  // 水平居中：y 不变
+      x = work.x + (work.width - width) / 2;
+      break;
+    case 5:  // 竖直居中：按可见区域居中，x 不变
+      y = work.y + (work.height - visible_height) / 2 - kPositionRowLogical;
+      break;
+    default:
+      return;
+  }
+
+  has_custom_position_ = true;
   gtk_window_move(GTK_WINDOW(window_), x, y);
+  // 对齐也是一次位置变更：保存可见区域顶边，冷启动按同一视觉位置恢复。
+  if (bounds_callback_) bounds_callback_(x, y + kPositionRowLogical, width);
+}
+
+void DesktopLyricsOverlay::SetToolbarMenuOpen(bool open) {
+  toolbar_menu_open_ = open;
+  if (open) {
+    if (toolbar_timer_id_ != 0) {
+      g_source_remove(toolbar_timer_id_);
+      toolbar_timer_id_ = 0;
+    }
+    toolbar_timer_armed_ = false;
+  } else if (toolbar_visible_) {
+    ArmToolbarHideTimer();
+  }
+  // 收起时把透明位置行从输入区域剔除；展开时恢复整窗输入。
+  ApplyWindowBehavior();
 }
 
 void DesktopLyricsOverlay::Show() {
@@ -141,6 +216,7 @@ void DesktopLyricsOverlay::Show() {
 
 void DesktopLyricsOverlay::Hide() {
   dragging_ = false;
+  toolbar_menu_open_ = false;
   if (window_ != nullptr) gtk_widget_hide(window_);
   if (lock_hover_timer_id_ != 0) {
     g_source_remove(lock_hover_timer_id_);
@@ -168,6 +244,7 @@ void DesktopLyricsOverlay::Dispose() {
 void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   enabled_ = config.enabled;
   click_through_ = config.click_through;
+  if (click_through_) toolbar_menu_open_ = false;
   width_percent_ = Clamp(config.width_percent, 0.30, 1.00);
   toolbar_auto_hide_sec_ = std::max(0, std::min(30, config.toolbar_auto_hide_sec));
 
@@ -482,6 +559,7 @@ void DesktopLyricsOverlay::ResizeForBitmap(int width_px, int height_px) {
   } else {
     PositionNearBottomCenter(true);
   }
+  ApplyWindowBehavior();
 }
 
 void DesktopLyricsOverlay::SetToolbarActionHandler(
@@ -524,6 +602,8 @@ void DesktopLyricsOverlay::ArmToolbarHideTimer() {
     toolbar_timer_id_ = 0;
   }
   if (toolbar_auto_hide_sec_ <= 0) return;  // 0 = 不自动隐藏
+  // 位置菜单展开期间不自动收起，否则用户还没来得及点第二行就消失了。
+  if (toolbar_menu_open_) return;
   // 锁定态显隐由光标轮询决定，计时器若参与会周期性把图标收走再弹回。
   if (click_through_) return;
   toolbar_timer_id_ = g_timeout_add_seconds_full(
@@ -623,6 +703,12 @@ gboolean DesktopLyricsOverlay::OnButtonPress(GtkWidget*, GdkEventButton* event,
   if (self == nullptr || event == nullptr) return FALSE;
   if (event->button != 1) return FALSE;
 
+  // 位置行收起时是透明的：输入形状通常已经剔除这块区域，这里再兜底，
+  // 防止部分合成器忽略 input shape 后在透明带上触发拖动。
+  if (!self->toolbar_menu_open_ && event->y < kPositionInputTopLogical) {
+    return FALSE;
+  }
+
   // 先看是否点中工具栏按钮（矩形由 Dart 下发）。
   // 锁定态也走这里：输入形状已收窄到工具栏，能收到事件就说明点在按钮上。
   const std::string hit = self->HitTestToolbar(event->x, event->y);
@@ -650,11 +736,28 @@ gboolean DesktopLyricsOverlay::OnButtonPress(GtkWidget*, GdkEventButton* event,
   // 锁定态：除工具栏按钮外一律不响应（不拖动、不复位）。
   if (self->click_through_) return FALSE;
 
+  // 位置行已展开：点在预留行内但没命中按钮（按钮矩形尚未同步时的空隙），
+  // 也不能当成歌词拖动。
+  if (self->toolbar_menu_open_ && event->y < kPositionInputTopLogical) {
+    return TRUE;
+  }
+
   if (event->type == GDK_2BUTTON_PRESS) {
     self->has_custom_position_ = false;
     self->PositionNearBottomCenter(true);
     if (self->bounds_reset_callback_) self->bounds_reset_callback_();
     return TRUE;
+  }
+
+  // 点在工具栏区域但落在按钮之间的空隙：吞掉，避免展开第二行后误触拖动。
+  if (self->toolbar_visible_ && !self->toolbar_buttons_.empty()) {
+    double band_top = self->toolbar_buttons_.front().top;
+    double band_bottom = self->toolbar_buttons_.front().bottom;
+    for (const auto& button : self->toolbar_buttons_) {
+      band_top = std::min(band_top, button.top);
+      band_bottom = std::max(band_bottom, button.bottom);
+    }
+    if (event->y >= band_top && event->y < band_bottom) return TRUE;
   }
 
   self->TraceEvent("drag_start", "reason=toolbar_miss");
@@ -680,7 +783,10 @@ gboolean DesktopLyricsOverlay::OnButtonRelease(GtkWidget*, GdkEventButton* event
       int wx = 0;
       int wy = 0;
       gtk_window_get_position(GTK_WINDOW(self->window_), &wx, &wy);
-      self->bounds_callback_(wx, wy, self->overlay_width_);
+      // 保存可见区域顶边（窗口实际顶边 + 透明预留行），保证冷启动时
+      // 普通工具栏和歌词的视觉位置不变。
+      self->bounds_callback_(wx, wy + kPositionRowLogical,
+                             self->overlay_width_);
     }
     // 拖动期间被延后的进度更新现在落地（拖动中不合成，见 ComposeAndPresent）。
     if (self->pending_progress_) {
@@ -803,9 +909,24 @@ void DesktopLyricsOverlay::ApplyWindowBehavior() {
     }
     cairo_region_destroy(region);
   } else {
-    gtk_widget_input_shape_combine_region(window_, nullptr);
-    if (drawing_area_ != nullptr) {
-      gtk_widget_input_shape_combine_region(drawing_area_, nullptr);
+    // 未锁定：位置行收起时是透明的，不能挡住下层应用；把它从输入
+    // 形状中剔除。展开时恢复整窗输入，六个对齐按钮才点得到。
+    if (toolbar_menu_open_) {
+      gtk_widget_input_shape_combine_region(window_, nullptr);
+      if (drawing_area_ != nullptr) {
+        gtk_widget_input_shape_combine_region(drawing_area_, nullptr);
+      }
+    } else {
+      const int width = std::max(overlay_width_, 1);
+      const int height =
+          std::max(overlay_height_ - kPositionInputTopLogical, 0);
+      cairo_rectangle_int_t rect{0, kPositionInputTopLogical, width, height};
+      cairo_region_t* region = cairo_region_create_rectangle(&rect);
+      gtk_widget_input_shape_combine_region(window_, region);
+      if (drawing_area_ != nullptr) {
+        gtk_widget_input_shape_combine_region(drawing_area_, region);
+      }
+      cairo_region_destroy(region);
     }
   }
   // gdk 的 pass-through 是整窗级，锁定态必须关掉它，否则上面的区域限制

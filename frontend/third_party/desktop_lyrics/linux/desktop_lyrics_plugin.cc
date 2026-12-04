@@ -366,6 +366,20 @@ static void desktop_lyrics_plugin_handle_method_call(DesktopLyricsPlugin* self,
     extra << "buttons=" << buttons;
     Trace("updateToolbarHitTest", extra.str(), started);
     response = BuildSuccessResponse();
+  } else if (std::strcmp(method, "setToolbarMenuOpen") == 0) {
+    if (self->overlay != nullptr && arguments != nullptr &&
+        fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {
+      self->overlay->SetToolbarMenuOpen(
+          ReadBoolFromMap(arguments, "open", false));
+    }
+    response = BuildSuccessResponse();
+  } else if (std::strcmp(method, "alignWindow") == 0) {
+    if (self->overlay != nullptr && arguments != nullptr &&
+        fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {
+      self->overlay->AlignWindow(
+          static_cast<int>(ReadInt64FromMap(arguments, "anchor", -1)));
+    }
+    response = BuildSuccessResponse();
   } else if (std::strcmp(method, "setPosition") == 0) {
     if (self->overlay != nullptr && arguments != nullptr &&
         fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {

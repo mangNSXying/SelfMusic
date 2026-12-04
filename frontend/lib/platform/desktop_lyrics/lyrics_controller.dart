@@ -717,6 +717,20 @@ class DesktopLyricsController extends ChangeNotifier {
           _queueLyricShift(-_lyricShiftStep);
         case LyricsToolbarAction.lyricDelay:
           _queueLyricShift(_lyricShiftStep);
+        case LyricsToolbarAction.position:
+          await _withPositioning((p) => p.togglePositionMenu());
+        case LyricsToolbarAction.alignTop:
+          await _withPositioning((p) => p.align(LyricsWindowAlign.top));
+        case LyricsToolbarAction.alignBottom:
+          await _withPositioning((p) => p.align(LyricsWindowAlign.bottom));
+        case LyricsToolbarAction.alignLeft:
+          await _withPositioning((p) => p.align(LyricsWindowAlign.left));
+        case LyricsToolbarAction.alignRight:
+          await _withPositioning((p) => p.align(LyricsWindowAlign.right));
+        case LyricsToolbarAction.alignCenterX:
+          await _withPositioning((p) => p.align(LyricsWindowAlign.centerX));
+        case LyricsToolbarAction.alignCenterY:
+          await _withPositioning((p) => p.align(LyricsWindowAlign.centerY));
       }
     } catch (e) {
       failed = true;
@@ -731,6 +745,14 @@ class DesktopLyricsController extends ChangeNotifier {
         });
       }
     }
+  }
+
+  Future<void> _withPositioning(
+    Future<void> Function(DesktopLyricsPositioning) action,
+  ) async {
+    final platform = _platform;
+    if (platform is! DesktopLyricsPositioning) return;
+    await action(platform as DesktopLyricsPositioning);
   }
 
   /// 收藏切换回调（由 main.dart 注入 `direct.setFavorite` 的包装）。

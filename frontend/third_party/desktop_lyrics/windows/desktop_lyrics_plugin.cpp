@@ -461,6 +461,22 @@ void DesktopLyricsPlugin::HandleMethodCall(
     result->Success();
     return;
   }
+  if (method == "setToolbarMenuOpen") {
+    if (arguments != nullptr) {
+      overlay_->SetToolbarMenuOpen(
+          ReadBoolFromMap(*arguments, "open", false));
+    }
+    result->Success();
+    return;
+  }
+  if (method == "alignWindow") {
+    if (arguments != nullptr) {
+      overlay_->AlignWindow(
+          static_cast<int>(ReadInt64FromMap(*arguments, "anchor", -1)));
+    }
+    result->Success();
+    return;
+  }
   if (method == "setPosition") {
     if (arguments == nullptr) {
       result->Success();

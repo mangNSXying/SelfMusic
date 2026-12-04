@@ -45,6 +45,14 @@ const double kLyricsToolbarHeight = kLyricsToolbarButton + kSpace8;
 /// 只需重传这一条窄带，不再重传 MB 级的整块歌词位图。
 const double kLyricsToolbarStripHeight = kLyricsPaddingV + kLyricsToolbarHeight;
 
+/// 工具栏独立图层的动态高度：位置行始终预留，展开时复用这一行。
+double lyricsToolbarStripHeight({
+  bool reservePositionRow = false,
+  bool positionMenuOpen = false,
+}) =>
+    kLyricsPaddingV +
+    kLyricsToolbarHeight * (reservePositionRow || positionMenuOpen ? 2 : 1);
+
 /// 工具栏图标（与播放页、Android 悬浮层同一套 Material 图标）。
 ///
 /// [locked] 只影响锁按钮：已锁显示实心锁、未锁显示开锁
@@ -73,6 +81,20 @@ IconData lyricsToolbarIcon(
       return Icons.fast_rewind_rounded;
     case LyricsToolbarAction.lyricDelay:
       return Icons.fast_forward_rounded;
+    case LyricsToolbarAction.position:
+      return Icons.open_with_rounded;
+    case LyricsToolbarAction.alignTop:
+      return Icons.vertical_align_top_rounded;
+    case LyricsToolbarAction.alignBottom:
+      return Icons.vertical_align_bottom_rounded;
+    case LyricsToolbarAction.alignLeft:
+      return Icons.align_horizontal_left_rounded;
+    case LyricsToolbarAction.alignRight:
+      return Icons.align_horizontal_right_rounded;
+    case LyricsToolbarAction.alignCenterX:
+      return Icons.align_horizontal_center_rounded;
+    case LyricsToolbarAction.alignCenterY:
+      return Icons.align_vertical_center_rounded;
   }
 }
 
@@ -86,48 +108,65 @@ List<LyricsButtonBox> buildToolbarButtons({
   required bool playing,
   required bool locked,
   required Color color,
+  bool positionMenuOpen = false,
+  bool reservePositionRow = false,
 }) {
   if (actions.isEmpty) return const [];
-  final count = actions.length;
-  // 按钮数多 + 面板窄时（例如全选 9 个按钮、宽度只设 30%），按 40px 排会
-  // 溢出面板两侧。这里把单键尺寸压到能放下为止，并相应缩小图标。
-  final available = math.max(width - kLyricsPaddingH * 2, 1.0);
-  final natural = count * kLyricsToolbarButton + (count - 1) * kSpace4;
-  final scale = natural <= available ? 1.0 : available / natural;
-  final buttonSize = kLyricsToolbarButton * scale;
-  final gap = kSpace4 * scale;
-  final total = count * buttonSize + (count - 1) * gap;
-  var x = (width - total) / 2;
-  // 工具栏位于歌词上方，贴着文字区顶部。
-  const y = kLyricsPaddingV;
+  // 位置行始终预留，收起时为空白；展开时六个对齐动作出现在上方。
+  // 位置行计入面板高度，所以展开/收起只改这一行的像素，不重排歌词，
+  // 也不会移动窗口。
+  final rows = <List<LyricsToolbarAction>>[
+    if (reservePositionRow)
+      (positionMenuOpen && !locked)
+          ? LyricsToolbarAction.positionActions
+          : const <LyricsToolbarAction>[],
+    actions,
+  ];
 
   final buttons = <LyricsButtonBox>[];
-  for (final action in actions) {
-    final rect = Rect.fromLTWH(x, y, buttonSize, buttonSize);
-    final iconData =
-        lyricsToolbarIcon(action, playing: playing, locked: locked);
-    final icon = TextPainter(
-      text: TextSpan(
-        text: String.fromCharCode(iconData.codePoint),
-        style: TextStyle(
-          fontFamily: iconData.fontFamily,
-          package: iconData.fontPackage,
-          fontSize: 22 * scale,
-          color: color,
+  for (var rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    final rowActions = rows[rowIndex];
+    if (rowActions.isEmpty) continue;
+    final count = rowActions.length;
+    // 按钮数多 + 面板窄时（例如全选 9 个按钮、宽度只设 30%），按 40px 排会
+    // 溢出面板两侧。这里把单键尺寸压到能放下为止，并相应缩小图标。
+    final available = math.max(width - kLyricsPaddingH * 2, 1.0);
+    final natural = count * kLyricsToolbarButton + (count - 1) * kSpace4;
+    final scale = natural <= available ? 1.0 : available / natural;
+    final buttonSize = kLyricsToolbarButton * scale;
+    final gap = kSpace4 * scale;
+    final total = count * buttonSize + (count - 1) * gap;
+    var x = (width - total) / 2;
+    final y = kLyricsPaddingV + rowIndex * kLyricsToolbarHeight;
+
+    for (final action in rowActions) {
+      final rect = Rect.fromLTWH(x, y, buttonSize, buttonSize);
+      final iconData =
+          lyricsToolbarIcon(action, playing: playing, locked: locked);
+      final icon = TextPainter(
+        text: TextSpan(
+          text: String.fromCharCode(iconData.codePoint),
+          style: TextStyle(
+            fontFamily: iconData.fontFamily,
+            package: iconData.fontPackage,
+            fontSize: 22 * scale,
+            color: color,
+          ),
         ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    buttons.add(LyricsButtonBox(
-      action: action,
-      rect: rect,
-      icon: icon,
-      iconOffset: Offset(
-        rect.center.dx - icon.width / 2,
-        rect.center.dy - icon.height / 2,
-      ),
-    ));
-    x += buttonSize + gap;
+        textDirection: TextDirection.ltr,
+      )..layout();
+      buttons.add(LyricsButtonBox(
+        action: action,
+        rect: rect,
+        icon: icon,
+        iconOffset: Offset(
+          rect.center.dx - icon.width / 2,
+          rect.center.dy - icon.height / 2,
+        ),
+        active: positionMenuOpen && action == LyricsToolbarAction.position,
+      ));
+      x += buttonSize + gap;
+    }
   }
   return buttons;
 }
@@ -152,6 +191,8 @@ class LyricsRenderSpec {
     this.toolbarVisible = false,
     this.toolbarActions = const [],
     this.locked = false,
+    this.showPositionButton = false,
+    this.positionMenuOpen = false,
   });
 
   final LyricsStyle style;
@@ -185,6 +226,12 @@ class LyricsRenderSpec {
   /// 是否「可交互」由平台层单独处理（桌面端收窄穿透区域、Android 保持
   /// 整窗穿透），绘制层不参与该决策。
   final bool locked;
+
+  /// 是否显示常驻的「窗口位置」按钮（仅桌面窗口级平台）。
+  final bool showPositionButton;
+
+  /// 「窗口位置」第二行是否展开；展开时六个对齐动作显示在原工具栏上方。
+  final bool positionMenuOpen;
 }
 
 /// 一栏：原文（可能带按进度裁剪的已唱层）+ 可选译文。
@@ -226,6 +273,7 @@ class LyricsButtonBox {
     required this.rect,
     required this.icon,
     required this.iconOffset,
+    this.active = false,
   });
 
   final LyricsToolbarAction action;
@@ -234,6 +282,9 @@ class LyricsButtonBox {
   final Rect rect;
   final TextPainter icon;
   final Offset iconOffset;
+
+  /// 工具入口当前是否处于展开态（位置按钮用）。
+  final bool active;
 }
 
 /// 一条「已唱带」：伪逐字时按进度从左往右填充的矩形区域。
@@ -289,6 +340,7 @@ class LyricsLayout {
     required this.semanticLabel,
     this.caughtBands = const [],
     this.toolbarVisible = false,
+    this.positionMenuOpen = false,
   });
 
   /// 面板逻辑尺寸（含工具栏）。
@@ -320,6 +372,12 @@ class LyricsLayout {
   /// 按钮热区来「悬停唤出」锁图标。因此 [buttons] 可以在隐藏时保留（供
   /// 命中测试），而绘制只看这个标志。
   final bool toolbarVisible;
+
+  /// 布局生成时「窗口位置」第二行是否展开。
+  ///
+  /// 平台层用它丢弃过期的 onLayout 回调：展开/收起是异步的，旧内容帧可能
+  /// 在第二行已展开后才完成，若照单全收会把新命中矩形覆盖回单行。
+  final bool positionMenuOpen;
 
   double get width => size.width;
   double get height => size.height;
@@ -407,17 +465,21 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     nextMain == null ? 0.0 : columnHeight(nextMain, nextSub),
   );
 
-  // 工具栏区**恒定预留**：只要配置了按钮，这一行高度就始终计入面板，
-  // 与当前是否显示无关。
-  //
-  // 之前是「显示才占高度」，导致工具栏显隐会改变面板高度 → 窗口跟着改
-  // 尺寸（底边锚定还会连带挪位置），表现为歌词整体跳一下。恒定预留后
-  // 窗口尺寸/位置/歌词全都不动，只有按钮出现或消失。
+  // 工具栏区**恒定预留**：桌面平台始终给位置行留一行，另有普通工具栏行。
+  // 这个高度计入面板，与位置菜单是否展开无关；展开/收起只重画位置行，
+  // 不会重排歌词或改变窗口尺寸。
   // 锁定态只保留锁按钮：其它按钮既不生成也不可点，避免锁定后误触。
-  final toolbarActions =
+  var toolbarActions =
       spec.locked ? const [LyricsToolbarAction.lock] : spec.toolbarActions;
-  final reserveToolbar = toolbarActions.isNotEmpty;
-  final toolbarH = reserveToolbar ? kLyricsToolbarHeight : 0.0;
+  if (!spec.locked && spec.showPositionButton) {
+    toolbarActions = LyricsToolbarAction.withPositionButton(toolbarActions);
+  }
+  // 桌面窗口级平台始终给「位置行」留一行：收起时该行完全透明，展开时
+  // 复用同一行画六个对齐动作。这样展开/收起不会重排歌词，也不会移动窗口。
+  final reserveToolbar = toolbarActions.isNotEmpty || spec.showPositionButton;
+  final toolbarRows = spec.showPositionButton ? 2 : 1;
+  final toolbarH =
+      reserveToolbar ? kLyricsToolbarHeight * toolbarRows : 0.0;
   final contentTop = kLyricsPaddingV + toolbarH;
   final height = contentTop + contentH + kLyricsPaddingV;
 
@@ -429,8 +491,12 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
   // 用 `contentTop - pad` 会侵入按钮行）。
   // 底部：面板底边留 [kLyricsPaddingV]，背景到它上方为止。
   final pad = style.backgroundPadding;
-  const toolbarBottom = kLyricsPaddingV + kLyricsToolbarButton;
-  final bgTop = math.max(contentTop - pad, reserveToolbar ? toolbarBottom : 0.0);
+  final toolbarBottom = reserveToolbar
+      ? kLyricsPaddingV +
+          (toolbarRows - 1) * kLyricsToolbarHeight +
+          kLyricsToolbarButton
+      : 0.0;
+  final bgTop = math.max(contentTop - pad, toolbarBottom);
   final background = Rect.fromLTWH(
     pad,
     bgTop,
@@ -520,6 +586,8 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
           playing: spec.playing,
           locked: spec.locked,
           color: mainColor,
+          positionMenuOpen: spec.positionMenuOpen,
+          reservePositionRow: spec.showPositionButton,
         )
       : const <LyricsButtonBox>[];
 
@@ -559,6 +627,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     semanticLabel: mainText,
     caughtBands: caughtBands,
     toolbarVisible: spec.toolbarVisible,
+    positionMenuOpen: spec.positionMenuOpen,
   );
 }
 
@@ -615,9 +684,24 @@ void paintLyricsLayout(
   }
 
   if (paintButtons && layout.toolbarVisible) {
-    for (final button in layout.buttons) {
-      button.icon.paint(canvas, button.iconOffset);
+    _paintToolbarButtons(canvas, layout.buttons);
+  }
+}
+
+/// 画工具栏按钮；激活项先垫一层淡色圆角底。
+void _paintToolbarButtons(Canvas canvas, List<LyricsButtonBox> buttons) {
+  for (final button in buttons) {
+    final iconColor = button.icon.text?.style?.color ?? const Color(0xFFFFFFFF);
+    if (button.active) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          button.rect.deflate(2),
+          const Radius.circular(10),
+        ),
+        Paint()..color = iconColor.withValues(alpha: 0.16),
+      );
     }
+    button.icon.paint(canvas, button.iconOffset);
   }
 }
 
@@ -819,23 +903,33 @@ Future<ByteData> renderLyricsToolbarStrip({
   required bool locked,
   required Color color,
   double pixelRatio = 1.0,
+  bool showPositionButton = false,
+  bool positionMenuOpen = false,
+  bool reservePositionRow = false,
 }) async {
+  final resolvedActions =
+      !locked && showPositionButton
+          ? LyricsToolbarAction.withPositionButton(actions)
+          : actions;
+  final stripHeight = lyricsToolbarStripHeight(
+    reservePositionRow: reservePositionRow,
+    positionMenuOpen: positionMenuOpen && !locked,
+  );
   final widthPx = math.max((width * pixelRatio).round(), 1);
-  final heightPx =
-      math.max((kLyricsToolbarStripHeight * pixelRatio).round(), 1);
+  final heightPx = math.max((stripHeight * pixelRatio).round(), 1);
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
   canvas.scale(pixelRatio);
   final buttons = buildToolbarButtons(
     width: width,
-    actions: actions,
+    actions: resolvedActions,
     playing: playing,
     locked: locked,
     color: color,
+    positionMenuOpen: positionMenuOpen && !locked,
+    reservePositionRow: reservePositionRow,
   );
-  for (final button in buttons) {
-    button.icon.paint(canvas, button.iconOffset);
-  }
+  _paintToolbarButtons(canvas, buttons);
   final picture = recorder.endRecording();
   final image = await picture.toImage(widthPx, heightPx);
   final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);

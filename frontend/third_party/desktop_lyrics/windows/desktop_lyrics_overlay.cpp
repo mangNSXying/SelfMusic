@@ -40,6 +40,14 @@ constexpr UINT kLockHoverPollMs = 100;
 constexpr UINT_PTR kDragMoveTimerId = 3;
 constexpr UINT kDragMoveIntervalMs = 33;
 
+/// 桌面端始终为「窗口位置」行预留的逻辑高度（与 Dart kLyricsToolbarHeight
+/// 一致）。收起时这一行全透明，展开时画六个对齐按钮。
+constexpr int kPositionRowLogical = 48;
+
+/// 位置行 + 上方内边距的底部（逻辑像素）。鼠标落在这条带以上时，位置行
+/// 收起态必须点击穿透，避免透明窗口挡住下层应用。
+constexpr int kPositionInputTopLogical = 72;
+
 /// 独立轮询线程检测到物理左键按下后投递的合成点击。
 /// wParam = 物理点击的 GetTickCount 时间，lParam = 屏幕坐标。
 constexpr UINT kSyntheticClickMessage = WM_APP + 0x52;
@@ -118,11 +126,83 @@ bool DesktopLyricsOverlay::Create() {
 void DesktopLyricsOverlay::SetPosition(int x, int y) {
   if (!Create()) return;
   if (dragging_) return;
+  // Dart 保存的是**可见区域顶边**（不含预留的透明位置行）。窗口实际顶边
+  // 要再上移一行，这样冷启动时普通工具栏和歌词的屏幕位置与保存时一致。
+  const int actual_y =
+      y - static_cast<int>(std::lround(kPositionRowLogical * dpi_scale_));
   // 不在此时做“完整可见”夹取：此刻还没收到位图，窗口宽高是默认估值，
   // 会把本来合法的坐标挤走。等首帧拿到真实尺寸后由 PresentDib 校验。
   has_custom_position_ = true;
+  SetWindowPos(hwnd_, nullptr, x, actual_y, 0, 0,
+               SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void DesktopLyricsOverlay::AlignWindow(int anchor) {
+  if (!Create()) return;
+  if (dragging_) return;
+  RECT window_rect{};
+  if (!GetWindowRect(hwnd_, &window_rect)) return;
+  const int width = window_rect.right - window_rect.left;
+  const int height = window_rect.bottom - window_rect.top;
+  if (width <= 0 || height <= 0) return;
+  const int reserved =
+      static_cast<int>(std::lround(kPositionRowLogical * dpi_scale_));
+  const int visible_height = height - reserved;
+  if (visible_height <= 0) return;
+
+  MONITORINFO info{};
+  info.cbSize = sizeof(MONITORINFO);
+  HMONITOR monitor =
+      MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+  if (!GetMonitorInfoW(monitor, &info)) return;
+  const int work_left = static_cast<int>(info.rcWork.left);
+  const int work_top = static_cast<int>(info.rcWork.top);
+  const int work_right = static_cast<int>(info.rcWork.right);
+  const int work_bottom = static_cast<int>(info.rcWork.bottom);
+
+  int x = static_cast<int>(window_rect.left);
+  int y = static_cast<int>(window_rect.top);
+  switch (anchor) {
+    case 0:  // 上：可见区域贴顶（透明预留行在屏幕外），x 不变
+      y = work_top - reserved;
+      break;
+    case 1:  // 下：x 不变
+      y = work_bottom - height;
+      break;
+    case 2:  // 左：y 不变
+      x = work_left;
+      break;
+    case 3:  // 右：y 不变
+      x = work_right - width;
+      break;
+    case 4:  // 水平居中：y 不变
+      x = work_left + (work_right - work_left - width) / 2;
+      break;
+    case 5:  // 竖直居中：按可见区域居中，x 不变
+      y = work_top + (work_bottom - work_top - visible_height) / 2 - reserved;
+      break;
+    default:
+      return;
+  }
+
+  has_custom_position_ = true;
   SetWindowPos(hwnd_, nullptr, x, y, 0, 0,
                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+  // 对齐也是一次位置变更：保存可见区域顶边，冷启动按同一视觉位置恢复。
+  if (bounds_callback_) bounds_callback_(x, y + reserved, width);
+}
+
+void DesktopLyricsOverlay::SetToolbarMenuOpen(bool open) {
+  toolbar_menu_open_ = open;
+  if (hwnd_ == nullptr) return;
+  if (open) {
+    if (toolbar_timer_ != 0) {
+      KillTimer(hwnd_, kToolbarTimerId);
+      toolbar_timer_ = 0;
+    }
+  } else if (toolbar_visible_) {
+    ArmToolbarHideTimer();
+  }
 }
 
 void DesktopLyricsOverlay::Show() {
@@ -243,7 +323,11 @@ void DesktopLyricsOverlay::EndDrag() {
   if (has_custom_position_ && bounds_callback_) {
     RECT wr{};
     if (GetWindowRect(hwnd_, &wr)) {
-      bounds_callback_(wr.left, wr.top, wr.right - wr.left);
+      // 保存可见区域顶边（窗口实际顶边 + 透明预留行），保证冷启动时
+      // 普通工具栏和歌词的视觉位置不变。
+      const int reserved =
+          static_cast<int>(std::lround(kPositionRowLogical * dpi_scale_));
+      bounds_callback_(wr.left, wr.top + reserved, wr.right - wr.left);
     }
   }
   // 拖动期间被延后的位图现在落地（拖动中不重绘，见 PresentBitmap）。
@@ -279,6 +363,7 @@ void DesktopLyricsOverlay::EndDrag() {
 void DesktopLyricsOverlay::Hide() {
   if (!hwnd_) return;
   dragging_ = false;
+  toolbar_menu_open_ = false;
   has_pending_drag_pos_ = false;
   if (drag_move_timer_ != 0) {
     KillTimer(hwnd_, kDragMoveTimerId);
@@ -313,6 +398,7 @@ void DesktopLyricsOverlay::Dispose() {
 void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   enabled_ = config.enabled;
   click_through_ = config.click_through;
+  if (click_through_) toolbar_menu_open_ = false;
   width_percent_ = ClampValue(config.width_percent, 0.30, 1.00);
   toolbar_auto_hide_sec_ = ClampValue(config.toolbar_auto_hide_sec, 0, 30);
 
@@ -756,6 +842,8 @@ void DesktopLyricsOverlay::ArmToolbarHideTimer() {
     toolbar_timer_ = 0;
   }
   if (toolbar_auto_hide_sec_ <= 0) return;  // 0 = 不自动隐藏
+  // 位置菜单展开期间不自动收起，否则用户还没来得及点第二行就消失了。
+  if (toolbar_menu_open_) return;
   // 锁定态显隐由光标轮询决定，计时器若参与会周期性把图标收走再弹回。
   if (click_through_) return;
   toolbar_timer_ = SetTimer(hwnd_, kToolbarTimerId,
@@ -881,6 +969,14 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
         TickNear(physical_ms, last_real_click_msg_ms_, 120)) {
       return 0;
     }
+    // 位置行收起时是透明的：合成输入也不能在预留行触发拖动/按钮。
+    if (!toolbar_menu_open_) {
+      double ly = 0;
+      if (MapToPanel(pt.x, pt.y, nullptr, &ly) &&
+          ly < kPositionInputTopLogical) {
+        return 0;
+      }
+    }
     const std::string hit =
         toolbar_visible_ ? HitTestToolbar(pt.x, pt.y) : std::string();
     if (!hit.empty()) {
@@ -902,6 +998,20 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
     }
     // 正文：未锁定时直接开始拖动；锁定态整窗穿透，不接管。
     if (click_through_) return 0;
+    // 点在工具栏区域但落在按钮之间的空隙：吞掉，避免第二行展开时误拖动。
+    if (toolbar_visible_ && !toolbar_buttons_.empty()) {
+      double ly = 0;
+      if (MapToPanel(pt.x, pt.y, nullptr, &ly)) {
+        if (toolbar_menu_open_ && ly < kPositionInputTopLogical) return 0;
+        double band_top = toolbar_buttons_.front().top;
+        double band_bottom = toolbar_buttons_.front().bottom;
+        for (const auto& button : toolbar_buttons_) {
+          band_top = (std::min)(band_top, button.top);
+          band_bottom = (std::max)(band_bottom, button.bottom);
+        }
+        if (ly >= band_top && ly < band_bottom) return 0;
+      }
+    }
     recent_synthetic_clicks_.push_back({physical_ms, std::string()});
     if (recent_synthetic_clicks_.size() > 16) {
       recent_synthetic_clicks_.pop_front();
@@ -1019,7 +1129,21 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
     case WM_MOUSEACTIVATE:
       return MA_NOACTIVATE;
     case WM_NCHITTEST: {
-      if (!click_through_) return HTCLIENT;
+      if (!click_through_) {
+        // 位置行收起时是透明的，必须让鼠标穿透到下层；展开后再恢复
+        // 命中（此时预留行里画着六个对齐按钮）。
+        if (!toolbar_menu_open_) {
+          POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+          double ly = 0;
+          if (ScreenToClient(hwnd, &pt) &&
+              MapToPanel(static_cast<int>(pt.x), static_cast<int>(pt.y),
+                         nullptr, &ly) &&
+              ly < kPositionInputTopLogical) {
+            return HTTRANSPARENT;
+          }
+        }
+        return HTCLIENT;
+      }
       // 锁定态：只有工具栏按钮可点，其余整窗穿透。
       //
       // 鼠标坐标：WM_NCHITTEST 的 lparam 是**屏幕坐标**（物理像素），
@@ -1082,14 +1206,28 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd, UINT message,
       }
       // 锁定态：除了工具栏按钮，其余一律不响应（不拖动、不展开工具栏）。
       if (click_through_) return 0;
+      // 位置行收起时是透明的，不应在预留行开始拖动。
+      if (!toolbar_menu_open_) {
+        double ly = 0;
+        if (MapToPanel(x, y, nullptr, &ly) &&
+            ly < kPositionInputTopLogical) {
+          return 0;
+        }
+      }
       // 点在工具栏区域（但落在按钮之间的间距上）：吞掉，避免触发拖动。
       if (toolbar_visible_ && !toolbar_buttons_.empty()) {
         double ly = 0;
         if (MapToPanel(x, y, nullptr, &ly)) {
-          // 整个工具栏横条都算「在工具栏上」：只看 y 是否落在按钮高度内，
-          // 这样点在按钮之间的空隙也不会误触发拖动。
-          const auto& first = toolbar_buttons_.front();
-          if (ly >= first.top && ly < first.bottom) {
+          if (toolbar_menu_open_ && ly < kPositionInputTopLogical) return 0;
+          // 整个工具栏区域都算「在工具栏上」：取所有按钮行的纵向包络，
+          // 这样点在按钮之间、以及两行之间的空隙也不会误触发拖动。
+          double band_top = toolbar_buttons_.front().top;
+          double band_bottom = toolbar_buttons_.front().bottom;
+          for (const auto& button : toolbar_buttons_) {
+            band_top = (std::min)(band_top, button.top);
+            band_bottom = (std::max)(band_bottom, button.bottom);
+          }
+          if (ly >= band_top && ly < band_bottom) {
             return 0;
           }
         }

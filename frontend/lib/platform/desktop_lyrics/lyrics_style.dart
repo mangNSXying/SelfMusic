@@ -27,7 +27,19 @@ enum LyricsToolbarAction {
   close('close', '关闭歌词'),
   lock('lock', '锁定'),
   lyricAdvance('lyricAdvance', '整体提前'),
-  lyricDelay('lyricDelay', '整体推迟');
+  lyricDelay('lyricDelay', '整体推迟'),
+
+  // ── 位置工具（系统动作，不进入设置页的按钮多选）──
+  //
+  // 「窗口位置」按钮常驻在工具栏；点开后第二行出现六个单轴对齐动作。
+  // 上下左右只改一个轴，不会顺手把另一个轴居中。
+  position('position', '窗口位置'),
+  alignTop('alignTop', '靠上'),
+  alignBottom('alignBottom', '靠下'),
+  alignLeft('alignLeft', '靠左'),
+  alignRight('alignRight', '靠右'),
+  alignCenterX('alignCenterX', '水平居中'),
+  alignCenterY('alignCenterY', '竖直居中');
 
   const LyricsToolbarAction(this.id, this.label);
 
@@ -54,9 +66,41 @@ enum LyricsToolbarAction {
     final out = <LyricsToolbarAction>[];
     for (final part in raw.split(',')) {
       final v = fromId(part.trim());
-      if (v != null && !out.contains(v)) out.add(v);
+      // 系统动作由布局自动注入，不能从用户配置串里复活。
+      if (v != null && !v.isSystemAction && !out.contains(v)) out.add(v);
     }
     return out.isEmpty ? defaultActions : out;
+  }
+
+  /// 第二行的六个对齐动作（顺序即渲染顺序）。
+  static const List<LyricsToolbarAction> positionActions = [
+    alignTop,
+    alignBottom,
+    alignLeft,
+    alignRight,
+    alignCenterX,
+    alignCenterY,
+  ];
+
+  /// 系统动作：位置入口与六个对齐动作。设置页不展示、用户配置不保存。
+  bool get isSystemAction => this == position || positionActions.contains(this);
+
+  /// 用户可在设置页勾选的按钮（不含系统动作）。
+  static List<LyricsToolbarAction> get userSelectableActions =>
+      values.where((a) => !a.isSystemAction).toList(growable: false);
+
+  /// 把常驻的「窗口位置」按钮插到「关闭」之前（保持关闭按钮在最后）。
+  static List<LyricsToolbarAction> withPositionButton(
+      List<LyricsToolbarAction> actions) {
+    if (actions.isEmpty || actions.contains(position)) return actions;
+    final out = [...actions];
+    final closeIndex = out.indexOf(close);
+    if (closeIndex >= 0) {
+      out.insert(closeIndex, position);
+    } else {
+      out.add(position);
+    }
+    return out;
   }
 
   /// 默认显示的按钮：全选（与设置页多选框的默认勾选一致）。

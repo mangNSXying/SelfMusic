@@ -31,8 +31,12 @@ class LinuxLyricsPlatform
       updateProgress: _updateProgress,
       presentToolbar: _presentToolbar,
       onLayout: _syncToolbarHitTest,
+      showPositionButton: true,
     );
   }
+
+  /// 「窗口位置」第二行是否展开。只属于运行时状态，不持久化。
+  bool _positionMenuOpen = false;
 
   late final DesktopLyricsBitmapPipeline _pipeline;
 
@@ -111,6 +115,7 @@ class LinuxLyricsPlatform
   }) async {
     // 窗口级平台：暂停隐藏与用户隐藏都是隐藏窗口，语义无差别。
     if (!enabled || !visible) {
+      _positionMenuOpen = false;
       await _invoke('hide');
       return;
     }
@@ -118,6 +123,8 @@ class LinuxLyricsPlatform
     final lockedChanged = _lastLocked != locked;
     _lastStyle = style;
     _lastLocked = locked;
+    // 锁定后工具栏只剩锁按钮，位置菜单必须一起收起。
+    if (locked) _positionMenuOpen = false;
     // 内容图与锁定/播放态无关（工具栏已独立成层），只有样式变化才失效。
     if (styleChanged) _pipeline.invalidateFrame();
     await _invoke('updateConfig', _windowConfig());
@@ -134,6 +141,7 @@ class LinuxLyricsPlatform
         locked: locked,
         // 这是用户操作触发的重绘，不能被紧随的进度帧覆盖。
         urgent: true,
+        positionMenuOpen: _positionMenuOpen,
       );
     }
     if (styleChanged || lockedChanged) await _refreshToolbar();
@@ -147,6 +155,7 @@ class LinuxLyricsPlatform
         actions: style.toolbarActions,
         fontFamily: style.fontFamily,
         locked: locked,
+        positionMenuOpen: _positionMenuOpen,
       );
     }
   }
@@ -176,13 +185,45 @@ class LinuxLyricsPlatform
       toolbarActions: _lastStyle.toolbarActions,
       fontFamily: _lastStyle.fontFamily,
       locked: _lastLocked,
+      positionMenuOpen: _positionMenuOpen,
     );
+  }
+
+  @override
+  Future<void> togglePositionMenu() async {
+    if (!_toolbarVisible) return;
+    _positionMenuOpen = !_positionMenuOpen;
+    // 展开期间暂停原生自动隐藏；收起后重新开始计时。
+    await _invoke('setToolbarMenuOpen', {'open': _positionMenuOpen});
+    await _refreshToolbar();
+    final frame = _lastFrame;
+    if (frame != null) {
+      await _pipeline.refreshHitTest(
+        style: _lastStyle,
+        frame: frame,
+        toolbarVisible: true,
+        actions: _lastStyle.toolbarActions,
+        fontFamily: _lastStyle.fontFamily,
+        locked: _lastLocked,
+        positionMenuOpen: _positionMenuOpen,
+      );
+    }
+  }
+
+  @override
+  Future<void> align(LyricsWindowAlign align) async {
+    await _invoke('alignWindow', {'anchor': align.index});
   }
 
   Future<void> _setToolbarVisible(bool visible) async {
     if (_toolbarVisible == visible) return;
     final startUs = LyricsTrace.nowUs();
     _toolbarVisible = visible;
+    // 鼠标离开/自动收起时第二行一并收起，下次悬停从单行开始。
+    if (!visible) {
+      _positionMenuOpen = false;
+      unawaited(_invoke('setToolbarMenuOpen', {'open': false}));
+    }
     // 工具栏已是独立图层：显隐只改一条窄带，不再重传整块歌词位图。
     await _refreshToolbar();
     // 显示时按当前状态重新同步命中矩形：锁定/解锁快速切换后，原生可能
@@ -196,6 +237,7 @@ class LinuxLyricsPlatform
         actions: _lastStyle.toolbarActions,
         fontFamily: _lastStyle.fontFamily,
         locked: _lastLocked,
+        positionMenuOpen: _positionMenuOpen,
       );
     }
     LyricsTrace.elapsed('toolbar_visible_apply', startUs, fields: {
@@ -212,6 +254,7 @@ class LinuxLyricsPlatform
         actions: _lastStyle.toolbarActions,
         locked: _lastLocked,
         visible: _toolbarVisible,
+        positionMenuOpen: _positionMenuOpen,
       );
 
   Future<void> _presentBitmap(Uint8List rgba, int width, int height) async {
@@ -283,6 +326,9 @@ class LinuxLyricsPlatform
           'bottom': button.rect.bottom,
         },
     ];
+    // 展开/收起是异步的：旧内容帧可能在第二行已展开后才完成，不能拿它
+    // 把新命中矩形覆盖回单行。
+    if (layout.positionMenuOpen != _positionMenuOpen) return;
     // 可见性与绘制同一口径（锁定态同样收起，只留锁按钮热区）。
     // 必须参与去重：可见性变化时矩形可能完全相同，只比矩形会吞掉显隐更新。
     final visible = _toolbarVisible;

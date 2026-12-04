@@ -6,6 +6,25 @@ import 'package:selfmusic/platform/desktop_lyrics/lyrics_frame.dart';
 import 'package:selfmusic/platform/desktop_lyrics/lyrics_platform.dart';
 
 /// 记录下发的帧，供节流断言使用。
+class _PositioningPlatform extends _RecordingPlatform
+    implements DesktopLyricsPositioning {
+  int positionMenuToggles = 0;
+  LyricsWindowAlign? lastAlign;
+
+  @override
+  Future<void> setPosition(double? x, double? y) async {}
+
+  @override
+  Future<void> togglePositionMenu() async {
+    positionMenuToggles++;
+  }
+
+  @override
+  Future<void> align(LyricsWindowAlign align) async {
+    lastAlign = align;
+  }
+}
+
 class _RecordingPlatform implements DesktopLyricsPlatform {
   final frames = <LyricsFrame>[];
   int applyCount = 0;
@@ -81,6 +100,28 @@ void main() {
   });
 
   group('控制器基本行为', () {
+    test('位置按钮与六个对齐动作转发给支持定位的平台', () async {
+      final platform = _PositioningPlatform();
+      final c = DesktopLyricsController(platform: platform);
+
+      await c.handleToolbarAction(LyricsToolbarAction.position);
+      expect(platform.positionMenuToggles, 1);
+
+      await c.handleToolbarAction(LyricsToolbarAction.alignTop);
+      expect(platform.lastAlign, LyricsWindowAlign.top);
+      await c.handleToolbarAction(LyricsToolbarAction.alignBottom);
+      expect(platform.lastAlign, LyricsWindowAlign.bottom);
+      await c.handleToolbarAction(LyricsToolbarAction.alignLeft);
+      expect(platform.lastAlign, LyricsWindowAlign.left);
+      await c.handleToolbarAction(LyricsToolbarAction.alignRight);
+      expect(platform.lastAlign, LyricsWindowAlign.right);
+      await c.handleToolbarAction(LyricsToolbarAction.alignCenterX);
+      expect(platform.lastAlign, LyricsWindowAlign.centerX);
+      await c.handleToolbarAction(LyricsToolbarAction.alignCenterY);
+      expect(platform.lastAlign, LyricsWindowAlign.centerY);
+      c.dispose();
+    });
+
     test('禁用状态下不下发帧', () async {
       final platform = _RecordingPlatform();
       final c = DesktopLyricsController(platform: platform);
