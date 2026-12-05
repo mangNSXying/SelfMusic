@@ -36,6 +36,10 @@ class ResizableTableHeader extends StatelessWidget {
   final EdgeInsetsGeometry padding;
   final Color? background;
 
+  /// 固定像素列宽；给定时表头与行一样按像素排布（横向滚动/冻结首列用）。
+  /// null = 按 [weights] 的 flex 比例自适应。
+  final List<double>? widths;
+
   const ResizableTableHeader({
     super.key,
     required this.columns,
@@ -49,6 +53,7 @@ class ResizableTableHeader extends StatelessWidget {
     this.height = 32,
     this.padding = EdgeInsets.zero,
     this.background,
+    this.widths,
   });
 
   @override
@@ -84,14 +89,19 @@ class ResizableTableHeader extends StatelessWidget {
               ),
             )
           : content;
+      final fixed = widths;
+      final Widget sized = spec.rightPadding == 0
+          ? body
+          : Padding(
+              padding: EdgeInsets.only(right: spec.rightPadding),
+              child: body,
+            );
+      if (fixed != null && fixed.length == columns.length) {
+        return SizedBox(width: fixed[i], child: sized);
+      }
       return Expanded(
         flex: tableColumnFlex(weights[i]),
-        child: spec.rightPadding == 0
-            ? body
-            : Padding(
-                padding: EdgeInsets.only(right: spec.rightPadding),
-                child: body,
-              ),
+        child: sized,
       );
     }
 

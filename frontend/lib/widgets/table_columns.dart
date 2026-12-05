@@ -15,6 +15,13 @@ class TableColumnSpec {
   final double rightPadding;
   final bool sortable;
 
+  /// 该列内容的可读下限（像素）。
+  ///
+  /// 仅在**可用宽度放不下所有列下限之和**时生效：此时表格转为横向滚动，
+  /// 各列取 [minWidth] 排布。放得下时一律按 [defaultWeight] 的 flex 比例
+  /// 铺满，不做像素定宽——所以正常宽度下不会出现「列宽写死」的现象。
+  final double minWidth;
+
   const TableColumnSpec({
     required this.id,
     required this.label,
@@ -23,8 +30,13 @@ class TableColumnSpec {
     this.align = TextAlign.left,
     this.rightPadding = 8,
     this.sortable = false,
+    this.minWidth = 64,
   });
 }
+
+/// 各列可读下限之和：表格需要的最小总宽。超过它才启用横向滚动。
+double tableMinWidth(List<TableColumnSpec> columns) =>
+    columns.fold<double>(0, (sum, c) => sum + c.minWidth);
 
 /// 默认列权重。
 List<double> defaultTableWeights(List<TableColumnSpec> columns) =>
@@ -87,16 +99,45 @@ List<double> resizeTableWeights({
 }
 
 /// 列几何：行与表头必须共用同一份 `buildCells`，宽度才不会漂移。
+///
+/// 两种排布：
+/// - 常规（[widths] 为 null）：按 [weights] 的 flex 比例铺满可用宽度；
+/// - 挤压（[widths] 给定）：按固定像素排布，用于横向滚动状态。
 @immutable
 class TableColumnLayout {
-  const TableColumnLayout(this.columns, this.weights)
+  const TableColumnLayout(this.columns, this.weights, {this.widths})
       : assert(columns.length == weights.length);
 
   final List<TableColumnSpec> columns;
   final List<double> weights;
 
+  /// 固定像素列宽（横向滚动时使用）；null = 按权重自适应。
+  final List<double>? widths;
+
+  /// 该布局的总宽（仅固定像素模式有意义）。
+  double get totalWidth =>
+      widths?.fold<double>(0, (a, b) => a + b) ?? 0;
+
   Widget buildCells(List<Widget> cells) {
     assert(cells.length == columns.length);
+    final fixed = widths;
+    if (fixed != null && fixed.length == cells.length) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          for (var i = 0; i < cells.length; i++)
+            SizedBox(
+              width: fixed[i],
+              child: columns[i].rightPadding == 0
+                  ? cells[i]
+                  : Padding(
+                      padding: EdgeInsets.only(right: columns[i].rightPadding),
+                      child: cells[i],
+                    ),
+            ),
+        ],
+      );
+    }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
