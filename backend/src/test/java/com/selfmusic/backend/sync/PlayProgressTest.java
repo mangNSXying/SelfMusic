@@ -24,28 +24,32 @@ class PlayProgressTest {
     void emptyHistogramHasNoMedian() {
         assertEquals(0, PlayProgress.total(null));
         assertEquals(-1, PlayProgress.median(null));
-        assertNull(PlayProgress.encode(new int[PlayProgress.BUCKET_COUNT]));
-        assertEquals(PlayProgress.BUCKET_COUNT, PlayProgress.toList(null).size());
+        assertNull(PlayProgress.encode(new int[PlayProgress.MIN_BUCKET_COUNT]));
+        assertEquals(PlayProgress.MIN_BUCKET_COUNT, PlayProgress.toList(null).size());
     }
 
     @Test
     void medianOddAndEven() {
         assertEquals(100, PlayProgress.median(hist(40, 100, 100)), 1e-9);
         assertEquals(70, PlayProgress.median(hist(40, 40, 100, 100)), 1e-9);
+        assertEquals(150, PlayProgress.median(hist(150, 150, 150)), 1e-9);
     }
 
     @Test
-    void recordClampsPercent() {
+    void recordKeepsAbove100AndClampsAtSafetyLimit() {
         SongState s = new SongState();
         ObjectNode p = mapper.createObjectNode();
         p.put("progress_pct", 120);
         PlayProgress.recordSample(s, p);
         p.put("progress_pct", -5);
         PlayProgress.recordSample(s, p);
+        p.put("progress_pct", 2000);
+        PlayProgress.recordSample(s, p);
         int[] counts = PlayProgress.parse(s.getProgressHist());
-        assertEquals(1, counts[100]);
+        assertEquals(1, counts[120]);
         assertEquals(1, counts[0]);
-        assertEquals(2, PlayProgress.total(s.getProgressHist()));
+        assertEquals(1, counts[PlayProgress.MAX_PROGRESS_PERCENT]);
+        assertEquals(3, PlayProgress.total(s.getProgressHist()));
     }
 
     @Test
@@ -98,9 +102,13 @@ class PlayProgressTest {
     }
 
     @Test
-    void toListKeeps101Buckets() {
+    void toListKeepsMinBucketsAndGrowsAbove100() {
         List<Integer> list = PlayProgress.toList(hist(100));
-        assertEquals(PlayProgress.BUCKET_COUNT, list.size());
+        assertEquals(PlayProgress.MIN_BUCKET_COUNT, list.size());
         assertEquals(1, list.get(100));
+
+        List<Integer> high = PlayProgress.toList(hist(150));
+        assertEquals(151, high.size());
+        assertEquals(1, high.get(150));
     }
 }

@@ -30,11 +30,38 @@ void main() {
       expect(h.medianPercent, 70);
     });
 
-    test('record 对越界百分比钳制到 0..100', () {
+    test('record 保留 >100% 样本，只钳到安全上限', () {
       final h = PlayProgressHistogram.empty().record(-5).record(120);
       expect(h.total, 2);
       expect(h.toList()[0], 1);
-      expect(h.toList()[100], 1);
+      expect(h.toList()[120], 1);
+      expect(h.toList().length, 121);
+
+      final capped = h.record(2000);
+      expect(capped.total, 3);
+      expect(capped.toList()[1000], 1);
+      expect(capped.toList().length, 1001);
+    });
+
+    test('fromJson 兼容旧 101 桶与更长的进度数组', () {
+      final old = PlayProgressHistogram.fromJson(List<int>.filled(101, 0));
+      expect(old.total, 0);
+      expect(old.toList().length, 101);
+
+      final high = List<int>.filled(151, 0)..[150] = 1;
+      final parsed = PlayProgressHistogram.fromJson(high);
+      expect(parsed.total, 1);
+      expect(parsed.medianPercent, 150);
+      expect(parsed.toList().length, 151);
+    });
+
+    test('mergeMax 兼容不同长度的进度数组', () {
+      final a = PlayProgressHistogram.empty().record(150);
+      final b = PlayProgressHistogram.empty().record(50);
+      final merged = a.mergeMax(b);
+      expect(merged.toList().length, 151);
+      expect(merged.toList()[50], 1);
+      expect(merged.toList()[150], 1);
     });
 
     test('JSON 字符串/数组解析，坏数据回落空直方图', () {
@@ -66,8 +93,10 @@ void main() {
       expect(progressPercentOf(dur, 240), 100);
     });
 
-    test('越界钳制，未知时长返回 null', () {
-      expect(progressPercentOf(dur, 300), 100);
+    test('超过 100% 保留，只钳到安全上限；未知时长返回 null', () {
+      expect(progressPercentOf(dur, 300), 125);
+      expect(progressPercentOf(dur, 2400), 1000);
+      expect(progressPercentOf(dur, 3000), 1000);
       expect(progressPercentOf(dur, -1), 0);
       expect(progressPercentOf(dur, 0), 0);
       expect(progressPercentOf(null, 1), isNull);

@@ -27,7 +27,7 @@ class PlayMetaRow {
   /// 累计播放时长（秒，整数）。播放次数由它派生：playSec / 歌曲时长（1 位小数）。
   final int playSec;
 
-  /// 播放进度直方图原始 JSON（0..100 共 101 桶）；无样本为 null。
+  /// 播放进度直方图原始 JSON（至少 101 桶，高进度动态扩展至 1000%）；无样本为 null。
   final String? progressHist;
 
   const PlayMetaRow({

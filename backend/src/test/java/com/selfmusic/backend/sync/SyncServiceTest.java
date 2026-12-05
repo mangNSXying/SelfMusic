@@ -503,7 +503,7 @@ class SyncServiceTest {
         @SuppressWarnings("unchecked")
         List<Integer> h = (List<Integer>) m.get("progress_hist");
         assertNotNull(h);
-        assertEquals(PlayProgress.BUCKET_COUNT, h.size());
+        assertEquals(PlayProgress.MIN_BUCKET_COUNT, h.size());
         assertEquals(1, h.get(80));
 
         s.setProgressHist(null);

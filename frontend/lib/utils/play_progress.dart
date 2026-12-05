@@ -1,16 +1,22 @@
-/// 播放进度统计（长期中位进度）：101 桶直方图 + 升权资格线。
+/// 播放进度统计（长期中位进度）：动态直方图 + 升权资格线。
 ///
 /// 进度 = 本轮实播秒数 ÷ 歌曲时长，不取播放条位置。一轮播放（跨暂停/冷启动/
-/// 同曲切歌单累计，切歌时结束）在离开曲目时记一个本轮进度样本（0..100%）。
-/// 直方图只保存每桶次数，不保存逐条明细；跨设备同步时按桶取 max（服务端为
-/// 事件累加的权威值，客户端快照合并不会重复计数）。
+/// 同曲切歌单累计，切歌时结束）在离开曲目时记一个本轮进度样本（可超过 100%）。
+/// 直方图至少 101 桶（0..100%），高进度按需扩展，最高 [maxProgressPercent]；
+/// 只保存每桶次数，不保存逐条明细。跨设备同步时按桶取 max（服务端为事件累加
+/// 的权威值，客户端快照合并不会重复计数）。
 library;
 
 import 'dart:convert';
 
 class PlayProgressHistogram {
-  /// 0..100 共 101 桶，1% 粒度。
-  static const int bucketCount = 101;
+  /// 至少 101 桶，覆盖 0..100%，1% 粒度。
+  static const int minBucketCount = 101;
+
+  /// 进度安全上限：超过 100% 仍按 1% 粒度记录，最高 1000%。
+  static const int maxProgressPercent = 1000;
+
+  static const int _maxBucketCount = maxProgressPercent + 1;
 
   /// 少于 3 条样本时中位线不可评比，升权闸门视为不满足。
   static const int minSamples = 3;
@@ -20,7 +26,7 @@ class PlayProgressHistogram {
   PlayProgressHistogram._(this._counts);
 
   factory PlayProgressHistogram.empty() =>
-      PlayProgressHistogram._(List<int>.filled(bucketCount, 0));
+      PlayProgressHistogram._(List<int>.filled(minBucketCount, 0));
 
   factory PlayProgressHistogram.fromJson(Object? raw) {
     Object? decoded = raw;
@@ -33,9 +39,10 @@ class PlayProgressHistogram {
       }
     }
     if (decoded is! List) return PlayProgressHistogram.empty();
-    final counts = List<int>.filled(bucketCount, 0);
-    final n = decoded.length < bucketCount ? decoded.length : bucketCount;
-    for (var i = 0; i < n; i++) {
+    final n = decoded.length.clamp(minBucketCount, _maxBucketCount).toInt();
+    final counts = List<int>.filled(n, 0);
+    final m = decoded.length < n ? decoded.length : n;
+    for (var i = 0; i < m; i++) {
       final v = decoded[i];
       if (v is num) {
         final c = v.toInt();
@@ -56,17 +63,26 @@ class PlayProgressHistogram {
   bool get isEmpty => total == 0;
 
   PlayProgressHistogram record(int percent) {
+    final pct = clampProgressPercent(percent);
     final next = List<int>.of(_counts);
-    next[clampProgressPercent(percent)]++;
+    if (next.length <= pct) {
+      next.addAll(List<int>.filled(pct + 1 - next.length, 0));
+    }
+    next[pct]++;
     return PlayProgressHistogram._(next);
   }
 
   /// 快照/基线合并：按桶取 max。服务端事件累加值 >= 本地已确认值，
   /// 因此不会把本地未确认样本抹小，也不会把同一事件重复相加。
   PlayProgressHistogram mergeMax(PlayProgressHistogram other) {
-    final next = List<int>.of(_counts);
-    for (var i = 0; i < bucketCount; i++) {
-      if (other._counts[i] > next[i]) next[i] = other._counts[i];
+    final len = _counts.length > other._counts.length
+        ? _counts.length
+        : other._counts.length;
+    final next = List<int>.filled(len, 0);
+    for (var i = 0; i < len; i++) {
+      final a = i < _counts.length ? _counts[i] : 0;
+      final b = i < other._counts.length ? other._counts[i] : 0;
+      next[i] = a > b ? a : b;
     }
     return PlayProgressHistogram._(next);
   }
@@ -80,7 +96,7 @@ class PlayProgressHistogram {
     int? lower;
     int? upper;
     var cumulative = 0;
-    for (var i = 0; i < bucketCount; i++) {
+    for (var i = 0; i < _counts.length; i++) {
       cumulative += _counts[i];
       if (lower == null && cumulative > lowerRank) lower = i;
       if (upper == null && cumulative > upperRank) {
@@ -96,12 +112,14 @@ class PlayProgressHistogram {
   List<int> toList() => List<int>.unmodifiable(_counts);
 }
 
-int clampProgressPercent(int percent) => percent.clamp(0, 100).toInt();
+int clampProgressPercent(int percent) =>
+    percent.clamp(0, PlayProgressHistogram.maxProgressPercent).toInt();
 
 /// 本轮进度百分比：本轮实播秒数 ÷ 歌曲时长。
 ///
 /// 进度与播放条位置无关：seek 跳过的部分不计，暂停/冷启动后继续累计到同一轮。
-/// 时长未知返回 null（无法采样）。与 [judgeProgressRatio] 同口径：
+/// 超过 100% 表示同一轮里回听超过一整首；只受 [PlayProgressHistogram.maxProgressPercent]
+/// 安全上限约束。时长未知返回 null（无法采样）。与 [judgeProgressRatio] 同口径：
 /// 调用方优先传播放器实际时长，缺失时回退歌曲元数据。
 int? progressPercentOf(Duration? duration, int playedSec) {
   if (duration == null || duration.inMilliseconds <= 0) return null;

@@ -6,17 +6,20 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.selfmusic.backend.domain.entity.SongState;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
- * 播放进度直方图（101 桶，0..100%）与长期资格线（升权门槛 + 降权上限）。
+ * 播放进度直方图（至少 101 桶，0..100%，高进度动态扩展至 1000%）与长期资格线。
  *
  * 服务端直方图只由样本事件累加：complete/skip 带 progress_pct、song.progress
  * 普通样本各 +1 桶；baseline 基线按桶 max。客户端快照合并也按桶 max，
  * 因此同一事件重复到达不会重复计数。
  */
 public final class PlayProgress {
-    public static final int BUCKET_COUNT = 101;
+    public static final int MIN_BUCKET_COUNT = 101;
+    public static final int MAX_PROGRESS_PERCENT = 1000;
+    private static final int MAX_BUCKET_COUNT = MAX_PROGRESS_PERCENT + 1;
     public static final int MIN_SAMPLES = 3;
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -37,7 +40,11 @@ public final class PlayProgress {
 
     public static String record(String histJson, int percent) {
         int[] counts = parse(histJson);
-        counts[clamp(percent)]++;
+        int pct = clamp(percent);
+        if (counts.length <= pct) {
+            counts = Arrays.copyOf(counts, pct + 1);
+        }
+        counts[pct]++;
         return encode(counts);
     }
 
@@ -45,10 +52,13 @@ public final class PlayProgress {
     public static String mergeMax(String histJson, JsonNode incoming) {
         int[] current = parse(histJson);
         int[] add = parseNode(incoming);
-        for (int i = 0; i < BUCKET_COUNT; i++) {
-            if (add[i] > current[i]) current[i] = add[i];
+        int len = Math.max(current.length, add.length);
+        int[] merged = Arrays.copyOf(current, len);
+        for (int i = 0; i < len; i++) {
+            int incomingCount = i < add.length ? add[i] : 0;
+            if (incomingCount > merged[i]) merged[i] = incomingCount;
         }
-        return encode(current);
+        return encode(merged);
     }
 
     public static int total(String histJson) {
@@ -68,7 +78,7 @@ public final class PlayProgress {
         int lower = -1;
         int upper = -1;
         long cumulative = 0;
-        for (int i = 0; i < BUCKET_COUNT; i++) {
+        for (int i = 0; i < counts.length; i++) {
             cumulative += counts[i];
             if (lower < 0 && cumulative > lowerRank) lower = i;
             if (upper < 0 && cumulative > upperRank) {
@@ -115,18 +125,21 @@ public final class PlayProgress {
     }
 
     public static int[] parse(String histJson) {
-        if (histJson == null || histJson.isBlank()) return new int[BUCKET_COUNT];
+        if (histJson == null || histJson.isBlank()) {
+            return new int[MIN_BUCKET_COUNT];
+        }
         try {
             return parseNode(MAPPER.readTree(histJson));
         } catch (Exception e) {
-            return new int[BUCKET_COUNT];
+            return new int[MIN_BUCKET_COUNT];
         }
     }
 
     private static int[] parseNode(JsonNode node) {
-        int[] counts = new int[BUCKET_COUNT];
-        if (node == null || !node.isArray()) return counts;
-        int n = Math.min(node.size(), BUCKET_COUNT);
+        if (node == null || !node.isArray()) return new int[MIN_BUCKET_COUNT];
+        int n = Math.max(MIN_BUCKET_COUNT,
+                Math.min(node.size(), MAX_BUCKET_COUNT));
+        int[] counts = new int[n];
         for (int i = 0; i < n; i++) {
             counts[i] = Math.max(0, node.get(i).asInt(0));
         }
@@ -135,10 +148,12 @@ public final class PlayProgress {
 
     public static String encode(int[] counts) {
         if (counts == null) return null;
+        int len = Math.max(MIN_BUCKET_COUNT,
+                Math.min(counts.length, MAX_BUCKET_COUNT));
         ArrayNode arr = MAPPER.createArrayNode();
         int total = 0;
-        for (int i = 0; i < BUCKET_COUNT; i++) {
-            int c = counts[i] > 0 ? counts[i] : 0;
+        for (int i = 0; i < len; i++) {
+            int c = i < counts.length && counts[i] > 0 ? counts[i] : 0;
             arr.add(c);
             total += c;
         }
@@ -151,12 +166,13 @@ public final class PlayProgress {
     }
 
     public static List<Integer> toList(String histJson) {
-        List<Integer> out = new ArrayList<>(BUCKET_COUNT);
-        for (int c : parse(histJson)) out.add(c);
+        int[] counts = parse(histJson);
+        List<Integer> out = new ArrayList<>(counts.length);
+        for (int c : counts) out.add(c);
         return out;
     }
 
     private static int clamp(int percent) {
-        return Math.max(0, Math.min(100, percent));
+        return Math.max(0, Math.min(MAX_PROGRESS_PERCENT, percent));
     }
 }
