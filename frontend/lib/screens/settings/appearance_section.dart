@@ -367,7 +367,7 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
                       setState(() => _settings.hapticFeedback = v);
                       Haptics.enabled = v;
                       // 开启时立即给一次示例触感。
-                      if (v) Haptics.fire(HapticStrength.light);
+                      if (v) Haptics.fire(HapticStrength.press);
                     }
                   : null,
             ),

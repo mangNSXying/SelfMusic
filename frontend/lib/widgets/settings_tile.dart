@@ -19,6 +19,7 @@ class SettingsTile extends StatelessWidget {
     this.trailing,
     this.onTap,
     this.enabled = true,
+    this.fireTapHaptic = true,
   });
 
   /// 开关行：整行点击与开关本身都可切换。
@@ -38,12 +39,22 @@ class SettingsTile extends StatelessWidget {
         onChanged: onChanged == null
             ? null
             : (v) {
-                Haptics.fire(HapticStrength.light);
+                // 开启给较实的 press，关闭回到 light。
+                Haptics.fire(
+                    v ? HapticStrength.press : HapticStrength.light);
                 onChanged(v);
               },
       ),
-      onTap: onChanged == null ? null : () => onChanged(!value),
+      onTap: onChanged == null
+          ? null
+          : () {
+              // 整行点击与开关同一触感：开启 press、关闭 light。
+              Haptics.fire(
+                  value ? HapticStrength.light : HapticStrength.press);
+              onChanged(!value);
+            },
       enabled: onChanged != null,
+      fireTapHaptic: false,
     );
   }
 
@@ -98,6 +109,9 @@ class SettingsTile extends StatelessWidget {
   final VoidCallback? onTap;
   final bool enabled;
 
+  /// 整行点击是否由本组件发 light 触感；开关行自行按开/关发 press/light。
+  final bool fireTapHaptic;
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -149,7 +163,7 @@ class SettingsTile extends StatelessWidget {
     if (onTap == null || !enabled) return row;
     return InkWell(
       onTap: () {
-        Haptics.fire(HapticStrength.light);
+        if (fireTapHaptic) Haptics.fire(HapticStrength.light);
         onTap!();
       },
       child: row,

@@ -1,4 +1,5 @@
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:selfmusic/utils/interaction_gate.dart';
 
@@ -114,5 +115,55 @@ void main() {
       async.flushMicrotasks();
       expect(n, 1);
     });
+  });
+
+  test('状态位未翻转时不再重复通知监听者', () {
+    final gate = InteractionGate();
+    var notifications = 0;
+    gate.addListener(() => notifications++);
+
+    // 嵌套 begin/end 共 4 次信号，但 isInteracting 只翻转两次（进/出）。
+    gate.beginScroll();
+    gate.beginScroll();
+    gate.endScroll();
+    gate.endScroll();
+
+    expect(gate.isInteracting, isFalse);
+    expect(notifications, 2,
+        reason: '仅进入/退出各通知一次，中间态不重复通知');
+
+    // 单次 begin/end 同样只各通知一次。
+    notifications = 0;
+    gate.beginScroll();
+    expect(notifications, 1);
+    gate.endScroll();
+    expect(notifications, 2);
+  });
+
+  testWidgets('build 阶段触发滚动信号不抛 markNeedsBuild 异常', (tester) async {
+    // 回归：SectionPager.build 里 animateToPage 同步派发 ScrollStart，
+    // AppShell 转给门控后在 build 期 notifyListeners，抛
+    // 「setState() or markNeedsBuild() called during build」。
+    final gate = InteractionGate();
+    var notifications = 0;
+    gate.addListener(() => notifications++);
+
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Builder(
+          builder: (context) {
+            // 模拟在 build 期收到滚动开始信号。
+            gate.beginScroll();
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull, reason: 'build 期不得直接通知');
+    await tester.pump();
+    expect(gate.isInteracting, isTrue);
+    expect(notifications, 1, reason: '帧后补一次通知');
   });
 }

@@ -84,7 +84,7 @@ class SquareCard extends StatelessWidget {
       onLongPress: onLongPress == null
           ? null
           : () {
-              Haptics.fire(HapticStrength.medium);
+              Haptics.fire(HapticStrength.confirm);
               onLongPress!();
             },
       onSecondaryTapDown: onSecondaryTapDown,
