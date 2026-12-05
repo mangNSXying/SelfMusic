@@ -363,6 +363,14 @@ class AppSettings {
   static const String kViewModeAlbums = 'view_mode_albums';
   static const String kViewModeArtists = 'view_mode_artists';
 
+  /// 歌曲信息子页在宽屏下是否用表格（false = 卡片）。
+  ///
+  /// 窄屏一律卡片，此开关只在宽屏生效。
+  static const String kLibraryInfoTable = 'library_info_table';
+
+  /// 歌曲信息表格是否冻结首列（列多放不下时首列常驻左侧）。
+  static const String kLibraryInfoFreezeFirst = 'library_info_freeze_first';
+
   /// 内容页排序（按页持久化）：默认 / 字符升降 / 权重升降（权重仅歌曲类）。
   static const String kSortSongs = 'sort_songs';
   static const String kSortFavorites = 'sort_favorites';
@@ -1405,6 +1413,22 @@ class AppSettings {
   set viewModeArtists(CollectionViewMode v) =>
       index.settingsSet(kViewModeArtists, v.storeValue);
 
+  /// 歌曲信息子页宽屏是否用表格（默认开启）。
+  ///
+  /// 表格在宽屏更易横向对比，故默认 true；用户可一键切回卡片。
+  bool get libraryInfoTable =>
+      index.settingsGet(kLibraryInfoTable) != '0';
+  set libraryInfoTable(bool v) =>
+      index.settingsSet(kLibraryInfoTable, v ? '1' : '0');
+
+  /// 歌曲信息表格是否冻结首列（默认开启）。
+  ///
+  /// 冻结让「歌名/维度」在横向滚动时始终可见，列多时收益明显。
+  bool get libraryInfoFreezeFirst =>
+      index.settingsGet(kLibraryInfoFreezeFirst) != '0';
+  set libraryInfoFreezeFirst(bool v) =>
+      index.settingsSet(kLibraryInfoFreezeFirst, v ? '1' : '0');
+
   // ---------- 内容页排序（按页持久化） ----------
 
   CollectionSort _sort(String key) =>
@@ -1810,6 +1834,8 @@ class AppSettings {
     kViewModeSources,
     kViewModeAlbums,
     kViewModeArtists,
+    kLibraryInfoTable,
+    kLibraryInfoFreezeFirst,
     kOnlineMetaSaveMode,
     kOnlineMetaLyricDir,
     kOnlineMetaLyricSource,

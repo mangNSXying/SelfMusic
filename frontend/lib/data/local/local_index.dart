@@ -2097,6 +2097,40 @@ class LocalIndex {
     });
   }
 
+  /// 格式明细：每种格式的曲目数 / 总大小 / 时长聚合（信息页表格用）。
+  List<FormatDetailRow> formatDetailRows() => formatDetailRowsOf(_db!);
+
+  /// 格式明细·后台 isolate 读。
+  Future<List<FormatDetailRow>> formatDetailRowsInBackground() {
+    final path = _dbPath;
+    if (path == null) return Future.value(const <FormatDetailRow>[]);
+    return runOffThread(() {
+      final db = openIsolateDatabase(path);
+      try {
+        return formatDetailRowsOf(db);
+      } finally {
+        db.dispose();
+      }
+    });
+  }
+
+  /// 歌手明细：每个歌手身份的解析状态 + 主要曲目数（信息页表格用）。
+  List<ArtistDetailRow> artistDetailRows() => artistDetailRowsOf(_db!);
+
+  /// 歌手明细·后台 isolate 读。
+  Future<List<ArtistDetailRow>> artistDetailRowsInBackground() {
+    final path = _dbPath;
+    if (path == null) return Future.value(const <ArtistDetailRow>[]);
+    return runOffThread(() {
+      final db = openIsolateDatabase(path);
+      try {
+        return artistDetailRowsOf(db);
+      } finally {
+        db.dispose();
+      }
+    });
+  }
+
   /// pull 歌曲权重快照落 play_meta：先写 ('server', ref) 行（服务端歌曲），
   /// 再按快照 [source] 协议匹配本地直连行（同 ref 含 WebDAV 编码变体 + 同协议），
   /// 各写各的源 key（运行时按源 key 读权重，见 playMetaOf）。
@@ -3798,6 +3832,120 @@ List<PlayDetailRow> playDetailRowsOf(Database db) {
             PlayProgressHistogram.fromJson(r['progress_hist']).medianPercent,
       ),
   ];
+}
+
+/// 格式明细行（歌曲信息 → 格式页）。
+class FormatDetailRow {
+  /// 显示名：空格式归一为「未知」。
+  final String format;
+  final int count;
+
+  /// 该格式曲目大小合计（字节）。
+  final int totalSize;
+
+  /// 该格式**有时长**曲目的时长均值（秒）；无有效时长时为 0。
+  final int avgDurationSec;
+
+  const FormatDetailRow({
+    required this.format,
+    required this.count,
+    required this.totalSize,
+    required this.avgDurationSec,
+  });
+
+  int get avgSize => count <= 0 ? 0 : totalSize ~/ count;
+}
+
+/// 歌手明细行（歌曲信息 → 歌手页）。
+class ArtistDetailRow {
+  final String artistKey;
+  final String displayName;
+
+  /// person / group / orchestra / choir …
+  final String type;
+
+  /// resolved / ambiguous / local / pending
+  final String status;
+
+  /// 该身份作为 main 角色映射的曲目数。
+  final int songCount;
+
+  /// 最近解析时间（epoch 秒）；0 = 未解析。
+  final int resolvedAtEpoch;
+
+  const ArtistDetailRow({
+    required this.artistKey,
+    required this.displayName,
+    required this.type,
+    required this.status,
+    required this.songCount,
+    required this.resolvedAtEpoch,
+  });
+}
+
+/// 格式明细查询：按格式分组聚合曲目数 / 大小 / 平均时长。
+///
+/// 口径与 [metaStats] 一致：只看有效行（missing=0）。空格式归「未知」，
+/// 与 [LocalIndex.formatStats] 同口径。平均时长只统计 duration>0 的行，
+/// 避免无时长曲目把均值拉低。
+List<FormatDetailRow> formatDetailRowsOf(Database db) {
+  final rs = db.select('''
+    SELECT COALESCE(NULLIF(format,''),'未知') AS f,
+           COUNT(*) AS c,
+           COALESCE(SUM(size),0) AS total_size,
+           COALESCE(AVG(CASE WHEN duration>0 THEN duration END),0) AS avg_dur
+    FROM idx_songs
+    WHERE missing=0
+    GROUP BY f
+    ORDER BY c DESC
+  ''');
+  return [
+    for (final r in rs)
+      FormatDetailRow(
+        format: (r['f'] as String?) ?? '未知',
+        count: ((r['c'] as num?) ?? 0).toInt(),
+        totalSize: ((r['total_size'] as num?) ?? 0).toInt(),
+        avgDurationSec: ((r['avg_dur'] as num?) ?? 0).round(),
+      ),
+  ];
+}
+
+/// 歌手明细查询：每个身份的解析状态 + main 角色曲目数。
+///
+/// 曲目数用 LEFT JOIN 聚合，没映射的身份计 0（仍要列出，用户需要看见
+/// 「未命中/待解析」的身份）。按曲目数降序，同数按显示名。
+List<ArtistDetailRow> artistDetailRowsOf(Database db) {
+  final rs = db.select('''
+    SELECT a.artist_key AS artist_key,
+           a.display_name AS display_name,
+           a.type AS type,
+           a.status AS status,
+           a.resolved_at AS resolved_at,
+           COUNT(m.source_key) AS song_count
+    FROM artists a
+    LEFT JOIN artist_song_map m
+      ON m.artist_key=a.artist_key AND m.role='main'
+    GROUP BY a.artist_key
+    ORDER BY song_count DESC, a.display_name
+  ''');
+  return [
+    for (final r in rs)
+      ArtistDetailRow(
+        artistKey: (r['artist_key'] as String?) ?? '',
+        displayName: (r['display_name'] as String?) ?? '',
+        type: (r['type'] as String?) ?? 'person',
+        status: (r['status'] as String?) ?? 'pending',
+        songCount: ((r['song_count'] as num?) ?? 0).toInt(),
+        resolvedAtEpoch: _epochOf(r['resolved_at']),
+      ),
+  ];
+}
+
+/// resolved_at 存的是 ISO 时间串；解析失败按 0（未解析）。
+int _epochOf(Object? v) {
+  if (v is! String || v.isEmpty) return 0;
+  final dt = DateTime.tryParse(v);
+  return dt == null ? 0 : dt.millisecondsSinceEpoch ~/ 1000;
 }
 
 /// 元数据明细查询（详情页；后台 isolate 读共用，见
