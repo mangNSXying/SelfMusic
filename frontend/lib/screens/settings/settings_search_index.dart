@@ -523,6 +523,18 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   ),
   SettingsSearchEntry(
     section: SettingsItem.network,
+    group: '服务端',
+    label: '服务端版本',
+    aliases: ['版本', '后端版本', '服务端更新', '检查更新', '升级服务端', 'docker'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.network,
+    group: '服务端',
+    label: '镜像源',
+    aliases: ['镜像仓库', '镜像线路', 'Gitea', 'Docker Hub', 'dockerhub'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.network,
     group: '多设备同步',
     label: '同步开关',
     aliases: ['多设备同步', '同步'],

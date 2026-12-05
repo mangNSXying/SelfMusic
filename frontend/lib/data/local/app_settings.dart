@@ -154,6 +154,32 @@ enum UpdateSource {
       enumByNameOr(UpdateSource.values, v, UpdateSource.gitea);
 }
 
+/// 服务端镜像源（设置→网络→服务端→镜像源）。
+///
+/// 双线发布：Gitea Container Registry（国内/自建）与 Docker Hub（海外）。
+/// 只查所选源，不做自动回退。
+enum ServerImageSource {
+  gitea(
+    'Gitea',
+    '国内 / 自建镜像仓库',
+    'gitea.shamiko.site/shamiko/selfmusic-backend',
+  ),
+  dockerHub(
+    'Docker Hub',
+    '海外 / 公共镜像仓库',
+    'leeshamiko/selfmusic-backend',
+  );
+
+  const ServerImageSource(this.label, this.hint, this.imageRepo);
+
+  final String label;
+  final String hint;
+  final String imageRepo;
+
+  static ServerImageSource parse(String? v) =>
+      enumByNameOr(ServerImageSource.values, v, ServerImageSource.gitea);
+}
+
 /// 客户端用户设置（直连模式 app_settings 表；settings.md §3）。
 ///
 /// 已实现（settings.md §3.2/§3.3/§3.4）：
@@ -377,6 +403,9 @@ class AppSettings {
   /// 启动时自动检查更新（设置→系统→更新，默认开）。
   static const String kUpdateAutoCheck = 'update_auto_check';
 
+  /// 服务端镜像源（设置→网络→服务端→镜像源，默认 Gitea）。
+  static const String kServerImageSource = 'server_image_source';
+
   /// 更新提醒延后到的时刻（毫秒时间戳，`0`=无延后）：点「之后提醒」后
   /// 写入随机 3~7 天后的时间，到期前自动检查保持静默。
   /// 属于设备本地提醒状态，不进 [knownKeys]。
@@ -390,6 +419,14 @@ class AppSettings {
   /// 自动检查命中同一版本时不再弹窗，出现更高版本照常提醒。
   /// 设备本地提醒状态，不进 [knownKeys]。
   static const String kUpdateSkipVersion = 'update_skip_version';
+
+  /// 服务端更新 / 版本不一致自动提示的去重记录：同一
+  /// （客户端版本, 服务端版本）组合只提示一次，任一版本变化后允许再提示。
+  /// 设备本地提醒状态，不进 [knownKeys]、不随设置导出/同步。
+  static const String kServerUpdatePromptedClient =
+      'server_update_prompted_client';
+  static const String kServerUpdatePromptedServer =
+      'server_update_prompted_server';
 
   /// 桌面端关闭主窗口时驻留系统托盘（设置→常规→窗口，默认开）。
   /// 手机/鸿蒙无托盘，读取该键无意义。
@@ -1461,6 +1498,13 @@ class AppSettings {
   set updateAutoCheck(bool v) =>
       index.settingsSet(kUpdateAutoCheck, v ? '1' : '0');
 
+  /// 服务端镜像源（默认 Gitea）。
+  ServerImageSource get serverImageSource =>
+      ServerImageSource.parse(index.settingsGet(kServerImageSource));
+
+  set serverImageSource(ServerImageSource v) =>
+      index.settingsSet(kServerImageSource, v.name);
+
   /// 更新提醒延后到期时刻；null=无延后。
   DateTime? get updateSnoozeUntil {
     final ms = int.tryParse(index.settingsGet(kUpdateSnoozeUntilMs) ?? '');
@@ -1489,6 +1533,20 @@ class AppSettings {
       index.settingsGet(kUpdateSkipVersion) ?? '';
 
   set updateSkipVersion(String v) => index.settingsSet(kUpdateSkipVersion, v);
+
+  /// 上次服务端更新 / 版本不一致提示时的客户端版本（空=未提示）。
+  String get serverUpdatePromptedClient =>
+      index.settingsGet(kServerUpdatePromptedClient) ?? '';
+
+  set serverUpdatePromptedClient(String v) =>
+      index.settingsSet(kServerUpdatePromptedClient, v);
+
+  /// 上次服务端更新 / 版本不一致提示时的服务端版本（空=未提示）。
+  String get serverUpdatePromptedServer =>
+      index.settingsGet(kServerUpdatePromptedServer) ?? '';
+
+  set serverUpdatePromptedServer(String v) =>
+      index.settingsSet(kServerUpdatePromptedServer, v);
 
   /// 桌面端主窗口几何（空=无历史记录；编码/校验见 DesktopWindowState）。
   String get windowBounds => index.settingsGet(kWindowBounds) ?? '';
@@ -1775,6 +1833,7 @@ class AppSettings {
     kCloseToTray,
     kUpdateSource,
     kUpdateAutoCheck,
+    kServerImageSource,
     kShortcutWindowBindings,
     kShortcutGlobalBindings,
     kTableColumnWeights,

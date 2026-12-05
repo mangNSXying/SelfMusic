@@ -148,23 +148,39 @@ bool _nameMatchesAbi(String name, String abi) {
   };
 }
 
-/// 解析 GitHub / Gitea 的 releases 响应。
-///
-/// 过滤草稿与预发布，按版本号取最高者；[data] 非预期结构返回 null。
-ReleaseInfo? parseLatestRelease(Object? data) {
+/// 归一化发布 tag：去掉首尾空白与 `v` / `V` 前缀。
+String normalizeVersionTag(String tag) {
+  var s = tag.trim();
+  if (s.startsWith('v') || s.startsWith('V')) s = s.substring(1);
+  return s;
+}
+
+/// 解析 GitHub / Gitea 的 releases 响应，返回所有非草稿 / 非预发布项。
+List<ReleaseInfo> parseReleases(Object? data) {
   final list = _releaseList(data);
-  if (list == null) return null;
-  ReleaseInfo? best;
+  if (list == null) return const [];
+  final releases = <ReleaseInfo>[];
   for (final raw in list) {
     if (raw is! Map) continue;
     final info = _parseRelease(raw);
-    if (info == null) continue;
+    if (info != null) releases.add(info);
+  }
+  return releases;
+}
+
+ReleaseInfo? _pickLatest(Iterable<ReleaseInfo> releases) {
+  ReleaseInfo? best;
+  for (final info in releases) {
     if (best == null || compareVersions(info.tag, best.tag) > 0) {
       best = info;
     }
   }
   return best;
 }
+
+/// 解析并取版本号最高的发布；[data] 非预期结构返回 null。
+ReleaseInfo? parseLatestRelease(Object? data) =>
+    _pickLatest(parseReleases(data));
 
 List<dynamic>? _releaseList(Object? data) {
   if (data is List) return data;
@@ -229,8 +245,8 @@ class UpdateService {
           'https://api.github.com/repos/mangNSXying/SelfMusic/releases',
       };
 
-  /// 拉取最新版本；无发布或全部被过滤时返回 null。
-  Future<ReleaseInfo?> fetchLatest(UpdateSource source) async {
+  /// 拉取发布列表（已过滤草稿 / 预发布）。
+  Future<List<ReleaseInfo>> fetchReleases(UpdateSource source) async {
     final resp = await _dio.get<dynamic>(
       releasesApiUrl(source),
       // GitHub 用 per_page、Gitea 用 limit；多传的参数会被忽略。
@@ -240,6 +256,23 @@ class UpdateService {
         'Accept': 'application/json',
       }),
     );
-    return parseLatestRelease(resp.data);
+    return parseReleases(resp.data);
+  }
+
+  /// 拉取最新版本；无发布或全部被过滤时返回 null。
+  Future<ReleaseInfo?> fetchLatest(UpdateSource source) async =>
+      _pickLatest(await fetchReleases(source));
+
+  /// 按版本号找发布（服务端更新弹窗复用同一份更新说明）。
+  ///
+  /// tag 的 `v` / `V` 前缀会被忽略；找不到返回 null。
+  Future<ReleaseInfo?> fetchByVersion(
+      UpdateSource source, String version) async {
+    final target = normalizeVersionTag(version);
+    if (target.isEmpty) return null;
+    for (final release in await fetchReleases(source)) {
+      if (normalizeVersionTag(release.tag) == target) return release;
+    }
+    return null;
   }
 }

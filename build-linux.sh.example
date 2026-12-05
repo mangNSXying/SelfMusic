@@ -9,7 +9,16 @@
 # 用法：bash build-linux.sh [额外 flutter build 参数]
 set -euo pipefail
 
-cd "$(dirname "$0")/frontend"
+# 版本号单一来源：先同步 pubspec.yaml / pom.xml，再读 pubspec 出包名。
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+DART_BIN=${DART_BIN:-dart}
+command -v "$DART_BIN" >/dev/null 2>&1 || {
+    echo "找不到 dart（Flutter SDK 未加入 PATH；可用 DART_BIN 指定）" >&2
+    exit 1
+}
+"$DART_BIN" "$ROOT_DIR/tool/version.dart" sync
+
+cd "$ROOT_DIR/frontend"
 
 # 用 FVM 等独立 SDK 时改成对应的 flutter 可执行文件路径。
 FLUTTER_BIN=${FLUTTER_BIN:-flutter}

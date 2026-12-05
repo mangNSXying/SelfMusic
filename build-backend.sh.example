@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# 构建后端镜像并启动部署目录下的 compose。
+# 源文件不入库，模板见本文件；复制为 build-backend.sh 后按需改部署目录。
+set -euo pipefail
+
+# 版本号单一来源：先同步后端 pom.xml（客户端 pubspec.yaml 也会同步）。
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+DART_BIN=${DART_BIN:-dart}
+command -v "$DART_BIN" >/dev/null 2>&1 || {
+    echo "找不到 dart（Flutter SDK 未加入 PATH；可用 DART_BIN 指定）" >&2
+    exit 1
+}
+"$DART_BIN" "$ROOT_DIR/tool/version.dart" sync
+
+# 注入服务端构建信息（/meta/server 的 version / commit / builtAt）。
+export APP_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+export APP_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+cd "$ROOT_DIR"
+docker compose build backend
+
+# 改成实际部署目录（例如 README 里的部署路径）。
+cd ~/ServerConfig/Docker/SelfMusic
+docker compose up

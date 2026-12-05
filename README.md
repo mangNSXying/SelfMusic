@@ -248,7 +248,18 @@ sudo nginx -t && sudo nginx -s reload
 
 ```bash
 git pull
+dart tool/version.dart sync
 docker compose --env-file .env up -d --build backend
+```
+
+镜像部署时，compose 的 backend 二选一：
+
+```yaml
+# 国内 / 自建 Gitea（需先 docker login，包公开时客户端可匿名检查）
+image: gitea.shamiko.site/shamiko/selfmusic-backend:<tag>
+
+# 海外 Docker Hub
+image: leeshamiko/selfmusic-backend:<tag>
 ```
 
 Flyway 会在启动时自动迁移表结构。升级前建议备份 MySQL 与 `.env`：
@@ -256,6 +267,20 @@ Flyway 会在启动时自动迁移表结构。升级前建议备份 MySQL 与 `.
 ```bash
 mysqldump -h <DB_HOST> -u <DB_USER> -p selfmusic > selfmusic-$(date +%F).sql
 ```
+
+##### 版本号约定
+
+根目录 `VERSION` 是唯一版本源（当前 `1.1.0+7`）：
+
+- `dart tool/version.dart sync` 写入 `frontend/pubspec.yaml`（`X.Y.Z+build`）与 `backend/pom.xml`（`X.Y.Z`，去掉 `+build`）。
+- `dart tool/version.dart check` 校验两端一致，不一致返回非零；所有 build 脚本（`build-*.sh.example` / `build-windows.ps1.example` / `build-ohos.ps1.example` / `build-backend.sh`）构建前自动 sync。
+- 服务端镜像双线：`gitea.shamiko.site/shamiko/selfmusic-backend:X.Y.Z`（Gitea，国内/自建）与 `leeshamiko/selfmusic-backend:X.Y.Z`（Docker Hub，海外），两边 `latest` 同 digest。发布用 `release-backend.sh.example` 双推。
+- 客户端 `设置 → 网络 → 服务端 → 镜像源` 单独选择 Gitea / Docker Hub，只查所选源、不自动回退；Gitea 容器包需设为公开。
+- `release.md` 与 Gitea/GitHub release 是两端共用的更新说明，不单独维护服务端更新日志。
+
+发布时只改 `VERSION`，sync 后构建。客户端「设置 → 网络 → 服务端 → 服务端版本」可查看当前服务端版本 / 构建信息，并按「镜像源」从 Gitea / Docker Hub tags 手动检查新版本；弹窗同时给出镜像与源码构建两种升级命令，客户端/服务端版本不一致时提示一并升级。服务端更新/版本不一致自动提示按（客户端版本, 服务端版本）去重：同一组合只弹一次，任一版本更新后重置；手动点行始终可打开。升级前请备份数据库。
+
+> 构建期对齐由 `VERSION` + `sync` 保证；已部署的旧客户端 / 旧服务端仍可能在运行时版本不一致，弹窗的「建议一并升级」只是提示，不阻断使用。
 
 #### 服务与端口
 

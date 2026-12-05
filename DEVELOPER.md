@@ -24,6 +24,7 @@
 - [API 设计](#api-设计)
 - [后端开发](#后端开发)
   - [后端模块与选型](#后端模块与选型)
+- [版本号与发布约定](#版本号与发布约定)
 - [前端开发](#前端开发)
   - [平台收口层](#平台收口层libplatform)
   - [客户端播放源（Source 抽象层）](#客户端播放源source-抽象层)
@@ -316,7 +317,7 @@ selfmusic/
 | POST | `/auth/pair` | `{pairing_token, device_name, platform}` → `{client_id, access_token, refresh_token, expires_in=86400, refresh_expires_in=2592000}`；主令牌错误 `code=40100` |
 | POST | `/auth/refresh` | 匿名白名单；`{refresh_token}` → 轮换式换发；无效 / 过期 `code=40102` |
 | POST | `/auth/unpair` | 自我注销（吊销当前设备） |
-| GET | `/meta/server` | 版本、ffmpeg 可用性、转码并发水位、设备数、事件 cursor |
+| GET | `/meta/server` | 版本 / commit / 构建时间 / API 级别、ffmpeg 可用性、转码并发水位、设备数、事件 cursor |
 
 ### 无状态转码代理
 
@@ -434,7 +435,7 @@ domain/      JPA 实体（Playlist/PlaylistItem/PlayState/SongState/Device/SyncE
 playlist/    PlaylistController（歌单 CRUD + 条目增删改）
 sync/        SyncController(pull/push) + SyncService(幂等去重/LWW/correction) + PushEvent + SyncEventTypes
 transcode/   TranscodeService（并发门控 + ffmpeg 探测）+ TranscodeController + ssh/（sshj SFTP 回源）+ smb/（smbj SMB 回源）
-meta/        MetaController（GET /meta/server）
+meta/        MetaController（GET /meta/server）+ ServerBuildInfo（版本/commit/构建时间/API 级别）
 ```
 
 技术选型：
@@ -450,7 +451,38 @@ meta/        MetaController（GET /meta/server）
 
 > 说明：`jaudiotagger` 曾出现于早期选型记录，但**后端并未引入、也无任何音频标签代码**——音频元数据标签全部在 Flutter 客户端用 Dart 实现（见「[客户端扫描与元数据](#客户端扫描与元数据实现要点)」），服务端既没有曲库也没有流媒体（阶段 6 起仅有无状态转码代理）；**不用 Lombok**（全量手写 getter/setter/Logger，规避新版 Java 语言服务器注释处理器不兼容）。
 
-Docker 镜像：prod 基座 `eclipse-temurin:21-jre`（复用基镜像自带 `ubuntu` 用户，暴露 8080，含 ffmpeg）；dev 基座 `maven:3.9-eclipse-temurin-21`（含 ffmpeg）。环境变量实际读取：`DB_HOST/DB_PORT/DB_NAME/DB_USERNAME/DB_PASSWORD`、`PAIRING_TOKEN`、`CACHE_MAX_MIB`、`CACHE_SONG_LIMIT`、`TRANSCODE_MAX_CONCURRENCY`（见「[配置说明](#配置说明)」）。
+Docker 镜像：prod 基座 `eclipse-temurin:21-jre`（复用基镜像自带 `ubuntu` 用户，暴露 8080，含 ffmpeg）；dev 基座 `maven:3.9-eclipse-temurin-21`（含 ffmpeg）。环境变量实际读取：`DB_HOST/DB_PORT/DB_NAME/DB_USERNAME/DB_PASSWORD`、`PAIRING_TOKEN`、`CACHE_MAX_MIB`、`CACHE_SONG_LIMIT`、`TRANSCODE_MAX_CONCURRENCY`（见「[配置说明](#配置说明)」）。构建信息由 `spring-boot:build-info` 生成（版本 + 构建时间），`APP_COMMIT` 由 `build-backend.sh` 通过 Docker build arg 注入；`APP_VERSION` / `APP_BUILD_TIME` 可覆盖。`spring-boot:run` 下版本回退 `dev`。
+
+---
+
+## 版本号与发布约定
+
+**唯一版本源：仓库根目录 `VERSION`（`X.Y.Z+build`）。客户端与后端共用同一个产品版本号，共用同一份更新说明。**
+
+| 位置 | 形式 | 说明 |
+|---|---|---|
+| `VERSION` | `X.Y.Z+build` | 唯一事实源；`+build` 只用于客户端 |
+| `frontend/pubspec.yaml` | `version: X.Y.Z+build` | 由 `dart tool/version.dart sync` 写入 |
+| `backend/pom.xml` | `<version>X.Y.Z</version>` | 由 sync 写入，只取 `+` 前的核心版本 |
+| 镜像双线 | `gitea.shamiko.site/shamiko/selfmusic-backend:X.Y.Z` / `leeshamiko/selfmusic-backend:X.Y.Z` + `latest` | 同一镜像双推，两边 `latest` 必须同 digest；Gitea 容器包需公开 |
+| 发布说明 | `release.md` / Gitea·GitHub release | 两端共用一份正文，不维护服务端专用 notes |
+
+发布检查清单：
+
+1. 改根目录 `VERSION`，运行 `dart tool/version.dart sync`（所有 build 脚本也会自动 sync）。
+2. 运行 `dart tool/version.dart check`，确认 `pubspec.yaml` / `pom.xml` 一致。
+3. 更新 `release.md`，发布 Gitea/GitHub release 时正文与之一致。
+4. 后端 `build-backend.sh` 注入 `APP_COMMIT`；`mvn package` 生成 build-info（版本 + 构建时间）。
+5. 发布镜像：`release-backend.sh.example` 同一本地镜像双推 Gitea 与 Docker Hub 的 `<version>` / `latest`（两边同 digest）；不要复用已发布 tag。
+   - Gitea 前置：`docker login gitea.shamiko.site`（PAT，`write:package`）；容器包设为公开。
+   - Docker Hub 前置：`docker login`。
+6. 客户端「设置 → 网络 → 服务端 → 版本信息」按「镜像源」设置显示所选源（Gitea / Docker Hub）的最新版本；核心版本不一致时提示一并升级。
+
+> 后端 Docker build context 只有 `backend/`，Dockerfile 看不到根目录 `VERSION`，所以必须在 `docker compose build` 前 sync（`build-backend.sh` 已做）。构建脚本默认调用 PATH 里的 `dart`；FVM / 独立 SDK 可用 `DART_BIN=/path/to/dart` 指定。后端 `ServerBuildInfo` 的版本优先级：`APP_VERSION` → build-info → jar 清单 `Implementation-Version` → `dev`。当前 `VERSION` 为 `1.1.0+7`，`pom.xml` 已同步为 `1.1.0`；Docker Hub 已有 `1.1.0` 镜像，Gitea 首次发布时创建公开容器包。若要发布新后端请先 bump `VERSION`，避免覆盖已发布 tag。
+>
+> 客户端更新源（`update_source`：Gitea/GitHub）与服务端镜像源（`server_image_source`：Gitea/Docker Hub）是两个独立设置；服务端检查只查所选镜像源，**不自动回退**。`server_image_source` 默认 `gitea`，进 `knownKeys`（随设置导出/导入），不参与多设备同步。
+>
+> 运行时兜底：构建期 sync 只保证同一批产物版本一致；已部署的旧客户端 / 旧服务端仍可能混用。服务端版本弹窗会对比客户端 `AppVersion` 与 `/meta/server` 的核心版本，不一致时提示「建议一并升级」，不阻断使用，也不替代构建期对齐。自动提示按（客户端版本, 服务端版本）去重：同一组合只弹一次，任一版本变化后重置；去重状态存 `server_update_prompted_client` / `server_update_prompted_server`，本机键，不进 `knownKeys`、不随设置导出/同步。
 
 ---
 

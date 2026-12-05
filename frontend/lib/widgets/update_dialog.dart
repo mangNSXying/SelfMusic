@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../services/haptics.dart';
 import '../services/update_service.dart';
-import 'app_dialog_actions.dart';
 import '../theme/app_spacing.dart';
+import 'update_dialog_shell.dart';
 
 /// 更新弹窗的用户选择。
 enum UpdateDialogResult {
@@ -32,37 +32,11 @@ Future<UpdateDialogResult> showUpdateDialog(
   final result = await showDialog<UpdateDialogResult>(
     context: context,
     builder: (c) {
-      final theme = Theme.of(c);
-      final cs = theme.colorScheme;
-      final body = release.body.trim();
-      return AlertDialog(
-        title: Text('发现新版本 ${release.versionLabel}'),
-        content: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              '当前版本 $currentVersion',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: cs.onSurface.withValues(alpha: 0.6),
-              ),
-            ),
-            const SizedBox(height: kSpace12),
-            // 更新说明可能很长：限定高度并独立滚动，不把按钮挤出屏幕。
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 320),
-              child: SingleChildScrollView(
-                child: SelectableText(
-                  body.isEmpty ? '该版本未提供更新说明。' : body,
-                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
-                ),
-              ),
-            ),
-          ],
-        ),
+      return UpdateDialogShell(
+        title: '发现新版本 ${release.versionLabel}',
         // 四个按钮沿用全局主题样式（合计约 328dp），窄屏动作区放不下一行；
         // 统一经 appDialogActionGroup 的 Wrap 折返，而不是 OverflowBar 竖排。
-        actions: appDialogActionGroup([
+        actions: [
           TextButton(
             onPressed: () {
               Haptics.fire(HapticStrength.light);
@@ -91,7 +65,18 @@ Future<UpdateDialogResult> showUpdateDialog(
             },
             child: const Text('更新'),
           ),
-        ]),
+        ],
+        content: [
+          UpdateInfoField(label: '当前版本', value: currentVersion),
+          const SizedBox(height: kSpace12),
+          // 更新说明可能很长：限定高度并独立滚动，不把按钮挤出屏幕。
+          UpdateReleaseNotes(
+            body: release.body,
+            title: '更新说明',
+            maxHeight: 320,
+            emptyText: '该版本未提供更新说明。',
+          ),
+        ],
       );
     },
   );

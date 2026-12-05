@@ -95,13 +95,47 @@ void main() {
     expect(settings.updateSkipVersion, isEmpty);
   });
 
+  test('服务端镜像源默认 Gitea，切换后持久化', () {
+    final settings = AppSettings(index);
+    expect(settings.serverImageSource, ServerImageSource.gitea);
+
+    settings.serverImageSource = ServerImageSource.dockerHub;
+    expect(AppSettings(index).serverImageSource, ServerImageSource.dockerHub);
+
+    expect(ServerImageSource.parse(null), ServerImageSource.gitea);
+    expect(ServerImageSource.parse('bogus'), ServerImageSource.gitea);
+  });
+
+  test('服务端提示去重键往返，且不进 knownKeys', () {
+    final settings = AppSettings(index);
+    expect(settings.serverUpdatePromptedClient, isEmpty);
+    expect(settings.serverUpdatePromptedServer, isEmpty);
+
+    settings.serverUpdatePromptedClient = '1.1.0+7';
+    settings.serverUpdatePromptedServer = '1.1.0';
+    expect(AppSettings(index).serverUpdatePromptedClient, '1.1.0+7');
+    expect(AppSettings(index).serverUpdatePromptedServer, '1.1.0');
+
+    expect(
+      AppSettings.knownKeys,
+      isNot(contains(AppSettings.kServerUpdatePromptedClient)),
+    );
+    expect(
+      AppSettings.knownKeys,
+      isNot(contains(AppSettings.kServerUpdatePromptedServer)),
+    );
+  });
+
   test('用户设置项进 knownKeys，提醒状态不进', () {
     expect(AppSettings.knownKeys, contains(AppSettings.kUpdateSource));
     expect(AppSettings.knownKeys, contains(AppSettings.kUpdateAutoCheck));
+    expect(AppSettings.knownKeys, contains(AppSettings.kServerImageSource));
     for (final local in [
       AppSettings.kUpdateSnoozeUntilMs,
       AppSettings.kUpdateSnoozeVersion,
       AppSettings.kUpdateSkipVersion,
+      AppSettings.kServerUpdatePromptedClient,
+      AppSettings.kServerUpdatePromptedServer,
     ]) {
       expect(AppSettings.knownKeys, isNot(contains(local)),
           reason: '本机提醒状态，不随设置导出/同步：$local');

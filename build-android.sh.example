@@ -6,7 +6,17 @@
 # 注意：flutter run / app-debug.apk 是 debug 包，含 JIT 快照与全部 ABI，约 200MB，勿用于分发。
 # 源文件不入库，模板见本文件；复制为 build-android.sh 后按需改产物拷贝段。
 set -euo pipefail
-cd "$(dirname "$0")/frontend"
+
+# 版本号单一来源：先同步 pubspec.yaml / pom.xml，再读 pubspec 出包名。
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+DART_BIN=${DART_BIN:-dart}
+command -v "$DART_BIN" >/dev/null 2>&1 || {
+    echo "找不到 dart（Flutter SDK 未加入 PATH；可用 DART_BIN 指定）" >&2
+    exit 1
+}
+"$DART_BIN" "$ROOT_DIR/tool/version.dart" sync
+
+cd "$ROOT_DIR/frontend"
 
 # 版本号取 pubspec.yaml 的 version 主段（去掉 +build）。
 VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)"

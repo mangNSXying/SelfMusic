@@ -20,14 +20,11 @@ int pickSnoozeDays(Random random) =>
     kUpdateSnoozeMinDays +
     random.nextInt(kUpdateSnoozeMaxDays - kUpdateSnoozeMinDays + 1);
 
-/// 打开线上发布页/下载直链（外部浏览器）。
-///
-/// 优先当前平台对应的资产直链，找不到才回退发布页；两者皆失败时 toast 提示。
-Future<void> openReleaseDownload(ReleaseInfo release) async {
-  final downloadUrl = selectDownloadUrl(release);
-  final target = downloadUrl ?? release.pageUrl;
+/// 打开外部链接（浏览器/系统应用）：鸿蒙走原生桥，其余走 url_launcher。
+Future<void> openExternalUrl(String url) async {
+  final target = url.trim();
   if (target.isEmpty) {
-    AppToast.show('未找到可用的下载链接');
+    AppToast.show('链接为空');
     return;
   }
   // 鸿蒙：url_launcher 无平台实现，必须走原生桥的 startAbility（浏览器）。
@@ -38,7 +35,7 @@ Future<void> openReleaseDownload(ReleaseInfo release) async {
   }
   final uri = Uri.tryParse(target);
   if (uri == null) {
-    AppToast.show('下载链接无效：$target');
+    AppToast.show('链接无效：$target');
     return;
   }
   try {
@@ -47,9 +44,21 @@ Future<void> openReleaseDownload(ReleaseInfo release) async {
       if (ok) return;
     }
   } catch (e) {
-    debugPrint('打开下载链接失败：$e');
+    debugPrint('打开链接失败：$e');
   }
   AppToast.show('无法打开浏览器，请手动访问：$target');
+}
+
+/// 打开线上发布页/下载直链（外部浏览器）。
+///
+/// 优先当前平台对应的资产直链，找不到才回退发布页；两者皆失败时 toast 提示。
+Future<void> openReleaseDownload(ReleaseInfo release) async {
+  final target = selectDownloadUrl(release) ?? release.pageUrl;
+  if (target.isEmpty) {
+    AppToast.show('未找到可用的下载链接');
+    return;
+  }
+  await openExternalUrl(target);
 }
 
 /// 检查更新的结果分类（便于调用方决定提示文案）。

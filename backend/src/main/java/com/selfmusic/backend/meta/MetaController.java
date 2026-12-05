@@ -13,8 +13,8 @@ import java.util.Map;
 
 /**
  * 服务端元信息（阶段6，DEVELOPER.md「API 设计」）：
- * {@code GET /api/v1/meta/server} —— 版本、ffmpeg 可用性、转码并发水位、
- * 设备数与事件 cursor。需认证。
+ * {@code GET /api/v1/meta/server} —— 版本 / 构建信息、ffmpeg 可用性、
+ * 转码并发水位、设备数与事件 cursor。需认证。
  */
 @RestController
 @RequestMapping("/api/v1/meta")
@@ -23,29 +23,30 @@ public class MetaController {
     private final TranscodeService transcodeService;
     private final DeviceRepository deviceRepository;
     private final SyncEventRepository syncEventRepository;
+    private final ServerBuildInfo buildInfo;
 
     public MetaController(TranscodeService transcodeService,
                           DeviceRepository deviceRepository,
-                          SyncEventRepository syncEventRepository) {
+                          SyncEventRepository syncEventRepository,
+                          ServerBuildInfo buildInfo) {
         this.transcodeService = transcodeService;
         this.deviceRepository = deviceRepository;
         this.syncEventRepository = syncEventRepository;
+        this.buildInfo = buildInfo;
     }
 
     @GetMapping("/server")
     public ApiResponse<Map<String, Object>> server() {
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("version", appVersion());
+        data.put("version", buildInfo.version());
+        data.put("commit", buildInfo.commit());
+        data.put("builtAt", buildInfo.builtAt());
+        data.put("apiLevel", buildInfo.apiLevel());
         data.put("ffmpegAvailable", transcodeService.isFfmpegAvailable());
         data.put("transcodeMaxConcurrency", transcodeService.getMaxConcurrency());
         data.put("transcodeActive", transcodeService.activeCount());
         data.put("deviceCount", deviceRepository.count());
         data.put("eventCursor", syncEventRepository.maxSeq());
         return ApiResponse.ok(data);
-    }
-
-    private static String appVersion() {
-        String v = MetaController.class.getPackage().getImplementationVersion();
-        return v != null ? v : "dev";
     }
 }

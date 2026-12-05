@@ -33,6 +33,14 @@ if (-not (Get-Command nuget.exe -ErrorAction SilentlyContinue)) {
     Write-Host '[提示] PATH 里没有 nuget.exe；首次构建 permission_handler_windows 可能卡在下载 CppWinRT 头。'
 }
 
+# 版本号单一来源：先同步 pubspec.yaml / pom.xml，再读 pubspec 出包名。
+$Dart = Join-Path $FlutterDir 'dart.bat'
+if (-not (Test-Path $Dart)) { $Dart = 'dart' }
+& $Dart (Join-Path $PSScriptRoot 'tool/version.dart') sync
+if ($LASTEXITCODE -ne 0) {
+    throw "版本同步失败（exit $LASTEXITCODE）"
+}
+
 $Frontend = Join-Path $PSScriptRoot 'frontend'
 Push-Location $Frontend
 try {

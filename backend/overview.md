@@ -100,22 +100,54 @@ curl http://localhost:18088/api/v1/health
 | `TRANSCODE_MAX_CONCURRENCY` | `2` | 转码并发上限（1–32），超限 429 |
 | `TZ` | `Asia/Shanghai` | 建议 `Asia/Shanghai` |
 
+> 构建信息：`/api/v1/meta/server` 的 `version` / `commit` / `builtAt` / `apiLevel` 在镜像构建时生成。`mvn package` 通过 Spring Boot `build-info` 写入版本与构建时间；`APP_COMMIT` 由 `build-backend.sh` 导出为 Docker build arg，`APP_VERSION` / `APP_BUILD_TIME` 可覆盖。`spring-boot:run` 下版本回退 `dev`。
+
 ## 接口速览
 
 | 路径 | 认证 | 说明 |
 |------|------|------|
 | `GET /api/v1/health` | 匿名 | 健康检查 |
 | `POST /api/v1/auth/pair` / `/refresh` | 匿名 | 设备配对 / 刷新令牌 |
-| `GET /api/v1/meta/server` | Bearer | 版本、ffmpeg 可用性、转码水位、设备数 |
+| `GET /api/v1/meta/server` | Bearer | 版本 / commit / 构建时间 / API 级别、ffmpeg 可用性、转码水位、设备数 |
 | 同步 / 歌单 / 设备管理 | Bearer | 完整契约见源码仓库 DEVELOPER.md「API 设计」 |
 
 ## 镜像信息
 
-- 标签：`1.0.0`、`latest`
+- 镜像（双线，同一镜像同 digest）：
+  - Gitea Container Registry：`gitea.shamiko.site/shamiko/selfmusic-backend`（国内 / 自建；需 Gitea ≥ 1.17，容器包设为公开）
+  - Docker Hub：`leeshamiko/selfmusic-backend`（https://hub.docker.com/r/leeshamiko/selfmusic-backend，海外）
+- 标签：`<产品版本>`、`latest`；与客户端 `frontend/pubspec.yaml` 的核心版本一致，两边 `latest` 与最新版本 tag 必须同 digest
 - 架构：`linux/amd64`
 - 端口：容器内 `8080`
 - 以非 root（UID 1000）运行；镜像已内置 ffmpeg
 - 无数据卷：所有状态在 MySQL，容器可随时重建
+
+> Gitea 发布前置：`docker login gitea.shamiko.site`（Personal Access Token，`write:package`）；反向代理放行 `/v2/` 并放大上传 body / 超时；容器包设为公开，客户端才能匿名查询 `/v2/.../tags/list`。发布用 `release-backend.sh.example`，同一本地镜像双推 Gitea 与 Docker Hub。
+
+## 版本号约定与升级
+
+客户端与后端共用同一个产品版本号 `MAJOR.MINOR.PATCH`，唯一版本源是仓库根目录 `VERSION`。发布前运行 `dart tool/version.dart sync` 写入 `frontend/pubspec.yaml`（`X.Y.Z+build`）与 `backend/pom.xml`（`X.Y.Z`）；`check` 用于校验一致性。后端 Docker build context 只有 `backend/`，Dockerfile 看不到根目录 `VERSION`，必须在 `docker compose build` 前 sync（`build-backend.sh` 已做）。两端镜像 tag 与 `latest` 同版本，`release.md` / Release 正文两端共用。
+
+客户端「设置 → 网络 → 服务端 → 服务端版本」会按「镜像源」设置读取 Gitea Container Registry 或 Docker Hub 的 tags 检查最新版本，并给出对应镜像命令。改了根目录 `VERSION` 后，先运行 `dart tool/version.dart sync`（`build-backend.sh` 会自动执行）：
+
+```bash
+# 使用 Gitea 镜像（compose 的 backend 需配置 image: gitea.shamiko.site/shamiko/selfmusic-backend:<tag|latest>）
+docker compose --env-file .env pull backend
+docker compose --env-file .env up -d backend
+
+# 使用 Docker Hub 镜像（compose 的 backend 需配置 image: leeshamiko/selfmusic-backend:<tag|latest>）
+docker compose --env-file .env pull backend
+docker compose --env-file .env up -d backend
+
+# 从源码构建（本仓库自带的 compose）
+git pull
+dart tool/version.dart sync
+docker compose --env-file .env up -d --build backend
+```
+
+> 客户端的「镜像源」在 设置 → 网络 → 服务端 中单独选择 Gitea / Docker Hub，只查所选源，不自动回退；Gitea 包未公开或 `/v2/` 不可达时请切到 Docker Hub。
+
+升级前备份 MySQL；Flyway 启动时自动迁移，只前进不回滚。
 
 ## 许可 / 源码
 

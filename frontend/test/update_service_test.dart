@@ -1,6 +1,10 @@
+import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:selfmusic/data/local/app_settings.dart';
 import 'package:selfmusic/services/update_checker.dart';
 import 'package:selfmusic/services/update_service.dart';
 
@@ -111,6 +115,73 @@ void main() {
       expect(parseLatestRelease({'message': 'Not Found'}), isNull);
       expect(parseLatestRelease('[]'), isNull);
     });
+
+    test('parseReleases 返回多条并过滤草稿 / 预发布', () {
+      final releases = parseReleases([
+        ...sample,
+        {
+          'tag_name': '9.9.9',
+          'draft': false,
+          'prerelease': true,
+          'assets': const [],
+        },
+        {
+          'tag_name': '8.8.8',
+          'draft': true,
+          'prerelease': false,
+          'assets': const [],
+        },
+      ]);
+      expect(releases.map((e) => e.tag), ['1.0.2', '1.0.3']);
+    });
+
+    test('normalizeVersionTag 去掉 v 前缀与空白', () {
+      expect(normalizeVersionTag(' v1.1.0 '), '1.1.0');
+      expect(normalizeVersionTag('V2.0.0'), '2.0.0');
+      expect(normalizeVersionTag('1.1.0'), '1.1.0');
+    });
+  });
+
+  group('按版本取发布', () {
+    late UpdateService service;
+
+    setUp(() {
+      final dio = Dio(BaseOptions(baseUrl: 'https://releases.test'))
+        ..httpClientAdapter = _ReleasesAdapter([
+          {
+            'tag_name': 'v1.1.0',
+            'name': 'release_1.1.0+8',
+            'body': '两端共用的更新说明',
+            'html_url': 'https://example.test/1.1.0',
+            'draft': false,
+            'prerelease': false,
+            'assets': const [],
+          },
+          {
+            'tag_name': '1.0.3',
+            'name': 'release_1.0.3+5',
+            'body': '旧版本',
+            'html_url': 'https://example.test/1.0.3',
+            'draft': false,
+            'prerelease': false,
+            'assets': const [],
+          },
+        ]);
+      service = UpdateService(dio: dio);
+    });
+
+    test('按版本号匹配并返回共用更新说明', () async {
+      final release = await service.fetchByVersion(UpdateSource.gitea, '1.1.0');
+      expect(release, isNotNull);
+      expect(release!.tag, 'v1.1.0');
+      expect(release.body, '两端共用的更新说明');
+      expect(release.pageUrl, 'https://example.test/1.1.0');
+    });
+
+    test('版本不存在 / 空版本返回 null', () async {
+      expect(await service.fetchByVersion(UpdateSource.gitea, '9.9.9'), isNull);
+      expect(await service.fetchByVersion(UpdateSource.gitea, '  '), isNull);
+    });
   });
 
   group('下载链接选择', () {
@@ -181,4 +252,28 @@ void main() {
       expect(seen, containsAll([3, 4, 5, 6, 7]));
     });
   });
+}
+
+class _ReleasesAdapter implements HttpClientAdapter {
+  _ReleasesAdapter(this.data);
+
+  final Object data;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    return ResponseBody.fromString(
+      jsonEncode(data),
+      200,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }

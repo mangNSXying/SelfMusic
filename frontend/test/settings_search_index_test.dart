@@ -7,6 +7,8 @@ void main() {
     expect(searchSettings('应用内音量').first.label, '应用音量');
     expect(searchSettings('自签名').first.label, '信任自签名');
     expect(searchSettings('配对服务器').first.label, '配对服务端');
+    expect(searchSettings('服务端版本').first.label, '服务端版本');
+    expect(searchSettings('镜像源').first.label, '镜像源');
     expect(searchSettings('通知栏播放控制').first.label, '通知栏控制');
     expect(
       searchSettings('缓存上限').any((e) => e.label == '体积上限'),

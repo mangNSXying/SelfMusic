@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# 发布后端镜像：同一镜像双推到 Gitea Container Registry 与 Docker Hub。
+#
+# 前置登录：
+#   docker login gitea.shamiko.site   # 用户名 + PAT（write:package）
+#   docker login                      # Docker Hub
+#
+# 源文件不入库，模板见本文件；复制为 release-backend.sh 后按需改 registry/图片名。
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+DART_BIN=${DART_BIN:-dart}
+command -v "$DART_BIN" >/dev/null 2>&1 || {
+    echo "找不到 dart（Flutter SDK 未加入 PATH；可用 DART_BIN 指定）" >&2
+    exit 1
+}
+"$DART_BIN" "$ROOT_DIR/tool/version.dart" sync
+
+VERSION="$(head -n1 "$ROOT_DIR/VERSION" | tr -d '[:space:]')"
+CORE="${VERSION%%+*}"
+if [[ -z "$CORE" ]]; then
+    echo "VERSION 为空或格式无效：$VERSION" >&2
+    exit 1
+fi
+
+LOCAL="selfmusic-backend:$CORE"
+GITEA="gitea.shamiko.site/shamiko/selfmusic-backend"
+DOCKERHUB="leeshamiko/selfmusic-backend"
+
+docker build -t "$LOCAL" "$ROOT_DIR/backend"
+
+for IMAGE in "$GITEA" "$DOCKERHUB"; do
+    docker tag "$LOCAL" "$IMAGE:$CORE"
+    docker tag "$LOCAL" "$IMAGE:latest"
+    docker push "$IMAGE:$CORE"
+    docker push "$IMAGE:latest"
+done
+
+echo "已双推：$GITEA:$CORE / $DOCKERHUB:$CORE"
+echo "提醒：Gitea 容器包需设为公开，客户端才能匿名查 tags/list。"

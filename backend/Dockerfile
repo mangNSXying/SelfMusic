@@ -8,6 +8,13 @@ COPY src ./src
 RUN mvn package -DskipTests -B
 
 FROM eclipse-temurin:21-jre
+# 构建信息注入：版本/构建时间由 build-info 生成，commit 与可选的版本覆盖走构建参数。
+ARG APP_VERSION=""
+ARG APP_COMMIT=""
+ARG APP_BUILD_TIME=""
+ENV APP_VERSION=$APP_VERSION \
+    APP_COMMIT=$APP_COMMIT \
+    APP_BUILD_TIME=$APP_BUILD_TIME
 # 阶段6：无状态转码代理需要 ffmpeg 二进制（dev 镜像已有，此处补齐 prod）。
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 # 复用基镜像自带的 ubuntu 用户（UID 1000，与 Dockerfile.dev / compose user 对齐）：

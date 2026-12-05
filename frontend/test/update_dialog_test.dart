@@ -52,7 +52,8 @@ void main() {
         release: _release('1.0.5'), onResult: (r) => result = r);
 
     expect(find.text('发现新版本 1.0.5'), findsOneWidget);
-    expect(find.text('当前版本 1.0.4'), findsOneWidget);
+    expect(find.text('当前版本'), findsOneWidget);
+    expect(find.text('1.0.4'), findsOneWidget);
     expect(find.textContaining('播放页偶发卡顿'), findsOneWidget);
 
     // 四个按钮齐全。

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:provider/provider.dart';
 
+import '../../data/local/app_settings.dart' show ServerImageSource;
 import '../../providers/auth_provider.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../services/api_client.dart';
@@ -11,7 +12,9 @@ import '../../utils/pairing_key_format.dart';
 import '../../widgets/settings_layout.dart';
 import '../../widgets/settings_section_header.dart';
 import '../../widgets/settings_tile.dart';
+import '../../widgets/single_choice_dialog.dart';
 import 'pairing_screen.dart';
+import 'server_version_tile.dart';
 import 'settings_focus.dart';
 import 'storage_sections.dart';
 import 'sync_section.dart';
@@ -60,6 +63,21 @@ class _NetworkSectionState extends State<NetworkSection> {
         child: child,
       );
 
+  Future<void> _pickServerImageSource() async {
+    final settings = context.read<DirectSourceManager>().settings;
+    final current = settings.serverImageSource;
+    final picked = await showSingleChoiceDialog<ServerImageSource>(
+      context: context,
+      title: '镜像源',
+      values: ServerImageSource.values,
+      current: current,
+      labelOf: (s) => s.label,
+      hintOf: (s) => s.hint,
+    );
+    if (picked == null || picked == current || !mounted) return;
+    setState(() => settings.serverImageSource = picked);
+  }
+
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
@@ -76,6 +94,19 @@ class _NetworkSectionState extends State<NetworkSection> {
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute<void>(builder: (_) => const PairingScreen()),
             ),
+          ),
+        ),
+        _anchor(
+          '服务端版本',
+          const ServerVersionTile(),
+        ),
+        _anchor(
+          '镜像源',
+          SettingsTile.value(
+            title: '镜像源',
+            description: '检查服务端版本时使用的容器镜像仓库',
+            value: directSettings.serverImageSource.label,
+            onTap: _pickServerImageSource,
           ),
         ),
         const SettingsGroupDivider(),

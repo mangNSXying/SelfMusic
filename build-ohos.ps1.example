@@ -20,14 +20,6 @@ $Frontend = (Get-Location).Path
 # ---- 产物统一命名：SelfMusic_<版本>_ohos_<架构>_release.<扩展名> ----
 $AppName = 'SelfMusic'
 $Mode = 'release'
-$Pubspec = Get-Content (Join-Path $Frontend 'pubspec.yaml') -Raw
-$VersionMatch = [regex]::Match($Pubspec, '(?m)^version:\s*([^\s#]+)')
-$Version = if ($VersionMatch.Success) {
-    $VersionMatch.Groups[1].Value.Split('+')[0]
-}
-else {
-    '0.0.0'
-}
 $DistDir = Join-Path $Frontend 'build\dist'
 New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 
@@ -83,6 +75,23 @@ if (-not (Test-Path (Join-Path $DevEco 'sdk'))) {
     Write-Host "[错误] 找不到 DevEco SDK：$(Join-Path $DevEco 'sdk')"
     Write-Host '       请把本脚本顶部 $DevEco 改成本机 DevEco Studio 安装目录。'
     exit 1
+}
+
+# ---- 版本号单一来源：先同步 pubspec.yaml / pom.xml，再读 pubspec 出包名 ----
+$Dart = Join-Path (Split-Path -Parent $Flutter) 'dart.bat'
+if (-not (Test-Path $Dart)) { $Dart = 'dart' }
+& $Dart (Join-Path $PSScriptRoot 'tool/version.dart') sync
+if ($LASTEXITCODE -ne 0) {
+    throw "版本同步失败（exit $LASTEXITCODE）"
+}
+
+$Pubspec = Get-Content (Join-Path $Frontend 'pubspec.yaml') -Raw
+$VersionMatch = [regex]::Match($Pubspec, '(?m)^version:\s*([^\s#]+)')
+$Version = if ($VersionMatch.Success) {
+    $VersionMatch.Groups[1].Value.Split('+')[0]
+}
+else {
+    '0.0.0'
 }
 
 # 先删旧文件再生成：pub get 认为「无改动」时会跳过重写，残留的坏文件
