@@ -483,6 +483,9 @@ class SongTile extends StatelessWidget {
       ),
       onTap: _tap,
       onLongPress: _longPress,
+      // 触感统一由 Haptics 负责；关掉 ListTile 自带反馈，否则长按会
+      // 先被 Feedback.forLongPress 震一次（系统 LONG_PRESS）再叠我们的 confirm。
+      enableFeedback: false,
     );
   }
 
@@ -544,6 +547,9 @@ class SongTile extends StatelessWidget {
       ),
       onTap: _tap,
       onLongPress: _longPress,
+      // 触感统一由 Haptics 负责；关掉 ListTile 自带反馈，否则长按会
+      // 先被 Feedback.forLongPress 震一次（系统 LONG_PRESS）再叠我们的 confirm。
+      enableFeedback: false,
     );
   }
 
@@ -662,6 +668,7 @@ class SongTile extends StatelessWidget {
         ),
         onTap: _tap,
         onLongPress: _longPress,
+        enableFeedback: false,
       );
       return GestureDetector(
         // 桌面右键：在指针处弹出与三点按钮相同的菜单；多选态不响应（与隐藏按钮一致）。

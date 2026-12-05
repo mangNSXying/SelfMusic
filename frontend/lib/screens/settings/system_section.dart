@@ -1,7 +1,9 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/local/app_settings.dart';
@@ -53,6 +55,28 @@ class DesktopAndBackgroundSection extends StatefulWidget {
 
 class _DesktopAndBackgroundSectionState
     extends State<DesktopAndBackgroundSection> {
+  /// 通知权限状态：null=未知/不适用，false=被拒（需要可恢复入口）。
+  ///
+  /// 启动时随播放能力申请一次（见 main.dart），用户当时拒了就此沉默，
+  /// 通知栏播控永远出不来。这里补一个「去系统设置开启」的入口。
+  bool? _notificationDenied;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!kIsWeb && Platform.isAndroid) _refreshNotificationPermission();
+  }
+
+  Future<void> _refreshNotificationPermission() async {
+    try {
+      final granted = await Permission.notification.isGranted;
+      if (!mounted) return;
+      setState(() => _notificationDenied = !granted);
+    } catch (_) {
+      // 权限通道异常：不显示该行，不影响其他设置。
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = context.read<DirectSourceManager>().settings;
@@ -96,6 +120,20 @@ class _DesktopAndBackgroundSectionState
           ),
         ),
         const SettingsGroupNote('仅安卓；关闭不影响后台播放'),
+        if (_notificationDenied == true)
+          _systemAnchor(
+            '通知权限',
+            SettingsTile.action(
+              title: '通知权限',
+              description: '未授权，通知栏播控与锁屏播控无法显示',
+              label: '去开启',
+              onTap: () async {
+                // 系统设置页返回后刷新状态，用户授权后本行自动消失。
+                await openAppSettings();
+                await _refreshNotificationPermission();
+              },
+            ),
+          ),
         const SettingsGroupDivider(),
         const _DesktopLyricsGroup(),
       ],

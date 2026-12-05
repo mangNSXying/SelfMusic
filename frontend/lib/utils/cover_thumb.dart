@@ -151,16 +151,15 @@ Future<void> ensureCoverThumb(String coverPath) async {
 }
 
 /// 删除封面时一并删掉派生缩略图（清理无效封面用），避免孤儿文件。
+///
+/// 删除必须异步：`existsSync` + `deleteSync` 在启动清理循环里逐条跑时是
+/// 主线程同步 IO（真机日志 1.1s stall 的一半来源）。异步失败同样静默：
+/// 删不掉就留着，下次覆盖写。
 void deleteCoverThumb(String coverPath) {
   final thumb = coverThumbPathFor(coverPath);
   _thumbReady.remove(thumb);
   _displayPathCache.remove(coverPath);
-  try {
-    final f = File(thumb);
-    if (f.existsSync()) f.deleteSync();
-  } catch (_) {
-    // 删不掉就留着，下次覆盖写。
-  }
+  File(thumb).delete().ignore(); // 不存在/失败都由 ignore 吞掉。
 }
 
 /// 手动清理已生成的缩略图（设置 → 存储 → 封面缓存「清理缩略图」按钮用）。

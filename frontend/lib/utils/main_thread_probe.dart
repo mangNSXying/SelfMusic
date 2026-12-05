@@ -6,6 +6,11 @@
 // `perfPhase(...)`，探针回调在解阻后才执行，直接读会报「阻塞之后」的阶段。
 // 故这里记录阶段切换时间线，报「停滞窗口开始时」所处的那一阶段（owner）。
 //
+// 生命周期屏蔽（2026-12 真机日志取证）：切后台时系统冻结定时器，回前台后
+// 会算出一个巨大的 gap（日志里 2.7s / 10.8s 两条都夹在
+// PauseActivity→StopActivity→ResumeActivity 之间）。非 resumed 期间停止计
+// 时并丢弃这一跳，避免把「后台冻结」误报成主线程卡顿。
+//
 // 纯 Dart，不依赖 foundation；与 perf_log 一样便于整体删除。
 
 import 'dart:async';
@@ -37,14 +42,29 @@ void perfPhase(String name) {
 
 Timer? _stallTimer;
 
+/// 应用是否处于前台可交互状态。由 [setStallProbeForeground] 维护。
+bool _stallProbeForeground = true;
+
+/// 应用生命周期变化时调用：非前台期间定时器会被系统冻结，必须暂停计时。
+void setStallProbeForeground(bool value) {
+  if (_stallProbeForeground == value) return;
+  _stallProbeForeground = value;
+  // 重新回到前台时重置基线，否则第一跳会把「后台时长」算成一次停滞。
+  _lastStallTickMs = DateTime.now().millisecondsSinceEpoch;
+}
+
+int _lastStallTickMs = DateTime.now().millisecondsSinceEpoch;
+
 /// 启动停滞探针（幂等）。应在 `main()` 最前面调用。
 void startMainThreadStallProbe() {
   if (_stallTimer != null) return;
-  var last = DateTime.now().millisecondsSinceEpoch;
+  _lastStallTickMs = DateTime.now().millisecondsSinceEpoch;
   _stallTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final gap = now - last;
-    last = now;
+    final gap = now - _lastStallTickMs;
+    _lastStallTickMs = now;
+    // 后台冻结期间的心跳不算停滞：解冻后的第一跳必然巨大但与主线程无关。
+    if (!_stallProbeForeground) return;
     if (gap < 250) return;
     // 停滞窗口起点：找到当时生效的阶段（最后一条 atMs <= stallStart）。
     final stallStart = now - gap;

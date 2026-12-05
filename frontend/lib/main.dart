@@ -338,6 +338,8 @@ class _SyncLifecycleObserver extends WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 停滞探针只在可交互前台计时：后台冻结定时器会被误算成主线程卡顿。
+    setStallProbeForeground(state == AppLifecycleState.resumed);
     switch (state) {
       case AppLifecycleState.resumed:
         // 后台期间定时器是停的（见 [SyncEngine.pause]），恢复时补一轮：
