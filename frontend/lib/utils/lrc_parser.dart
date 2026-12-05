@@ -238,38 +238,6 @@ List<LyricLine> mergeRomaji(List<LyricLine> lines, String? romaLrc) {
       .toList();
 }
 
-/// 歌词原文 → 纯文本展示（在线候选详情预览用）：去掉时间标签与元信息行，
-/// 保留其余全部内容（含首个时间标签之前的 `作词/作曲` 块与空行结构）。
-///
-/// 刻意**不**复用 [parseLyrics]：那个函数是给播放用的有损投影（丢元信息、
-/// 丢纯时间行、合并译文），只读预览要的是「原文去掉时间轴的完整样子」。
-String stripLrcForDisplay(String raw) {
-  final src = raw.replaceFirst('\uFEFF', '');
-  final out = <String>[];
-  for (final rawLine in src.split(RegExp(r'\r?\n'))) {
-    final line = rawLine.trim();
-    if (line.isEmpty) {
-      out.add('');
-      continue;
-    }
-    // 元信息行（含 [offset:]）不展示，它们的值不会出现在正文里。
-    if (_metaTag.hasMatch(line)) continue;
-    final tags = _timeTag.allMatches(line).toList();
-    if (tags.isEmpty) {
-      // 未知 `[tag:value]` 也跳过（与解析口径一致，避免露出内部标签）。
-      if (_anyMetaTag.hasMatch(line)) continue;
-      out.add(line);
-      continue;
-    }
-    // 纯时间行保留为空行，维持「间奏有留白」的阅读节奏。
-    out.add(line.substring(tags.last.end).trim());
-  }
-  while (out.isNotEmpty && out.last.isEmpty) {
-    out.removeLast();
-  }
-  return out.join('\n').trim();
-}
-
 /// 解析歌词原文（LRC 或纯文本）。
 ///
 /// - 支持一行多个时间标签 `[mm:ss.xx][mm:ss.xx]文本`；

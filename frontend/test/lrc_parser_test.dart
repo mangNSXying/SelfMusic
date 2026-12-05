@@ -239,22 +239,6 @@ void main() {
     });
   });
 
-  group('详情预览纯文本投影', () {
-    test('去时间标签、保留首块与元信息以外的内容', () {
-      const raw = '[ti:标题]\n[ar:歌手]\n作词 : 某某\n'
-          '[00:01.00]Hello / 你好\n[00:02.00]\n[00:03.00]World';
-      expect(stripLrcForDisplay(raw), '作词 : 某某\nHello / 你好\n\nWorld');
-    });
-
-    test('纯文本原样返回', () {
-      expect(stripLrcForDisplay('第一行\n第二行'), '第一行\n第二行');
-    });
-
-    test('未知标签也去掉', () {
-      expect(stripLrcForDisplay('[kana:か]\n[00:01.00]x'), 'x');
-    });
-  });
-
   group('lyricIndexAt', () {
     final lines = [
       const LyricLine(Duration(seconds: 1), 'a'),

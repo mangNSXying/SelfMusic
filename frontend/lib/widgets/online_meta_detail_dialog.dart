@@ -1,7 +1,11 @@
 /// 歌词/封面/标签候选详情窗（独立弹窗，纯查看；保存/回填仍在主窗底部执行）。
 ///
+/// **信源忠实**：本窗展示的是「即将保存的原始内容」，与「歌词」编辑窗口
+/// 同口径——不做任何有损投影（不剥时间标签、不丢元信息、不拆译文）。有损的
+/// 行级投影只发生在展示层（歌词页、桌面歌词）。
+///
 /// 主窗列表不再内嵌预览，候选行尾「查看」打开本窗：
-/// - [LyricDetailDialog]：完整歌词（解析后逐行）+ 候选元数据；QQ/网易候选
+/// - [LyricDetailDialog]：完整歌词原文 + 候选元数据；QQ/网易候选
 ///   在窗内懒取正文，取到后经 [LyricDetailDialog.onLoaded] 回填主窗列表。
 /// - [CoverDetailDialog]：大图 + 头部 + 元数据；懒取字节，取到后经
 ///   [CoverDetailDialog.onLoaded] 回主窗缓存（保存免二次下载）。
@@ -15,7 +19,6 @@ import 'package:flutter/material.dart';
 
 import '../services/online_meta/online_meta_models.dart';
 import '../utils/duration_format.dart';
-import '../utils/lrc_parser.dart';
 import '../utils/zh_variant.dart';
 import 'app_dialog_actions.dart';
 import '../theme/app_spacing.dart';
@@ -74,28 +77,20 @@ class _LyricDetailDialogState extends State<LyricDetailDialog> {
     if (_text.text != text) _text.text = text;
   }
 
-  /// 解析歌词并拼接展示文本（去时间轴；有译文时附在下一行）。
+  /// 原样展示候选正文——**忠实信源，不做任何投影**。
   ///
-  /// 不复用 [parseLyrics]：那是给播放用的有损投影（丢元信息、丢纯时间行、
-  /// 合并译文），而只读预览要的是「原文去掉时间轴的完整样子」——尤其不能
-  /// 丢掉首个时间标签之前的 `作词/作曲` 块。
+  /// 与「歌词」编辑窗口同口径：时间标签、`[ti:]/[ar:]/[al:]/[by:]` 元信息、
+  /// 首个时间标签前的 `作词/作曲` 块、纯时间行、`原文 / 译文` 分隔符全部
+  /// 原样保留。任何有损处理（去时间轴、拆译文、丢元信息）只应发生在展示层
+  /// （歌词页、桌面歌词），这里若也处理，用户就看不到即将保存的真实内容。
+  ///
+  /// 罗马音是候选的另一份正文（网易 `romalrc`），一并原样附在末尾——它同属
+  /// 本次要保存的信息，藏起来就成了「信息不全」。
   static String _renderLyrics(OnlineLyricCandidate c) {
     final content = c.saveContent;
-    if (content.isEmpty) return '';
-    try {
-      final text = stripLrcForDisplay(content);
-      return text
-          .split('\n')
-          .map((line) {
-            final (original, translation) = splitLyricTranslation(line);
-            return translation == null
-                ? zhDisplay(line)
-                : '${zhDisplay(original)}\n${zhDisplay(translation)}';
-          })
-          .join('\n');
-    } catch (_) {
-      return zhDisplay(content.trim());
-    }
+    final romaji = (c.romaLyrics ?? '').trim();
+    if (romaji.isEmpty) return content;
+    return '$content\n$romaji';
   }
 
   Future<void> _load() async {
@@ -185,8 +180,7 @@ class _LyricDetailDialogState extends State<LyricDetailDialog> {
     if (_loading && !_c.hasContent) {
       return const Center(child: CircularProgressIndicator());
     }
-    final content = _c.saveContent;
-    if (content.isEmpty) {
+    if (!_c.hasContent) {
       return Center(
         child: Text(_error.isEmpty ? '该候选暂无歌词正文' : _error,
             textAlign: TextAlign.center),

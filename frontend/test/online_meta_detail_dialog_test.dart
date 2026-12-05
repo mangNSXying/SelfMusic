@@ -39,7 +39,7 @@ String _fieldText(WidgetTester tester) =>
     tester.widget<TextField>(find.byType(TextField)).controller!.text;
 
 void main() {
-  testWidgets('歌词详情：懒取正文、逐行展示、回填回调', (tester) async {
+  testWidgets('歌词详情：懒取正文、原样展示（含时间标签与元信息）', (tester) async {
     OnlineLyricCandidate? backfilled;
     var calls = 0;
     await tester.pumpWidget(_host(LyricDetailDialog(
@@ -47,7 +47,9 @@ void main() {
       isBest: true,
       ensure: (c) async {
         calls++;
-        return c.withLyrics(syncedLyrics: '[00:01.00]第一行\n[00:02.00]第二行\n');
+        return c.withLyrics(
+            syncedLyrics:
+                '[ti:发如雪]\n[ar:周杰伦]\n作词 : 方文山\n[00:01.00]第一行\n[00:02.00]第二行\n');
       },
       onLoaded: (full) => backfilled = full,
     )));
@@ -55,11 +57,28 @@ void main() {
 
     expect(calls, 1);
     final text = _fieldText(tester);
-    expect(text, contains('第一行'));
-    expect(text, contains('第二行'));
-    expect(text, isNot(contains('[00:01.00]'))); // 已解析去时间轴
+    // 信源忠实：编辑窗口能看到的，这里必须一字不差地看到。
+    expect(text, contains('[ti:发如雪]'));
+    expect(text, contains('[ar:周杰伦]'));
+    expect(text, contains('作词 : 方文山'));
+    expect(text, contains('[00:01.00]第一行'));
+    expect(text, contains('[00:02.00]第二行'));
     expect(backfilled, isNotNull);
     expect(backfilled!.hasContent, isTrue);
+  });
+
+  testWidgets('歌词详情：罗马音属于本次保存内容，需一并原样展示', (tester) async {
+    // 直接构造带罗马音的候选：initState 就会渲染，无需取词。
+    await tester.pumpWidget(_host(LyricDetailDialog(
+      key: const ValueKey('with-romaji'),
+      candidate: _cand(synced: '[00:01.00]さよなら\n')
+          .withLyrics(romaLyrics: '[00:01.00]sayonara\n'),
+      ensure: (c) async => c,
+    )));
+    await tester.pumpAndSettle();
+    final text = _fieldText(tester);
+    expect(text, contains('さよなら'));
+    expect(text, contains('sayonara'), reason: '罗马音不展示就是信息不全');
   });
 
   testWidgets('歌词详情：已有正文不再取词', (tester) async {
