@@ -15,6 +15,43 @@ const double kInfoTableMinWidth = 800;
 String infoPercent(int got, int total) =>
     total <= 0 ? '—' : '${(got / total * 100).toStringAsFixed(0)}%';
 
+/// 歌曲信息各子页的统一骨架：工具栏与正文共用同一条宽度基准并居中。
+///
+/// [maxWidth] 为 null 时不设上限（表格态铺满内容区）；否则居中约束到该宽度
+/// （卡片态沿用 [kInfoContentMaxWidth]）。两种形态由页面按当前视图切换，
+/// 因为开关是全局的，五个子页会同时处于同一形态，切页签不会横向跳位。
+class LibraryInfoPane extends StatelessWidget {
+  final Widget? toolbar;
+  final Widget child;
+  final double? maxWidth;
+
+  const LibraryInfoPane({
+    super.key,
+    this.toolbar,
+    required this.child,
+    this.maxWidth = kInfoContentMaxWidth,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final column = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (toolbar != null) toolbar!,
+        if (toolbar != null) const SizedBox(height: kSpace4),
+        Expanded(child: child),
+      ],
+    );
+    if (maxWidth == null) return column;
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth!),
+        child: column,
+      ),
+    );
+  }
+}
+
 /// 详情页首次加载：失败显示重试，否则转圈。
 class DetailLoadingGuard extends StatelessWidget {
   final bool failed;
@@ -663,6 +700,9 @@ class LibraryDetailToolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final countStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -689,27 +729,34 @@ class LibraryDetailToolbar extends StatelessWidget {
             kSpace16,
             kSpace4,
           ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: kSpace8,
-                  runSpacing: kSpace8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: actions,
-                ),
-              ),
-              const SizedBox(width: kSpace12),
-              Text(
-                countLabel,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
+          child: _actionsLine(countStyle),
         ),
+      ],
+    );
+  }
+
+  /// 动作 pill + 计数：宽屏同一行（计数贴右），窄屏装不下时计数落到下一行。
+  ///
+  /// 以前用 `Row + Expanded(Wrap)`，计数文案一长就把动作区压到 pill 的最小
+  /// 宽度以下，pill 内部 Row 直接溢出（格式页"共 250 首 · 3 种格式"就会触发）。
+  Widget _actionsLine(TextStyle? countStyle) {
+    final count = Text(countLabel, style: countStyle);
+    if (actions.isEmpty) {
+      return Align(alignment: Alignment.centerRight, child: count);
+    }
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: kSpace12,
+      runSpacing: kSpace8,
+      children: [
+        Wrap(
+          spacing: kSpace8,
+          runSpacing: kSpace8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: actions,
+        ),
+        count,
       ],
     );
   }

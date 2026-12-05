@@ -4,11 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/local/local_index.dart';
+import '../../layout/screen_metrics.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../providers/navigation_provider.dart';
 import '../../services/artist_resolver.dart';
 import '../../utils/build_stamp.dart';
 import '../../utils/play_stats.dart';
+import '../../widgets/resizable_paginated_table.dart';
+import '../../widgets/table_columns.dart';
+import '../../widgets/table_mode_toggle.dart';
 import 'detail_shared.dart';
 import '../../theme/app_spacing.dart';
 
@@ -27,10 +31,90 @@ const _overviewDims = <(String, String)>[
   ('bitrate', '码率'),
 ];
 
-/// 侧边栏「歌曲信息」总览：曲库概览 + 元数据 / 歌手 / 格式 / 播放四张分区卡。
+/// 总览表格的一行：一个维度 + 已获取/缺失/覆盖率。
+class _CoverageRow {
+  final String label;
+  final int got;
+  final int missing;
+
+  const _CoverageRow(this.label, this.got, this.missing);
+}
+
+/// 侧边栏「歌曲信息」总览：曲库概览 + 元数据 / 歌手 / 格式 / 播放。
+///
+/// 宽屏默认表格（维度覆盖一览），窄屏或用户切回卡片时是原四张分区卡。
 /// 口径见 [LocalIndex.metaStats] / [LocalIndex.playOverview]。
-class LibraryInfoScreen extends StatelessWidget {
+class LibraryInfoScreen extends StatefulWidget {
   const LibraryInfoScreen({super.key});
+
+  @override
+  State<LibraryInfoScreen> createState() => _LibraryInfoScreenState();
+}
+
+class _LibraryInfoScreenState extends State<LibraryInfoScreen>
+    with LibraryInfoTableState<LibraryInfoScreen> {
+  /// 0=维度，1=已获取，2=缺失，3=覆盖率
+  int _sortMode = 0;
+  bool _ascending = false;
+
+  static const List<TableColumnSpec> _columns = [
+    TableColumnSpec(
+        id: 'dim',
+        label: '维度',
+        defaultWeight: 160,
+        minWeight: 70,
+        minWidth: 140,
+        rightPadding: 12,
+        sortable: true),
+    TableColumnSpec(
+        id: 'got',
+        label: '已获取',
+        defaultWeight: 110,
+        minWeight: 50,
+        minWidth: 80,
+        rightPadding: 12,
+        align: TextAlign.right,
+        sortable: true),
+    TableColumnSpec(
+        id: 'missing',
+        label: '缺失',
+        defaultWeight: 100,
+        minWeight: 44,
+        minWidth: 72,
+        rightPadding: 12,
+        align: TextAlign.right,
+        sortable: true),
+    TableColumnSpec(
+        id: 'percent',
+        label: '覆盖率',
+        defaultWeight: 100,
+        minWeight: 50,
+        minWidth: 80,
+        rightPadding: 12,
+        align: TextAlign.right,
+        sortable: true),
+    // 总览的覆盖率和分布都保留：分布用 4px 条直观看出哪一维最缺。
+    TableColumnSpec(
+        id: 'bar',
+        label: '分布',
+        defaultWeight: 260,
+        minWeight: 80,
+        minWidth: 160,
+        rightPadding: 0),
+  ];
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 只订阅轻量通道：切表格/卡片不 watch provider，避免重跑四个全表统计。
+    watchLibraryInfoView();
+  }
+
+  @override
+  void dispose() {
+    unwatchLibraryInfoView();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -48,6 +132,134 @@ class LibraryInfoScreen extends StatelessWidget {
       return const Center(child: Text('暂无歌曲，先去播放源页扫描'));
     }
 
+    final wide = ScreenMetrics.of(context).isWide;
+    final showTable = wide && tableEnabled;
+    if (showTable) {
+      return _tableLayout(context, stats, valid, wide);
+    }
+    return _cardLayout(context, stats, formats, artistStats, play, total,
+        missing, valid, wide);
+  }
+
+  List<_CoverageRow> _coverageRows(Map<String, int> stats, int valid) {
+    final rows = <_CoverageRow>[
+      _CoverageRow('已读元数据', stats['meta_read'] ?? 0,
+          valid - (stats['meta_read'] ?? 0)),
+    ];
+    for (final dim in _overviewDims) {
+      final got = stats[dim.$1] ?? 0;
+      rows.add(_CoverageRow(dim.$2, got, valid - got));
+    }
+    return rows;
+  }
+
+  /// 宽屏表格：KPI 条 + 维度覆盖一览（不分页）。
+  Widget _tableLayout(
+    BuildContext context,
+    Map<String, int> stats,
+    int valid,
+    bool wide,
+  ) {
+    final rows = _coverageRows(stats, valid);
+    rows.sort((a, b) {
+      final int c;
+      switch (_sortMode) {
+        case 1:
+          c = a.got.compareTo(b.got);
+          break;
+        case 2:
+          c = a.missing.compareTo(b.missing);
+          break;
+        case 3:
+          c = (a.got / valid).compareTo(b.got / valid);
+          break;
+        default:
+          c = a.label.compareTo(b.label);
+      }
+      return _ascending ? c : -c;
+    });
+
+    return LibraryInfoPane(
+      maxWidth: null,
+      toolbar: LibraryDetailToolbar(
+        countLabel: '${rows.length} 个维度 · 有效 $valid 首',
+      ),
+      child: ResizablePaginatedTable<_CoverageRow>(
+        key: const Key('overview-coverage-table'),
+        tableId: 'library_overview_table',
+        columns: _columns,
+        rows: rows,
+        resetToken: '$_sortMode|$_ascending',
+        sortIndex: _sortMode,
+        sortAscending: _ascending,
+        onSortColumn: (i) => setState(() {
+          if (_sortMode == i) {
+            _ascending = !_ascending;
+          } else {
+            _sortMode = i;
+            _ascending = i == 0; // 维度默认升序，数值列默认降序。
+          }
+        }),
+        padding: const EdgeInsets.symmetric(horizontal: kSpace16),
+        rowHeight: 48,
+        paginated: false,
+        freezeFirstColumn: freezeEnabled,
+        cellBuilder: _coverageCell(valid),
+      ),
+    );
+  }
+
+  Widget Function(BuildContext, _CoverageRow, int) _coverageCell(int valid) {
+    return (context, r, c) {
+      final base = Theme.of(context).textTheme.bodySmall;
+      final cs = Theme.of(context).colorScheme;
+      final pct = valid <= 0 ? 0.0 : (r.got / valid).clamp(0.0, 1.0);
+      final low = pct < 0.5;
+      return switch (c) {
+        0 => Text(r.label,
+            maxLines: 1, overflow: TextOverflow.ellipsis, style: base),
+        1 => Text('${r.got}', textAlign: TextAlign.right, style: base),
+        2 => Text(
+            '${r.missing}',
+            textAlign: TextAlign.right,
+            style: base?.copyWith(
+              color: r.missing > 0 ? cs.error : null,
+              fontWeight: r.missing > 0 ? FontWeight.w600 : null,
+            ),
+          ),
+        3 => Text(
+            infoPercent(r.got, valid),
+            textAlign: TextAlign.right,
+            style: base?.copyWith(
+              color: low ? cs.error : cs.onSurface,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        _ => ClipRRect(
+            borderRadius: BorderRadius.circular(kRadius4),
+            child: LinearProgressIndicator(
+              value: pct,
+              minHeight: 4,
+              backgroundColor: (low ? cs.error : cs.primary)
+                  .withValues(alpha: 0.12),
+              color: low ? cs.error : cs.primary,
+            ),
+          ),
+      };
+    };
+  }
+
+  Widget _cardLayout(
+    BuildContext context,
+    Map<String, int> stats,
+    Map<String, int> formats,
+    Map<String, int> artistStats,
+    PlayOverview play,
+    int total,
+    int missing,
+    int valid,
+    bool wide,
+  ) {
     final cs = Theme.of(context).colorScheme;
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -63,60 +275,57 @@ class LibraryInfoScreen extends StatelessWidget {
         final formatCard = _FormatCard(formats: formats);
         final playCard = _PlayCard(play: play);
 
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: kInfoContentMaxWidth),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(
-                  kSpace16, kSpace12, kSpace16, kSpace24),
-              children: [
-                _OverviewHero(
-                  total: total,
-                  valid: valid,
-                  missing: missing,
-                  read: stats['meta_read'] ?? 0,
-                  cover: stats['cover'] ?? 0,
-                  lyrics: stats['lyrics'] ?? 0,
+        return LibraryInfoPane(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(
+                kSpace16, kSpace12, kSpace16, kSpace24),
+            children: [
+              _OverviewHero(
+                total: total,
+                valid: valid,
+                missing: missing,
+                read: stats['meta_read'] ?? 0,
+                cover: stats['cover'] ?? 0,
+                lyrics: stats['lyrics'] ?? 0,
+              ),
+              const SizedBox(height: kInfoCardGap),
+              if (twoCol) ...[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(width: half, child: metaCard),
+                    const SizedBox(width: kInfoCardGap),
+                    SizedBox(width: half, child: artistCard),
+                  ],
                 ),
                 const SizedBox(height: kInfoCardGap),
-                if (twoCol) ...[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(width: half, child: metaCard),
-                      const SizedBox(width: kInfoCardGap),
-                      SizedBox(width: half, child: artistCard),
-                    ],
-                  ),
-                  const SizedBox(height: kInfoCardGap),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(width: half, child: formatCard),
-                      const SizedBox(width: kInfoCardGap),
-                      SizedBox(width: half, child: playCard),
-                    ],
-                  ),
-                ] else ...[
-                  metaCard,
-                  const SizedBox(height: kInfoCardGap),
-                  artistCard,
-                  const SizedBox(height: kInfoCardGap),
-                  formatCard,
-                  const SizedBox(height: kInfoCardGap),
-                  playCard,
-                ],
-                if (kBuildStamp.isNotEmpty) ...[
-                  const SizedBox(height: kSpace12),
-                  Text(
-                    '构建：$kBuildStamp',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: cs.onSurface.withValues(alpha: 0.5),
-                        ),
-                  ),
-                ],
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(width: half, child: formatCard),
+                    const SizedBox(width: kInfoCardGap),
+                    SizedBox(width: half, child: playCard),
+                  ],
+                ),
+              ] else ...[
+                metaCard,
+                const SizedBox(height: kInfoCardGap),
+                artistCard,
+                const SizedBox(height: kInfoCardGap),
+                formatCard,
+                const SizedBox(height: kInfoCardGap),
+                playCard,
               ],
-            ),
+              if (kBuildStamp.isNotEmpty) ...[
+                const SizedBox(height: kSpace12),
+                Text(
+                  '构建：$kBuildStamp',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: cs.onSurface.withValues(alpha: 0.5),
+                      ),
+                ),
+              ],
+            ],
           ),
         );
       },

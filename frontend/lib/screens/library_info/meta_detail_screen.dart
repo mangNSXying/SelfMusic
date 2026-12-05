@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/local/local_index.dart';
@@ -7,6 +7,7 @@ import '../../providers/direct_source_manager.dart';
 import '../../utils/zh_variant.dart';
 import '../../widgets/resizable_paginated_table.dart';
 import '../../widgets/table_columns.dart';
+import '../../widgets/table_mode_toggle.dart';
 import 'detail_shared.dart';
 import '../../theme/app_spacing.dart';
 
@@ -22,7 +23,8 @@ class MetaDetailScreen extends StatefulWidget {
   State<MetaDetailScreen> createState() => _MetaDetailScreenState();
 }
 
-class _MetaDetailScreenState extends State<MetaDetailScreen> {
+class _MetaDetailScreenState extends State<MetaDetailScreen>
+    with LibraryInfoTableState<MetaDetailScreen> {
   late final DetailDataLoader<List<MetaDetailRow>> _loader;
 
   String _query = '';
@@ -85,12 +87,16 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
   ];
 
   /// 宽屏表格列：前三列可排序，其余维度直接显示值。
+  ///
+  /// [TableColumnSpec.minWidth] 是可读下限：仅在可用宽放不下全部下限之和时
+  /// 生效（此时转横向滚动），正常宽度下仍按 defaultWeight 铺满。
   static final List<TableColumnSpec> _columns = [
     const TableColumnSpec(
         id: 'title',
         label: '歌曲名',
         defaultWeight: 200,
         minWeight: 70,
+        minWidth: 140,
         rightPadding: 12,
         sortable: true),
     const TableColumnSpec(
@@ -98,6 +104,7 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
         label: '歌手',
         defaultWeight: 140,
         minWeight: 50,
+        minWidth: 96,
         rightPadding: 12,
         sortable: true),
     const TableColumnSpec(
@@ -105,6 +112,7 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
         label: '缺失数',
         defaultWeight: 80,
         minWeight: 40,
+        minWidth: 64,
         rightPadding: 12,
         align: TextAlign.right,
         sortable: true),
@@ -114,6 +122,7 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
         label: d.$2,
         defaultWeight: 90,
         minWeight: 36,
+        minWidth: 76,
         rightPadding: 12,
       ),
   ];
@@ -133,6 +142,8 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
     super.didChangeDependencies();
     // 登记索引依赖：扫描/元数据写入等数据变更通知 → 重跑后台查询。
     context.watch<DirectSourceManager>();
+    // 表格/冻结开关：轻量通道，只重绘不重查。
+    watchLibraryInfoView();
     _scheduleLoad();
   }
 
@@ -149,6 +160,7 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
 
   @override
   void dispose() {
+    unwatchLibraryInfoView();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -225,44 +237,43 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
     }
 
     rows.sort(cmp);
-    final wide = ScreenMetrics.of(context).contentWidth >= kInfoTableMinWidth;
+    // 宽屏（含横屏手机）+ 用户选择表格 → 表格；其余一律卡片。
+    final showTable = ScreenMetrics.of(context).isWide && tableEnabled;
 
-    return Column(
-      children: [
-        LibraryDetailToolbar(
-          search: LibrarySearchField(
-            controller: _searchCtrl,
-            hint: '按歌曲名 / 歌手 / 专辑过滤',
-            onChanged: (v) => setState(() => _query = v),
+    return LibraryInfoPane(
+      // 表格态铺满内容区（14 列需要横向空间）；卡片态仍按 1080 居中。
+      maxWidth: showTable ? null : kInfoContentMaxWidth,
+      toolbar: LibraryDetailToolbar(
+        search: LibrarySearchField(
+          controller: _searchCtrl,
+          hint: '按歌曲名 / 歌手 / 专辑过滤',
+          onChanged: (v) => setState(() => _query = v),
+        ),
+        actions: [
+          LibraryFilterButton<String>(
+            label: '筛选',
+            value: _dimFilter,
+            options: _filters,
+            active: _dimFilter != 'all',
+            onChanged: (v) => setState(() => _dimFilter = v),
           ),
-          actions: [
-            LibraryFilterButton<String>(
-              label: '筛选',
-              value: _dimFilter,
-              options: _filters,
-              active: _dimFilter != 'all',
-              onChanged: (v) => setState(() => _dimFilter = v),
+          // 排序入口互斥：表格态点表头，卡片态用下拉。
+          if (!showTable)
+            LibrarySortMenu(
+              label: '排序',
+              value: _sortMode,
+              ascending: _ascending,
+              options: _sortOptions,
+              onSelected: _onSortSelected,
             ),
-            if (!wide)
-              LibrarySortMenu(
-                label: '排序',
-                value: _sortMode,
-                ascending: _ascending,
-                options: _sortOptions,
-                onSelected: _onSortSelected,
-              ),
-          ],
-          countLabel: '${rows.length} / ${all.length} 首',
-        ),
-        const SizedBox(height: kSpace4),
-        Expanded(
-          child: rows.isEmpty
-              ? const Center(child: Text('无匹配歌曲'))
-              : wide
-                  ? _wideTable(rows)
-                  : _narrowCards(rows),
-        ),
-      ],
+        ],
+        countLabel: '${rows.length} / ${all.length} 首',
+      ),
+      child: rows.isEmpty
+          ? const Center(child: Text('无匹配歌曲'))
+          : showTable
+              ? _wideTable(rows)
+              : _narrowCards(rows),
     );
   }
 
@@ -280,6 +291,7 @@ class _MetaDetailScreenState extends State<MetaDetailScreen> {
       onSortColumn: _onHeaderSort,
       padding: const EdgeInsets.symmetric(horizontal: kSpace16),
       rowHeight: 48,
+      freezeFirstColumn: freezeEnabled,
       cellBuilder: _cell,
     );
   }

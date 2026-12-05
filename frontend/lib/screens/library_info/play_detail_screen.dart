@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/local/local_index.dart';
@@ -9,6 +9,7 @@ import '../../utils/play_stats.dart';
 import '../../utils/zh_variant.dart';
 import '../../widgets/resizable_paginated_table.dart';
 import '../../widgets/table_columns.dart';
+import '../../widgets/table_mode_toggle.dart';
 import 'detail_shared.dart';
 import '../../theme/app_spacing.dart';
 
@@ -25,7 +26,8 @@ class PlayDetailScreen extends StatefulWidget {
   State<PlayDetailScreen> createState() => _PlayDetailScreenState();
 }
 
-class _PlayDetailScreenState extends State<PlayDetailScreen> {
+class _PlayDetailScreenState extends State<PlayDetailScreen>
+    with LibraryInfoTableState<PlayDetailScreen> {
   late final DetailDataLoader<List<PlayDetailRow>> _loader;
 
   String _query = '';
@@ -51,6 +53,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
         label: '歌曲名',
         defaultWeight: 220,
         minWeight: 80,
+        minWidth: 160,
         rightPadding: 16,
         sortable: true),
     TableColumnSpec(
@@ -58,6 +61,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
         label: '歌手',
         defaultWeight: 160,
         minWeight: 60,
+        minWidth: 100,
         rightPadding: 16,
         sortable: true),
     TableColumnSpec(
@@ -65,6 +69,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
         label: '播放次数',
         defaultWeight: 110,
         minWeight: 50,
+        minWidth: 88,
         rightPadding: 16,
         align: TextAlign.right,
         sortable: true),
@@ -73,6 +78,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
         label: '播放时长',
         defaultWeight: 110,
         minWeight: 50,
+        minWidth: 96,
         rightPadding: 16,
         align: TextAlign.right,
         sortable: true),
@@ -81,6 +87,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
         label: '长期中位进度',
         defaultWeight: 120,
         minWeight: 50,
+        minWidth: 110,
         rightPadding: 16,
         align: TextAlign.right,
         sortable: true),
@@ -89,6 +96,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
         label: '播放源',
         defaultWeight: 160,
         minWeight: 60,
+        minWidth: 100,
         rightPadding: 0,
         sortable: true),
   ];
@@ -108,6 +116,8 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
     super.didChangeDependencies();
     // 登记索引依赖：扫描/元数据写入等数据变更通知 → 重跑后台查询。
     context.watch<DirectSourceManager>();
+    // 表格/冻结开关：轻量通道，只重绘不重查。
+    watchLibraryInfoView();
     _scheduleLoad();
   }
 
@@ -124,6 +134,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
 
   @override
   void dispose() {
+    unwatchLibraryInfoView();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -242,46 +253,45 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
     }
 
     rows.sort(cmp);
-    final wide = ScreenMetrics.of(context).contentWidth >= kInfoTableMinWidth;
+    // 宽屏（含横屏手机）+ 用户选择表格 → 表格；其余一律卡片。
+    final showTable = ScreenMetrics.of(context).isWide && tableEnabled;
 
-    return Column(
-      children: [
-        LibraryDetailToolbar(
-          summary: '共 ${all.length} 首 · '
-              '累计 ${totalCount.toStringAsFixed(1)} 次 · '
-              '${playSecLabel(totalSec)}',
-          search: LibrarySearchField(
-            controller: _searchCtrl,
-            hint: '按歌曲名 / 歌手过滤',
-            onChanged: (v) => setState(() => _query = v),
+    return LibraryInfoPane(
+      // 表格态铺满内容区；卡片态仍按 1080 居中。
+      maxWidth: showTable ? null : kInfoContentMaxWidth,
+      toolbar: LibraryDetailToolbar(
+        summary: '共 ${all.length} 首 · '
+            '累计 ${totalCount.toStringAsFixed(1)} 次 · '
+            '${playSecLabel(totalSec)}',
+        search: LibrarySearchField(
+          controller: _searchCtrl,
+          hint: '按歌曲名 / 歌手过滤',
+          onChanged: (v) => setState(() => _query = v),
+        ),
+        actions: [
+          LibraryTogglePill(
+            label: '仅看有播放',
+            selected: _onlyWithPlay,
+            icon: Icons.play_circle_outline,
+            onChanged: (v) => setState(() => _onlyWithPlay = v),
           ),
-          actions: [
-            LibraryTogglePill(
-              label: '仅看有播放',
-              selected: _onlyWithPlay,
-              icon: Icons.play_circle_outline,
-              onChanged: (v) => setState(() => _onlyWithPlay = v),
+          // 排序入口互斥：表格态点表头，卡片态用下拉。
+          if (!showTable)
+            LibrarySortMenu(
+              label: '排序',
+              value: _sortColumn,
+              ascending: _ascending,
+              options: _sortOptions,
+              onSelected: _onSortSelected,
             ),
-            if (!wide)
-              LibrarySortMenu(
-                label: '排序',
-                value: _sortColumn,
-                ascending: _ascending,
-                options: _sortOptions,
-                onSelected: _onSortSelected,
-              ),
-          ],
-          countLabel: '${rows.length} 首',
-        ),
-        const SizedBox(height: kSpace4),
-        Expanded(
-          child: rows.isEmpty
-              ? const Center(child: Text('无匹配歌曲'))
-              : wide
-                  ? _wideTable(rows)
-                  : _narrowCards(rows),
-        ),
-      ],
+        ],
+        countLabel: '${rows.length} 首',
+      ),
+      child: rows.isEmpty
+          ? const Center(child: Text('无匹配歌曲'))
+          : showTable
+              ? _wideTable(rows)
+              : _narrowCards(rows),
     );
   }
 
@@ -300,6 +310,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen> {
       onSortColumn: _onHeaderSort,
       padding: const EdgeInsets.symmetric(horizontal: kSpace16),
       rowHeight: 48,
+      freezeFirstColumn: freezeEnabled,
       cellBuilder: _cell,
     );
   }
