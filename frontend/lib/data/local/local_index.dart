@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -675,22 +676,49 @@ class LocalIndex {
   /// 目录遍历与逐文件校验（同步 IO，封面目录可能上万文件）放后台 isolate；
   /// 原来在主 isolate 分块让出事件循环仍会穿插卡 UI；现全平台（含 OHOS）
   /// 经 `runOffThread` 在真实后台 isolate 执行。
+  ///
+  /// 落库改成**分批一条 UPDATE**：旧实现逐条 `await exec(...)`，在 OHOS 写隔离
+  /// 内联兜底时每条都是主 isolate 同步 SQL（真机日志 1.1s stall 的来源）。
+  /// 分批既限制单条 SQL 的参数个数（SQLite 默认 999），又给事件循环留出让点。
   Future<int> cleanupInvalidCovers() async {
     final root = _dir;
     if (root == null || _db == null) return 0;
     final stale = await runOffThread(
         () => collectInvalidCoverPaths(p.join(root, 'covers')));
+    if (stale.isEmpty) return 0;
     var cleaned = 0;
-    for (final path in stale) {
-      await _writer!.exec(
-          'UPDATE idx_songs SET cover_path=NULL, meta_read=0 WHERE cover_path=?',
-          [path]);
+    for (var start = 0; start < stale.length; start += _coverCleanupBatch) {
+      final end = math.min(start + _coverCleanupBatch, stale.length);
+      final batch = stale.sublist(start, end);
+      try {
+        await _writer!.exec(
+            'UPDATE idx_songs SET cover_path=NULL, meta_read=0 '
+            'WHERE cover_path IN (${List.filled(batch.length, '?').join(',')})',
+            batch);
+        cleaned += batch.length;
+      } catch (_) {
+        // 单批失败不影响其余批次：逐条兜底保证能清多少清多少。
+        for (final path in batch) {
+          try {
+            await _writer!.exec(
+                'UPDATE idx_songs SET cover_path=NULL, meta_read=0 '
+                'WHERE cover_path=?',
+                [path]);
+            cleaned++;
+          } catch (_) {}
+        }
+      }
       // 原图已删，派生缩略图一并删掉，避免孤儿文件（下次补读会重新生成）。
-      deleteCoverThumb(path);
-      cleaned++;
+      for (final path in batch) {
+        deleteCoverThumb(path);
+      }
+      if (end < stale.length) await yieldToEventLoop();
     }
     return cleaned;
   }
+
+  /// 封面清理分批上限：留出 SQL 变量余量（SQLite 默认 999）。
+  static const int _coverCleanupBatch = 200;
 
   /// 扫描结束后把不再存在的条目标记 missing（DEVELOPER.md「客户端扫描与元数据」 增量）。
   Future<void> markMissingExcept(String sourceKey, List<String> aliveRefs) {

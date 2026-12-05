@@ -6,8 +6,12 @@ import 'package:flutter/services.dart';
 
 import '../platform/harmonyos/ohos_bootstrap.dart' show isOhos;
 
-/// 触感强度：滚轮换档/页签切换用 selection，普通按键用 light，长按用 medium。
-enum HapticStrength { selection, light, medium }
+/// 触感档位（语义化，具体波形由原生按设备能力选择）：
+/// - selection：滚轮换档/页签/勾选，最细的 tick
+/// - light：按键/列表点击/滑杆落点，轻 tick
+/// - press：喜欢/缓存完成/开关开启，较实的确认按压
+/// - confirm：长按/进入多选，双段确认
+enum HapticStrength { selection, light, press, confirm }
 
 /// 平台震动实现。Android/鸿蒙走 MethodChannel，其余平台 no-op。
 abstract class HapticsPlatform {
@@ -18,7 +22,7 @@ abstract class HapticsPlatform {
 
   Future<bool> hasVibrator();
 
-  Future<bool> vibrate({required int durationMs, int? amplitude});
+  Future<bool> vibrate(HapticStrength strength);
 
   /// Android 与鸿蒙共用同名通道（先例：audio_guard），Dart 侧解码零分叉。
   static HapticsPlatform forCurrentPlatform() {
@@ -57,11 +61,10 @@ class ChannelHapticsPlatform extends HapticsPlatform {
   }
 
   @override
-  Future<bool> vibrate({required int durationMs, int? amplitude}) async {
+  Future<bool> vibrate(HapticStrength strength) async {
     try {
       final ok = await _channel.invokeMethod<bool>('vibrate', {
-        'durationMs': durationMs,
-        if (amplitude != null) 'amplitude': amplitude,
+        'strength': strength.name,
       });
       return ok ?? false;
     } on MissingPluginException {
@@ -88,7 +91,7 @@ class NoopHapticsPlatform extends HapticsPlatform {
   Future<bool> hasVibrator() async => false;
 
   @override
-  Future<bool> vibrate({required int durationMs, int? amplitude}) async => false;
+  Future<bool> vibrate(HapticStrength strength) async => false;
 }
 
 /// 全局触感门面：设置开关 + 平台能力 + 马达探测三重门控。
@@ -123,15 +126,8 @@ class Haptics {
 
   static void fire(HapticStrength strength) {
     if (!enabled || !capable || _hasVibrator == false) return;
-    final spec = _spec(strength);
-    unawaited(platform.vibrate(durationMs: spec.$1, amplitude: spec.$2));
+    unawaited(platform.vibrate(strength));
   }
-
-  static (int, int) _spec(HapticStrength strength) => switch (strength) {
-        HapticStrength.selection => (5, 60),
-        HapticStrength.light => (10, 110),
-        HapticStrength.medium => (20, 180),
-      };
 
   @visibleForTesting
   static void debugReset({HapticsPlatform? platform, bool enabled = true}) {

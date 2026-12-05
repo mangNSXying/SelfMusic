@@ -215,7 +215,11 @@ class SongWeightStore {
         try {
           // 走长活只读 isolate：整表预热不再在 UI isolate 同步查库。
           final batch = refs.sublist(start, end);
+          // 让出期间标签必须清空：否则探针会把这段时间任何别的同步块
+          // 都归因到 weight.warmMetaOf（日志里 1.5s/10.8s 误报即此）。
+          perfPhase('weight.warmMetaOf.await'); // TEMP-PROBE
           final rows = await index.playMetasOfAsync(key, batch);
+          perfPhase('weight.warmMetaOf.apply'); // TEMP-PROBE
           if (_metaCache.length + batch.length > _metaCacheCap) {
             _clearCaches();
           }
@@ -233,9 +237,13 @@ class SongWeightStore {
         } catch (_) {
           // 预热失败静默：逐行 [metaOf] 仍走同步兜底查询，不影响功能与结果。
         }
-        if (end < refs.length) await yieldToEventLoop();
+        if (end < refs.length) {
+          perfPhase('weight.warmMetaOf.yield'); // TEMP-PROBE
+          await yieldToEventLoop();
+        }
       }
     }
+    perfPhase('weight.warmMetaOf.done'); // TEMP-PROBE
   }
 
   double factorOf(Song s) => metaOf(s).factor;

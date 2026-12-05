@@ -190,6 +190,8 @@ class LibraryProvider extends ChangeNotifier {
               Song.fromJson(e),
         ];
       });
+      // 解码在后台 isolate 完成：此后的同步块才是主 isolate 的真实开销。
+      perfPhase('library.restoreCache.decode.join'); // TEMP-PROBE
       if (loaded == null) return;
       songs = loaded;
       // 先出歌曲列表，分组（后台）补上——启动首屏不为分组查询让路。

@@ -6,7 +6,7 @@ class _FakeHapticsPlatform extends HapticsPlatform {
   _FakeHapticsPlatform({this.motor = true});
 
   final bool motor;
-  final calls = <({int durationMs, int? amplitude})>[];
+  final calls = <HapticStrength>[];
 
   @override
   bool get isMobile => true;
@@ -15,8 +15,8 @@ class _FakeHapticsPlatform extends HapticsPlatform {
   Future<bool> hasVibrator() async => motor;
 
   @override
-  Future<bool> vibrate({required int durationMs, int? amplitude}) async {
-    calls.add((durationMs: durationMs, amplitude: amplitude));
+  Future<bool> vibrate(HapticStrength strength) async {
+    calls.add(strength);
     return motor;
   }
 }
@@ -44,29 +44,23 @@ void main() {
   });
 
   group('ChannelHapticsPlatform', () {
-    test('vibrate 参数透传并返回原生结果', () async {
+    test('四档语义原样透传，不传时长/振幅', () async {
       mockChannel((call) async {
         calls.add(call);
         return true;
       });
 
-      final ok = await const ChannelHapticsPlatform(channel)
-          .vibrate(durationMs: 10, amplitude: 110);
+      for (final strength in HapticStrength.values) {
+        await const ChannelHapticsPlatform(channel).vibrate(strength);
+      }
 
-      expect(ok, isTrue);
-      expect(calls.single.method, 'vibrate');
-      expect(calls.single.arguments, {'durationMs': 10, 'amplitude': 110});
-    });
-
-    test('amplitude 缺省时不传该键', () async {
-      mockChannel((call) async {
-        calls.add(call);
-        return true;
-      });
-
-      await const ChannelHapticsPlatform(channel).vibrate(durationMs: 5);
-
-      expect(calls.single.arguments, {'durationMs': 5});
+      expect(calls.map((c) => c.method), everyElement('vibrate'));
+      expect(calls.map((c) => c.arguments), [
+        {'strength': 'selection'},
+        {'strength': 'light'},
+        {'strength': 'press'},
+        {'strength': 'confirm'},
+      ]);
     });
 
     test('PlatformException → false，不向业务层抛', () async {
@@ -75,7 +69,8 @@ void main() {
       });
 
       expect(
-        await const ChannelHapticsPlatform(channel).vibrate(durationMs: 10),
+        await const ChannelHapticsPlatform(channel)
+            .vibrate(HapticStrength.light),
         isFalse,
       );
     });
@@ -125,20 +120,16 @@ void main() {
       expect(fake.calls, isEmpty);
     });
 
-    test('三档强度映射：selection / light / medium', () async {
+    test('四档按序触发，档位语义不做 Dart 侧强度换算', () async {
       final fake = _FakeHapticsPlatform();
       Haptics.debugReset(platform: fake);
       await Haptics.probe();
 
-      Haptics.fire(HapticStrength.selection);
-      Haptics.fire(HapticStrength.light);
-      Haptics.fire(HapticStrength.medium);
+      for (final strength in HapticStrength.values) {
+        Haptics.fire(strength);
+      }
 
-      expect(fake.calls, [
-        (durationMs: 5, amplitude: 60),
-        (durationMs: 10, amplitude: 110),
-        (durationMs: 20, amplitude: 180),
-      ]);
+      expect(fake.calls, HapticStrength.values);
     });
   });
 }

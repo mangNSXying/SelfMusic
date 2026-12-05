@@ -122,6 +122,7 @@ class SongTile extends StatelessWidget {
     try {
       await direct.cacheSong(src, song);
       if (context.mounted) {
+        Haptics.fire(HapticStrength.press);
         AppToast.show('已缓存，可离线播放', isError: false);
       }
     } catch (e) {
@@ -183,6 +184,11 @@ class SongTile extends StatelessWidget {
   /// 三点菜单：下一首播放 / 加入歌单 / 喜欢 / 不喜欢 / 缓存（仅直连）/ 歌曲信息 / 删除（仅可写直连）。
   ///
   /// 歌单详情等需要「追加」自定义项时传 [extraMenuItems]，其回调走 [onExtraMenu]。
+  /// 菜单项触感：喜欢是结果性操作，用较实的 press；缓存只是开始，
+  /// 完成后的 press 在 _cacheSong 成功分支里给。
+  static HapticStrength _menuStrength(String value) =>
+      value == 'favorite' ? HapticStrength.press : HapticStrength.light;
+
   Widget _menu(BuildContext context, DirectSourceManager direct, bool favorite,
       bool disliked) {
     return PopupMenuButton<String>(
@@ -190,7 +196,7 @@ class SongTile extends StatelessWidget {
       icon: const Icon(Icons.more_vert),
       onOpened: () => Haptics.fire(HapticStrength.light),
       onSelected: (v) {
-        Haptics.fire(HapticStrength.light);
+        Haptics.fire(_menuStrength(v));
         _handleMenuValue(context, direct, favorite, disliked, v);
       },
       itemBuilder: (_) => _menuItems(favorite, disliked),
@@ -214,7 +220,7 @@ class SongTile extends StatelessWidget {
       (selectionMode ? onSelect : onStartSelect) == null
           ? null
           : () {
-              Haptics.fire(HapticStrength.medium);
+              Haptics.fire(HapticStrength.confirm);
               if (selectionMode) {
                 onSelect?.call();
               } else {
@@ -358,7 +364,7 @@ class SongTile extends StatelessWidget {
       items: _menuItems(favorite, disliked),
     );
     if (picked != null && context.mounted) {
-      Haptics.fire(HapticStrength.light);
+      Haptics.fire(_menuStrength(picked));
       _handleMenuValue(context, direct, favorite, disliked, picked);
     }
   }
@@ -477,6 +483,9 @@ class SongTile extends StatelessWidget {
       ),
       onTap: _tap,
       onLongPress: _longPress,
+      // 触感统一由 Haptics 负责；关掉 ListTile 自带反馈，否则长按会
+      // 先被 Feedback.forLongPress 震一次（系统 LONG_PRESS）再叠我们的 confirm。
+      enableFeedback: false,
     );
   }
 
@@ -538,6 +547,9 @@ class SongTile extends StatelessWidget {
       ),
       onTap: _tap,
       onLongPress: _longPress,
+      // 触感统一由 Haptics 负责；关掉 ListTile 自带反馈，否则长按会
+      // 先被 Feedback.forLongPress 震一次（系统 LONG_PRESS）再叠我们的 confirm。
+      enableFeedback: false,
     );
   }
 
@@ -656,6 +668,7 @@ class SongTile extends StatelessWidget {
         ),
         onTap: _tap,
         onLongPress: _longPress,
+        enableFeedback: false,
       );
       return GestureDetector(
         // 桌面右键：在指针处弹出与三点按钮相同的菜单；多选态不响应（与隐藏按钮一致）。

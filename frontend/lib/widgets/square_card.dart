@@ -84,10 +84,12 @@ class SquareCard extends StatelessWidget {
       onLongPress: onLongPress == null
           ? null
           : () {
-              Haptics.fire(HapticStrength.medium);
+              Haptics.fire(HapticStrength.confirm);
               onLongPress!();
             },
       onSecondaryTapDown: onSecondaryTapDown,
+      // 长按触感由 Haptics 的 confirm 负责；InkWell 默认反馈会再叠一次系统长按震动。
+      enableFeedback: false,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,

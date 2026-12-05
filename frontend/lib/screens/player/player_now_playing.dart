@@ -422,6 +422,7 @@ class ToolRow extends StatelessWidget {
     try {
       await direct.cacheSong(src, s);
       if (context.mounted) {
+        Haptics.fire(HapticStrength.press);
         AppToast.show('已缓存，可离线播放', isError: false);
       }
     } catch (e) {
@@ -444,7 +445,7 @@ class ToolRow extends StatelessWidget {
         color: favorite ? Colors.pink : cs.onSurface.withValues(alpha: 0.55),
         tooltip: favorite ? '取消喜欢' : '喜欢',
         onPressed: () {
-          Haptics.fire(HapticStrength.light);
+          Haptics.fire(HapticStrength.press);
           direct.setFavorite(s, !favorite);
           if (favorite) {
             context
@@ -485,6 +486,7 @@ class ToolRow extends StatelessWidget {
         color: cached ? cs.primary : cs.onSurface.withValues(alpha: 0.55),
         tooltip: cached ? '已缓存（可离线播放）' : '缓存歌曲',
         onPressed: () {
+          // 开始缓存是普通动作；完成后的 press 在 _cache 成功分支里给。
           Haptics.fire(HapticStrength.light);
           _cache(context, s);
         },

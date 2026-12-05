@@ -108,12 +108,36 @@ class InteractionGate extends ChangeNotifier {
 
   bool _active = false;
 
+  /// 延迟通知是否已排队（帧后只补一次，避免同一帧多次交互信号堆积）。
+  bool _notifyScheduled = false;
+  bool _disposed = false;
+
   void _recompute() {
     final now = isInteracting;
     final was = _active;
     _active = now;
     if (was && !now) _flushPending();
-    notifyListeners();
+    // 状态没变就不打扰监听者：begin/end 成对但交互位未翻转时不再多推通知。
+    if (was == now) return;
+    _notifySafely();
+  }
+
+  /// build/layout/paint 阶段直接 [notifyListeners] 会让监听者
+  /// `markNeedsBuild` 撞上「setState() or markNeedsBuild() called during build」。
+  /// 典型触发：SectionPager.build 里 `animateToPage` 同步派发 ScrollStart，
+  /// AppShell 收到后经此门控通知 Provider 树。此时改到帧后通知。
+  void _notifySafely() {
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.idle) {
+      notifyListeners();
+      return;
+    }
+    if (_notifyScheduled) return;
+    _notifyScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _notifyScheduled = false;
+      if (_disposed) return;
+      notifyListeners();
+    });
   }
 
   void _flushPending() {
@@ -135,6 +159,7 @@ class InteractionGate extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _deadlineTimer?.cancel();
     _deadlineTimer = null;
     super.dispose();
