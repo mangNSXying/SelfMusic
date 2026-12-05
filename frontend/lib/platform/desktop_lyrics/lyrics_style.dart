@@ -24,10 +24,10 @@ enum LyricsToolbarAction {
   next('next', '下一首'),
   favorite('favorite', '喜欢'),
   settings('settings', '歌词设置'),
-  close('close', '关闭歌词'),
   lock('lock', '锁定'),
   lyricAdvance('lyricAdvance', '整体提前'),
   lyricDelay('lyricDelay', '整体推迟'),
+  close('close', '关闭歌词'),
 
   // ── 位置工具（系统动作，不进入设置页的按钮多选）──
   //
@@ -61,15 +61,24 @@ enum LyricsToolbarAction {
   /// 解析逗号分隔的配置串（设置页多选存的值）。
   ///
   /// 空串视为「未配置」，返回默认集合；非法 id 忽略。
+  ///
+  /// 输出**按 [userSelectableActions] 的顺序归一化**，不保留串里的先后：
+  /// 早期版本的枚举把 `close` 声明在 `lock` 之前，用户点过一次设置页的
+  /// 「确定」就会把「关闭在锁定左侧」写进配置并长期留存。归一化后，
+  /// 按钮位置只由枚举声明顺序决定，「关闭最右、锁定紧跟设置」始终成立。
   static List<LyricsToolbarAction> parseList(String? raw) {
     if (raw == null || raw.isEmpty) return defaultActions;
-    final out = <LyricsToolbarAction>[];
+    final picked = <LyricsToolbarAction>{};
     for (final part in raw.split(',')) {
       final v = fromId(part.trim());
       // 系统动作由布局自动注入，不能从用户配置串里复活。
-      if (v != null && !v.isSystemAction && !out.contains(v)) out.add(v);
+      if (v != null && !v.isSystemAction) picked.add(v);
     }
-    return out.isEmpty ? defaultActions : out;
+    if (picked.isEmpty) return defaultActions;
+    return [
+      for (final a in userSelectableActions)
+        if (picked.contains(a)) a,
+    ];
   }
 
   /// 第二行的六个对齐动作（顺序即渲染顺序）。

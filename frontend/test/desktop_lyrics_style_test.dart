@@ -195,5 +195,30 @@ void main() {
       expect(raw, 'prev,favorite,lock');
       expect(LyricsToolbarAction.parseList(raw), list);
     });
+
+    test('锁定紧跟设置、关闭最右，且不受存量配置串顺序影响', () {
+      // 回归：早期枚举把 close 声明在 lock 之前，用户点过一次设置页
+      // 「确定」就把「关闭在锁定左侧」写进配置并长期留存。
+      // 现在输出按枚举顺序归一化，按钮位置只由声明顺序决定。
+      const legacyOrder = 'prev,playPause,next,favorite,settings,close,lock';
+      final parsed = LyricsToolbarAction.parseList(legacyOrder);
+
+      final settingsIdx = parsed.indexOf(LyricsToolbarAction.settings);
+      final lockIdx = parsed.indexOf(LyricsToolbarAction.lock);
+      final closeIdx = parsed.indexOf(LyricsToolbarAction.close);
+
+      expect(lockIdx, settingsIdx + 1, reason: '锁定应紧跟设置右侧');
+      expect(closeIdx, parsed.length - 1, reason: '关闭应在最右');
+      expect(closeIdx, greaterThan(lockIdx));
+    });
+
+    test('默认集合即满足「锁定在设置右侧、关闭最右」', () {
+      const defaults = LyricsToolbarAction.defaultActions;
+      expect(
+        defaults.indexOf(LyricsToolbarAction.settings),
+        lessThan(defaults.indexOf(LyricsToolbarAction.lock)),
+      );
+      expect(defaults.last, LyricsToolbarAction.close);
+    });
   });
 }
