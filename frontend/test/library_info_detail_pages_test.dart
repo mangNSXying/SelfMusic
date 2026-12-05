@@ -7,7 +7,10 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:provider/provider.dart';
 import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
+import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/screens/library_info/artist_detail_screen.dart';
+import 'package:selfmusic/screens/library_info/format_detail_screen.dart';
+import 'package:selfmusic/screens/library_info/library_info_content.dart';
 import 'package:selfmusic/screens/library_info/meta_detail_screen.dart';
 import 'package:selfmusic/screens/library_info/play_detail_screen.dart';
 import 'package:sqlite3/open.dart';
@@ -30,6 +33,7 @@ class _FakePathProvider extends PathProviderPlatform {
 }
 
 /// 250 首 + 逐首 play_sec=i*10（song_0 未播放），消息面覆盖两种布局。
+/// 格式三档：mp3 125 / flac 75 / m4a 50。
 Future<DirectSourceManager> _seed() async {
   open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
   final dir = await Directory.systemTemp.createTemp('selfmusic_infodetail_');
@@ -45,7 +49,7 @@ Future<DirectSourceManager> _seed() async {
         artist: '歌手 ${i % 5}',
         album: i % 3 == 0 ? null : '专辑',
         duration: 100,
-        format: 'mp3',
+        format: i < 125 ? 'mp3' : (i < 200 ? 'flac' : 'm4a'),
         size: 1024,
         mtime: i,
       ),
@@ -62,6 +66,19 @@ Widget _wrap(DirectSourceManager mgr, Widget child) =>
     ChangeNotifierProvider<DirectSourceManager>.value(
       value: mgr,
       child: MaterialApp(home: Scaffold(body: child)),
+    );
+
+/// 挂完整的歌曲信息内容页（页签栏 + 子页）：表格/冻结开关在页签栏里。
+Widget _wrapNav(DirectSourceManager mgr, LibraryInfoPage page) => MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DirectSourceManager>.value(value: mgr),
+        ChangeNotifierProvider<NavigationProvider>(
+          create: (_) => NavigationProvider(),
+        ),
+      ],
+      child: MaterialApp(
+        home: Scaffold(body: LibraryInfoContent(page: page)),
+      ),
     );
 
 void main() {
@@ -226,5 +243,172 @@ void main() {
     expect(find.text('1 个 · 25%'), findsNWidgets(4));
     expect(find.text('0 / 250 首 · 0%'), findsOneWidget);
     expect(find.byType(LinearProgressIndicator), findsNWidgets(5));
+  });
+
+  testWidgets('格式详情：与总览/歌手同一套条状展示与卡片', (tester) async {
+    tester.view.physicalSize = const Size(800, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_wrap(mgr, const FormatDetailScreen()));
+    await tester.pumpAndSettle();
+
+    // 一张卡片承载三条 CoverageCell，文案走 infoCountLabel 口径。
+    expect(find.byType(Card), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNWidgets(3));
+    expect(find.text('125 首 · 50%'), findsOneWidget);
+    expect(find.text('75 首 · 30%'), findsOneWidget);
+    expect(find.text('50 首 · 20%'), findsOneWidget);
+    expect(find.text('共 250 首 · 3 种格式'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('格式详情：窄屏不溢出', (tester) async {
+    tester.view.physicalSize = const Size(360, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_wrap(mgr, const FormatDetailScreen()));
+    await tester.pumpAndSettle();
+
+    expect(find.text('125 首 · 50%'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('格式详情·宽屏表格：占比/总大小/平均大小/估算码率列', (tester) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_wrap(mgr, const FormatDetailScreen()));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('format-detail-table')), findsOneWidget);
+    // 默认按「曲目」降序，该列表头带方向箭头，故单独断言。
+    for (final h in ['格式', '占比', '总大小', '平均大小', '平均时长', '估算码率']) {
+      expect(find.text(h), findsOneWidget, reason: '表头应含 $h');
+    }
+    expect(find.textContaining('曲目'), findsWidgets);
+    // 三种格式各一行；占比按曲目数算（125/250 = 50.0%）。
+    expect(find.text('mp3'), findsOneWidget);
+    expect(find.text('50.0%'), findsOneWidget);
+    // 有格式行就不可能再有卡片。
+    expect(find.byType(Card), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('歌手详情·宽屏表格：状态徽标与逐身份行', (tester) async {
+    await tester.runAsync(() async {
+      for (final (key, status) in [
+        ('a1', 'resolved'),
+        ('a2', 'ambiguous'),
+        ('a3', 'pending'),
+        ('a4', 'local'),
+      ]) {
+        await mgr.index.artistUpsert(
+          artistKey: key,
+          canonicalKey: key,
+          displayName: key,
+          status: status,
+          errorCount: 0,
+          nextAt: 0,
+        );
+      }
+    });
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_wrap(mgr, const ArtistDetailScreen()));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('artist-detail-table')), findsOneWidget);
+    // 默认按「曲目」降序，该列表头带方向箭头，故单独断言。
+    for (final h in ['歌手', '类型', '解析状态', '最近解析']) {
+      expect(find.text(h), findsOneWidget, reason: '表头应含 $h');
+    }
+    expect(find.textContaining('曲目'), findsWidgets);
+    // 四个身份各一行，状态徽标文字齐全。
+    expect(find.text('a1'), findsOneWidget);
+    expect(find.text('已解析'), findsOneWidget);
+    expect(find.text('待确认'), findsOneWidget);
+    expect(find.text('待解析'), findsOneWidget);
+    expect(find.text('未命中'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('元数据表格态铺满内容区，卡片态仍 1080 居中', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 开关在页签栏，必须挂完整内容页才有。
+    await tester.pumpWidget(_wrapNav(mgr, LibraryInfoPage.meta));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('meta-detail-table')), findsOneWidget);
+    // 表格态铺满内容区（工具栏动作行内边距 16，pill 内还有图标+内边距）。
+    final tableLeft = tester.getTopLeft(find.text('筛选：全部')).dx;
+    expect(tableLeft, lessThan(100));
+
+    // 关掉表格 → 回卡片态，工具栏回到 1080 居中（左缘明显右移）。
+    await tester.tap(find.byTooltip('切换为卡片'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('meta-detail-table')), findsNothing);
+    final cardLeft = tester.getTopLeft(find.text('筛选：全部')).dx;
+    expect(cardLeft, greaterThan(tableLeft + 100));
+    expect(mgr.settings.libraryInfoTable, isFalse);
+  });
+
+  testWidgets('表格/冻结开关固定在页签栏右侧：切子页、切形态都不移动',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_wrapNav(mgr, LibraryInfoPage.meta));
+    await tester.pumpAndSettle();
+
+    // 两个按钮都在页签栏（同一行 y），且在右侧。
+    final metaTableBtn = tester.getCenter(find.byTooltip('切换为卡片'));
+    final metaFreezeBtn = tester.getCenter(find.byTooltip('取消冻结首列'));
+    expect(metaTableBtn.dy, metaFreezeBtn.dy, reason: '两个开关同一行');
+    expect(metaTableBtn.dx, greaterThan(1000), reason: '应贴右侧');
+    expect(metaTableBtn.dy, lessThan(60), reason: '应位于页签栏');
+
+    // 切到卡片态：位置不变（这是本次要修的「按钮飘来飘去」）。
+    await tester.tap(find.byTooltip('切换为卡片'));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.byTooltip('切换为表格')), metaTableBtn);
+
+    // 切到其他子页：位置同样不变。
+    await tester.tap(find.byKey(const ValueKey('library-info-tab-overview')));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.byTooltip('切换为表格')), metaTableBtn);
+    expect(tester.getCenter(find.byTooltip('取消冻结首列')), metaFreezeBtn);
+  });
+
+  testWidgets('冻结首列开关：关掉后首列随横向滚动', (tester) async {
+    tester.view.physicalSize = const Size(900, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_wrapNav(mgr, LibraryInfoPage.meta));
+    await tester.pumpAndSettle();
+    expect(mgr.settings.libraryInfoFreezeFirst, isTrue, reason: '默认冻结');
+
+    // 冻结态：首列不在横向滚动视图里——它是滚动区之外的独立 SizedBox。
+    // 关掉冻结后首列并入滚动区，于是「横向滚动视图里能找到首列」即为判据。
+    Finder firstCellInHScroll() => find.descendant(
+          of: find.byWidgetPredicate((w) =>
+              w is SingleChildScrollView &&
+              w.scrollDirection == Axis.horizontal),
+          matching: find.text('歌曲 0'),
+        );
+    expect(firstCellInHScroll(), findsNothing, reason: '冻结态首列在滚动区外');
+
+    await tester.tap(find.byTooltip('取消冻结首列'));
+    await tester.pumpAndSettle();
+    expect(mgr.settings.libraryInfoFreezeFirst, isFalse);
+    expect(firstCellInHScroll(), findsWidgets, reason: '关闭后首列并入滚动区');
   });
 }

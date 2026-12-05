@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
+import 'package:selfmusic/screens/library_info/library_info_content.dart';
 import 'package:selfmusic/screens/library_info/library_info_overview.dart';
 import 'package:selfmusic/services/artist_resolver.dart';
 import 'package:sqlite3/open.dart';
@@ -81,8 +82,25 @@ Widget _wrap(DirectSourceManager mgr, ArtistResolver resolver) => MultiProvider(
       ),
     );
 
+/// 挂完整内容页：表格/冻结开关在页签栏里，只挂子页找不到按钮。
+Widget _wrapNav(DirectSourceManager mgr, ArtistResolver resolver) =>
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DirectSourceManager>.value(value: mgr),
+        ChangeNotifierProvider<ArtistResolver>.value(value: resolver),
+        ChangeNotifierProvider<NavigationProvider>(
+          create: (_) => NavigationProvider(),
+        ),
+      ],
+      child: const MaterialApp(
+        home: Scaffold(
+          body: LibraryInfoContent(page: LibraryInfoPage.overview),
+        ),
+      ),
+    );
+
 void main() {
-  testWidgets('总览：宽屏两列、窄屏单列，五张卡齐全且无溢出', (tester) async {
+  testWidgets('总览：宽屏表格（覆盖率+分布两列），切卡片后两列/单列齐全', (tester) async {
     late final DirectSourceManager mgr;
     await tester.runAsync(() async {
       mgr = await _seed();
@@ -94,16 +112,31 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(_wrap(mgr, resolver));
+    await tester.pumpWidget(_wrapNav(mgr, resolver));
     await tester.pumpAndSettle();
 
-    // 宽屏：元数据 / 歌手两张卡在同一行。
+    // 宽屏默认表格：维度 / 已获取 / 缺失 / 覆盖率 / 分布 五列。
+    // 默认按维度排序列，表头文案带方向箭头（「维度 ↑」）。
+    expect(find.byKey(const Key('overview-coverage-table')), findsOneWidget);
+    for (final h in ['已获取', '缺失', '覆盖率', '分布']) {
+      expect(find.text(h), findsOneWidget, reason: '表头应含 $h');
+    }
+    expect(find.textContaining('维度'), findsWidgets);
+    // 12 个维度行（已读元数据 + 11 维），不分页。
+    expect(find.text('已读元数据'), findsOneWidget);
+    expect(find.text('码率'), findsOneWidget);
+    expect(find.textContaining('个维度'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 切回卡片：宽屏两列，五张卡齐全。
+    await tester.tap(find.byTooltip('切换为卡片'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('overview-coverage-table')), findsNothing);
     expect(
       tester.getTopLeft(find.text('歌手身份')).dy,
       tester.getTopLeft(find.text('元数据覆盖')).dy,
       reason: '宽屏应为两列卡片',
     );
-
     for (final title in ['曲库概览', '元数据覆盖', '歌手身份', '格式分布', '播放数据']) {
       await tester.scrollUntilVisible(
         find.text(title),
@@ -118,7 +151,7 @@ void main() {
     expect(find.text('24 首 · 80%'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // 窄屏：单列排布，滚到底部同样完整。
+    // 窄屏：即使设置是卡片，也走单列卡片。
     await tester.pumpWidget(const SizedBox());
     tester.view.physicalSize = const Size(400, 900);
     await tester.pumpWidget(_wrap(mgr, resolver));

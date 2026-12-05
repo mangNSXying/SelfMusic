@@ -268,6 +268,21 @@ class DirectSourceManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 歌曲信息页「表格/卡片」「冻结首列」两个开关的轻量通知通道。
+  ///
+  /// 这两个开关只改渲染形态，**不涉及任何数据**。走 [notifyListeners] 会让
+  /// 四个子页的 `didChangeDependencies` 重新调度全库后台查询（元数据页是
+  /// 14 列 JOIN 歌词表的全表扫描），一次切换就卡住主线程——这是
+  /// 「切卡片/表格很卡」的直接原因。
+  ///
+  /// 因此这里只翻一个计数：订阅者（开关按钮 + 五个子页）各取所需重绘，
+  /// provider 的其它监听者完全不受影响。
+  final ValueNotifier<int> libraryInfoViewRevision = ValueNotifier<int>(0);
+
+  void libraryInfoViewChanged() {
+    libraryInfoViewRevision.value++;
+  }
+
   // ---------- 扫描：进度 / 取消 / 自动触发 ----------
 
   final Map<String, ScanToken> _scanTokens = {};
@@ -947,6 +962,7 @@ class DirectSourceManager extends ChangeNotifier {
     _fallbackCache.clear();
     _fallbackSignature.clear();
     _scanProgress.close();
+    libraryInfoViewRevision.dispose();
     super.dispose();
   }
 
