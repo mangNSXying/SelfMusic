@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:path/path.dart' as p;
 
 import '../data/sources/music_source.dart';
@@ -762,6 +764,19 @@ class DirectSourceManager extends ChangeNotifier {
     unawaited(_runOneTimeBackfills());
   }
 
+  /// 等到「首帧已出且当前不是交互/动画期」，供启动后的一次性重活错峰。
+  ///
+  /// 之所以不用固定延时：不同机型首帧耗时差异大；也不直接开跑——回填链在
+  /// `init()` 尾部就触发，此刻往往正好是首屏构建最忙的时候。
+  Future<void> _whenUiIdle() async {
+    if (WidgetsBinding.instance.schedulerPhase == SchedulerPhase.idle) return;
+    final completer = Completer<void>();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!completer.isCompleted) completer.complete();
+    });
+    return completer.future;
+  }
+
   /// 一次性回填（封面/元数据/RIFF 尾块）+ 历史无效封面清理（版本标记保证只跑一次）。
   Future<void> _runOneTimeBackfills() async {
     try {
@@ -825,6 +840,11 @@ class DirectSourceManager extends ChangeNotifier {
         }
       }
       // 后台清理历史无效封面（旧解析缺陷可能写脏数据），清理到的歌标未读待补读。
+      //
+      // 延后到「首帧已出 + 事件循环空闲」再跑：目录遍历虽已在后台 isolate，
+      // 但落库与缩略图删除仍会占用写队列/主 isolate（真机日志首帧后 1.1s
+      // stall）。首屏不需要这一步的结果——它只影响封面是否立刻消失。
+      await _whenUiIdle();
       perfPhase('direct.backfills.cleanupInvalidCovers'); // TEMP-PROBE
       final cleaned = await index.cleanupInvalidCovers();
       if (cleaned > 0) {
