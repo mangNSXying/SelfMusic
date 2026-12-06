@@ -1213,6 +1213,14 @@ tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）
 
 **时长削弱**（设置 `>歌曲`：`curve_weight_enabled` + `curve_weight_segments`）：抽样时按歌曲时长乘分段系数 `effective = factor × curve(duration)` 再钳回 [0.5,1.5]；分段作用域 `[min,max)` 命中第一段即止，`max=null` 表示「超过 min 恒生效」，未命中 / 时长未知 = 1.0（不削弱）。**「不喜欢」锁定态例外**：恒 0.1，不乘系数也不被下限钳回。**仅抽样侧即时计算**：不落库、不改 `play_meta`、服务端零改动。
 
+**未播增益**（设置 → 播放·随机权重：`unplayed_weight_boost`，默认 1.0=不启用，有效域 1.0~1.5）：给**全库累计从未播放**的歌一点抽样加成，避免新入库的歌永远排不进加权随机的第一轮。判定与生效口径三条：
+
+- **未播 = `play_meta.play_sec == 0`**（无行也算未播），与「歌曲信息 → 播放数据」的「未播放」档同口径。播满 1 秒即失去资格（`addPlaySec` 只累加 `>=1s` 的增量）。
+- **只作用于 base factor 恰为 1.0 的歌**（`PlayerProvider.boostedBaseFactor`）：已被自动调权 / 手动喜欢 / 不喜欢的歌本身已有明确信号，不再被「没听过」这一无关维度改写。这也保证 `1.0 × 1.5 = 1.5` 恰好落在既有权重上界内，外层钳制不会吃掉增益。
+- **与时长削弱乘性叠加**：`effective = boost(factor) × curve(duration)` 再钳回 [0.5,1.5]；「不喜欢」锁定态仍恒 0.1、优先命中例外分支。
+
+实现要点：`play_sec` 随抽样权重行一起批量取回（`playWeightStateRowsOf`，与 `playWeightRowsOf` 同一条 SQL 多取一列），**不要**再另起一次 `playSecsOf` 查询——那是每步抽样多一轮 IN。同样只在抽样侧即时计算：不落库、不改 `play_meta`、服务端零改动、列表「权重」排序不受影响。
+
 事件规则（后端 `SyncService` 与本地 `db_writer` 严格镜像同一语义，事件经 `song.complete_manual` 等同步）：
 
 | 事件 | 触发 | 效果 |

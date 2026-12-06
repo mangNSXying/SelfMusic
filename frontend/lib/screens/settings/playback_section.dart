@@ -169,6 +169,17 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
             onTap: () => _editWeightCurve(context),
           ),
         ),
+        _anchor(
+          '未播增益',
+          SettingsTile.value(
+            title: '未播增益',
+            description: '从未播放过的歌曲抽样权重加成',
+            value: _unplayedBoostValue(_settings.unplayedWeightBoost),
+            enabled: _settings.weightedRandomEnabled,
+            onTap:
+                _settings.weightedRandomEnabled ? _pickUnplayedBoost : null,
+          ),
+        ),
         const SettingsGroupDivider(),
         const SettingsSectionHeader('音效'),
         _anchor(
@@ -556,6 +567,29 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
 
   static String _countCooldownValue(double ratio) =>
       ratio <= 0 ? '关' : '${(ratio * 100).toStringAsFixed(0)}%';
+
+  /// 未播增益文案：1.00× 显示「关」（与同组 _countCooldownValue 的 0=关 一致）。
+  static String _unplayedBoostValue(double boost) =>
+      boost <= 1.0 ? '关' : '${boost.toStringAsFixed(2)}×';
+
+  /// 滚轮档位：1.00~1.50，步进 0.05（11 档）。放成整数百分比交给
+  /// [showNumberWheelDialog]（它只收 int），确认后再折回系数。
+  static List<int> get _unplayedBoostValues =>
+      [for (var p = 100; p <= 150; p += 5) p];
+
+  Future<void> _pickUnplayedBoost() async {
+    final currentPercent = (_settings.unplayedWeightBoost * 100).round();
+    final picked = await showNumberWheelDialog(
+      context: context,
+      title: '未播增益',
+      value: currentPercent,
+      values: _unplayedBoostValues,
+      labelOf: (p) => p <= 100 ? '关' : '${(p / 100).toStringAsFixed(2)}×',
+      hint: '从未播放过的歌加权抽样时乘以此系数；100%=不启用',
+    );
+    if (picked == null || picked == currentPercent || !mounted) return;
+    setState(() => _settings.unplayedWeightBoost = picked / 100);
+  }
 
   Future<void> _pickDrawCooldown() async {
     final current = _settings.weightedDrawCooldown;

@@ -333,6 +333,12 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   ),
   SettingsSearchEntry(
     section: SettingsItem.playback,
+    group: '随机权重',
+    label: '未播增益',
+    aliases: ['从未播放', '未听过', '新歌加成', '未播歌曲'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.playback,
     group: '音效',
     label: '淡入淡出',
     aliases: ['淡入', '淡出', '渐变'],
