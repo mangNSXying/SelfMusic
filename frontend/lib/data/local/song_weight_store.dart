@@ -51,7 +51,8 @@ class SongWeightStore {
   /// weightRowsOf / factorsOf）先查这里，缺失才回退主连接同步查询。
   final Map<String, double> _factorCache = {};
   final Map<String, int> _playSecCache = {};
-  final Map<String, ({double factor, bool frozen})> _weightRowCache = {};
+  final Map<String, ({double factor, bool frozen, int playSec})>
+      _weightRowCache = {};
 
   /// 「已确认无 play_meta 行」的键：用于区分「没查过」与「查过确实没有」，
   /// 避免每次 rebuild 都拿同一批未记录歌曲去同步查库。
@@ -91,7 +92,8 @@ class SongWeightStore {
     _missingDerived.remove(k);
     _factorCache[k] = row.factor;
     _playSecCache[k] = row.playSec;
-    _weightRowCache[k] = (factor: row.factor, frozen: row.frozen);
+    _weightRowCache[k] =
+        (factor: row.factor, frozen: row.frozen, playSec: row.playSec);
   }
 
   /// 标记「该歌没有 play_meta 行」，后续批量读直接按默认值处理，不再查库。
@@ -295,15 +297,16 @@ class SongWeightStore {
   }
 
   /// 批量读整队抽样权重行（加权抽样用）：缓存优先，缺失才同步回退。
-  Map<String, Map<String, ({double factor, bool frozen})>> weightRowsOf(
-      List<Song> songs) {
+  /// 行内自带 `playSec`（未播增益判定「全库从未播放」用，无需额外一次查询）。
+  Map<String, Map<String, ({double factor, bool frozen, int playSec})>>
+      weightRowsOf(List<Song> songs) {
     // 顺带后台预热，下一次切歌/重建即可命中缓存（测试内联时不调度）。
     if (index.supportsBackgroundReads) {
       unawaited(warmWeightRowsOf(songs));
     }
-    final result = <String, Map<String, ({double factor, bool frozen})>>{};
+    final result = <String, Map<String, ({double factor, bool frozen, int playSec})>>{};
     _groupRefs(songs).forEach((key, refs) {
-      final values = <String, ({double factor, bool frozen})>{};
+      final values = <String, ({double factor, bool frozen, int playSec})>{};
       final missing = <String>[];
       for (final ref in refs) {
         final k = _metaKey(key, ref);
@@ -317,7 +320,7 @@ class SongWeightStore {
       }
       if (missing.isNotEmpty) {
         try {
-          final fetched = index.playWeightRowsOf(key, missing);
+          final fetched = index.playWeightStateRowsOf(key, missing);
           for (final ref in missing) {
             final value = fetched[ref];
             if (value == null) {
@@ -442,7 +445,7 @@ class SongWeightStore {
       if (missing.isEmpty) continue;
       await _warmOnce('w:$key', () async {
         try {
-          final rows = await index.playWeightRowsOfAsync(key, missing);
+          final rows = await index.playWeightStateRowsOfAsync(key, missing);
           for (final ref in missing) {
             final value = rows[ref];
             if (value == null) {

@@ -192,6 +192,33 @@ Map<String, ({double factor, bool frozen})> playWeightRowsOfDb(
   return result;
 }
 
+/// 未播增益用：抽样权重行 + `play_sec`（判定「全库从未播放」）。
+///
+/// 与 [playWeightRowsOfDb] 同一条 SQL，仅多取一列——未播判定若另起一次
+/// `playSecsOf` 查询，等于每次抽样多一轮 IN，故合并在这里。
+Map<String, ({double factor, bool frozen, int playSec})>
+    playWeightStateRowsOfDb(
+        Database db, String sourceKey, Iterable<String> refs) {
+  final refsList = refs.toSet().toList();
+  if (refsList.isEmpty) return const {};
+  final result = <String, ({double factor, bool frozen, int playSec})>{};
+  final rows = sql_util.selectInChunks(
+    db,
+    refsList,
+    leadingArgs: [sourceKey],
+    sql: (ph) => 'SELECT song_ref, factor, frozen, play_sec FROM play_meta '
+        'WHERE source_key=? AND song_ref IN ($ph)',
+  );
+  for (final r in rows) {
+    result[r['song_ref'] as String] = (
+      factor: (r['factor'] as num).toDouble(),
+      frozen: (r['frozen'] as int) == 1,
+      playSec: (r['play_sec'] as int?) ?? 0,
+    );
+  }
+  return result;
+}
+
 /// 冲突时要覆盖的列。
 enum PlayMetaField {
   likeStreak,

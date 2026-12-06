@@ -509,6 +509,7 @@ class SelfMusicApp extends StatelessWidget {
           AppSettings.kWeightedCountCooldownRatio,
           AppSettings.kCurveWeightEnabled,
           AppSettings.kCurveWeightSegments,
+          AppSettings.kUnplayedWeightBoost,
         };
         if (keys.any((k) => randomKeys.contains(k))) {
           player.onRandomAlgorithmChanged();

@@ -350,6 +350,11 @@ class AppSettings {
   static const String kCurveWeightEnabled = 'curve_weight_enabled';
   static const String kCurveWeightSegments = 'curve_weight_segments';
 
+  /// 未播增益（设置→播放·随机权重）：全库累计从未播放（`play_sec = 0`）且基础
+  /// 权重恰为 1.0 的歌，加权抽样时乘此系数。1.0=不启用，上限 1.5（乘后仍落在
+  /// 既有权重上界内）。抽样侧即时计算，不落库、不改 `play_meta`。
+  static const String kUnplayedWeightBoost = 'unplayed_weight_boost';
+
   /// 加权随机削峰（设置→播放）·次数冷却档位：`off`/`weak`/`normal`。
   static const String kWeightedDrawCooldown = 'weighted_draw_cooldown';
 
@@ -615,6 +620,10 @@ class AppSettings {
         weightedCountCooldownRatio = v;
       } else if (key == kCurveWeightEnabled) {
         weightCurveEnabled = value == '1';
+      } else if (key == kUnplayedWeightBoost) {
+        final v = double.tryParse(value);
+        if (v == null || v.isNaN) return false;
+        unplayedWeightBoost = v;
       } else if (key == kCurveWeightSegments) {
         final decoded = jsonDecode(value);
         if (decoded is! List) return false;
@@ -1326,6 +1335,18 @@ class AppSettings {
     _syncedSet(kCurveWeightSegments, jsonEncode(v));
   }
 
+  /// 未播增益系数（默认 1.0=不启用）。全库累计从未播放（`play_sec = 0`）且基础
+  /// 权重恰为 1.0 的歌，加权抽样时乘以此值；有效域 [1.0, 1.5]。非法/越界读取时
+  /// 钳制到最近边界（旧值 0.8 之类会回到 1.0）。
+  double get unplayedWeightBoost {
+    final raw = double.tryParse(index.settingsGet(kUnplayedWeightBoost) ?? '');
+    if (raw == null || raw.isNaN) return 1.0;
+    return raw.clamp(1.0, 1.5);
+  }
+
+  set unplayedWeightBoost(double v) =>
+      _syncedSet(kUnplayedWeightBoost, v.clamp(1.0, 1.5).toString());
+
   // ---------- 播放分区·加权随机削峰（设置→播放） ----------
 
   /// 次数冷却档位（默认 `normal`=2/3）。削峰规则1：歌曲播放后，被抽中的前 N 次
@@ -1820,6 +1841,7 @@ class AppSettings {
     kEqPreamp,
     kCurveWeightEnabled,
     kCurveWeightSegments,
+    kUnplayedWeightBoost,
     kWeightedDrawCooldown,
     kWeightedCountCooldownRatio,
     kAudioFocusEnabled,

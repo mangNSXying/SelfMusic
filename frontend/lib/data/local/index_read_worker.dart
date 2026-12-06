@@ -56,6 +56,14 @@ class IndexReadWorker {
       await _request(path, 'playWeightRows', sourceKey, refs.toSet().toList())
           as Map<String, ({double factor, bool frozen})>;
 
+  /// 抽样权重行 + `play_sec`（未播增益判定用）。
+  Future<Map<String, ({double factor, bool frozen, int playSec})>>
+      playWeightStateRows(
+              String path, String sourceKey, Iterable<String> refs) async =>
+          await _request(
+                  path, 'playWeightStateRows', sourceKey, refs.toSet().toList())
+              as Map<String, ({double factor, bool frozen, int playSec})>;
+
   Future<Object?> _request(
       String path, String op, String sourceKey, List<String> refs) async {
     if (refs.isEmpty) return const {};
@@ -178,6 +186,8 @@ void _readWorkerEntry(List<Object?> args) {
           reply['result'] = playSecsOfDb(db!, sourceKey, refs);
         case 'playWeightRows':
           reply['result'] = playWeightRowsOfDb(db!, sourceKey, refs);
+        case 'playWeightStateRows':
+          reply['result'] = playWeightStateRowsOfDb(db!, sourceKey, refs);
         default:
           reply['result'] = null;
       }

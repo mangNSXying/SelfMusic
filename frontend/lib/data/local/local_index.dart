@@ -1552,6 +1552,29 @@ class LocalIndex {
     }
   }
 
+  /// 抽样权重行 + `play_sec`（未播增益判定用）：与 [playWeightRowsOf] 同一条 SQL
+  /// 多取一列，一次 IN 拿到「factor / frozen / 是否从未播放」。
+  Map<String, ({double factor, bool frozen, int playSec})>
+      playWeightStateRowsOf(String sourceKey, Iterable<String> refs) =>
+          playWeightStateRowsOfDb(_db!, sourceKey, refs);
+
+  Future<Map<String, ({double factor, bool frozen, int playSec})>>
+      playWeightStateRowsOfAsync(
+          String sourceKey, Iterable<String> refs) async {
+    final list = refs.toSet().toList();
+    final path = _dbPath;
+    if (list.isEmpty) return const {};
+    if (path == null || IndexReadWorker.instance.inline) {
+      return playWeightStateRowsOf(sourceKey, list);
+    }
+    try {
+      return await IndexReadWorker.instance.playWeightStateRows(
+          path, sourceKey, list);
+    } catch (_) {
+      return playWeightStateRowsOf(sourceKey, list);
+    }
+  }
+
   /// 累计播放时长（秒）加法：`play_sec += seconds`（写连接内累加，见 db_writer）。
   Future<void> addPlaySec(String sourceKey, String songRef, int seconds) {
     return _writer!.op<void>('addPlaySec', {

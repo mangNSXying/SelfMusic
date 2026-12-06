@@ -4825,8 +4825,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final store = _weight;
     // 整队一次性取回权重行（按 sourceKey 分组批量查询），循环内不再逐首同步查库。
     final rows = store == null
-        ? const <String, Map<String, ({double factor, bool frozen})>>{}
+        ? const <String,
+            Map<String, ({double factor, bool frozen, int playSec})>>{}
         : store.weightRowsOf(pool);
+    final boost = _appSettings?.unplayedWeightBoost ?? 1.0;
     final weights = <double>[];
     final baseFactors = <double>[];
     for (final i in candidates) {
@@ -4837,6 +4839,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         factor: f,
         frozen: row?.frozen ?? false,
         curveMultiplier: curve.multiplierFor(pool[i].duration?.toDouble()),
+        playSec: row?.playSec,
+        unplayedBoost: boost,
       ));
     }
     // 规则1 拒绝采样：已播过的歌（计数非空）按档位抛弃前 N 次抽中。
@@ -4871,15 +4875,44 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 自动调权下限的唯一取值，不乘时长削弱曲线、不被下限钳回（用户手动确认的
   /// 「不想听」优先级高于一切自动调整）；其余歌曲 = `factor × 时长系数` 钳回
   /// [SongWeightStore.minFactor, SongWeightStore.maxFactor]。
+  ///
+  /// 未播增益（[unplayedBoost]，默认 1.0=不启用）由 [boostedBaseFactor] 先折算进
+  /// 基础权重，再乘时长系数：`boost(factor) × curveMultiplier`。
   static double effectiveWeight({
     required double factor,
     required bool frozen,
     required double curveMultiplier,
+    int? playSec,
+    double unplayedBoost = 1.0,
   }) =>
       frozen
           ? SongWeightStore.dislikedFactor
-          : (factor * curveMultiplier)
+          : (PlayerProvider.boostedBaseFactor(
+                  factor: factor,
+                  playSec: playSec,
+                  unplayedBoost: unplayedBoost) *
+              curveMultiplier)
               .clamp(SongWeightStore.minFactor, SongWeightStore.maxFactor);
+
+  /// 未播增益折算（纯函数，便于直接单测）：**仅当**基础权重恰为
+  /// [SongWeightStore.defaultFactor]（1.0）**且**全库从未播放（`playSec` 为
+  /// null/0，`play_meta` 无行同样算未播）时，乘 [unplayedBoost] 并钳回
+  /// `[1.0, maxFactor]`；其余情况原样返回。
+  ///
+  /// 为什么只作用于 1.0：已被自动调权/手动喜欢/不喜欢的歌曲本身已有明确的用户
+  /// 或算法信号，不应再被「没听过」这一无关维度改写；同时 1.0 × 1.5 = 1.5 恰好
+  /// 不越出既有权重上界，[effectiveWeight] 的外层钳制不会把增益吃掉。
+  static double boostedBaseFactor({
+    required double factor,
+    required int? playSec,
+    required double unplayedBoost,
+  }) {
+    if (unplayedBoost <= 1.0) return factor;
+    if ((factor - SongWeightStore.defaultFactor).abs() > 1e-9) return factor;
+    if ((playSec ?? 0) > 0) return factor;
+    return (factor * unplayedBoost)
+        .clamp(SongWeightStore.defaultFactor, SongWeightStore.maxFactor);
+  }
 
   /// 加权轮盘：把 [weights] 按比例铺成 `[0,total)` 上的连续区段，取随机点 [r]
   /// （`[0,1)`，由调用方注入）落中哪段即返回该下标。
