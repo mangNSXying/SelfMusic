@@ -67,6 +67,7 @@ void main() {
       AppSettings.kWeightedCountCooldownRatio,
       AppSettings.kCurveWeightEnabled,
       AppSettings.kCurveWeightSegments,
+      AppSettings.kUnplayedWeightBoost,
       AppSettings.kFadeEnabled,
       AppSettings.kFadeDurationMs,
     });
@@ -97,7 +98,7 @@ void main() {
       ThemeProvider.syncKeyAccent,
       ThemeProvider.syncKeyBackground,
     });
-    expect(SyncableSettings.keys, hasLength(35));
+    expect(SyncableSettings.keys, hasLength(36));
 
     for (final key in SyncableSettings.keys) {
       // 主题存在 ThemeProvider(secure storage)，不在 app_settings.knownKeys。

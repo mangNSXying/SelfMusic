@@ -73,6 +73,9 @@ void main() {
     expect(rows['webdav:a']?['r0']?.factor, 1.5);
     expect(rows['webdav:a']?['r0']?.frozen, isFalse);
     expect(rows.containsKey('webdav:z'), isFalse);
+    // 同一次批量读顺带带回 play_sec（未播增益判定「全库从未播放」用）。
+    expect(rows['webdav:a']?['r4']?.playSec, 42);
+    expect(rows['webdav:a']?['r0']?.playSec, 0, reason: '点赞未产生播放时长');
     // 只取需要的键时不触发另一类查询（返回空 map，默认值兜底）。
     final onlyFactors = weight.sortKeysOf(songs, factors: true);
     expect(onlyFactors.factorOf(songs[0]), 1.5);

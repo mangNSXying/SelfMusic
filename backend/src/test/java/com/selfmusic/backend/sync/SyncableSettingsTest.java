@@ -44,6 +44,7 @@ class SyncableSettingsTest {
                 "weighted_count_cooldown_ratio",
                 "curve_weight_enabled",
                 "curve_weight_segments",
+                "unplayed_weight_boost",
                 "fade_enabled",
                 "fade_duration_ms",
                 "scan_ignore_min_duration_sec",

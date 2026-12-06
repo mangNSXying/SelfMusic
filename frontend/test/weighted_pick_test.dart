@@ -119,6 +119,115 @@ void main() {
     });
   });
 
+  group('boostedBaseFactor：未播增益折算', () {
+    test('基础权重不是 1.0 时原样返回（其它档位带的信号更明确）', () {
+      for (final f in [0.5, 0.7, 0.9, 1.1, 1.3, 1.5]) {
+        expect(
+            PlayerProvider.boostedBaseFactor(
+                factor: f, playSec: 0, unplayedBoost: 1.5),
+            f,
+            reason: 'factor=$f 不应被未播增益改写');
+      }
+      expect(
+          PlayerProvider.boostedBaseFactor(
+              factor: SongWeightStore.dislikedFactor,
+              playSec: 0,
+              unplayedBoost: 1.5),
+          SongWeightStore.dislikedFactor);
+    });
+
+    test('1.0 且从未播放 → 乘增益并钳在上限内', () {
+      expect(
+          PlayerProvider.boostedBaseFactor(
+              factor: 1.0, playSec: 0, unplayedBoost: 1.3),
+          closeTo(1.3, 1e-9));
+      // null = play_meta 无行 = 从未播放。
+      expect(
+          PlayerProvider.boostedBaseFactor(
+              factor: 1.0, playSec: null, unplayedBoost: 1.25),
+          closeTo(1.25, 1e-9));
+      // 1.0 × 1.5 恰好落在既有权重上界，不被上限吃掉。
+      expect(
+          PlayerProvider.boostedBaseFactor(
+              factor: 1.0, playSec: 0, unplayedBoost: 1.5),
+          SongWeightStore.maxFactor);
+    });
+
+    test('播过一秒以上就不再享受增益', () {
+      expect(
+          PlayerProvider.boostedBaseFactor(
+              factor: 1.0, playSec: 1, unplayedBoost: 1.5),
+          1.0);
+      expect(
+          PlayerProvider.boostedBaseFactor(
+              factor: 1.0, playSec: 3600, unplayedBoost: 1.5),
+          1.0);
+    });
+
+    test('增益为 1.0（默认关）时不做任何改写', () {
+      expect(
+          PlayerProvider.boostedBaseFactor(
+              factor: 1.0, playSec: 0, unplayedBoost: 1.0),
+          1.0);
+    });
+  });
+
+  group('effectiveWeight：未播增益与时长削弱叠加', () {
+    test('未播 1.0 歌乘增益后再乘时长系数', () {
+      // 1.0 × 1.4 × 1.0 = 1.4
+      expect(
+          PlayerProvider.effectiveWeight(
+              factor: 1.0,
+              frozen: false,
+              curveMultiplier: 1.0,
+              playSec: 0,
+              unplayedBoost: 1.4),
+          closeTo(1.4, 1e-9));
+      // 未播但长歌被削弱：1.0 × 1.5 × 0.6 = 0.9
+      expect(
+          PlayerProvider.effectiveWeight(
+              factor: 1.0,
+              frozen: false,
+              curveMultiplier: 0.6,
+              playSec: 0,
+              unplayedBoost: 1.5),
+          closeTo(0.9, 1e-9));
+    });
+
+    test('已播歌不享受增益；锁定态仍恒 0.1', () {
+      expect(
+          PlayerProvider.effectiveWeight(
+              factor: 1.0,
+              frozen: false,
+              curveMultiplier: 1.0,
+              playSec: 120,
+              unplayedBoost: 1.5),
+          1.0);
+      expect(
+          PlayerProvider.effectiveWeight(
+              factor: 1.0,
+              frozen: true,
+              curveMultiplier: 1.0,
+              playSec: 0,
+              unplayedBoost: 1.5),
+          SongWeightStore.dislikedFactor);
+    });
+
+    test('缺省参数等价于不启用（旧调用点零回归）', () {
+      for (final f in [0.5, 1.0, 1.5]) {
+        expect(
+            PlayerProvider.effectiveWeight(
+                factor: f, frozen: false, curveMultiplier: 1.0),
+            PlayerProvider.effectiveWeight(
+                factor: f,
+                frozen: false,
+                curveMultiplier: 1.0,
+                playSec: 0,
+                unplayedBoost: 1.0));
+      }
+    });
+  });
+
   group('weightedCooldownReject：削峰冷却判定', () {
     test('WeightedDrawCooldown 档位映射（off/weak/normal → 0/0、1/2、2/3）', () {
       expect(WeightedDrawCooldown.off.limitFor(2.0), 0);
