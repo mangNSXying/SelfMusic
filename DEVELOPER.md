@@ -30,6 +30,7 @@
   - [客户端播放源（Source 抽象层）](#客户端播放源source-抽象层)
   - [客户端播放要点（装载/切歌/返回）](#客户端播放要点装载切歌返回)
   - [客户端本地数据层（SQLite 写隔离）](#客户端本地数据层sqlite-写隔离)
+  - [冷启动主线程预算（有意保留的同步点）](#冷启动主线程预算有意保留的同步点)
   - [客户端扫描与元数据](#客户端扫描与元数据实现要点)
   - [客户端同步与缓存批处理](#客户端同步与缓存批处理)
   - [歌词与后台播放](#歌词与后台播放)
@@ -633,6 +634,44 @@ abstract class MusicSource {
 - **平台差异**：写隔离是独立 isolate，拿不到主 isolate 的 `open.overrideFor`（测试正是靠它注入），因此 `openIsolateDatabase` 自己解析 `libsqlite3`——Linux 依次试 `libsqlite3.so` / `libsqlite3.so.0`（发行版常只有后者）；OHOS 在子 isolate 内重新注入随包 `libsqlite3.so`（sqlite3 2.9.4 的 `OperatingSystem` 枚举没有 ohos）。OHOS 写隔离启动有 **8s** 上限（spawn + boot + init），超时或报错会杀掉半启动 isolate 并回退 `_InlineDbWriter`（同 isolate 内联、200 行/事务分片、片间让出），避免启动白屏
 
 测试约定：写是异步的，断言落库结果前先 `await index.flushWrites()`；组件测试里用 `settleWriter(tester)` 辅助冲刷写队列（`test/playlists_view_test.dart` / `test/song_tile_test.dart`），不要靠固定 `Future.delayed` 猜时间。
+
+### 冷启动主线程预算（有意保留的同步点）
+
+> 本节回答一个问题：**冷启动链上哪些主线程同步块是刻意保留的、哪些才是遗漏**。目的不是消灭所有同步，而是防止后来者把「已被论证过的设计」当成 bug 顺手改掉（每一条都踩过坑，且多半有专门 commit）。
+
+先分清两种成本，别混为一谈：
+
+- **`UI-同步`**（主线程同步 SQL / JSON / 计算）：直接占帧，是真正的掉帧来源；
+- **`UI-await`**（主线程等待平台通道或子 isolate 回执）：不占 CPU，但会把首帧**往后推**。
+
+| 同步点 | 位置 | 为什么有意（改动前先读这里的注释/commit） |
+|---|---|---|
+| 断点恢复的同步前缀：取断点 → 重建队列 → `jsonDecode`(≈240KB/1207 首) → `resolveLiveSongs` | `player_provider.dart` `restorePreferRemote` / `_restoreLocal` | `b44c810`：放到 `addPostFrameCallback` 必然晚于首帧，首帧只能渲染「未在播放」占位。**拿主线程换首帧正确性**，同批加了耗时埋点 |
+| 深层列表 ref 下标映射、整队 `IN` 批量解析 | `player_provider.dart` `_deepListFromMirror`、`local_index.dart` `resolveLiveSongs` | `5a22154`：14795ms → 3ms、885ms → 116ms。**已优化过的不是遗漏**，别重复优化 |
+| `index.open()` 等写 isolate 建表迁移回执 | `local_index.dart:52-71`、`db_writer.dart` | schema/legacy 迁移统一在写隔离 `init` 内跑（曾有 `instr` 全表探测压在 UI 启动 await 链上）；OHOS 8s 超时回退内联，启动链因此有上界 |
+| `AppSettings` 同步 getter + `LocalIndex._settingsCache` | `local_index.dart:2441-2465` | 数十个 getter 被 `build()` 直读；缓存专为消除「几千行 × 每行一次同步 SQL」而加。**不要改成异步**，会波及所有 `build()` 调用点 |
+| 首帧前加载 OpenCC（仅非「原文」时） | `zh_variant.dart` `_applyNow` | 避免先显示原文再跳字；解析本身已在 `runOffThread`，只有装配在首帧前 |
+| `_contentReady` 首帧不挂 `AppShell` | `main.dart` `Root.build` | P0-3 首帧避让：SectionPager 六分组推迟一帧构建 |
+| `AudioService.init()` | `main.dart`（Android 分支） | 前台服务建链；失败降级为 `audioHandler=null`，**任何通知异常不许拖垮启动**（曾致白屏） |
+| `ServerSettings.loadFast()` | `server_settings.dart:102` | 只读小 JSON；慢的一半（安全存储读 + 明文迁移）已拆到首帧后的 `loadSlowSecrets` |
+| `_runOneTimeBackfills()` | `direct_source_manager.dart` | `unawaited` + `_whenUiIdle()` 错峰，`9730772` 封面清理改批量并错峰到首帧后 |
+
+**已收口的批量/预热点（改了要同步这里）**：
+
+| 位置 | 做法 |
+|---|---|
+| `ApiClient._tokenCache` / `_tokenLoading`（`api_client.dart`） | token 按 key 懒加载缓存 + 单飞；`main()` 顶格 `unawaited(getClientId()/getAccessToken())` 预热 |
+| `SecretStore.primeAll()`（`secret_store.dart`） | 一次 `readAll` 铺满缓存；`_read` 缓存命中即返回，写/删同步更新缓存，`readAll` 失败回退单 key 读（安全退化）。`DirectSourceManager.init/reload` 先 `await primeAll()`，再用**保序有界并发**（`_buildSourcesOrdered`，pool=6）构建源，避免 N 个源串成 N 轮通道往返 |
+| `warmZhSearch()` | 与显示设置解耦的后台词库预热（不 await） |
+| `LibraryProvider.restoreCache()` | 读文件 + `jsonDecode` 全在 `runOffThread`，UI isolate 不做同步 IO |
+
+**三条规矩**：
+
+1. 新增启动期同步 SQL / 文件 IO 前，先看本表——确认不属于上面已论证的情形；
+2. 任何新的启动期 `await` 链都要带 `perfLog('boot.*')` 埋点（`utils/perf_log.dart`），否则无法在真机日志里定位是哪一段慢；
+3. 取证用现成探针，不要凭感觉调：`perf_log.dart`（`[perf] +<rel>ms boot.*`）+ `main_thread_probe.dart`（100ms 心跳，间隔 ≥250ms 打印 `[perf] stall gap=...ms phase=...`，`perfPhase()` 提供归因标签）。实机按 `[perf]` 前缀过滤即可逐段量。
+
+> 平台边界：`SecretStore` / `path_provider` 等**平台通道在子 isolate 不可用**（子 isolate 不继承插件单例与 `open.overrideForAll`）。所以凭据/路径这类读取只能留在根 isolate 做「批量 + 缓存」，不能靠 `runOffThread` 解决。
 
 ### 客户端扫描与元数据（实现要点）
 

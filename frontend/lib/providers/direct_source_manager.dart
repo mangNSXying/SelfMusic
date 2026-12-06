@@ -545,11 +545,10 @@ class DirectSourceManager extends ChangeNotifier {
     final removedKeys = _knownSourceKeys.difference(alive).toList();
     _knownSourceKeys = alive;
     final rebuilt = <MusicSource>[];
-    for (final r in rows) {
-      if (!r.enabled) continue;
-      final src = await _buildRowFromRow(r);
-      if (src != null) rebuilt.add(src);
-    }
+    // 凭据若尚未铺满（运行期新增源 / 首帧前未走过 init），这里补一次，
+    // 否则逐源读取会退化成一轮轮通道往返。
+    await secrets.primeAll();
+    rebuilt.addAll(await _buildSourcesOrdered(rows));
     _sources
       ..clear()
       ..addAll(rebuilt);
@@ -585,23 +584,14 @@ class DirectSourceManager extends ChangeNotifier {
       _smbFbPwds.remove(key);
       return;
     }
+    // 槽位之间互不依赖：并发取，避免 N 个备用源串成 N 轮通道往返
+    // （SecretStore 已 primeAll 后是内存命中，此处主要省的是首次冷读）。
     final w = <int, String>{};
     final s = <int, _SftpSecrets>{};
     final m = <int, String>{};
-    for (var i = 0; i < fbs.length; i++) {
-      final kind = (fbs[i]['kind'] as String? ?? '').trim();
-      if (kind == 'webdav') {
-        w[i] = await secrets.webdavPasswordFb(key, i) ?? '';
-      } else if (kind == 'sftp') {
-        s[i] = _SftpSecrets(
-          password: await secrets.sftpPasswordFb(key, i) ?? '',
-          keyPem: await secrets.sftpKeyPemFb(key, i) ?? '',
-          passphrase: await secrets.sftpKeyPassphraseFb(key, i) ?? '',
-        );
-      } else if (kind == 'smb') {
-        m[i] = await secrets.smbPasswordFb(key, i) ?? '';
-      }
-    }
+    await Future.wait([
+      for (var i = 0; i < fbs.length; i++) _loadFallbackSlot(key, fbs[i], i, w, s, m),
+    ]);
     if (w.isEmpty) {
       _webdavFbPwds.remove(key);
     } else {
@@ -617,6 +607,48 @@ class DirectSourceManager extends ChangeNotifier {
     } else {
       _smbFbPwds[key] = m;
     }
+  }
+
+  /// 单个备用槽位的凭据读取（[i] 为槽位序号，结果按槽位号写回，与并发顺序无关）。
+  Future<void> _loadFallbackSlot(String key, Map<String, dynamic> fb, int i,
+      Map<int, String> w, Map<int, _SftpSecrets> s, Map<int, String> m) async {
+    final kind = (fb['kind'] as String? ?? '').trim();
+    if (kind == 'webdav') {
+      w[i] = await secrets.webdavPasswordFb(key, i) ?? '';
+    } else if (kind == 'sftp') {
+      s[i] = _SftpSecrets(
+        password: await secrets.sftpPasswordFb(key, i) ?? '',
+        keyPem: await secrets.sftpKeyPemFb(key, i) ?? '',
+        passphrase: await secrets.sftpKeyPassphraseFb(key, i) ?? '',
+      );
+    } else if (kind == 'smb') {
+      m[i] = await secrets.smbPasswordFb(key, i) ?? '';
+    }
+  }
+
+  /// 按 [rows] 顺序构建源实例（保序 + 有界并发）。
+  ///
+  /// 为什么并发：每个源一次凭据读（primeAll 后是内存命中，但运行期新增源、
+  /// 或 primeAll 失败回退单 key 时仍是通道往返），串行会把 N 个源叠成 N 段延迟。
+  /// 为什么有界：`_buildRowFromRow` 内还有同步 DB 写（清 legacy 明文密码），
+  /// 不能一次性全部打出去。为什么保序：源列表顺序影响侧边栏展示与
+  /// [_watcherSignature]，并发完成顺序不同不能改变结果顺序。
+  Future<List<MusicSource>> _buildSourcesOrdered(List<DirectSourceRow> rows) async {
+    const pool = 6;
+    final out = List<MusicSource?>.filled(rows.length, null);
+    var next = 0;
+    Future<void> worker() async {
+      while (true) {
+        final i = next++;
+        if (i >= rows.length) return;
+        final r = rows[i];
+        if (!r.enabled) continue;
+        out[i] = await _buildRowFromRow(r);
+      }
+    }
+
+    await Future.wait([for (var k = 0; k < pool; k++) worker()]);
+    return [for (final s in out) if (s != null) s];
   }
 
   Future<MusicSource?> _buildRowFromRow(DirectSourceRow r) async {
@@ -760,13 +792,15 @@ class DirectSourceManager extends ChangeNotifier {
     cache = CacheManager(index, settings);
     weight = SongWeightStore(index, serverAvailable: () => isServerAvailable);
     playlists = PlaylistStore(index, serverAvailable: () => isServerAvailable);
+    // 凭据一次性读全量：每个源都要问密码/私钥/备用槽位，逐次读是一轮
+    // 平台通道 + KeyStore 解密（冷启动 1~2s）。primeAll 后逐源读取全是内存命中。
+    perfLog('boot.directInit secretsPrime before');
+    await secrets.primeAll();
+    perfLog('boot.directInit secretsPrime done');
     final rows = index.listSources();
     perfLog('boot.directInit listSources done', 'rows=${rows.length}');
-    for (final r in rows) {
-      if (!r.enabled) continue;
-      final src = await _buildRowFromRow(r);
-      if (src != null) _sources.add(src);
-    }
+    final built = await _buildSourcesOrdered(rows);
+    _sources.addAll(built);
     _knownSourceKeys = {for (final r in rows) r.key};
     perfLog('boot.directInit buildRows done', 'sources=${_sources.length}');
     _ready = true;
