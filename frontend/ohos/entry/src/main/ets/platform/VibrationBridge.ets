@@ -33,27 +33,27 @@ interface StrengthSpec {
  */
 const SPEC_SELECTION: StrengthSpec = {
   presets: [
-    { effectId: 'haptic.clock.timer', intensity: 10, count: 1 },
-    { effectId: 'haptic.effect.soft', intensity: 10, count: 1 }
+    { effectId: 'haptic.clock.timer', intensity: 30, count: 1 },
+    { effectId: 'haptic.effect.soft', intensity: 30, count: 1 }
   ],
   fallbackMs: 6
 };
 
 const SPEC_LIGHT: StrengthSpec = {
   // 普通点开/按键用时钟 tick，和 press 的 hard 波形拉开。
-  presets: [{ effectId: 'haptic.clock.timer', intensity: 20, count: 1 }],
+  presets: [{ effectId: 'haptic.clock.timer', intensity: 45, count: 1 }],
   fallbackMs: 12
 };
 
 const SPEC_PRESS: StrengthSpec = {
-  presets: [{ effectId: 'haptic.effect.hard', intensity: 30, count: 1 }],
+  presets: [{ effectId: 'haptic.effect.hard', intensity: 60, count: 1 }],
   fallbackMs: 24
 };
 
 const SPEC_CONFIRM: StrengthSpec = {
   presets: [
-    { effectId: 'haptic.effect.sharp', intensity: 35, count: 1 },
-    { effectId: 'haptic.effect.hard', intensity: 35, count: 2 }
+    { effectId: 'haptic.effect.sharp', intensity: 70, count: 1 },
+    { effectId: 'haptic.effect.hard', intensity: 60, count: 2 }
   ],
   fallbackMs: 24
 };
