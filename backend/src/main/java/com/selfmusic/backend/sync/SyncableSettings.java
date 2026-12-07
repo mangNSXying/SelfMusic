@@ -24,6 +24,7 @@ public final class SyncableSettings {
             "weighted_draw_cooldown",
             "weighted_count_cooldown_ratio",
             "curve_weight_enabled",
+            "curve_weight_points",
             "curve_weight_segments",
             "unplayed_weight_boost",
             "fade_enabled",

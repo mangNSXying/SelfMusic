@@ -4939,11 +4939,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     return picked;
   }
 
-  /// 时长削弱曲线（设置>歌曲）：仅影响加权抽样的即时计算，不落库。
+  /// 时长增益曲线（设置>播放·随机权重）：仅影响加权抽样的即时计算，不落库。
   WeightCurve get _durationCurve {
     final s = _appSettings;
     if (s == null || !s.weightCurveEnabled) return const WeightCurve();
-    return WeightCurve.fromSettings(true, s.weightCurveSegments);
+    return WeightCurve.fromSettings(true, s.weightCurvePoints);
   }
 
   /// 歌单「播放」的起始下标（改进.txt：按当前播放顺序决定，而非固定从头）：

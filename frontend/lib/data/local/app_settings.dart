@@ -5,6 +5,7 @@ import '../../platform/desktop_lyrics/lyrics_style.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/enum_parse.dart';
 import '../../utils/song_groups.dart';
+import '../../utils/weight_curve.dart';
 import '../../utils/zh_variant.dart';
 import 'local_index.dart';
 import 'syncable_settings.dart';
@@ -346,8 +347,14 @@ class AppSettings {
   /// 默认原文。只影响展示，不写回数据库、歌单快照或音频标签。
   static const String kZhVariant = 'zh_variant';
 
-  /// 时长削弱（改进.txt 功能8）：加权抽样时按歌曲时长乘以分段削弱系数。
+  /// 时长增益曲线（原「时长削弱」，设置→播放·随机权重）：控制点
+  /// `[{sec, factor}]`，加权抽样时按歌曲时长取分段一次函数值。
   static const String kCurveWeightEnabled = 'curve_weight_enabled';
+  static const String kCurveWeightPoints = 'curve_weight_points';
+
+  /// 旧「权重曲线」分段表（区间阶梯，已废弃）：只在 [AppSettings.weightCurvePoints]
+  /// 读不到新键时作为一次性迁移源，**不再写入**；保留键名是为了让老版本推来的
+  /// 同步数据仍能被识别。
   static const String kCurveWeightSegments = 'curve_weight_segments';
 
   /// 未播增益（设置→播放·随机权重）：全库累计从未播放（`play_sec = 0`）且基础
@@ -624,15 +631,20 @@ class AppSettings {
         final v = double.tryParse(value);
         if (v == null || v.isNaN) return false;
         unplayedWeightBoost = v;
-      } else if (key == kCurveWeightSegments) {
+      } else if (key == kCurveWeightPoints) {
         final decoded = jsonDecode(value);
         if (decoded is! List) return false;
-        final segments = <Map<String, Object?>>[];
+        final points = <Map<String, Object?>>[];
         for (final item in decoded) {
           if (item is! Map) return false;
-          segments.add(item.cast<String, Object?>());
+          points.add({'sec': item['sec'], 'factor': item['factor']});
         }
-        weightCurveSegments = segments;
+        weightCurvePoints = points;
+      } else if (key == kCurveWeightSegments) {
+        // 旧「区间阶梯」键：只在还没有新键时作为迁移源，收到远端值不覆盖新曲线。
+        if (index.settingsGet(kCurveWeightPoints) == null) {
+          index.settingsSet(kCurveWeightSegments, value);
+        }
       } else if (key == kFadeEnabled) {
         fadeEnabled = value == '1';
       } else if (key == kFadeDurationMs) {
@@ -1302,37 +1314,88 @@ class AppSettings {
     index.settingsSet(kEqPreamp, _round1(norm).toString());
   }
 
-  // ---------- 播放分区·时长削弱（改进.txt 功能8） ----------
+  // ---------- 播放分区·时长增益曲线 ----------
 
-  /// 时长削弱总开关（默认关）。开启且配置了分段时，加权抽样按歌曲时长乘系数。
+  /// 时长增益曲线总开关（默认关）。开启且配置了控制点时，加权抽样按歌曲
+  /// 时长取分段一次函数的倍率。
   bool get weightCurveEnabled =>
       (index.settingsGet(kCurveWeightEnabled) ?? '0') == '1';
   set weightCurveEnabled(bool v) =>
       _syncedSet(kCurveWeightEnabled, v ? '1' : '0');
 
-  /// 时长-权重分段函数（默认空=不削弱）。条目 `{min_sec, max_sec|null, factor}`，
-  /// 作用域为 [min_sec, max_sec)（max_sec 为空=时长 ≥ min_sec 起恒生效，可作「超过
-  /// 设定值」的开启要点）；区间不重叠，命中第一段即止，未命中返回 1.0（不削弱）。
-  /// 非法/空数据回退空列表。
-  List<Map<String, Object?>> get weightCurveSegments {
+  /// 时长增益曲线的控制点（默认空=不削弱）。条目 `{sec, factor}`：`sec` 为时长
+  /// 秒（[WeightCurve.minSec]~[WeightCurve.maxSec]），`factor` 为倍率
+  /// （0.5~1.5）；按 `sec` 升序、相邻至少间隔 [WeightCurve.minGapSec]、
+  /// 数量上限 [WeightCurve.maxPoints]。采样时按分段一次函数插值。
+  ///
+  /// 读取优先级：新键 `curve_weight_points` → 旧键 `curve_weight_segments`
+  /// （区间阶梯表，一次性换算，不写库）。非法/空数据回退空列表。
+  List<Map<String, Object?>> get weightCurvePoints {
+    final raw = index.settingsGet(kCurveWeightPoints);
+    if (raw != null && raw.isNotEmpty) {
+      final parsed = _decodePointList(raw);
+      if (parsed != null) return parsed;
+    }
+    return _weightCurvePointsFromSegments();
+  }
+
+  set weightCurvePoints(List<Map<String, Object?>> v) {
+    _syncedSet(kCurveWeightPoints, jsonEncode(v));
+  }
+
+  /// 旧「区间阶梯」换算成控制点：每段起点取该段倍率，末段补右端点（无上限段的
+  /// 右端点落在 [WeightCurve.maxSec]，即「超过该时长恒生效」）。
+  ///
+  /// 只读不写：用户下次在设置页保存时才落新键，未打开过设置页的老数据仍可生效。
+  List<Map<String, Object?>> _weightCurvePointsFromSegments() {
     final raw = index.settingsGet(kCurveWeightSegments);
     if (raw == null || raw.isEmpty) return const [];
+    List<dynamic> list;
     try {
-      final l = jsonDecode(raw) as List;
-      return [
-        for (final e in l)
-          if (e is Map)
-            Map<String, Object?>.from(e)
-                .cast<String, Object?>()
-                .map((k, v) => MapEntry(k, v)),
-      ];
+      list = jsonDecode(raw) as List;
     } catch (_) {
       return const [];
     }
+    final segs = <({double min, double? max, double factor})>[];
+    for (final e in list) {
+      if (e is! Map) continue;
+      final min = _toDouble(e['min_sec']);
+      final max = _toDouble(e['max_sec']);
+      final f = _toDouble(e['factor']);
+      if (min == null || f == null || min <= 0) continue;
+      if (max != null && max <= min) continue;
+      segs.add((min: min, max: max, factor: f));
+    }
+    if (segs.isEmpty) return const [];
+    segs.sort((a, b) => a.min.compareTo(b.min));
+    final out = <Map<String, Object?>>[];
+    for (final s in segs) {
+      out.add({'sec': s.min, 'factor': s.factor});
+    }
+    final tail = segs.last;
+    final end = tail.max ?? WeightCurve.maxSec;
+    if (end > tail.min) out.add({'sec': end, 'factor': tail.factor});
+    return out;
   }
 
-  set weightCurveSegments(List<Map<String, Object?>> v) {
-    _syncedSet(kCurveWeightSegments, jsonEncode(v));
+  static List<Map<String, Object?>>? _decodePointList(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return null;
+      return [
+        for (final e in decoded)
+          if (e is Map)
+            {'sec': e['sec'], 'factor': e['factor']},
+      ];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static double? _toDouble(Object? v) {
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v);
+    return null;
   }
 
   /// 未播增益系数（默认 1.0=不启用）。全库累计从未播放（`play_sec = 0`）且基础
@@ -1840,6 +1903,7 @@ class AppSettings {
     kEqSchema,
     kEqPreamp,
     kCurveWeightEnabled,
+    kCurveWeightPoints,
     kCurveWeightSegments,
     kUnplayedWeightBoost,
     kWeightedDrawCooldown,

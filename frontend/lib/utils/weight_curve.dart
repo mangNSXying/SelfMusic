@@ -1,45 +1,100 @@
-/// 时长削弱（改进.txt 功能8）：加权抽样时的「权重-时长」分段函数。
+/// 时长增益曲线（原「时长削弱」）：加权抽样时的「权重-时长」分段一次函数。
 ///
-/// 分段由设置 `设置>歌曲` 配置（`app_settings.weightCurveSegments`），本类只做
-/// 读取期即时计算，不落库、不改 play_meta，服务端零改动。作用域为选定区间：
-/// 命中第一段即止，未命中返回 1.0（不削弱）。
+/// 由设置 `设置 → 播放 → 随机权重 → 时长增益` 配置，本类只做读取期即时计算，
+/// 不落库、不改 play_meta，服务端零改动。
+///
+/// 语义（线性轴 + 线性插值，所见即所得）：
+/// - 控制点按 [sec] 升序、严格递增；[sec] 单位秒，取值 [minSec, maxSec]；
+/// - [factor] 为倍率，钳制在 [minFactor, maxFactor]；
+/// - 少于 2 点退化为常数：0 点 → 1.0（不削弱），1 点 → 该点倍率；
+/// - 区间内按 **时长线性插值**（不是对数）：`t=(dur-a)/(b-a)`，`f=fa+(fb-fa)t`；
+/// - 两端外推为常数（≤首点取首点、≥末点取末点）。
 class WeightCurve {
+  /// 横轴下限（秒）：10 秒以下对音乐没有区分意义，也让拖动手势不至于贴死左缘。
+  static const double minSec = 10;
+
+  /// 横轴上限（秒）：1 小时；更长的歌统一取末点倍率。
+  static const double maxSec = 3600;
+
+  /// 倍率上下限（与抽样权重的钳制区间一致）。
+  static const double minFactor = 0.5;
+  static const double maxFactor = 1.5;
+
+  /// 未配置曲线时的中性倍率。
+  static const double neutralFactor = 1.0;
+
+  /// 控制点数量上限（下限 0 = 未设置）。
+  static const int maxPoints = 8;
+
+  /// 相邻控制点的最小时长间隔（秒）。拖动与插点都遵守，避免零宽区间。
+  static const double minGapSec = 5;
+
   final bool enabled;
-  final List<WeightCurveSegment> segments;
+  final List<WeightCurvePoint> points;
 
-  const WeightCurve({this.enabled = false, this.segments = const []});
+  const WeightCurve({this.enabled = false, this.points = const []});
 
-  /// 该曲时长对应的削弱系数：开关关 / 时长未知（NULL/0）/ 未命中任何区间 → 1.0。
+  /// 该曲时长对应的倍率。关闭 / 时长未知（null/0）→ 1.0（不变）。
   double multiplierFor(double? durationSec) {
-    if (!enabled || durationSec == null || durationSec <= 0) return 1.0;
-    for (final s in segments) {
-      final min = s.minSec;
-      final max = s.maxSec;
-      if (durationSec >= min && (max == null || durationSec < max)) {
-        return s.factor;
-      }
+    if (!enabled || durationSec == null || durationSec <= 0) {
+      return neutralFactor;
     }
-    return 1.0;
+    if (points.isEmpty) return neutralFactor;
+    if (points.length == 1) return points.first.factor;
+    if (durationSec <= points.first.sec) return points.first.factor;
+    final last = points.last;
+    if (durationSec >= last.sec) return last.factor;
+    for (var i = 1; i < points.length; i++) {
+      final b = points[i];
+      if (durationSec > b.sec) continue;
+      final a = points[i - 1];
+      final span = b.sec - a.sec;
+      if (span <= 0) return b.factor;
+      final t = (durationSec - a.sec) / span;
+      return (a.factor + (b.factor - a.factor) * t)
+          .clamp(minFactor, maxFactor)
+          .toDouble();
+    }
+    return last.factor;
   }
 
-  /// 便捷入口：从设置片段构建（无效片段静默丢弃，factor 钳制到权重上下界）。
-  factory WeightCurve.fromSettings(bool enabled, List<Map<String, Object?>> segments) {
-    final out = <WeightCurveSegment>[];
-    for (final m in segments) {
-      final min = _num(m['min_sec']);
-      if (min == null || min <= 0) continue; // 起始时长必填且 >0
-      final max = _num(m['max_sec']);
+  /// 从设置原始 JSON 列表构建：坏点静默丢弃、按时长排序合并过近点、数量截断。
+  factory WeightCurve.fromSettings(
+      bool enabled, List<Map<String, Object?>> raw) {
+    final out = <WeightCurvePoint>[];
+    for (final m in raw) {
+      final sec = _num(m['sec']);
       final f = _num(m['factor']);
-      if (f == null || f <= 0) continue;
-      if (max != null && max <= min) continue; // 区间必须有序（空 max=无上限）
-      out.add(WeightCurveSegment(
-        minSec: min,
-        maxSec: max,
-        factor: f.clamp(0.5, 1.5),
+      if (sec == null || f == null) continue;
+      if (sec.isNaN || f.isNaN) continue;
+      out.add(WeightCurvePoint(
+        sec: sec.clamp(minSec, maxSec).toDouble(),
+        factor: f.clamp(minFactor, maxFactor).toDouble(),
       ));
     }
-    out.sort((a, b) => a.minSec.compareTo(b.minSec));
-    return WeightCurve(enabled: enabled, segments: out);
+    out.sort((a, b) => a.sec.compareTo(b.sec));
+    return WeightCurve(
+      enabled: enabled,
+      points: normalizePoints(out),
+    );
+  }
+
+  /// 规范化控制点：排序 → 去掉与左侧过近的点（保留先出现者）→ 截断到上限。
+  ///
+  /// 编辑期（拖动、插点）与读取期共用，保证「任何时候的列表都是合法曲线」。
+  static List<WeightCurvePoint> normalizePoints(List<WeightCurvePoint> input) {
+    final sorted = [...input]..sort((a, b) => a.sec.compareTo(b.sec));
+    final out = <WeightCurvePoint>[];
+    for (final p in sorted) {
+      final clamped = WeightCurvePoint(
+        sec: p.sec.clamp(minSec, maxSec).toDouble(),
+        factor: p.factor.clamp(minFactor, maxFactor).toDouble(),
+      );
+      if (out.isNotEmpty && clamped.sec - out.last.sec < minGapSec) continue;
+      out.add(clamped);
+      if (out.length >= maxPoints) break;
+    }
+    return out;
   }
 
   static double? _num(Object? v) {
@@ -49,15 +104,25 @@ class WeightCurve {
   }
 }
 
-/// 一段「权重-时长」区间：`[minSec, maxSec)`（maxSec 为空 = 无上限）。
-class WeightCurveSegment {
-  final double minSec;
-  final double? maxSec;
+/// 一个控制点：`(时长秒, 倍率)`。
+class WeightCurvePoint {
+  final double sec;
   final double factor;
 
-  const WeightCurveSegment({
-    required this.minSec,
-    this.maxSec,
-    required this.factor,
-  });
+  const WeightCurvePoint({required this.sec, required this.factor});
+
+  WeightCurvePoint copyWith({double? sec, double? factor}) =>
+      WeightCurvePoint(sec: sec ?? this.sec, factor: factor ?? this.factor);
+
+  Map<String, Object?> toJson() => {'sec': sec, 'factor': factor};
+
+  @override
+  bool operator ==(Object other) =>
+      other is WeightCurvePoint && other.sec == sec && other.factor == factor;
+
+  @override
+  int get hashCode => Object.hash(sec, factor);
+
+  @override
+  String toString() => 'WeightCurvePoint(${sec}s, x$factor)';
 }
