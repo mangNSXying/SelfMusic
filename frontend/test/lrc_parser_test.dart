@@ -239,6 +239,99 @@ void main() {
     });
   });
 
+  group('逐字歌词（Enhanced LRC）', () {
+    test('词级段拆成字级，按时长均分', () {
+      final segs = splitIntoTokens(
+        const [
+          LyricToken(Duration(milliseconds: 12000), 'Hel'),
+          LyricToken(Duration(milliseconds: 12400), 'lo'),
+        ],
+        const [400, 200],
+      );
+      // Hel 400ms 拆 3 字：0/133/266
+      expect(segs.map((e) => e.text).join(), 'Hello');
+      expect(segs[0].time.inMilliseconds, 12000);
+      expect(segs[1].time.inMilliseconds, 12133);
+      expect(segs[2].time.inMilliseconds, 12266);
+      expect(segs[3].time.inMilliseconds, 12400);
+      expect(segs[4].time.inMilliseconds, 12500);
+    });
+
+    test('emoji 不被劈开（按字素簇切分）', () {
+      final segs = splitIntoTokens(
+        const [LyricToken(Duration.zero, '👨‍👩‍👧ab')],
+        const [300],
+      );
+      // 家庭 emoji 是一个字素簇，不应被拆成 3 个 codepoint。
+      expect(segs.length, 3);
+      expect(segs[0].text, '👨‍👩‍👧');
+    });
+
+    test('并入歌词行：文本一致时填入 tokens', () {
+      const enhanced = '[00:12.00]<00:12.00>He<00:12.30>llo';
+      final lines = parseLyrics('[00:12.00]Hello').lines;
+      final merged = mergeEnhancedLrc(lines, enhanced);
+      expect(merged.single.hasTokens, isTrue);
+      expect(merged.single.tokens.map((e) => e.text).join(), 'Hello');
+    });
+
+    test('文本不一致时丢弃 tokens（宁可退化也不出错）', () {
+      const enhanced = '[00:12.00]<00:12.00>Hey<00:12.30>llo';
+      final lines = parseLyrics('[00:12.00]Hello').lines;
+      final merged = mergeEnhancedLrc(lines, enhanced);
+      expect(merged.single.hasTokens, isFalse, reason: '对不上就不填');
+    });
+
+    test('时间对不上（超容差）保持原样', () {
+      const enhanced = '[00:30.00]<00:30.00>Hello';
+      final lines = parseLyrics('[00:12.00]Hello').lines;
+      expect(mergeEnhancedLrc(lines, enhanced).single.hasTokens, isFalse);
+    });
+
+    test('保留已有译文与罗马音', () {
+      const enhanced = '[00:12.00]<00:12.00>Hello';
+      const lines = [
+        LyricLine(Duration(seconds: 12), 'Hello', '你好', 'herro'),
+      ];
+      final merged = mergeEnhancedLrc(lines, enhanced);
+      expect(merged.single.translation, '你好');
+      expect(merged.single.romaji, 'herro');
+      expect(merged.single.hasTokens, isTrue);
+    });
+
+    test('空输入原样返回', () {
+      final lines = parseLyrics('[00:01.00]a').lines;
+      expect(mergeEnhancedLrc(lines, null).single.hasTokens, isFalse);
+      expect(mergeEnhancedLrc(lines, '').single.hasTokens, isFalse);
+      expect(mergeEnhancedLrc(const [], '[00:01.00]<00:01.00>a'), isEmpty);
+    });
+
+    test('sungCharCount：按位置返回已唱字数', () {
+      final segs = splitIntoTokens(
+        const [
+          LyricToken(Duration(milliseconds: 1000), 'ab'),
+          LyricToken(Duration(milliseconds: 2000), 'cd'),
+        ],
+        const [1000, 1000],
+      );
+      expect(sungCharCount(segs, const Duration(milliseconds: 500)), 0);
+      expect(sungCharCount(segs, const Duration(milliseconds: 1000)), 1);
+      expect(sungCharCount(segs, const Duration(milliseconds: 1999)), 2);
+      expect(sungCharCount(segs, const Duration(milliseconds: 2500)), 4);
+      expect(sungCharCount(const [], const Duration(seconds: 9)), 0);
+    });
+
+    test('mergeRomaji 不丢已并入的 tokens', () {
+      const lines = [
+        LyricLine(Duration(seconds: 1), 'Hi', null, null,
+            [LyricToken(Duration(seconds: 1), 'Hi')]),
+      ];
+      final merged = mergeRomaji(lines, '[00:01.00]hai');
+      expect(merged.single.romaji, 'hai');
+      expect(merged.single.hasTokens, isTrue, reason: 'tokens 必须保留');
+    });
+  });
+
   group('lyricIndexAt', () {
     final lines = [
       const LyricLine(Duration(seconds: 1), 'a'),

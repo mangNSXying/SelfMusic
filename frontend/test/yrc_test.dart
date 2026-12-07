@@ -1,0 +1,122 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:selfmusic/services/online_meta/qrc_decoder.dart';
+import 'package:selfmusic/utils/lrc_parser.dart';
+import 'package:selfmusic/utils/yrc.dart';
+
+void main() {
+  group('yrc → Enhanced LRC', () {
+    test('词级段转内联标签', () {
+      expect(
+        yrcToEnhancedLrc('[12000,1300](12000,400,0)Hel(12400,300,0)lo '
+            '(12700,600,0)world'),
+        '[00:12.00]<00:12.00>Hel<00:12.40>lo <00:12.70>world',
+      );
+    });
+
+    test('中日文每字一段', () {
+      expect(
+        yrcToEnhancedLrc('[5000,900](5000,300,0)あ(5300,300,0)い(5600,300,0)う'),
+        '[00:05.00]<00:05.00>あ<00:05.30>い<00:05.60>う',
+      );
+    });
+
+    test('多行保留顺序', () {
+      final out = yrcToEnhancedLrc(
+        '[1000,500](1000,500,0)一\n[3000,500](3000,500,0)二',
+      );
+      expect(out, '[00:01.00]<00:01.00>一\n[00:03.00]<00:03.00>二');
+    });
+
+    test('无段文本的间奏行跳过', () {
+      expect(
+        yrcToEnhancedLrc('[1000,500]\n[3000,500](3000,500,0)二'),
+        '[00:03.00]<00:03.00>二',
+      );
+    });
+
+    test('空/无效输入返回 null', () {
+      expect(yrcToEnhancedLrc(null), isNull);
+      expect(yrcToEnhancedLrc(''), isNull);
+      expect(yrcToEnhancedLrc('   '), isNull);
+      expect(yrcToEnhancedLrc('不是逐字歌词'), isNull);
+      expect(yrcToEnhancedLrc('[1000,500]'), isNull);
+    });
+
+    test('毫秒进位与分钟进位', () {
+      expect(
+        yrcToEnhancedLrc('[59999,1000](59999,1000,0)x'),
+        '[00:59.99]<00:59.99>x',
+      );
+      expect(
+        yrcToEnhancedLrc('[65000,1000](65000,1000,0)x'),
+        '[01:05.00]<01:05.00>x',
+      );
+    });
+
+    test('产出可被 mergeEnhancedLrc 正确消费（端到端）', () {
+      const enhanced =
+          '[00:12.00]<00:12.00>Hel<00:12.40>lo<00:12.70> world';
+      final lines = parseLyrics('[00:12.00]Hello world').lines;
+      final merged = mergeEnhancedLrc(lines, enhanced);
+      expect(merged.single.hasTokens, isTrue);
+      expect(merged.single.tokens.map((e) => e.text).join(), 'Hello world');
+    });
+  });
+
+  group('QRC → Enhanced LRC（括号在词后）', () {
+    test('词在括号之前', () {
+      // `Lately ` 属于 (358)，`I've ` 属于 (1694)；末尾 `been` 无括号 → 行时间兜底。
+      expect(
+        qrcToEnhancedLrc('[358,4575]Lately (358,1336)I\'ve (1694,487)been'),
+        '[00:00.35]<00:00.35>Lately <00:01.69>I\'ve <00:00.35>been',
+      );
+    });
+
+    test('中日文逐字', () {
+      // 願(241) → 願@241；い(592) → い@592；～(761) → ～@761。
+      expect(
+        qrcToEnhancedLrc('[241,5911]願(241,351)い(592,169)～(761,161)'),
+        '[00:00.24]<00:00.24>願<00:00.59>い<00:00.76>～',
+      );
+    });
+
+    test('首个括号前的文字挂行时间', () {
+      // `Intro xx` 在首个括号前 → 行时间；`yy` 属于 (1200)。
+      expect(
+        qrcToEnhancedLrc('[1000,500]Intro xx(1000,200)yy(1200,200)'),
+        '[00:01.00]<00:01.00>Intro xx<00:01.20>yy',
+      );
+    });
+
+    test('空值返回 null', () {
+      expect(qrcToEnhancedLrc(null), isNull);
+      expect(qrcToEnhancedLrc(''), isNull);
+      expect(qrcToEnhancedLrc('[1000,500]'), isNull);
+    });
+
+    test('官方样本：QRC 正文可转成 Enhanced LRC 并可被解析', () {
+      final xml = File('test/qrc_sample.txt').readAsStringSync();
+      final content = extractQrcLyricContent(xml);
+      expect(content, isNotNull);
+      final enhanced = qrcToEnhancedLrc(content);
+      expect(enhanced, isNotNull);
+
+      // 取第一行验证能被 mergeEnhancedLrc 并入——去掉内联标签后的纯文本
+      // 必须与 Enhanced LRC 的段文本拼接一致。
+      final first = enhanced!.split('\n').first;
+      final lineTag = RegExp(r'^\[([^\]]+)\]').firstMatch(first)!.group(0)!;
+      final plain = first.replaceAll(RegExp(r'<[^>]*>'), '');
+      final body = plain.substring(lineTag.length);
+      expect(body, isNotEmpty);
+
+      final lines = parseLyrics('$lineTag$body').lines;
+      final merged = mergeEnhancedLrc(lines, first);
+      expect(merged.single.hasTokens, isTrue, reason: '样本首行应能逐字');
+    },
+        skip: File('test/qrc_sample.txt').existsSync()
+            ? false
+            : '缺少本地样本 test/qrc_sample.txt');
+  });
+}

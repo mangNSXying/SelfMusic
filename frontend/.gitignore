@@ -53,3 +53,8 @@ android/key.properties
 
 # Widget Preview related
 .widget_preview/
+
+# QRC 解密回归样本（真实歌曲的加密歌词，含受版权保护的正文）
+# 放入 test/qrc_sample.hex + test/qrc_sample.txt 即可启用对应测试。
+test/qrc_sample.hex
+test/qrc_sample.txt
