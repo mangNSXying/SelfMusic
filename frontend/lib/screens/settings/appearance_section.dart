@@ -308,6 +308,18 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
           ),
         ),
         _anchor(
+          '歌词逐字高亮',
+          SettingsTile.toggle(
+            title: '歌词逐字高亮',
+            description: '按字逐个点亮（需要歌词带逐字时间轴，仅部分在线歌词源提供）',
+            value: _settings.lyricShowPerChar,
+            onChanged: (v) {
+              setState(() => _settings.lyricShowPerChar = v);
+              context.read<DirectSourceManager>().refresh();
+            },
+          ),
+        ),
+        _anchor(
           '播放页控件隐藏',
           SettingsTile.value(
             title: '播放页控件隐藏',

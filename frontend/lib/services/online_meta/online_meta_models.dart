@@ -31,6 +31,12 @@ class OnlineLyricCandidate {
   /// 单独字段而不是并入 [syncedLyrics]：罗马音要按时间轴对齐到行上单独展示，
   /// 且不能进 sidecar/内嵌（那会污染标准 LRC）。
   final String? romaLyrics;
+
+  /// 逐字歌词（Enhanced LRC，可空）。来源：网易 `yrc`、QQ QRC 解密。
+  ///
+  /// 同样不能进 `content`——它是 sidecar/内嵌/鸿蒙系统歌词的唯一来源，
+  /// 必须保持纯净标准 LRC。逐字只存 `song_lyrics.tokens` 列供歌词页用。
+  final String? tokenLyrics;
   final bool instrumental;
 
   /// 匹配权重（调用方按 MusicPlayer2 权重公式填充，用于最佳匹配高亮）。
@@ -46,6 +52,7 @@ class OnlineLyricCandidate {
     this.syncedLyrics,
     this.plainLyrics,
     this.romaLyrics,
+    this.tokenLyrics,
     this.instrumental = false,
     this.matchWeight = 0,
   });
@@ -60,6 +67,7 @@ class OnlineLyricCandidate {
         syncedLyrics: syncedLyrics,
         plainLyrics: plainLyrics,
         romaLyrics: romaLyrics,
+        tokenLyrics: tokenLyrics,
         instrumental: instrumental,
         matchWeight: w,
       );
@@ -69,6 +77,7 @@ class OnlineLyricCandidate {
     String? syncedLyrics,
     String? plainLyrics,
     String? romaLyrics,
+    String? tokenLyrics,
   }) =>
       OnlineLyricCandidate(
         onlineId: onlineId,
@@ -80,6 +89,7 @@ class OnlineLyricCandidate {
         syncedLyrics: syncedLyrics ?? this.syncedLyrics,
         plainLyrics: plainLyrics ?? this.plainLyrics,
         romaLyrics: romaLyrics ?? this.romaLyrics,
+        tokenLyrics: tokenLyrics ?? this.tokenLyrics,
         instrumental: instrumental,
         matchWeight: matchWeight,
       );

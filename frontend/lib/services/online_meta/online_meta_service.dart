@@ -220,13 +220,15 @@ class OnlineMetaService {
         return candidate.withLyrics(
             syncedLyrics: r.syncedLyrics,
             plainLyrics: r.plainLyrics,
-            romaLyrics: r.romaLyrics);
+            romaLyrics: r.romaLyrics,
+            tokenLyrics: r.tokenLyrics);
       case OnlineMetaSource.netease:
         final r = await netease.fetchLyric(candidate.onlineId);
         return candidate.withLyrics(
             syncedLyrics: r.syncedLyrics,
             plainLyrics: r.plainLyrics,
-            romaLyrics: r.romaLyrics);
+            romaLyrics: r.romaLyrics,
+            tokenLyrics: r.tokenLyrics);
       default:
         return candidate;
     }
@@ -320,18 +322,27 @@ class OnlineMetaService {
   /// [replaceRomaji] 决定是否动罗马音列：只有「在线获取」路径显式传 true
   /// （换候选时 `romaji` 为 null 即清除旧值）；手工编辑歌词、时间轴平移等
   /// 路径不传，避免把已存的罗马音顺手抹掉。
+  ///
+  /// [tokens] / [replaceTokens] 同理，对应逐字列（Enhanced LRC）。**手工编辑
+  /// 歌词必须传 `replaceTokens: true` 且 `tokens: null` 清空**——文本一改，
+  /// 旧的字符索引全部失效，留着会让逐字高亮错位到不相干的文字上。
   Future<({String? sidecarPath, bool sidecarSkipped})> applyLyrics(
     Song song,
     String content, {
     MusicSource? src,
     String? romaji,
     bool replaceRomaji = false,
+    String? tokens,
+    bool replaceTokens = false,
   }) async {
     final text = content.trim();
     if (text.isEmpty) throw StateError('歌词内容为空');
     await index.setLyrics(song.sourceKey, song.sourceRef, content);
     if (replaceRomaji) {
       await index.setRomaji(song.sourceKey, song.sourceRef, romaji);
+    }
+    if (replaceTokens) {
+      await index.setTokens(song.sourceKey, song.sourceRef, tokens);
     }
     if (settings.onlineMetaSaveMode != OnlineMetaSaveMode.sidecar) {
       return (sidecarPath: null, sidecarSkipped: false);

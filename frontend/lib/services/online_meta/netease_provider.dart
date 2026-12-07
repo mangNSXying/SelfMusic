@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import '../../utils/lrc_parser.dart';
+import '../../utils/yrc.dart';
 import 'online_meta_models.dart';
 
 /// 网易云源（免费无Key，直调公开 `api/*`；逻辑对标 MusicPlayer2
@@ -101,14 +102,24 @@ class NeteaseProvider {
   }
 
   /// 取歌词：`lrc.lyric` → 同步，`tlyric.lyric` → 按时间轴并入同步正文，
-  /// `romalrc.lyric` → 罗马音（单独返回，不并入正文）。
+  /// `romalrc.lyric` → 罗马音，`yrc` → 逐字（转 Enhanced LRC）。
   ///
-  /// `rv=-1` 才会返回 `romalrc`；无罗马音的曲子该字段为空/缺失。
-  Future<({String? syncedLyrics, String? plainLyrics, String? romaLyrics})>
-      fetchLyric(String onlineId) async {
+  /// `rv=-1` 才有 `romalrc`，`yv=-1` 才有 `yrc`；无对应数据的曲子字段为空。
+  Future<
+      ({
+        String? syncedLyrics,
+        String? plainLyrics,
+        String? romaLyrics,
+        String? tokenLyrics,
+      })> fetchLyric(String onlineId) async {
     final id = onlineId.trim();
     if (id.isEmpty) {
-      return (syncedLyrics: null, plainLyrics: null, romaLyrics: null);
+      return (
+        syncedLyrics: null,
+        plainLyrics: null,
+        romaLyrics: null,
+        tokenLyrics: null,
+      );
     }
     final resp = await dio.get(
       '$apiBase/api/song/lyric',
@@ -119,11 +130,17 @@ class NeteaseProvider {
         'kv': '-1',
         'tv': '-1',
         'rv': '-1',
+        'yv': '-1',
       },
     );
     final data = resp.data;
     if (data is! Map<String, dynamic>) {
-      return (syncedLyrics: null, plainLyrics: null, romaLyrics: null);
+      return (
+        syncedLyrics: null,
+        plainLyrics: null,
+        romaLyrics: null,
+        tokenLyrics: null,
+      );
     }
     _throwIfBlocked(data, '歌词');
     final lrc = data['lrc'] is Map
@@ -135,14 +152,17 @@ class NeteaseProvider {
     final romalrc = data['romalrc'] is Map
         ? ((data['romalrc'] as Map)['lyric'] as String?)?.trim() ?? ''
         : '';
+    // yrc 是顶层字符串字段（与 lrc/tlyric 的嵌套结构不同）。
+    final yrc = data['yrc'] is String ? (data['yrc'] as String).trim() : '';
     final hasSync = lrc.isNotEmpty && lrc.contains('[');
     return (
       syncedLyrics: hasSync ? mergeLyricTranslation(lrc, tlyric) : null,
       plainLyrics: hasSync
           ? null
           : (lrc.isEmpty ? (tlyric.isEmpty ? null : tlyric) : lrc),
-      // 罗马音只在有同步正文时才有意义（要按时间轴对齐）。
+      // 罗马音/逐字只在有同步正文时才有意义（要按时间轴对齐）。
       romaLyrics: hasSync && romalrc.isNotEmpty ? romalrc : null,
+      tokenLyrics: hasSync ? yrcToEnhancedLrc(yrc) : null,
     );
   }
 

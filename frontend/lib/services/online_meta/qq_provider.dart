@@ -4,7 +4,9 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import '../../utils/lrc_parser.dart';
+import '../../utils/yrc.dart';
 import 'online_meta_models.dart';
+import 'qrc_decoder.dart';
 
 /// QQ音乐源（免费无登录：双端点互备，免 Cookie / 免签名）。
 ///
@@ -202,15 +204,26 @@ class QqProvider {
 
   // ---------- 歌词 ----------
 
-  /// 取歌词：musicu（base64 主）→ 旧接口（明文备）。
+  /// 取歌词：musicu（base64 主 / QRC 密文解）→ 旧接口（明文备）。
   /// `lyric` → 同步（无时间轴时退为纯文本），`trans` → 按时间轴并入同步正文。
   ///
-  /// QQ 接口不提供罗马音（`romaLyrics` 恒为 null），与网易同签名以统一调用方。
-  Future<({String? syncedLyrics, String? plainLyrics, String? romaLyrics})>
-      fetchLyric(String songmid) async {
+  /// QQ 接口不提供罗马音（`romaLyrics` 恒为 null）；`tokenLyrics` 来自 QRC
+  /// 解密，旧接口没有逐字数据。与网易同签名以统一调用方。
+  Future<
+      ({
+        String? syncedLyrics,
+        String? plainLyrics,
+        String? romaLyrics,
+        String? tokenLyrics,
+      })> fetchLyric(String songmid) async {
     final mid = songmid.trim();
     if (mid.isEmpty) {
-      return (syncedLyrics: null, plainLyrics: null, romaLyrics: null);
+      return (
+        syncedLyrics: null,
+        plainLyrics: null,
+        romaLyrics: null,
+        tokenLyrics: null,
+      );
     }
 
     Object? primaryError;
@@ -228,8 +241,13 @@ class QqProvider {
     }
   }
 
-  Future<({String? syncedLyrics, String? plainLyrics, String? romaLyrics})?>
-      _lyricMusicu(String mid) async {
+  Future<
+      ({
+        String? syncedLyrics,
+        String? plainLyrics,
+        String? romaLyrics,
+        String? tokenLyrics,
+      })?> _lyricMusicu(String mid) async {
     final resp = await dio.post(
       musicuUrl,
       data: {
@@ -248,16 +266,56 @@ class QqProvider {
     if (req is! Map || req['code'] != 0) return null;
     final d = req['data'];
     if (d is! Map) return null;
-    // 加密歌词（crypt≠0）需 QRC 解密，本实现不覆盖：交给旧接口备胎。
+
+    // 加密歌词（QRC）：解密后同时得到标准 LRC 正文与逐字时间轴，省一次
+    // 旧接口请求。解密失败不抛错——回落旧接口拿正文（无逐字）。
     final crypt = d['crypt'];
-    if (crypt is num && crypt != 0) return null;
+    final encrypted = crypt is num && crypt != 0;
+    if (encrypted) {
+      final raw = _str(d['lyric']);
+      final decoded = _decodeQrc(raw, _b64(d['trans']));
+      if (decoded != null) return decoded;
+      return null;
+    }
+
     final lyric = _b64(d['lyric']);
     if (lyric.isEmpty) return null;
     return _mapLyric(lyric, _b64(d['trans']));
   }
 
-  Future<({String? syncedLyrics, String? plainLyrics, String? romaLyrics})>
-      _lyricLegacy(String mid) async {
+  /// 解 QRC 密文 → (正文 LRC, 逐字 Enhanced LRC)。任何失败返回 null。
+  static ({
+    String? syncedLyrics,
+    String? plainLyrics,
+    String? romaLyrics,
+    String? tokenLyrics,
+  })? _decodeQrc(String encrypted, String trans) {
+    if (encrypted.trim().isEmpty) return null;
+    try {
+      final xml = qrcDecrypt(encrypted);
+      final content = extractQrcLyricContent(xml);
+      final lrc = qrcToLrc(content);
+      if (lrc == null) return null;
+      // QRC 的 LyricContent 自带译文段落时会被拼进正文；外部 trans 轨道
+      // 一般是独立 LRC，按时间轴并入更稳。
+      return (
+        syncedLyrics: trans.isEmpty ? lrc : mergeLyricTranslation(lrc, trans),
+        plainLyrics: null,
+        romaLyrics: null,
+        tokenLyrics: qrcToEnhancedLrc(content),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<
+      ({
+        String? syncedLyrics,
+        String? plainLyrics,
+        String? romaLyrics,
+        String? tokenLyrics,
+      })> _lyricLegacy(String mid) async {
     final resp = await dio.get(
       '$apiBase/lyric/fcgi-bin/fcg_query_lyric_new.fcg',
       queryParameters: {
@@ -269,7 +327,12 @@ class QqProvider {
     );
     final data = _asMap(resp.data);
     if (data == null) {
-      return (syncedLyrics: null, plainLyrics: null, romaLyrics: null);
+      return (
+        syncedLyrics: null,
+        plainLyrics: null,
+        romaLyrics: null,
+        tokenLyrics: null,
+      );
     }
     final lyric = _decodeMaybe(_str(data['lyric']));
     final trans = _decodeMaybe(_str(data['trans']));
@@ -277,21 +340,28 @@ class QqProvider {
   }
 
   /// 同步/纯文本映射（与网易云同口径）：有 LRC 时间轴取同步（译文按时间轴
-  /// 合并为同行 `原文 / 译文`），否则退为纯文本。QQ 无罗马音来源。
-  static ({String? syncedLyrics, String? plainLyrics, String? romaLyrics})
-      _mapLyric(String lyric, String trans) {
+  /// 合并为同行 `原文 / 译文`），否则退为纯文本。
+  /// QQ 旧接口无罗马音、无逐字数据。
+  static ({
+    String? syncedLyrics,
+    String? plainLyrics,
+    String? romaLyrics,
+    String? tokenLyrics,
+  }) _mapLyric(String lyric, String trans) {
     final hasSync = lyric.isNotEmpty && lyric.contains('[');
     if (hasSync) {
       return (
         syncedLyrics: mergeLyricTranslation(lyric, trans),
         plainLyrics: null,
         romaLyrics: null,
+        tokenLyrics: null,
       );
     }
     return (
       syncedLyrics: null,
       plainLyrics: lyric.isEmpty ? (trans.isEmpty ? null : trans) : lyric,
       romaLyrics: null,
+      tokenLyrics: null,
     );
   }
 

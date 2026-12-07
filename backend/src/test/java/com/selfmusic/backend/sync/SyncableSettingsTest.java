@@ -65,6 +65,7 @@ class SyncableSettingsTest {
                 "lyric_show_translation",
                 "lyric_show_romaji",
                 "lyric_show_switch_button",
+                "lyric_show_per_char",
                 "player_auto_hide_idle_sec",
                 "long_press_collapse_groups",
                 "theme_mode",

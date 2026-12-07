@@ -4111,6 +4111,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   @visibleForTesting
   void debugApplyLyrics(String content) => _applyLyrics(content);
 
+  /// 测试注入逐字数据（生产走 `song_lyrics.tokens`）。
+  @visibleForTesting
+  Future<void> debugApplyTokens(String? enhanced) async => _applyTokens(enhanced);
+
   static String _songKey(Song s) => s.uid;
 
   /// 通知栏 / 媒体会话元数据（settings.md §3.6）。
@@ -4175,6 +4179,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_lyricsKey != key) return;
     _applyLyrics(content);
     _applyRomaji(idx?.romajiOf(s.sourceKey, s.sourceRef));
+    _applyTokens(idx?.tokensOf(s.sourceKey, s.sourceRef));
   }
 
   /// 内嵌补读成功后调用：当前曲有新歌词且尚未展示时即时刷新。
@@ -4184,6 +4189,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (content != null && content.isNotEmpty) {
       _applyLyrics(content);
       _applyRomaji(_index?.romajiOf(s.sourceKey, s.sourceRef));
+      _applyTokens(_index?.tokensOf(s.sourceKey, s.sourceRef));
     }
   }
 
@@ -4213,6 +4219,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (identical(merged, _lyricLines)) return;
     _lyricLines = merged;
     _rescanLyricContentFlags();
+    notifyListeners();
+  }
+
+  /// 并入逐字时间轴（Enhanced LRC 单独存的 `tokens` 列）。
+  ///
+  /// 必须在 [_applyLyrics] 之后、且应在 [_applyRomaji] 之后调用：tokens 是
+  /// 按「行时间 + 正文文本」匹配的，前两步都要先就位。
+  void _applyTokens(String? enhanced) {
+    if (_lyricLines.isEmpty) return;
+    final merged = mergeEnhancedLrc(_lyricLines, enhanced);
+    if (identical(merged, _lyricLines)) return;
+    _lyricLines = merged;
     notifyListeners();
   }
 

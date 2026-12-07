@@ -81,6 +81,20 @@ void main() {
     expect(text, contains('sayonara'), reason: '罗马音不展示就是信息不全');
   });
 
+  testWidgets('歌词详情：逐字数据也属于保存内容，需原样展示', (tester) async {
+    await tester.pumpWidget(_host(LyricDetailDialog(
+      key: const ValueKey('with-tokens'),
+      candidate: _cand(synced: '[00:01.00]Hello\n').withLyrics(
+        tokenLyrics: '[00:01.00]<00:01.00>He<00:01.30>llo',
+      ),
+      ensure: (c) async => c,
+    )));
+    await tester.pumpAndSettle();
+    final text = _fieldText(tester);
+    expect(text, contains('Hello'));
+    expect(text, contains('<00:01.00>He'), reason: '逐字标签需原样可见');
+  });
+
   testWidgets('歌词详情：已有正文不再取词', (tester) async {
     var calls = 0;
     await tester.pumpWidget(_host(LyricDetailDialog(

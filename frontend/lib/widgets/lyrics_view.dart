@@ -50,6 +50,12 @@ class _LyricsViewState extends State<LyricsView> {
   /// 当前高亮行（-1 = 尚无高亮行，如播放位置早于第一句歌词）。
   int _current = -1;
 
+  /// 当前行已唱到的字素簇数（逐字着色用）。
+  ///
+  /// 位置流每秒数十次（真机实测手机 68 次/秒），不能每个事件都重建整表。
+  /// 与 [_current] 同理：只有这个数字变了才 setState。
+  int _sungCount = 0;
+
   /// 本段内容的首次归位用瞬时跳转（进歌词页 / 切歌），之后换行才用动画，
   /// 避免从顶部一路滑到很后面。
   bool _firstAlign = true;
@@ -104,15 +110,26 @@ class _LyricsViewState extends State<LyricsView> {
     _posSub = widget.player.lyricPositionStream.listen(_onPosition);
   }
 
-  /// 位置事件：仅在「当前高亮行号」变化时重建；无论是否变化都安排一次跟焦
-  /// （自愈式复核，行号没变也可能因懒构建/页面刚可见而滚丢）。
+  /// 位置事件：仅在「当前高亮行号」或「已唱字数」变化时重建；无论是否变化
+  /// 都安排一次跟焦（自愈式复核，行号没变也可能因懒构建/页面刚可见而滚丢）。
   void _onPosition(Duration pos) {
     if (!mounted) return;
     final lines = widget.player.lyricLines;
     if (lines.isEmpty) return;
     final idx = lyricIndexAt(lines, pos);
+    // 逐字进度：只在这一行有 tokens 时计算，否则恒 0（不参与渲染）。
+    final sung = (idx >= 0 && lines[idx].hasTokens)
+        ? sungCharCount(lines[idx].tokens, pos)
+        : 0;
     if (idx != _current) {
-      setState(() => _current = idx);
+      setState(() {
+        _current = idx;
+        _sungCount = sung;
+      });
+    } else if (sung != _sungCount) {
+      // 同一行内逐字推进：高频（每字一次），但只在跨越字符边界时触发，
+      // 远低于位置事件频率。
+      setState(() => _sungCount = sung);
     }
     _scheduleFollow();
   }
@@ -226,6 +243,7 @@ class _LyricsViewState extends State<LyricsView> {
     final hasHeader = header.isNotEmpty;
     final showTranslation = direct.settings.lyricShowTranslation;
     final showRomaji = direct.settings.lyricShowRomaji;
+    final showPerChar = direct.settings.lyricShowPerChar;
 
     // 译文/罗马音开关会增删行内子行，行高随之变化——切换后必须复核一次
     // 跟焦，否则当前行会因高度变化偏离对齐位（与字号缩放同类的漂移）。
@@ -309,6 +327,10 @@ class _LyricsViewState extends State<LyricsView> {
                   final near = (li - _current).abs() <= 1;
                   final translation = line.translation;
                   final romaji = line.romaji;
+                  // 逐字着色：仅当前行 + 有 tokens + 开关开。已唱字数由
+                  // _sungCount 驱动（位置流不直接触发重建，见 _onPosition），
+                  // 这里只读已算好的值。
+                  final perChar = active && showPerChar && line.hasTokens;
                   return InkWell(
                     key: _keys[li],
                     borderRadius: BorderRadius.circular(kSpace12 * scale),
@@ -321,7 +343,10 @@ class _LyricsViewState extends State<LyricsView> {
                           horizontal: kSpace24 * scale,
                           vertical: kLyricRowVerticalPadding * scale),
                       child: _LyricRowText(
-                        text: zhDisplay(line.text),
+                        // 逐字时传原文：tokens 的字符索引按原文计算，简繁
+                        // 转换必须放到切分之后逐段做，否则索引会错位。
+                        text: perChar ? line.text : zhDisplay(line.text),
+                        sungChars: perChar ? _sungCount : null,
                         translation: (showTranslation && translation != null)
                             ? zhDisplay(translation)
                             : null,
@@ -562,6 +587,11 @@ class _LyricRowText extends StatelessWidget {
   final String? translation;
   final String? romaji;
 
+  /// 已唱到的字素簇数（null = 不启用逐字，整行同色）。
+  ///
+  /// 启用时 [text] 是**原文**（未经简繁转换），切分后逐段再转换。
+  final int? sungChars;
+
   /// 主文本样式（含当前状态的字号/字重/颜色）。
   final TextStyle mainStyle;
 
@@ -581,14 +611,29 @@ class _LyricRowText extends StatelessWidget {
     required this.subStyle,
     this.romaji,
     this.romajiStyle,
+    this.sungChars,
     this.scale = 1.0,
   });
 
   static const Duration _fade = Duration(milliseconds: 200);
 
+  /// 未唱部分的颜色：主色的低透明度版本（保留色相，亮度差异明显）。
+  Color _unsungColor(Color base) {
+    // 用 alpha 而非混合，保证在任意背景下都能看出「未唱」是暗的。
+    return base.withValues(alpha: base.a * 0.38);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final main = _FadingText(text: text, style: mainStyle);
+    final sung = sungChars;
+    final main = (sung == null)
+        ? _FadingText(text: text, style: mainStyle)
+        : _PerCharText(
+            text: text,
+            sungChars: sung,
+            style: mainStyle,
+            unsungColor: _unsungColor(mainStyle.color ?? Colors.white),
+          );
     final sub = subStyle;
     final romajiSub = romajiStyle;
     final showSub = translation != null && sub != null;
@@ -607,6 +652,63 @@ class _LyricRowText extends StatelessWidget {
           _FadingText(text: romaji!, style: romajiSub),
         ],
       ],
+    );
+  }
+}
+
+/// 逐字着色的主文本：已唱前缀用主色、未唱后缀用淡色。
+///
+/// 布局必须与 [_FadingText] 完全一致——只换 color，其他样式全部继承
+/// [style]，因此字号/字重/字体/行高都不变，行高与折行不会因逐字而漂移
+/// （跟焦计算依赖这一点）。
+///
+/// 不参与颜色补间：逐字推进本身就是渐进的，再叠加 200ms 补间只会让
+/// 高亮滞后于演唱。切换行时由外层的行级动画负责观感。
+class _PerCharText extends StatelessWidget {
+  final String text;
+  final int sungChars;
+  final TextStyle style;
+  final Color unsungColor;
+
+  const _PerCharText({
+    required this.text,
+    required this.sungChars,
+    required this.style,
+    required this.unsungColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    // 按字素簇切分，与 tokens 的计数口径一致（emoji 不被劈开）。
+    final chars = text.characters.toList();
+    final n = sungChars.clamp(0, chars.length);
+    if (n == 0) {
+      return RichText(
+        textAlign: TextAlign.center,
+        text: TextSpan(
+          style: style.copyWith(color: unsungColor),
+          text: zhDisplay(text),
+        ),
+      );
+    }
+    if (n >= chars.length) {
+      return RichText(
+        textAlign: TextAlign.center,
+        text: TextSpan(style: style, text: zhDisplay(text)),
+      );
+    }
+    // 两段都各自做简繁转换——按已切分的原文片段转，索引不会错位。
+    final sungPart = zhDisplay(chars.take(n).join());
+    final unsungPart = zhDisplay(chars.skip(n).join());
+    return RichText(
+      textAlign: TextAlign.center,
+      text: TextSpan(
+        style: style,
+        children: [
+          TextSpan(text: sungPart),
+          TextSpan(text: unsungPart, style: TextStyle(color: unsungColor)),
+        ],
+      ),
     );
   }
 }

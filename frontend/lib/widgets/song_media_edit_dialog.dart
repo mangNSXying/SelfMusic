@@ -203,6 +203,9 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
   String _lastText = '';
   bool _applying = false;
 
+  /// 打开窗口时的原文：保存时用来判断「只调了时间轴」还是「改了文字」。
+  String _initialText = '';
+
   @override
   void initState() {
     super.initState();
@@ -213,6 +216,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
     _shiftStepMs = direct.settings.lyricShiftStepMs;
     _controller = TextEditingController(text: initial);
     _lastText = initial;
+    _initialText = initial;
     _controller.addListener(_onChanged);
   }
 
@@ -323,6 +327,35 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
     }
   }
 
+  /// 两份歌词的「第一行时间差」：用于把时间轴平移应用到逐字数据。
+  ///
+  /// 返回 null 表示无法判断（任一侧没有可识别的时间标签）——此时调用方
+  /// 应丢弃 tokens，而不是猜测一个偏移量。
+  static Duration? _timelineDelta(String before, String after) {
+    final t1 = _firstLineTime(before);
+    final t2 = _firstLineTime(after);
+    if (t1 == null || t2 == null) return null;
+    return Duration(milliseconds: t2 - t1);
+  }
+
+  static int? _firstLineTime(String raw) {
+    for (final line in raw.split(RegExp(r'\r?\n'))) {
+      final m = RegExp(r'^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]')
+          .firstMatch(line.trim());
+      if (m == null) continue;
+      final minutes = int.parse(m.group(1)!);
+      final seconds = int.parse(m.group(2)!);
+      final fracRaw = m.group(3);
+      var fracMs = 0;
+      if (fracRaw != null && fracRaw.isNotEmpty) {
+        final v = int.parse(fracRaw);
+        fracMs = switch (fracRaw.length) { 1 => v * 100, 2 => v * 10, _ => v };
+      }
+      return minutes * 60000 + seconds * 1000 + fracMs;
+    }
+    return null;
+  }
+
   Future<void> _save() async {
     final text = _controller.text;
     if (text.trim().isEmpty) {
@@ -335,8 +368,32 @@ class _LyricsEditWindowState extends State<LyricsEditWindow> {
       final player = context.read<PlayerProvider>();
       final svc =
           OnlineMetaService(index: direct.index, settings: direct.settings);
+
+      // 逐字数据（tokens）与正文是同一份歌词的两种表示，必须同步演进：
+      // - 只调了时间轴（去掉时间标签后文本一致）→ 同步平移 tokens，
+      //   保住逐字高亮；
+      // - 改了任何文字 → 字符索引全部失效，清空 tokens（否则逐字会错位到
+      //   完全不相干的文字上）。
+      var tokens = direct.index
+          .tokensOf(widget.song.sourceKey, widget.song.sourceRef);
+      var replaceTokens = false;
+      if (tokens != null) {
+        if (lyricTextsEqualIgnoringTimeline(_initialText, text)) {
+          // 正文没动，只有时间轴变了：用两份行头的时间差平移 tokens。
+          final delta = _timelineDelta(_initialText, text);
+          tokens = delta == null
+              ? null
+              : shiftEnhancedLrcTimeline(tokens, delta);
+        } else {
+          tokens = null;
+        }
+        replaceTokens = true;
+      }
+
       final r = await svc.applyLyrics(widget.song, text,
-          src: direct.sourceByKey(widget.song.sourceKey));
+          src: direct.sourceByKey(widget.song.sourceKey),
+          tokens: tokens,
+          replaceTokens: replaceTokens);
       // 先通知再判 mounted：保存后立刻关窗也不能丢掉全局刷新信号。
       direct.notifySongMetaChanged();
       player.reloadLyricsIfCurrent(widget.song);

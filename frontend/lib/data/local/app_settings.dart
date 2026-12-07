@@ -281,6 +281,9 @@ class AppSettings {
 
   /// 歌词页右下角「歌词/译文/罗马音」切换按钮（默认开）。
   static const String kLyricShowSwitchButton = 'lyric_show_switch_button';
+
+  /// 歌词页逐字高亮（默认开）：有逐字数据的歌按字逐个点亮。
+  static const String kLyricShowPerChar = 'lyric_show_per_char';
   static const String kSleepPlayThroughDefault = 'sleep_play_through_default';
   static const String kSleepDefaultDurationMinutes =
       'sleep_default_duration_minutes';
@@ -711,6 +714,8 @@ class AppSettings {
         lyricShowRomaji = value == '1';
       } else if (key == kLyricShowSwitchButton) {
         lyricShowSwitchButton = value == '1';
+      } else if (key == kLyricShowPerChar) {
+        lyricShowPerChar = value == '1';
       } else if (key == kPlayerAutoHideIdleSec) {
         final n = int.tryParse(value);
         if (n == null ||
@@ -1235,6 +1240,15 @@ class AppSettings {
       (index.settingsGet(kLyricShowSwitchButton) ?? '1') == '1';
   set lyricShowSwitchButton(bool v) =>
       _syncedSet(kLyricShowSwitchButton, v ? '1' : '0');
+
+  /// 歌词页是否按字逐个点亮（默认开）。
+  ///
+  /// 只对带逐字数据（`song_lyrics.tokens`）的歌生效；无数据的歌自动退化为
+  /// 整行高亮，用户无感。
+  bool get lyricShowPerChar =>
+      (index.settingsGet(kLyricShowPerChar) ?? '1') == '1';
+  set lyricShowPerChar(bool v) =>
+      _syncedSet(kLyricShowPerChar, v ? '1' : '0');
 
   // ---------- 歌曲分区·扫描过滤（settings.md §3.4） ----------
 
@@ -1896,6 +1910,7 @@ class AppSettings {
     kLyricShowTranslation,
     kLyricShowRomaji,
     kLyricShowSwitchButton,
+    kLyricShowPerChar,
     kSleepPlayThroughDefault,
     kSleepDefaultDurationMinutes,
     kSleepDefaultCount,

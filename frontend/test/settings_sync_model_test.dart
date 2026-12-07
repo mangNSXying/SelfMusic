@@ -92,6 +92,7 @@ void main() {
       AppSettings.kLyricShowTranslation,
       AppSettings.kLyricShowRomaji,
       AppSettings.kLyricShowSwitchButton,
+      AppSettings.kLyricShowPerChar,
       AppSettings.kPlayerAutoHideIdleSec,
       AppSettings.kLongPressCollapseGroups,
     });
@@ -100,7 +101,7 @@ void main() {
       ThemeProvider.syncKeyAccent,
       ThemeProvider.syncKeyBackground,
     });
-    expect(SyncableSettings.keys, hasLength(38));
+    expect(SyncableSettings.keys, hasLength(39));
 
     for (final key in SyncableSettings.keys) {
       // 主题存在 ThemeProvider(secure storage)，不在 app_settings.knownKeys。

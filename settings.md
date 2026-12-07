@@ -156,7 +156,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 |------|--------|
 | 播放偏好 | `play_mode_default`、`resume_on_startup`、`preload_next`、`sleep_play_through_default`、`sleep_default_duration_minutes`、`sleep_default_count`、`lyric_focus_idle_sec`、`weighted_random_enabled`、`weighted_draw_cooldown`、`weighted_count_cooldown_ratio`、`curve_weight_enabled`、`curve_weight_points`、`curve_weight_max_sec`、`curve_weight_segments`、`unplayed_weight_boost`、`fade_enabled`、`fade_duration_ms` |
 | 媒体库规则 | `scan_ignore_min_duration_sec`、`scan_ignore_min_size_bytes`、`online_meta_lyric_source`、`online_meta_cover_source`、`online_meta_save_mode`、`lyric_shift_step_ms`、`artist_resolve_auto`、`fallback_auto_repair` |
-| 界面偏好（v2，默认关） | `song_title_format`、`zh_variant`、`player_transition`、`player_show_weight`、`lyrics_show_cover`、`lyric_show_translation`、`lyric_show_romaji`、`lyric_show_switch_button`、`player_auto_hide_idle_sec`、`long_press_collapse_groups` |
+| 界面偏好（v2，默认关） | `song_title_format`、`zh_variant`、`player_transition`、`player_show_weight`、`lyrics_show_cover`、`lyric_show_translation`、`lyric_show_romaji`、`lyric_show_switch_button`、`lyric_show_per_char`、`player_auto_hide_idle_sec`、`long_press_collapse_groups` |
 | 主题外观（v2，默认关） | `theme_mode`、`theme_accent`、`theme_background`（自动背景=`''`） |
 
 **始终本机（不进入同步白名单）**：缓存容量/位置/收藏自动缓存/封面压缩、应用音量、均衡器、焦点/静音/断连暂停、屏幕常亮/限定蓝牙、歌词行数、界面字体/歌词目录、仅 Wi-Fi/扫描间隔、配对与网络凭据、HTTP/自签名、转码、通知栏/托盘、日志、快捷键、视图/排序/分组/列宽、导航状态、同步总开关/cursor/上次同步。
@@ -254,6 +254,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 歌词页显示译文 | `lyric_show_translation` | `true`（开） | 设置 → 界面 → 显示：歌词页是否在每句原文下方显示译文行。歌词页右下角悬浮按钮可快速切换（同时写译文与罗马音两个键），档位按当前曲实际数据裁剪，见下方「歌词切换按钮」 |
 | 歌词页显示罗马音 | `lyric_show_romaji` | `false`（关） | 设置 → 界面 → 显示：歌词页是否在译文下方再显示一行罗马音。数据来自网易源 `romalrc`，单独存 `song_lyrics.romaji` 列（**不进** LRC 正文，避免污染 sidecar/内嵌标签/鸿蒙系统歌词）；QQ 与 LRCLIB 无此数据 |
 | 歌词切换按钮 | `lyric_show_switch_button` | `true`（开） | 设置 → 界面 → 显示：歌词页（竖屏歌词页 + 横屏两套布局的歌词列）右下角是否显示「歌词/译文/罗马音」切换按钮。**双条件显示**：还需当前曲确有译文或罗马音可切——纯单语歌词下切换无可见差异，按钮自动隐藏。档位按实际数据裁剪：仅译文→两档、仅罗马音→两档、都有→三档（不含单独的「仅罗马音」档） |
+| 歌词逐字高亮 | `lyric_show_per_char` | `true`（开） | 设置 → 界面 → 显示：歌词页当前句按字逐个点亮。数据来源：网易 `yrc`、QQ QRC 解密，均转成 Enhanced LRC 存 `song_lyrics.tokens` 列（**不进** `content`——content 是 sidecar/内嵌/鸿蒙系统歌词的唯一来源，必须保持纯净标准 LRC）。无逐字数据的歌自动退化为整行高亮。词级段（如英文整词）按字符数均分时长近似到字级；文本与正文不一致时丢弃逐字（宁可退化也不出错） |
 | 标题格式 | `song_title_format` | `artistTitle`（歌手 - 歌名） | 设置 → 界面 → 显示：所有列表/播放页/队列的标题展示格式 |
 | 简繁转换 | `zh_variant` | `original`（原文） | 设置 → 界面 → 显示：`original` 原文 / `simplified` 繁体元数据以简体显示 / `traditional` 简体元数据以繁体显示。**只影响展示**（歌曲/专辑/歌手/在线候选/播放页/歌词/通知栏），不写回数据库、歌单快照或音频标签；搜索按折叠后的字形匹配（简繁互搜），排序按转换后文字比较。内置 OpenCC 1.4.2 词库（约 1.15 MB）在启动后后台预热，不阻塞首帧；**搜索折叠与显示设置解耦**，默认「原文」模式下也加载并支持简繁互搜。加载失败时展示回退原文、SQL 搜索回退原字面。歌单名、播放源名、文件夹名与「修改信息」弹窗保持原文 |
 | 播放页控件隐藏 | `player_auto_hide_idle_sec` | `5` | 播放页（竖屏第 0 页 / 横屏整页）停留该秒数且无触摸时，自动淡出左上返回键与封面右上「更多」，**只隐藏入口**（封面/进度条/控制按钮常显）；任何触摸立即恢复并重新计时；数字滚轮可选 0~60 秒（步进 1，键盘 ↑/↓ 可调），`0`=不隐藏 |

@@ -127,6 +127,12 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   SettingsSearchEntry(
     section: SettingsItem.appearance,
     group: '显示',
+    label: '歌词逐字高亮',
+    aliases: ['逐字', '逐字歌词', '按字点亮', 'karaoke', '卡拉OK'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '显示',
     label: '播放页控件隐藏',
     aliases: ['播放页控件自动隐藏', '自动隐藏', '控件'],
   ),

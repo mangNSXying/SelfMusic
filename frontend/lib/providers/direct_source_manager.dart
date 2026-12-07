@@ -2595,6 +2595,12 @@ class DirectSourceManager extends ChangeNotifier {
     final shifted = shiftLyricTimeline(raw, delta);
     if (shifted == raw) return false;
     await index.setLyrics(song.sourceKey, song.sourceRef, shifted);
+    // 逐字数据必须同步平移，否则调完时间轴后逐字会整体错位。
+    final tokens = index.tokensOf(song.sourceKey, song.sourceRef);
+    if (tokens != null) {
+      await index.setTokens(
+          song.sourceKey, song.sourceRef, shiftEnhancedLrcTimeline(tokens, delta));
+    }
     _pendingLyricWrites.add(_lyricWriteKey(song));
     notifySongMetaChanged();
     return true;

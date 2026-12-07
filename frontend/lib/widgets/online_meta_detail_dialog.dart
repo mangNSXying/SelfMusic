@@ -84,13 +84,16 @@ class _LyricDetailDialogState extends State<LyricDetailDialog> {
   /// 原样保留。任何有损处理（去时间轴、拆译文、丢元信息）只应发生在展示层
   /// （歌词页、桌面歌词），这里若也处理，用户就看不到即将保存的真实内容。
   ///
-  /// 罗马音是候选的另一份正文（网易 `romalrc`），一并原样附在末尾——它同属
-  /// 本次要保存的信息，藏起来就成了「信息不全」。
+  /// 罗马音（`romalrc`）与逐字（Enhanced LRC，来自 yrc / QRC）同属本次要
+  /// 保存的信息，按「正文 → 罗马音 → 逐字」顺序原样附在末尾。藏起来就是
+  /// 信息不全。
   static String _renderLyrics(OnlineLyricCandidate c) {
-    final content = c.saveContent;
-    final romaji = (c.romaLyrics ?? '').trim();
-    if (romaji.isEmpty) return content;
-    return '$content\n$romaji';
+    final parts = <String>[
+      c.saveContent,
+      (c.romaLyrics ?? '').trim(),
+      (c.tokenLyrics ?? '').trim(),
+    ].where((e) => e.isNotEmpty).toList();
+    return parts.join('\n');
   }
 
   Future<void> _load() async {
