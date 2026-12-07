@@ -322,14 +322,8 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   SettingsSearchEntry(
     section: SettingsItem.playback,
     group: '随机权重',
-    label: '时长削弱',
-    aliases: ['按时长削弱权重', '长歌', '削弱'],
-  ),
-  SettingsSearchEntry(
-    section: SettingsItem.playback,
-    group: '随机权重',
-    label: '权重曲线',
-    aliases: ['权重-时长曲线', '曲线', '分段'],
+    label: '时长增益',
+    aliases: ['时长削弱', '权重曲线', '时长曲线', '长歌', '削弱', '曲线', '分段'],
   ),
   SettingsSearchEntry(
     section: SettingsItem.playback,

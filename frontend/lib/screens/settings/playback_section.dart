@@ -11,7 +11,7 @@ import '../../services/equalizer/equalizer_service.dart';
 import '../../services/equalizer/equalizer_types.dart';
 import '../../services/haptics.dart';
 import '../../theme/app_theme.dart';
-import '../../widgets/app_dialog_actions.dart';
+import '../../utils/weight_curve.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/app_volume_control.dart';
 import '../../widgets/eq_curve_editor.dart';
@@ -20,6 +20,7 @@ import '../../widgets/settings_section_header.dart';
 import '../../widgets/settings_tile.dart';
 import '../../widgets/single_choice_group.dart';
 import '../../widgets/single_choice_dialog.dart';
+import '../../widgets/weight_curve_dialog.dart';
 import '../../widgets/wheel_picker_dialog.dart';
 import 'keep_awake_device_dialog.dart';
 import 'settings_focus.dart';
@@ -152,21 +153,15 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
           ),
         ),
         _anchor(
-          '时长削弱',
-          SettingsTile.toggle(
-            title: '时长削弱',
-            description: '长歌权重低（仅加权随机）',
-            value: _settings.weightCurveEnabled,
-            onChanged: (v) => setState(() => _settings.weightCurveEnabled = v),
-          ),
-        ),
-        _anchor(
-          '权重曲线',
+          '时长增益',
           SettingsTile.value(
-            title: '权重曲线',
-            description: '按歌曲时长分段的权重系数',
-            value: _weightCurveSummary(_settings.weightCurveSegments),
-            onTap: () => _editWeightCurve(context),
+            title: '时长增益',
+            description: '按歌曲时长调整抽样权重',
+            value: _weightCurveValue(),
+            enabled: _settings.weightedRandomEnabled,
+            onTap: _settings.weightedRandomEnabled
+                ? () => _editWeightCurve(context)
+                : null,
           ),
         ),
         _anchor(
@@ -623,176 +618,27 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
     setState(() => _settings.weightedCountCooldownRatio = picked / 100);
   }
 
-  static double? _segNum(Object? v) {
-    if (v is num) return v.toDouble();
-    if (v is String) return double.tryParse(v);
-    return null;
-  }
-
-  static String _weightCurveSummary(List<Map<String, Object?>> segs) {
-    if (segs.isEmpty) return '未设置';
-    return '${segs.length} 段';
-  }
-
-  static String _segmentLabel(Map<String, Object?> m) {
-    final min = _segNum(m['min_sec']);
-    final max = _segNum(m['max_sec']);
-    final f = _segNum(m['factor']);
-    final range = max == null
-        ? '≥ ${min?.toStringAsFixed(0) ?? '?'} 秒'
-        : '${min?.toStringAsFixed(0) ?? '?'} - ${max.toStringAsFixed(0)} 秒';
-    return '$range → ×${f == null ? '?' : f.toStringAsFixed(2)}';
+  /// 时长增益入口的当前值文案：关闭 / 未设置 / N 个控制点。
+  String _weightCurveValue() {
+    if (!_settings.weightCurveEnabled) return '关';
+    final n = WeightCurve.fromSettings(true, _settings.weightCurvePoints)
+        .points
+        .length;
+    return n == 0 ? '未设置' : '$n 点';
   }
 
   Future<void> _editWeightCurve(BuildContext context) async {
-    final working =
-        List<Map<String, Object?>>.from(_settings.weightCurveSegments);
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (c) => StatefulBuilder(
-        builder: (c, setDialog) => AlertDialog(
-          title: const Text('权重曲线'),
-          content: SizedBox(
-            width: 380,
-            child: working.isEmpty
-                ? const Padding(
-                    padding: EdgeInsets.symmetric(vertical: kSpace16),
-                    child: Text('尚未配置区间：所有歌曲权重按 1.0（不削弱）。'),
-                  )
-                : ListView(
-                    shrinkWrap: true,
-                    children: [
-                      for (var i = 0; i < working.length; i++) ...[
-                        ListTile(
-                          dense: true,
-                          leading: IconButton(
-                            icon: const Icon(Icons.delete_outline,
-                                color: Colors.redAccent),
-                            tooltip: '删除区间',
-                            onPressed: () =>
-                                setDialog(() => working.removeAt(i)),
-                          ),
-                          title: Text(_segmentLabel(working[i])),
-                          onTap: () async {
-                            final edited =
-                                await _editWeightSegment(c, working[i]);
-                            if (edited != null) {
-                              setDialog(() => working[i] = edited);
-                            }
-                          },
-                        ),
-                      ],
-                    ],
-                  ),
-          ),
-          actions: appDialogActions(
-            c,
-            leading: [
-              TextButton(
-                onPressed: () => setDialog(() => working.add(
-                    const {'min_sec': 300.0, 'max_sec': null, 'factor': 0.5})),
-                child: const Text('+ 添加区间'),
-              ),
-            ],
-            confirmLabel: '保存',
-            onCancel: () => Navigator.of(c).pop(false),
-            onConfirm: () => Navigator.of(c).pop(true),
-          ),
-        ),
-      ),
+    await showWeightCurveDialog(
+      context,
+      initialEnabled: _settings.weightCurveEnabled,
+      initialPoints: _settings.weightCurvePoints,
+      onSaved: (enabled, points) {
+        setState(() {
+          _settings.weightCurveEnabled = enabled;
+          _settings.weightCurvePoints = points;
+        });
+      },
     );
-    if (saved == true && mounted) {
-      setState(() => _settings.weightCurveSegments = working);
-    }
-  }
-
-  static List<int> get _weightSecValues => [
-        ...wheelRange(1, 60, 1),
-        ...wheelRange(65, 3600, 5),
-      ];
-
-  Future<Map<String, Object?>?> _editWeightSegment(
-      BuildContext c, Map<String, Object?> current) async {
-    var minSec =
-        (_segNum(current['min_sec']) ?? 300).clamp(1.0, 3600.0).toDouble();
-    var maxSec = _segNum(current['max_sec']);
-    var factor = (_segNum(current['factor']) ?? 0.5).clamp(0.5, 1.5).toDouble();
-
-    final result = await showDialog<bool>(
-      context: c,
-      builder: (d) => StatefulBuilder(
-        builder: (d, setDialog) {
-          final valid = minSec > 0 &&
-              factor >= 0.5 &&
-              factor <= 1.5 &&
-              (maxSec == null || maxSec! > minSec);
-          Widget row(String label, String value, Future<void> Function() pick) {
-            return SettingsTile.value(
-              title: label,
-              value: value,
-              onTap: pick,
-            );
-          }
-
-          return AlertDialog(
-            title: const Text('编辑区间'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                row('起始时长', '${minSec.toStringAsFixed(0)} 秒', () async {
-                  final picked = await showNumberWheelDialog(
-                    context: d,
-                    title: '起始时长',
-                    value: minSec.round(),
-                    values: _weightSecValues,
-                    labelOf: (sec) => '$sec 秒',
-                  );
-                  if (picked != null && d.mounted) {
-                    setDialog(() => minSec = picked.toDouble());
-                  }
-                }),
-                row('结束时长',
-                    maxSec == null ? '无上限' : '${maxSec!.toStringAsFixed(0)} 秒',
-                    () async {
-                  final picked = await showNumberWheelDialog(
-                    context: d,
-                    title: '结束时长',
-                    value: maxSec?.round() ?? 0,
-                    values: [0, ..._weightSecValues],
-                    labelOf: (sec) => sec == 0 ? '无上限' : '$sec 秒',
-                  );
-                  if (picked != null && d.mounted) {
-                    setDialog(
-                        () => maxSec = picked == 0 ? null : picked.toDouble());
-                  }
-                }),
-                row('系数', '×${factor.toStringAsFixed(2)}', () async {
-                  final picked = await showNumberWheelDialog(
-                    context: d,
-                    title: '系数',
-                    value: (factor * 100).round(),
-                    values: wheelRange(50, 150, 1),
-                    labelOf: (v) => '×${(v / 100).toStringAsFixed(2)}',
-                  );
-                  if (picked != null && d.mounted) {
-                    setDialog(() => factor = picked / 100);
-                  }
-                }),
-              ],
-            ),
-            actions: appDialogActions(
-              d,
-              confirmLabel: '保存',
-              confirmEnabled: valid,
-              onCancel: () => Navigator.of(d).pop(false),
-              onConfirm: () => Navigator.of(d).pop(true),
-            ),
-          );
-        },
-      ),
-    );
-    if (result != true) return null;
-    return {'min_sec': minSec, 'max_sec': maxSec, 'factor': factor};
   }
 
   /// 常亮限定设备展示名（未限定=全局常亮）。
