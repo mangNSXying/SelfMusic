@@ -4943,7 +4943,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   WeightCurve get _durationCurve {
     final s = _appSettings;
     if (s == null || !s.weightCurveEnabled) return const WeightCurve();
-    return WeightCurve.fromSettings(true, s.weightCurvePoints);
+    return WeightCurve.fromSettings(
+      true,
+      s.weightCurvePoints,
+      maxSec: s.weightCurveMaxSec,
+    );
   }
 
   /// 歌单「播放」的起始下标（改进.txt：按当前播放顺序决定，而非固定从头）：

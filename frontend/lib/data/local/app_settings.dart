@@ -352,6 +352,10 @@ class AppSettings {
   static const String kCurveWeightEnabled = 'curve_weight_enabled';
   static const String kCurveWeightPoints = 'curve_weight_points';
 
+  /// 时长增益曲线图的时间上限（秒，300~7200，默认 3600）：只影响横轴刻度与
+  /// 控制点可拖到的最大值，不改变曲线取值语义（末点之后的歌一律取末点倍率）。
+  static const String kCurveWeightMaxSec = 'curve_weight_max_sec';
+
   /// 旧「权重曲线」分段表（区间阶梯，已废弃）：只在 [AppSettings.weightCurvePoints]
   /// 读不到新键时作为一次性迁移源，**不再写入**；保留键名是为了让老版本推来的
   /// 同步数据仍能被识别。
@@ -640,6 +644,10 @@ class AppSettings {
           points.add({'sec': item['sec'], 'factor': item['factor']});
         }
         weightCurvePoints = points;
+      } else if (key == kCurveWeightMaxSec) {
+        final v = double.tryParse(value);
+        if (v == null || v.isNaN) return false;
+        weightCurveMaxSec = v;
       } else if (key == kCurveWeightSegments) {
         // 旧「区间阶梯」键：只在还没有新键时作为迁移源，收到远端值不覆盖新曲线。
         if (index.settingsGet(kCurveWeightPoints) == null) {
@@ -1343,8 +1351,18 @@ class AppSettings {
     _syncedSet(kCurveWeightPoints, jsonEncode(v));
   }
 
+  /// 曲线图的时间上限（秒，默认 1 小时）。非法/越界回退或钳到 [300, 7200]。
+  double get weightCurveMaxSec {
+    final raw = double.tryParse(index.settingsGet(kCurveWeightMaxSec) ?? '');
+    if (raw == null || raw.isNaN) return WeightCurve.defaultMaxSec;
+    return WeightCurve.clampMaxSec(raw);
+  }
+
+  set weightCurveMaxSec(double v) =>
+      _syncedSet(kCurveWeightMaxSec, WeightCurve.clampMaxSec(v).toString());
+
   /// 旧「区间阶梯」换算成控制点：每段起点取该段倍率，末段补右端点（无上限段的
-  /// 右端点落在 [WeightCurve.maxSec]，即「超过该时长恒生效」）。
+  /// 右端点落在 [WeightCurve.defaultMaxSec]，即「超过该时长恒生效」）。
   ///
   /// 只读不写：用户下次在设置页保存时才落新键，未打开过设置页的老数据仍可生效。
   List<Map<String, Object?>> _weightCurvePointsFromSegments() {
@@ -1373,7 +1391,7 @@ class AppSettings {
       out.add({'sec': s.min, 'factor': s.factor});
     }
     final tail = segs.last;
-    final end = tail.max ?? WeightCurve.maxSec;
+    final end = tail.max ?? WeightCurve.defaultMaxSec;
     if (end > tail.min) out.add({'sec': end, 'factor': tail.factor});
     return out;
   }
@@ -1904,6 +1922,7 @@ class AppSettings {
     kEqPreamp,
     kCurveWeightEnabled,
     kCurveWeightPoints,
+    kCurveWeightMaxSec,
     kCurveWeightSegments,
     kUnplayedWeightBoost,
     kWeightedDrawCooldown,
