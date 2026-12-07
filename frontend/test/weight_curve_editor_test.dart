@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:selfmusic/utils/weight_curve.dart';
+import 'package:selfmusic/widgets/app_toast.dart';
 import 'package:selfmusic/widgets/weight_curve_dialog.dart';
 import 'package:selfmusic/widgets/weight_curve_editor.dart';
 
@@ -8,14 +9,15 @@ void main() {
   group('WeightCurveGeometry：线性坐标换算', () {
     const size = Size(400, 220);
 
-    test('横轴线性映射，minSec 在左缘、maxSec 在右缘', () {
+    test('横轴线性映射，0 秒在左缘、maxSec 在右缘', () {
       final plot = WeightCurveGeometry.plotRect(size);
       expect(WeightCurveGeometry.xForSec(WeightCurve.minSec, size),
           closeTo(plot.left, 1e-9));
-      expect(WeightCurveGeometry.xForSec(WeightCurve.maxSec, size),
+      expect(
+          WeightCurveGeometry.xForSec(WeightCurve.defaultMaxSec, size),
           closeTo(plot.right, 1e-9));
       // 中点在正中（线性，不是对数）。
-      const mid = (WeightCurve.minSec + WeightCurve.maxSec) / 2;
+      const mid = (WeightCurve.minSec + WeightCurve.defaultMaxSec) / 2;
       expect(WeightCurveGeometry.xForSec(mid, size),
           closeTo(plot.center.dx, 1e-9));
     });
@@ -166,6 +168,8 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
       await tester.pumpWidget(MaterialApp(
+        // toast 通过全局 appNavigatorKey 弹到根 Overlay，测试里必须挂上它。
+        navigatorKey: appNavigatorKey,
         home: Scaffold(
           body: Builder(
             builder: (context) => Center(
@@ -176,7 +180,8 @@ void main() {
                   initialPoints: const [
                     {'sec': 300.0, 'factor': 0.8},
                   ],
-                  onSaved: (_, __) {},
+                  initialMaxSec: WeightCurve.defaultMaxSec,
+                  onSaved: (_, __, ___) {},
                 ),
                 child: const Text('open'),
               ),
@@ -188,25 +193,83 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('宽屏：开关组与读数组左右并排，无横屏提示', (tester) async {
+    testWidgets('宽屏：开关组与控制器列表左右并排，无横屏提示 toast',
+        (tester) async {
       await open(tester, const Size(1200, 900));
       expect(find.text('时长增益'), findsOneWidget);
       expect(find.text('增益曲线'), findsOneWidget);
+      expect(find.text('时间上限'), findsOneWidget);
       expect(find.text('控制点'), findsOneWidget);
       expect(find.text('横屏调整更佳'), findsNothing);
 
-      // 读数（右栏）在图的右侧：读数组左缘应大于开关组右缘附近。
+      // 控制点列表（右栏）在图的右侧。
       final toggle = tester.getCenter(find.text('增益曲线'));
-      final readout = tester.getCenter(find.text('控制点'));
-      expect(readout.dx, greaterThan(toggle.dx));
+      final list = tester.getCenter(find.text('控制点'));
+      expect(list.dx, greaterThan(toggle.dx));
     });
 
-    testWidgets('窄屏：上下堆叠并出现横屏提示', (tester) async {
+    testWidgets('控制点逐行列出（一个点一行）', (tester) async {
+      await open(tester, const Size(1200, 900));
+      // 初始 1 个点 → 行内序号 1 与它的两个可编辑值都在。
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('05:00'), findsWidgets);
+      expect(find.text('×0.80'), findsOneWidget);
+      expect(find.text('1/8'), findsOneWidget);
+    });
+
+    testWidgets('窄屏：上下堆叠，并用 toast 提示横屏更佳', (tester) async {
       await open(tester, const Size(420, 800));
+      // toast 是 Overlay 气泡（不是版面条），文案仍可见。
       expect(find.text('横屏调整更佳'), findsOneWidget);
       final toggle = tester.getCenter(find.text('增益曲线'));
-      final readout = tester.getCenter(find.text('控制点'));
-      expect(readout.dy, greaterThan(toggle.dy), reason: '窄屏应上下排布');
+      final list = tester.getCenter(find.text('控制点'));
+      expect(list.dy, greaterThan(toggle.dy), reason: '窄屏应上下排布');
+      // toast 会自行消失，避免影响后续帧。
+      await tester.pump(const Duration(seconds: 3));
+    });
+  });
+
+  group('时间上限', () {
+    test('默认 1 小时；越界钳到 [5 分钟, 2 小时]；非法回退默认', () {
+      expect(WeightCurve.clampMaxSec(WeightCurve.defaultMaxSec), 3600);
+      expect(WeightCurve.clampMaxSec(1), WeightCurve.minMaxSec);
+      expect(WeightCurve.clampMaxSec(999999), WeightCurve.maxMaxSec);
+      expect(WeightCurve.clampMaxSec(double.nan), WeightCurve.defaultMaxSec);
+    });
+
+    test('刻度按上限等距排布，且优先整除', () {
+      // 3600 / 5 = 720 → 选能整除的 600（每 10 分钟一条）。
+      expect(WeightCurveGeometry.tickStepSec(3600), 600);
+      final ticks = WeightCurveGeometry.ticks(3600);
+      expect(ticks, [600.0, 1200.0, 1800.0, 2400.0, 3000.0]);
+      // 等距（线性轴）而不是对数：相邻差恒为 step。
+      for (var i = 1; i < ticks.length; i++) {
+        expect(ticks[i] - ticks[i - 1], 600);
+      }
+      // 上限 30 分钟 → 6 分钟一条。
+      expect(WeightCurveGeometry.tickStepSec(1800), 300);
+    });
+
+    test('上限参与 x 轴映射：末点在右缘', () {
+      const size = Size(400, 220);
+      final plot = WeightCurveGeometry.plotRect(size);
+      expect(WeightCurveGeometry.xForSec(1800, size, maxSec: 1800),
+          closeTo(plot.right, 1e-9));
+      expect(WeightCurveGeometry.secForX(plot.right, size, maxSec: 1800),
+          closeTo(1800, 1e-6));
+    });
+
+    test('构建时控制点被钳进新上限', () {
+      final curve = WeightCurve.fromSettings(
+        true,
+        const [
+          {'sec': 300.0, 'factor': 1.0},
+          {'sec': 3600.0, 'factor': 0.5},
+        ],
+        maxSec: 1800,
+      );
+      expect(curve.maxSec, 1800);
+      expect(curve.points.last.sec, 1800);
     });
   });
 }

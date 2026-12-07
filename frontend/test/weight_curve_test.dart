@@ -97,11 +97,11 @@ void main() {
 
     test('时长超出横轴范围被钳到 [minSec, maxSec]', () {
       final c = build(const [
-        {'sec': 1.0, 'factor': 1.2},
+        {'sec': -30.0, 'factor': 1.2},
         {'sec': 99999.0, 'factor': 0.8},
       ]);
       expect(c.points.first.sec, WeightCurve.minSec);
-      expect(c.points.last.sec, WeightCurve.maxSec);
+      expect(c.points.last.sec, WeightCurve.defaultMaxSec);
     });
 
     test('控制点数量上限 maxPoints', () {

@@ -1211,9 +1211,13 @@ tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）
 
 普通随机（设置→播放「加权随机」关闭）：**不放回抽取**。池 = 完整基座（锚定列表；非锚定队列退回当前队列）- 深层列表已播身份 - 当前曲；每步在池内均匀抽样。深层列表容量 = 列表长度，自动推进推入末尾；满容量后下一次 `pushPlayed` 清空重来，即一轮结束、池自然重置。轮次状态直接复用深层列表（持久化/同步），不额外维护已抽集合；`prev` 弹出末尾天然回滚。手动点播 / 「下一首播放」等显式覆盖沿用深层列表既有 `replaceTail` / `pushPlayed` 语义（可能替换末尾或重复占用容量，属于显式覆盖）。非锚定普通队列没有深层列表，退化为均匀随机（允许重复）。
 
-**时长增益**（设置 → 播放·随机权重：`curve_weight_enabled` + `curve_weight_points`）：抽样时按歌曲时长取**分段一次函数**的倍率再与其它因子相乘，钳回 [0.5,1.5]。控制点 `[{sec, factor}]`：`sec` 钳在 10~3600 秒、`factor` 钳在 0.5~1.5，按 `sec` 升序、相邻至少 5 秒、最多 8 点；`≤`首点取首点、`≥`末点取末点、点之间按**时长线性插值**（线性轴 + 线性插值，图上直线即实际生效值），少于 2 点退化为常数，0 点 = 1.0。**「不喜欢」锁定态例外**：恒 0.1，不乘系数也不被下限钳回。**仅抽样侧即时计算**：不落库、不改 `play_meta`、服务端零改动。
+**时长增益**（设置 → 播放·随机权重：`curve_weight_enabled` + `curve_weight_points` + `curve_weight_max_sec`）：抽样时按歌曲时长取**分段一次函数**的倍率再与其它因子相乘，钳回 [0.5,1.5]。控制点 `[{sec, factor}]`：`sec` 在 `[0, curve_weight_max_sec]`、`factor` 钳在 0.5~1.5，按 `sec` 升序、相邻至少 5 秒、最多 8 点；`≤`首点取首点、`≥`末点取末点、点之间按**时长线性插值**（线性轴 + 线性插值，图上直线即实际生效值），少于 2 点退化为常数，0 点 = 1.0。`curve_weight_max_sec`（300~7200，默认 3600）只决定横轴刻度与可拖范围，不改变取值语义。**「不喜欢」锁定态例外**：恒 0.1，不乘系数也不被下限钳回。**仅抽样侧即时计算**：不落库、不改 `play_meta`、服务端零改动。
 
-> UI：设置页只有一行「时长增益」，点开是 `widgets/weight_curve_dialog.dart` 的弹窗——开关与曲线为一组（关闭时整图灰化），选中节点的读数为另一组；宽屏左右并排、窄屏上下堆叠并提示「横屏调整更佳」。曲线编辑器 `widgets/weight_curve_editor.dart` 的几何是独立的 `WeightCurveGeometry`（线性时长轴 × 线性倍率轴），与 `eq_curve_editor.dart`（对数频率 × dB）刻意不共用。
+> UI：设置页只有一行「时长增益」，点开是 `widgets/weight_curve_dialog.dart` 的弹窗——开关（「增益曲线」）+ 折线图 + 时间上限为一组，**控制点列表**（一个点一行，可改时长/系数/删除）为另一组；宽屏左右并排、窄屏上下堆叠，窄屏打开时用 `AppToast` 提示「横屏调整更佳」。曲线编辑器 `widgets/weight_curve_editor.dart` 的几何是独立的 `WeightCurveGeometry`（线性时长轴 × 线性倍率轴，刻度按上限等距），与 `eq_curve_editor.dart`（对数频率 × dB）刻意不共用。
+>
+> **手势竞技场**：控制点用 `_NodePanGestureRecognizer`（继承 `PanGestureRecognizer`），在 `addAllowedPointer` 里对「命中控制点」的按下直接 `resolve(accepted)`——否则外层 `SingleChildScrollView` 会先抢走竖向拖动，表现为「先上下拖就滚动窗口」。没命中控制点时保持不 resolve，点击/滚动照旧交给父级。
+>
+> **删除与震动**：拖到横向边界时 `HapticStrength.press`（跨档一次）；拖出绘图区超过 `WeightCurveEditor.deleteOvershoot`（48px）进入待删除态给 `HapticStrength.confirm`，松手才真正删除（至少保留 1 个点）。
 >
 > 旧键 `curve_weight_segments`（区间阶梯）已废弃：只在 `curve_weight_points` 不存在时作为一次性迁移源读取，不再写入；保留在同步白名单里是为了让老版本推来的数据仍被识别。
 

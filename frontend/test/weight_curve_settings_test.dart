@@ -73,9 +73,9 @@ void main() {
             {'min_sec': 600.0, 'max_sec': null, 'factor': 0.6},
           ]));
       final points = AppSettings(index).weightCurvePoints;
-      // 300→0.8、600→0.6，末段补右端点到 maxSec。
+      // 300→0.8、600→0.6，末段补右端点到默认上限。
       expect(points.map((p) => p['sec']).toList(),
-          [300.0, 600.0, WeightCurve.maxSec]);
+          [300.0, 600.0, WeightCurve.defaultMaxSec]);
       expect(points.map((p) => p['factor']).toList(), [0.8, 0.6, 0.6]);
       // 换算后曲线按分段一次函数插值。
       final curve =
@@ -105,8 +105,41 @@ void main() {
 
     test('进 knownKeys 与设置同步白名单（新旧键都在）', () {
       expect(AppSettings.knownKeys, contains(AppSettings.kCurveWeightPoints));
+      expect(AppSettings.knownKeys, contains(AppSettings.kCurveWeightMaxSec));
       // 旧键保留在白名单：老版本推来的数据仍需被识别。
       expect(AppSettings.knownKeys, contains(AppSettings.kCurveWeightSegments));
+    });
+
+    test('时间上限：默认 1 小时，越界钳制，非法回退默认', () {
+      expect(settings.weightCurveMaxSec, WeightCurve.defaultMaxSec);
+
+      settings.weightCurveMaxSec = 1800;
+      expect(AppSettings(index).weightCurveMaxSec, 1800);
+
+      // 上下越界都钳到有效域。
+      settings.weightCurveMaxSec = 60;
+      expect(settings.weightCurveMaxSec, WeightCurve.minMaxSec);
+      settings.weightCurveMaxSec = 99999;
+      expect(settings.weightCurveMaxSec, WeightCurve.maxMaxSec);
+
+      // 存量非法值读取回退默认。
+      index.settingsSet(AppSettings.kCurveWeightMaxSec, 'abc');
+      expect(AppSettings(index).weightCurveMaxSec, WeightCurve.defaultMaxSec);
+    });
+
+    test('时间上限影响曲线构建：控制点被钳进新上限', () {
+      settings.weightCurvePoints = [
+        {'sec': 300.0, 'factor': 1.0},
+        {'sec': 3600.0, 'factor': 0.5},
+      ];
+      settings.weightCurveMaxSec = 1200;
+      final curve = WeightCurve.fromSettings(
+        true,
+        settings.weightCurvePoints,
+        maxSec: settings.weightCurveMaxSec,
+      );
+      expect(curve.maxSec, 1200);
+      expect(curve.points.last.sec, 1200);
     });
   });
 }
