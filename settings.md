@@ -71,8 +71,8 @@
 | 加权随机 | `weighted_random_enabled` | `true`（开） | 随机播放模式下的算法开关：开=按 factor 权重抽样；关=普通随机（按深层列表不放回，池 = 完整基座 - 深层已播身份 - 当前曲，深层满容量自动换轮）。关闭后下方次数/曲数冷却设置置灰且不生效 |
 | 次数冷却 | `weighted_draw_cooldown` | `normal` | 加权随机削峰规则1：一首歌播放后，再次被抽中的前 N 次直接抛弃、第 N+1 次才作数（N 按权重分档）。三档：`off`（关，0/0）、`weak`（弱，factor>1.0 抛 1 次 / 其余抛 2 次）、`normal`（正常，factor>1.0 抛 2 次 / 其余抛 3 次）。仅对加权随机生效；加权随机关闭时置灰 |
 | 曲数冷却 | `weighted_count_cooldown_ratio` | `0.2` | 加权随机削峰规则2（池排除）：深层列表（持久化播放历史）末尾 `round(列表长度 × 本比例)` 条内的歌**不参与随机**（进轮盘前即从候选池剔除）；取值 0~1.00，`0`=关闭。例：1000 首 × 0.2 = 最近 200 首内不再抽。窗口覆盖整表时回退全量。与规则1 解耦：窗口内不再抽中-抛弃，也不再给规则1 供数。仅对加权随机生效；加权随机关闭时置灰 |
-| 时长削弱 | `curve_weight_enabled` | `false`（关） | 开启后加权随机抽样时按歌曲时长乘削弱系数（长歌权重降低，避免长歌垄断；仅加权随机开启时生效） |
-| 权重曲线 | `curve_weight_segments` | 空 | 权重-时长分段函数：JSON 数组 `[{"min_sec":300,"max_sec":600,"factor":0.8}, {"min_sec":600,"max_sec":null,"factor":0.6}]`；`max_sec=null` 表示 ≥min_sec 恒生效；作用域左闭右开 `[min,max)`，命中第一段即止，未命中/时长未知=1.0；系数钳回 0.5–1.5。只是抽样侧即时计算，不落库、不改 `play_meta`、服务端零改动；列表「权重」排序不受影响 |
+| 时长增益 | `curve_weight_enabled` + `curve_weight_points` | 关 + 空 | 加权抽样时按歌曲时长取**分段一次函数**的倍率（长歌降低权重，避免长歌垄断）。`curve_weight_points` 为控制点数组 `[{"sec":300,"factor":0.8},{"sec":600,"factor":0.6}]`：`sec` 为时长秒（钳在 10~3600），`factor` 为倍率（钳在 0.5~1.5）；按 `sec` 升序、相邻至少 5 秒、最多 8 个点。取值：`≤`首点取首点、`≥`末点取末点、点之间按**时长线性插值**；少于 2 点退化为常数，0 点 = 1.0（不削弱）。设置页入口为「设置 → 播放 → 随机权重 → 时长增益」，点击进入「时长增益」弹窗：开关（`curve_weight_enabled`，弹窗内名为「增益曲线」）+ 可编辑折线图（横轴时长线性、纵轴倍率线性），拖动控制点调形状、点空白新增、拖出图外删除；选中节点的读数在另一组（宽屏左图右读数、窄屏上下堆叠，窄屏另有「横屏调整更佳」提示）。只是抽样侧即时计算，不落库、不改 `play_meta`、服务端零改动；列表「权重」排序不受影响 |
+| 旧权重曲线 | `curve_weight_segments` | 空 | 已废弃的「区间阶梯」分段表。仅在 `curve_weight_points` 不存在时作为一次性迁移源读取（每段起点取该段倍率、末段补右端点到 3600 秒），**不再写入**；保留键名是为了让老版本推来的同步数据仍能被识别 |
 | 未播增益 | `unplayed_weight_boost` | `1.0`（不启用） | 对**全库累计从未播放**（`play_sec = 0`，`play_meta` 无行同样算未播）且**基础权重恰为 1.0** 的歌，加权随机抽样时乘以此系数；有效域 **1.0~1.5**，步进 0.05（UI 11 档，`1.00×` 显示为「关」）。已被调权到其它档位的歌不受影响；乘积再走既有的 `[0.5, 1.5]` 钳制（`1.0 × 1.5 = 1.5` 恰好不越界），与时长削弱是**乘性叠加**。仅对加权随机生效，加权随机关闭时置灰。抽样侧即时计算，不落库、不改 `play_meta`、服务端零改动 |
 | 断点续播 | `resume_on_startup` | `true`（开） | 启动时读取 `play_state` 恢复上次队列与播放位置，**保持暂停态**不自动播放；关闭则忽略 `play_state` |
 | 定时行为 | `sleep_play_through_default` | `true`（开） | 睡眠弹窗「播放完最后的曲目」开关默认值；弹窗内可单独调整 |
@@ -154,7 +154,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 
 | 类目 | 同步项 |
 |------|--------|
-| 播放偏好 | `play_mode_default`、`resume_on_startup`、`preload_next`、`sleep_play_through_default`、`sleep_default_duration_minutes`、`sleep_default_count`、`lyric_focus_idle_sec`、`weighted_random_enabled`、`weighted_draw_cooldown`、`weighted_count_cooldown_ratio`、`curve_weight_enabled`、`curve_weight_segments`、`unplayed_weight_boost`、`fade_enabled`、`fade_duration_ms` |
+| 播放偏好 | `play_mode_default`、`resume_on_startup`、`preload_next`、`sleep_play_through_default`、`sleep_default_duration_minutes`、`sleep_default_count`、`lyric_focus_idle_sec`、`weighted_random_enabled`、`weighted_draw_cooldown`、`weighted_count_cooldown_ratio`、`curve_weight_enabled`、`curve_weight_points`、`curve_weight_segments`、`unplayed_weight_boost`、`fade_enabled`、`fade_duration_ms` |
 | 媒体库规则 | `scan_ignore_min_duration_sec`、`scan_ignore_min_size_bytes`、`online_meta_lyric_source`、`online_meta_cover_source`、`online_meta_save_mode`、`lyric_shift_step_ms`、`artist_resolve_auto`、`fallback_auto_repair` |
 | 界面偏好（v2，默认关） | `song_title_format`、`zh_variant`、`player_transition`、`player_show_weight`、`lyrics_show_cover`、`lyric_show_translation`、`lyric_show_romaji`、`lyric_show_switch_button`、`player_auto_hide_idle_sec`、`long_press_collapse_groups` |
 | 主题外观（v2，默认关） | `theme_mode`、`theme_accent`、`theme_background`（自动背景=`''`） |

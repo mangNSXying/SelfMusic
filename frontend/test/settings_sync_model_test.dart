@@ -66,6 +66,7 @@ void main() {
       AppSettings.kWeightedDrawCooldown,
       AppSettings.kWeightedCountCooldownRatio,
       AppSettings.kCurveWeightEnabled,
+      AppSettings.kCurveWeightPoints,
       AppSettings.kCurveWeightSegments,
       AppSettings.kUnplayedWeightBoost,
       AppSettings.kFadeEnabled,
@@ -98,7 +99,7 @@ void main() {
       ThemeProvider.syncKeyAccent,
       ThemeProvider.syncKeyBackground,
     });
-    expect(SyncableSettings.keys, hasLength(36));
+    expect(SyncableSettings.keys, hasLength(37));
 
     for (final key in SyncableSettings.keys) {
       // 主题存在 ThemeProvider(secure storage)，不在 app_settings.knownKeys。
@@ -165,11 +166,11 @@ void main() {
     expect(settings.onlineMetaSaveMode, OnlineMetaSaveMode.sidecar);
 
     expect(
-        settings.applyRemoteSetting(AppSettings.kCurveWeightSegments,
-            '[{"min_sec":300,"max_sec":null,"factor":0.5}]'),
+        settings.applyRemoteSetting(AppSettings.kCurveWeightPoints,
+            '[{"sec":600,"factor":0.5}]'),
         isTrue);
-    expect(settings.weightCurveSegments, hasLength(1));
-    expect(settings.weightCurveSegments.single['factor'], 0.5);
+    expect(settings.weightCurvePoints, hasLength(1));
+    expect(settings.weightCurvePoints.single['factor'], 0.5);
 
     expect(
         settings.applyRemoteSetting(AppSettings.kSongTitleFormat, 'titleOnly'),
