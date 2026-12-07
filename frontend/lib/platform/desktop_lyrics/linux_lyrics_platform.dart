@@ -100,6 +100,9 @@ class LinuxLyricsPlatform
   bool get supportsHighlightSetting => true;
 
   @override
+  bool get isSelfDrawn => true;
+
+  @override
   Future<bool> hasPermission() async => true;
 
   @override

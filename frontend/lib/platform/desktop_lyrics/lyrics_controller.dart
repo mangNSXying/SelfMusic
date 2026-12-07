@@ -77,6 +77,9 @@ class DesktopLyricsController extends ChangeNotifier {
 
   bool get isSupported => _platform.isSupported;
   bool get supportsHighlightSetting => _platform.supportsHighlightSetting;
+
+  /// 桌面歌词是否由本应用自绘（决定样式类设置与锁定开关是否可用）。
+  bool get isSelfDrawn => _platform.isSelfDrawn;
   bool get enabled => _enabled;
   bool get visible => _visible;
   bool get locked => _locked;

@@ -66,19 +66,21 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
   @override
   Widget build(BuildContext context) {
     final lyrics = DesktopLyricsController.instance;
-    // 鸿蒙走系统组件：样式/工具栏都由系统决定，整组不显示。
-    if (!lyrics.supportsHighlightSetting) return const SizedBox.shrink();
+    // 鸿蒙走系统 AVSession 组件：样式/工具栏/位置都由系统决定，这些设置
+    // 在本机不生效。
+    //
+    // 不隐藏而是**整组置灰**：用户能看到这里有哪些可调项，也明白换到其它
+    // 平台就有；直接隐藏会让人以为应用没有这个能力。
+    final available = lyrics.isSelfDrawn;
 
     final style = _style;
     // 色点要显示**实际生效**的颜色：未手动指定时跟随全局强调色，
     // 否则用户看到的色点与悬浮层不符。
     final accent = Theme.of(context).colorScheme.primary;
     final resolved = style.resolveColors(accent);
-    return Column(
+    final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SettingsSectionHeader('桌面歌词'),
-
         widget.anchor(
           '桌面歌词字号',
           SettingsTile.value(
@@ -98,7 +100,10 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
           ),
         ),
         // 高亮方式归入本分区（原本在「动效」下，与其它悬浮层设置分散）。
-        if (DesktopLyricsController.instance.supportsHighlightSetting)
+        //
+        // 用 `available` 而不是 `supportsHighlightSetting`：鸿蒙时整组是
+        // 置灰展示的，这里若单独跳过会让分区少一项、看起来像漏了。
+        if (available)
           widget.anchor(
             '桌面歌词高亮',
             SettingsTile.value(
@@ -240,6 +245,33 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
             ),
           ),
         ),
+      ],
+    );
+
+    // 本机用系统组件时整组置灰：仍然可见（让用户知道有哪些能力），但不可
+    // 交互。`IgnorePointer` 挡住点击、`Opacity` 让置灰观感与 SettingsTile
+    // 的 disabled 态一致。
+    //
+    // 分区标题与说明文字放在置灰层**外面**：标题不该跟着变淡，说明解释的
+    // 正是「为什么灰」，一起变淡就不好读了。
+    final header = [
+      const SettingsSectionHeader('桌面歌词'),
+      if (!available)
+        const SettingsGroupNote(
+          '当前平台使用系统自带的桌面歌词组件，样式与位置由系统决定，以下设置不生效',
+        ),
+    ];
+    if (available) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [...header, content],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ...header,
+        IgnorePointer(child: Opacity(opacity: 0.38, child: content)),
       ],
     );
   }

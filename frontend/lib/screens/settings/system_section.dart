@@ -159,8 +159,9 @@ class _DesktopLyricsGroupState extends State<_DesktopLyricsGroup> {
   Widget build(BuildContext context) {
     final lyrics = DesktopLyricsController.instance;
     if (!lyrics.isSupported) return const SizedBox.shrink();
-    // 鸿蒙由系统渲染，无锁定概念（系统组件自己提供锁定 UI）。
-    final showLock = lyrics.supportsHighlightSetting;
+    // 锁定开关只对自绘端有意义：鸿蒙的锁定 UI 归系统组件所有，我们
+    // 再放一个开关只会与系统重复（`locked` 本身是能下发的）。
+    final showLock = lyrics.isSelfDrawn;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

@@ -16,6 +16,9 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
   @override
   bool get supportsHighlightSetting => true;
 
+  @override
+  bool get isSelfDrawn => true;
+
   bool _showing = false;
 
   @override

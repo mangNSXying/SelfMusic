@@ -25,8 +25,22 @@ abstract class DesktopLyricsPlatform {
 
   /// 是否支持「高亮方式」设置项。
   ///
-  /// 鸿蒙由系统渲染、不吃样式，返回 false 以便设置页隐藏该项。
+  /// 只管高亮这一项。**不要**拿它当「是否自绘」的代理——那是
+  /// [isSelfDrawn] 的职责，两者在四端恰好恒等纯属巧合。
   bool get supportsHighlightSetting;
+
+  /// 桌面歌词的外观与交互是否由本应用自绘并负责。
+  ///
+  /// - Windows / Linux / Android：自绘，为 true。样式、工具栏、位置、
+  ///   锁定交互全部由我们的 Dart 代码决定。
+  /// - HarmonyOS：系统 AVSession 桌面歌词组件承载，为 false。样式与位置
+  ///   由系统决定，我们只能开关显隐与下发锁定态。
+  ///
+  /// 用途：决定「样式类设置」是否可用、以及是否展示锁定开关这类与自绘
+  /// chrome 绑定的入口。注意鸿蒙的 `locked` **本身是生效的**（会下发到
+  /// `setDesktopLyricState`），只是锁定 UI 归系统所有，我们再放一个开关
+  /// 只会与系统重复。
+  bool get isSelfDrawn;
 
   /// 是否需要（以及是否已获得）跨应用悬浮权限。
   ///

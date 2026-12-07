@@ -47,6 +47,13 @@ class OhosLyricsPlatform implements DesktopLyricsPlatform {
   @override
   bool get supportsHighlightSetting => false;
 
+  /// 系统 AVSession 组件承载：观感与位置都不由我们决定。
+  ///
+  /// 但 `locked` 是生效的（下发到 `setDesktopLyricState`），只是锁定 UI
+  /// 归系统所有，所以设置页不另放开关。
+  @override
+  bool get isSelfDrawn => false;
+
   @override
   Future<bool> hasPermission() async => true;
 
