@@ -1,6 +1,22 @@
 /// LRC 歌词解析（纯函数，供播放页歌词视图使用）。
 library;
 
+import 'package:characters/characters.dart';
+
+/// 逐字歌词的一段：从 [time] 起，显示 [text]。
+///
+/// yrc/QRC 原生是**词级**（如英文整词一段），[splitIntoTokens] 会按时长均分
+/// 拆成字级，使每段通常只含一个字素簇。
+class LyricToken {
+  /// 本段起始时刻（绝对毫秒，非行内偏移）。
+  final Duration time;
+  final String text;
+  const LyricToken(this.time, this.text);
+
+  @override
+  String toString() => 'LyricToken(${time.inMilliseconds}ms, "$text")';
+}
+
 /// 一行带时间轴的歌词（[translation] 为译文，[romaji] 为罗马音，均可空）。
 class LyricLine {
   final Duration time;
@@ -11,7 +27,21 @@ class LyricLine {
 
   /// 罗马音（由 [mergeRomaji] 从独立的罗马音 LRC 并入，非 LRC 原文自带）。
   final String? romaji;
-  const LyricLine(this.time, this.text, [this.translation, this.romaji]);
+
+  /// 逐字时间轴（由 [mergeEnhancedLrc] 并入）。空表示该行无逐字数据，
+  /// 渲染退化为整行高亮。
+  final List<LyricToken> tokens;
+
+  const LyricLine(
+    this.time,
+    this.text, [
+    this.translation,
+    this.romaji,
+    this.tokens = const [],
+  ]);
+
+  /// 本行是否有可用的逐字数据。
+  bool get hasTokens => tokens.isNotEmpty;
 }
 
 /// 解析结果：带时间轴的 [lines]，或退化为纯文本 [plain]（二者至多一个有值）。
@@ -234,8 +264,229 @@ List<LyricLine> mergeRomaji(List<LyricLine> lines, String? romaLrc) {
             l.text,
             l.translation,
             _nearestTranslation(timed, l.time.inMilliseconds),
+            l.tokens,
           ))
       .toList();
+}
+
+// ---------- Enhanced LRC（逐字） ----------
+
+/// Enhanced LRC 的内联时间标签：`<mm:ss.xx>`。
+final RegExp _enhTag = RegExp(r'<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>');
+
+int _enhMsOf(RegExpMatch m) {
+  final minutes = int.parse(m.group(1)!);
+  final seconds = int.parse(m.group(2)!);
+  final fracRaw = m.group(3);
+  var fracMs = 0;
+  if (fracRaw != null && fracRaw.isNotEmpty) {
+    final v = int.parse(fracRaw);
+    fracMs = switch (fracRaw.length) {
+      1 => v * 100,
+      2 => v * 10,
+      _ => v,
+    };
+  }
+  return minutes * 60000 + seconds * 1000 + fracMs;
+}
+
+/// 把词级段按时长均分拆成字素簇级 token。
+///
+/// yrc/QRC 原生是词级（英文整词一段），用户要「逐字点亮」，故按字符数均分：
+/// `(12000,400)Hel` → H@12000, e@12133, l@12266。
+///
+/// 这是近似——真实发音的字符时长未知，但不比现状（整行线性插值）更差。
+/// 用 [characters] 按字素簇切分，避免 emoji 代理对/组合字符被劈开。
+List<LyricToken> splitIntoTokens(List<LyricToken> words, List<int> durationsMs) {
+  if (words.isEmpty) return const [];
+  final out = <LyricToken>[];
+  for (var i = 0; i < words.length; i++) {
+    final w = words[i];
+    final chars = w.text.characters.toList();
+    if (chars.isEmpty) continue;
+    final dur = i < durationsMs.length ? durationsMs[i] : 0;
+    for (var c = 0; c < chars.length; c++) {
+      final offset = chars.length <= 1 ? 0 : (dur * c) ~/ chars.length;
+      out.add(LyricToken(
+          w.time + Duration(milliseconds: offset), chars[c]));
+    }
+  }
+  return out;
+}
+
+/// 把 Enhanced LRC 的逐字时间轴并入已解析的歌词行。
+///
+/// 输入是 `parseLyrics(content)` 的结果与 `song_lyrics.tokens` 列的原文
+/// （Enhanced LRC）。按行时间 300ms 容差对齐（与 [mergeRomaji] 同口径）。
+///
+/// **宁可退化也不出错**：若某行的逐字段拼接结果与 [LyricLine.text] 的
+/// 字素簇数不一致（空格/全半角差异），该行不填 tokens——渲染退回整行高亮。
+/// 逐字错位比没有逐字更难接受。
+List<LyricLine> mergeEnhancedLrc(List<LyricLine> lines, String? enhanced) {
+  if (lines.isEmpty) return lines;
+  final raw = (enhanced ?? '').trim();
+  if (raw.isEmpty) return lines;
+
+  // 解析出「行时间 → 词级段序列」。
+  final byTime = <int, List<LyricToken>>{};
+  for (final rawLine in raw.replaceFirst('\uFEFF', '').split(RegExp(r'\r?\n'))) {
+    final line = rawLine.trim();
+    if (line.isEmpty) continue;
+    if (_anyMetaTag.hasMatch(line)) continue;
+    final lineTags = _timeTag.allMatches(line).toList();
+    if (lineTags.isEmpty) continue;
+    final lineMs = _timeMsOf(lineTags.last);
+
+    // 行内：<t>段< t>段...
+    final matches = _enhTag.allMatches(line).toList();
+    if (matches.isEmpty) continue;
+    final segs = <LyricToken>[];
+    for (var i = 0; i < matches.length; i++) {
+      final start = matches[i].end;
+      final end = i + 1 < matches.length ? matches[i + 1].start : line.length;
+      final text = line.substring(start, end);
+      if (text.isEmpty) continue;
+      segs.add(LyricToken(
+          Duration(milliseconds: _enhMsOf(matches[i])), text));
+    }
+    if (segs.isNotEmpty) byTime[lineMs] = segs;
+  }
+  if (byTime.isEmpty) return lines;
+
+  return lines.map((l) {
+    final segs = _nearestValue(byTime, l.time.inMilliseconds);
+    if (segs == null) return l;
+    final joined = segs.map((s) => s.text).join();
+    // 文本必须完全一致才能安全映射字符索引。
+    if (joined != l.text) return l;
+    return LyricLine(
+      l.time,
+      l.text,
+      l.translation,
+      l.romaji,
+      splitIntoTokens(segs, _durationsOf(segs)),
+    );
+  }).toList();
+}
+
+/// 由相邻段起点推出各段时长；末段用 0（终点由下一行起点兜底）。
+List<int> _durationsOf(List<LyricToken> segs) {
+  final out = <int>[];
+  for (var i = 0; i < segs.length; i++) {
+    if (i + 1 < segs.length) {
+      final d = segs[i + 1].time.inMilliseconds - segs[i].time.inMilliseconds;
+      out.add(d > 0 ? d : 0);
+    } else {
+      out.add(0);
+    }
+  }
+  return out;
+}
+
+/// 时间轴最近的条目（容差 300ms）；对不上返回 null。
+T? _nearestValue<T>(Map<int, T> byTime, int ms) {
+  T? best;
+  var bestDiff = 301;
+  int? bestKey;
+  for (final e in byTime.entries) {
+    final diff = (e.key - ms).abs();
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = e.value;
+      bestKey = e.key;
+    }
+  }
+  return bestKey == null ? null : best;
+}
+
+/// 返回 [pos] 时刻已唱到的字素簇数量（0..text 的字素簇数）。
+///
+/// 供歌词页逐字着色：把整行切成「已唱前缀 + 未唱后缀」两段。无 tokens 或
+/// 早于首段时返回 0（未唱）。
+int sungCharCount(List<LyricToken> tokens, Duration pos) {
+  if (tokens.isEmpty) return 0;
+  final ms = pos.inMilliseconds;
+  var count = 0;
+  for (final t in tokens) {
+    if (t.time.inMilliseconds <= ms) {
+      count += t.text.characters.length;
+    } else {
+      break;
+    }
+  }
+  return count;
+}
+
+/// 去掉所有时间标签（`[mm:ss.xx]` 与 `<mm:ss.xx>`）后的正文，用于判断
+/// 「两份歌词是否只差时间轴」。
+String lyricBodyWithoutTimeline(String raw) => raw
+    .replaceAll(_timeTag, '')
+    .replaceAll(_enhTag, '')
+    .replaceAll(_metaTag, '')
+    .replaceAll(RegExp(r'\r?\n'), '')
+    .replaceAll(RegExp(r'\s+'), '');
+
+/// 两份歌词是否只差时间轴（正文完全一致）。用于编辑器判断「用户只调了
+/// 时间轴」——这种情况下逐字数据可以平移复用，不必丢弃。
+bool lyricTextsEqualIgnoringTimeline(String a, String b) =>
+    lyricBodyWithoutTimeline(a) == lyricBodyWithoutTimeline(b);
+
+/// 把 Enhanced LRC 的时间轴整体平移 [delta]（同时改 `[...]` 与 `<...>`）。
+///
+/// 供「用户只调时间轴」时保住逐字数据。提前量以最早标签为界，与
+/// [shiftLyricTimeline] 同口径。无任何时间标签时原样返回。
+String shiftEnhancedLrcTimeline(String raw, Duration delta) {
+  final deltaMs = delta.inMilliseconds;
+  if (deltaMs == 0 || raw.isEmpty) return raw;
+
+  // 最早标签：行头与本文件可能混排，取两者最小值作为提前边界。
+  var earliest = 1 << 62;
+  for (final m in _timeTag.allMatches(raw)) {
+    final ms = _timeMsOf(m);
+    if (ms < earliest) earliest = ms;
+  }
+  for (final m in _enhTag.allMatches(raw)) {
+    final ms = _enhMsOf(m);
+    if (ms < earliest) earliest = ms;
+  }
+  if (earliest == 1 << 62) return raw;
+  final shift = (deltaMs < 0 && earliest + deltaMs < 0) ? -earliest : deltaMs;
+  if (shift == 0) return raw;
+
+  /// 把 `mm:ss.frac` 平移后按原精度输出（保持原分隔符）。
+  String shiftedBody(RegExpMatch m) {
+    final minutes = int.parse(m.group(1)!);
+    final seconds = int.parse(m.group(2)!);
+    final fracRaw = m.group(3);
+    final digits = fracRaw?.length ?? 0;
+    var fracMs = 0;
+    if (fracRaw != null && fracRaw.isNotEmpty) {
+      final v = int.parse(fracRaw);
+      fracMs = switch (digits) { 1 => v * 100, 2 => v * 10, _ => v };
+    }
+    final ms = minutes * 60000 + seconds * 1000 + fracMs + shift;
+    final safe = ms < 0 ? 0 : ms;
+    final totalSec = safe ~/ 1000;
+    final mm = (totalSec ~/ 60).toString().padLeft(2, '0');
+    final ss = (totalSec % 60).toString().padLeft(2, '0');
+    final frac = switch (digits) {
+      0 => '',
+      1 => '.${(safe % 1000) ~/ 100}',
+      2 => '.${((safe % 1000) ~/ 10).toString().padLeft(2, '0')}',
+      _ => '.${(safe % 1000).toString().padLeft(3, '0')}',
+    };
+    return '$mm:$ss$frac';
+  }
+
+  // 内联标签 `<...>`：只换数值，保留尖括号。
+  var out = raw.replaceAllMapped(_enhTag, (m) {
+    return '<${shiftedBody(m as RegExpMatch)}>';
+  });
+  // 行头标签 `[...]`。
+  out = out.replaceAllMapped(_timeTag, (m) {
+    return '[${shiftedBody(m as RegExpMatch)}]';
+  });
+  return out;
 }
 
 /// 解析歌词原文（LRC 或纯文本）。

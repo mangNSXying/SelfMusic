@@ -794,6 +794,32 @@ class LocalIndex {
     ''', [v.isEmpty ? null : v, sourceKey, ref]);
   }
 
+  /// 读取逐字歌词（Enhanced LRC 原文）。无记录返回 null。
+  String? tokensOf(String sourceKey, String ref) {
+    for (final variant in webdavRefVariants(ref)) {
+      final rows = _db!.select(
+          'SELECT tokens FROM song_lyrics WHERE source_key=? AND ref=?',
+          [sourceKey, variant]);
+      if (rows.isNotEmpty) {
+        final v = rows.first['tokens'] as String?;
+        if (v != null && v.isNotEmpty) return v;
+      }
+    }
+    return null;
+  }
+
+  /// 写入逐字歌词（Enhanced LRC）：只更新 `tokens` 列。
+  ///
+  /// 与 [setRomaji] 同构：[tokens] 为空表示清除。**手工编辑歌词后必须调本方法
+  /// 传 null 清空**——文本一改，旧的字符索引全部失效，留着会让逐字高亮错位到
+  /// 完全不相干的文字上。
+  Future<void> setTokens(String sourceKey, String ref, String? tokens) {
+    final v = (tokens ?? '').trim();
+    return _writer!.exec('''
+      UPDATE song_lyrics SET tokens=? WHERE source_key=? AND ref=?
+    ''', [v.isEmpty ? null : v, sourceKey, ref]);
+  }
+
   /// 标记「已查过但无歌词」：仅在没有记录时写入空串，
   /// 不覆盖并发补读写回的内嵌歌词。
   Future<void> markLyricsMissing(String sourceKey, String ref) {

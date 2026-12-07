@@ -246,6 +246,12 @@ void applySchema(Database db) {
   if (!lyricCols.contains('romaji')) {
     db.execute('ALTER TABLE song_lyrics ADD COLUMN romaji TEXT');
   }
+  // 逐字歌词（Enhanced LRC）：同样不能进 `content`——content 是 sidecar/内嵌/
+  // 鸿蒙系统歌词的唯一来源，必须保持纯净标准 LRC，否则只认标准 LRC 的播放器
+  // 会把 `<00:12.00>He` 当正文显示。
+  if (!lyricCols.contains('tokens')) {
+    db.execute('ALTER TABLE song_lyrics ADD COLUMN tokens TEXT');
+  }
   // 阶段5 同步：本地变更流水（weight_outbox）+ 远端断点镜像（breakpoint_mirror）。
   db.execute('''
     CREATE TABLE IF NOT EXISTS weight_outbox (

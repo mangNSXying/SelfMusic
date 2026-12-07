@@ -12,6 +12,9 @@ dependencies:
   flutter:
     sdk: flutter
   cupertino_icons: ^1.0.8
+  # 逐字歌词按字素簇切分（避免 emoji 组合/代理对被劈开）。
+  # Flutter SDK 内置该包，但直接 import 需显式声明。
+  characters: ^1.4.0
   dio: ^5.7.0
   provider: ^6.1.2
   just_audio: ^0.9.37
