@@ -1,11 +1,13 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../services/haptics.dart';
 import '../theme/app_spacing.dart';
+import '../utils/duration_format.dart';
 import '../utils/weight_curve.dart';
-import 'package:selfmusic/services/haptics.dart';
 
 /// 时长增益曲线编辑器：线性时长轴 + 线性倍率轴，控制点可自由拖动。
 ///
@@ -14,17 +16,20 @@ import 'package:selfmusic/services/haptics.dart';
 /// 视觉语言保持一致（网格、1.0 加重线、accent 曲线 + 圆形节点、面渐变）。
 ///
 /// 手势：
-/// - 点节点 → 选中并回调 [onSelect]；
-/// - 拖节点 → 2D 拖动，横轴吸附 [stepSec] 并钳在相邻点之间，纵轴吸附
-///   [WeightCurve.minFactor] 步进；
-/// - 点空白 → 新增节点并选中（已达上限时回调 [onLimitReached]）；
-/// - 把节点拖出绘图区松手 → 删除该点（至少保留 1 个点）。
+/// - 按在控制点上 → 立刻赢下手势竞技场（见 [_NodePanGestureRecognizer]），
+///   因此**先上下拖也不会滚动外层窗口**；
+/// - 拖动 → 节点跟手：横轴吸附 [stepSec]、纵轴吸附 [stepFactor]，横向钳在
+///   相邻点之间；贴到横向边界时 [HapticStrength.press] 反馈；
+/// - 继续拖出绘图区超过 [deleteOvershoot] → 进入待删除态
+///   （[HapticStrength.confirm] 反馈），松手即删除；
+/// - 点空白 → 新增节点并选中（已达上限时回调 [onLimitReached]）。
 class WeightCurveEditor extends StatefulWidget {
   const WeightCurveEditor({
     super.key,
     required this.points,
     required this.enabled,
     required this.onChanged,
+    this.maxSec = WeightCurve.defaultMaxSec,
     this.selectedIndex,
     this.onSelect,
     this.onCommit,
@@ -36,6 +41,9 @@ class WeightCurveEditor extends StatefulWidget {
 
   /// 曲线开关；关闭时整体灰化且不可交互（图内仍画出形状，便于回看）。
   final bool enabled;
+
+  /// 绘制与手势的横轴上限（秒）。
+  final double maxSec;
 
   final void Function(List<WeightCurvePoint> points) onChanged;
   final int? selectedIndex;
@@ -53,128 +61,37 @@ class WeightCurveEditor extends StatefulWidget {
   /// 纵轴吸附步长（倍率）。
   static const double stepFactor = 0.05;
 
+  /// 拖出绘图区多远才触发删除（逻辑像素）：留余量，避免刚到边界就误删。
+  static const double deleteOvershoot = 48;
+
   @override
   State<WeightCurveEditor> createState() => _WeightCurveEditorState();
 }
 
 class _WeightCurveEditorState extends State<WeightCurveEditor> {
-  /// 拖动中的节点下标（未拖动为 null）。
+  Size _size = Size.zero;
   int? _dragging;
-  Offset _dragPos = Offset.zero;
-
-  /// 拖动期间是否已到「拖出图外」，松手即删。
   bool _willDelete = false;
+
+  /// 上一次的贴边状态：只在跨档时震一次，避免持续拖动抖成连震。
+  bool _atEdge = false;
+
+  /// 命中半径：手指比鼠标粗。
+  static const double _hitRadius = 22;
 
   List<WeightCurvePoint> get _points => widget.points;
 
-  /// 命中半径：手指比鼠标粗，取 20（逻辑像素），不小于 Material 建议的 24 直径附近。
-  static const double _hitRadius = 20;
+  // ---------- 命中与点选 ----------
 
-  void _onTapDown(Size size, Offset local) {
-    if (!widget.enabled) return;
-    final hit = _hitIndex(size, local);
-    if (hit != null) {
-      Haptics.fire(HapticStrength.selection);
-      widget.onSelect?.call(hit);
-      return;
-    }
-    if (!WeightCurveGeometry.inPlot(size, local)) return;
-    if (_points.length >= WeightCurve.maxPoints) {
-      widget.onLimitReached?.call();
-      return;
-    }
-    final point = WeightCurvePoint(
-      sec: WeightCurveGeometry.secForX(local.dx, size),
-      factor: WeightCurveGeometry.factorForY(local.dy, size),
-    );
-    final next = WeightCurve.normalizePoints([..._points, point]);
-    // normalize 可能因为与邻点过近丢掉新点：此时不选中任何东西，避免误报新增。
-    final index = next.indexOf(point);
-    widget.onChanged(next);
-    widget.onSelect?.call(index < 0 ? null : index);
-    Haptics.fire(HapticStrength.light);
-    widget.onCommit?.call();
-  }
-
-  void _onPanStart(Size size, Offset local) {
-    if (!widget.enabled) return;
-    final hit = _hitIndex(size, local);
-    if (hit == null) {
-      _dragging = null;
-      return;
-    }
-    _dragging = hit;
-    _dragPos = WeightCurveGeometry.offsetFor(point: _points[hit], size: size);
-    _willDelete = false;
-    widget.onSelect?.call(hit);
-    Haptics.fire(HapticStrength.selection);
-    setState(() {});
-  }
-
-  void _onPanUpdate(Size size, Offset local) {
-    if (!widget.enabled || _dragging == null) return;
-    _dragPos = _dragPos + Offset.zero;
-    final next = _movedPoint(_dragging!, local, size);
-    _willDelete = !WeightCurveGeometry.inPlot(size, local);
-    final updated = [..._points];
-    updated[_dragging!] = next;
-    widget.onChanged(WeightCurve.normalizePoints(updated));
-    setState(() {});
-  }
-
-  void _onPanEnd() {
-    if (!widget.enabled || _dragging == null) return;
-    final index = _dragging!;
-    if (_willDelete) {
-      _deleteAt(index);
-    } else {
-      Haptics.fire(HapticStrength.light);
-      widget.onCommit?.call();
-    }
-    _dragging = null;
-    _willDelete = false;
-    setState(() {});
-  }
-
-  void _deleteAt(int index) {
-    if (_points.length <= 1) return;
-    final updated = [..._points]..removeAt(index);
-    widget.onChanged(updated);
-    widget.onSelect?.call(null);
-    Haptics.fire(HapticStrength.light);
-    widget.onCommit?.call();
-  }
-
-  /// 拖动后的位置：横向钳在相邻点之间（保持升序且至少 minGapSec），
-  /// 纵向吸附到 stepFactor 档位。
-  WeightCurvePoint _movedPoint(int index, Offset local, Size size) {
-    final current = _points[index];
-    var sec = WeightCurveGeometry.secForX(local.dx, size);
-    sec = (sec / WeightCurveEditor.stepSec).round() * WeightCurveEditor.stepSec;
-    final lower = index > 0
-        ? _points[index - 1].sec + WeightCurve.minGapSec
-        : WeightCurve.minSec;
-    final upper = index < _points.length - 1
-        ? _points[index + 1].sec - WeightCurve.minGapSec
-        : WeightCurve.maxSec;
-    sec = sec.clamp(lower, math.max(lower, upper)).toDouble();
-
-    var factor = WeightCurveGeometry.factorForY(local.dy, size);
-    factor = (factor / WeightCurveEditor.stepFactor).round() *
-        WeightCurveEditor.stepFactor;
-    factor = factor
-        .clamp(WeightCurve.minFactor, WeightCurve.maxFactor)
-        .toDouble();
-    // 避免浮点累加出现 0.7500000001 这种值。
-    factor = double.parse(factor.toStringAsFixed(2));
-    return current.copyWith(sec: sec, factor: factor);
-  }
-
-  int? _hitIndex(Size size, Offset local) {
+  int? _hitIndex(Offset local) {
     var best = -1;
     var bestDistance = _hitRadius;
     for (var i = 0; i < _points.length; i++) {
-      final p = WeightCurveGeometry.offsetFor(point: _points[i], size: size);
+      final p = WeightCurveGeometry.offsetFor(
+        point: _points[i],
+        size: _size,
+        maxSec: widget.maxSec,
+      );
       final d = (p - local).distance;
       if (d <= bestDistance) {
         bestDistance = d;
@@ -182,6 +99,124 @@ class _WeightCurveEditorState extends State<WeightCurveEditor> {
       }
     }
     return best < 0 ? null : best;
+  }
+
+  /// 手势竞技场询问「这一按是否落在控制点上」：是则独占本次手势。
+  bool _canDragAt(Offset local) => widget.enabled && _hitIndex(local) != null;
+
+  void _handleTap(Offset local) {
+    if (!widget.enabled) return;
+    final hit = _hitIndex(local);
+    if (hit != null) {
+      Haptics.fire(HapticStrength.selection);
+      widget.onSelect?.call(hit);
+      return;
+    }
+    if (!WeightCurveGeometry.inPlot(_size, local)) return;
+    if (_points.length >= WeightCurve.maxPoints) {
+      widget.onLimitReached?.call();
+      return;
+    }
+    final point = WeightCurvePoint(
+      sec: WeightCurveGeometry.secForX(local.dx, _size, maxSec: widget.maxSec),
+      factor: WeightCurveGeometry.factorForY(local.dy, _size),
+    );
+    final next =
+        WeightCurve.normalizePoints([..._points, point], maxSec: widget.maxSec);
+    final index = next.indexOf(point);
+    widget.onChanged(next);
+    widget.onSelect?.call(index < 0 ? null : index);
+    Haptics.fire(HapticStrength.light);
+    widget.onCommit?.call();
+  }
+
+  // ---------- 拖动 ----------
+
+  void _onDragStart(Offset local) {
+    final hit = _hitIndex(local);
+    if (hit == null) return;
+    _dragging = hit;
+    _willDelete = false;
+    _atEdge = false;
+    widget.onSelect?.call(hit);
+    setState(() {});
+  }
+
+  void _onDragUpdate(Offset local) {
+    final i = _dragging;
+    if (i == null || i >= _points.length) return;
+    final plot = WeightCurveGeometry.plotRect(_size);
+
+    // 横向：吸附 5 秒，并钳在相邻点之间（保持升序与最小间隔）。
+    final rawSec =
+        WeightCurveGeometry.secForX(local.dx, _size, maxSec: widget.maxSec);
+    final snapped = ((rawSec / WeightCurveEditor.stepSec).round() *
+            WeightCurveEditor.stepSec)
+        .toDouble();
+    final lower = i > 0 ? _points[i - 1].sec + WeightCurve.minGapSec : 0.0;
+    final upper = i < _points.length - 1
+        ? _points[i + 1].sec - WeightCurve.minGapSec
+        : widget.maxSec;
+    final clampedSec = snapped.clamp(lower, math.max(lower, upper)).toDouble();
+
+    // 纵向：吸附 0.05 档。
+    var factor = WeightCurveGeometry.factorForY(local.dy, _size);
+    factor = (factor / WeightCurveEditor.stepFactor).round() *
+        WeightCurveEditor.stepFactor;
+    factor = factor
+        .clamp(WeightCurve.minFactor, WeightCurve.maxFactor)
+        .toDouble();
+    factor = double.parse(factor.toStringAsFixed(2));
+
+    // 贴到横向边界（吸附值越过钳制位置）→ press 反馈，跨档只震一次。
+    final atEdge = (snapped - clampedSec).abs() > 0.001;
+    if (atEdge && !_atEdge) Haptics.fire(HapticStrength.press);
+    _atEdge = atEdge;
+
+    // 拖出绘图区超过 deleteOvershoot → confirm 反馈并进入待删除态。
+    final overshoot = math.max(
+      math.max(plot.left - local.dx, local.dx - plot.right),
+      math.max(plot.top - local.dy, local.dy - plot.bottom),
+    );
+    final willDelete = overshoot > WeightCurveEditor.deleteOvershoot;
+    if (willDelete && !_willDelete) Haptics.fire(HapticStrength.confirm);
+    _willDelete = willDelete;
+
+    final updated = [..._points];
+    updated[i] = _points[i].copyWith(sec: clampedSec, factor: factor);
+    widget.onChanged(
+        WeightCurve.normalizePoints(updated, maxSec: widget.maxSec));
+    setState(() {});
+  }
+
+  void _onDragEnd() {
+    final i = _dragging;
+    final deleting = _willDelete;
+    _dragging = null;
+    _willDelete = false;
+    _atEdge = false;
+    if (i != null && deleting) {
+      _deleteAt(i);
+    } else {
+      Haptics.fire(HapticStrength.light);
+      widget.onCommit?.call();
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _onDragCancel() {
+    _dragging = null;
+    _willDelete = false;
+    _atEdge = false;
+    if (mounted) setState(() {});
+  }
+
+  void _deleteAt(int index) {
+    if (_points.length <= 1 || index >= _points.length) return;
+    final updated = [..._points]..removeAt(index);
+    widget.onChanged(updated);
+    widget.onSelect?.call(null);
+    widget.onCommit?.call();
   }
 
   @override
@@ -192,24 +227,38 @@ class _WeightCurveEditorState extends State<WeightCurveEditor> {
       width: double.infinity,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final size = Size(constraints.maxWidth, widget.height);
-          return GestureDetector(
+          _size = Size(constraints.maxWidth, widget.height);
+          return RawGestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTapDown: (d) => _onTapDown(size, d.localPosition),
-            onPanStart: (d) => _onPanStart(size, d.localPosition),
-            onPanUpdate: (d) => _onPanUpdate(size, d.localPosition),
-            onPanEnd: (_) => _onPanEnd(),
-            onPanCancel: () {
-              _dragging = null;
-              _willDelete = false;
-              setState(() {});
+            gestures: {
+              TapGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                () => TapGestureRecognizer(debugOwner: this),
+                (r) => r.onTapUp = (d) => _handleTap(d.localPosition),
+              ),
+              _NodePanGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                      _NodePanGestureRecognizer>(
+                () => _NodePanGestureRecognizer(
+                  hitTest: _canDragAt,
+                  debugOwner: this,
+                ),
+                (r) {
+                  r.dragStartBehavior = DragStartBehavior.down;
+                  r.onStart = (d) => _onDragStart(d.localPosition);
+                  r.onUpdate = (d) => _onDragUpdate(d.localPosition);
+                  r.onEnd = (_) => _onDragEnd();
+                  r.onCancel = _onDragCancel;
+                },
+              ),
             },
             child: CustomPaint(
-              size: size,
+              size: _size,
               painter: WeightCurvePainter(
                 points: _points,
                 selectedIndex: widget.selectedIndex,
                 enabled: widget.enabled,
+                maxSec: widget.maxSec,
                 accent: cs.primary,
                 grid: cs.outlineVariant,
                 text: cs.onSurfaceVariant,
@@ -224,9 +273,31 @@ class _WeightCurveEditorState extends State<WeightCurveEditor> {
   }
 }
 
+/// 拖动识别器：**按在控制点上就立刻赢下竞技场**，之后无论往哪个方向拖都归
+/// 曲线图处理。
+///
+/// 这正是「先上下拖会滚动窗口」的根因修复：默认 `PanGestureRecognizer` 要等
+/// 位移超过 `touchSlop` 才参与竞技，外层 `SingleChildScrollView` 的竖向拖动
+/// 识别器常常先一步接受，手势被抢走。这里在 [addAllowedPointer] 里对「命中
+/// 控制点」的按下直接 `resolve(accepted)`——竞技场一旦被接受就结束，滚动识别器
+/// 不会再拿到这次手势；没命中控制点时保持不 resolve，点击/滚动照旧交给父级。
+class _NodePanGestureRecognizer extends PanGestureRecognizer {
+  _NodePanGestureRecognizer({required this.hitTest, super.debugOwner});
+
+  final bool Function(Offset local) hitTest;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    if (hitTest(event.localPosition)) {
+      resolve(GestureDisposition.accepted);
+    }
+  }
+}
+
 /// 曲线几何：手势、绘制、单测共用同一套坐标换算（纯函数）。
 ///
-/// 横轴线性映射 `[minSec, maxSec]`，纵轴线性映射 `[minFactor, maxFactor]`。
+/// 横轴线性映射 `[0, maxSec]`，纵轴线性映射 `[minFactor, maxFactor]`。
 class WeightCurveGeometry {
   static const double leftPad = 40;
   static const double rightPad = 14;
@@ -243,19 +314,18 @@ class WeightCurveGeometry {
   static bool inPlot(Size size, Offset local) =>
       plotRect(size).inflate(4).contains(local);
 
-  static double xForSec(double sec, Size size) {
+  static double xForSec(double sec, Size size,
+      {double maxSec = WeightCurve.defaultMaxSec}) {
     final plot = plotRect(size);
-    final t = ((sec - WeightCurve.minSec) /
-            (WeightCurve.maxSec - WeightCurve.minSec))
-        .clamp(0.0, 1.0);
+    final t = (sec / maxSec).clamp(0.0, 1.0);
     return plot.left + t * plot.width;
   }
 
-  static double secForX(double x, Size size) {
+  static double secForX(double x, Size size,
+      {double maxSec = WeightCurve.defaultMaxSec}) {
     final plot = plotRect(size);
     final t = ((x - plot.left) / plot.width).clamp(0.0, 1.0);
-    return WeightCurve.minSec +
-        t * (WeightCurve.maxSec - WeightCurve.minSec);
+    return t * maxSec;
   }
 
   static double yForFactor(double factor, Size size) {
@@ -273,16 +343,64 @@ class WeightCurveGeometry {
         t * (WeightCurve.maxFactor - WeightCurve.minFactor);
   }
 
-  static Offset offsetFor({required WeightCurvePoint point, required Size size}) =>
-      Offset(xForSec(point.sec, size), yForFactor(point.factor, size));
+  static Offset offsetFor({
+    required WeightCurvePoint point,
+    required Size size,
+    double maxSec = WeightCurve.defaultMaxSec,
+  }) =>
+      Offset(
+        xForSec(point.sec, size, maxSec: maxSec),
+        yForFactor(point.factor, size),
+      );
+
+  /// 横轴刻度值：从 0 到 [maxSec] **等距**排布（线性轴，不是对数）。
+  ///
+  /// 间隔取「整齐」时长（见 [tickStepSec]），保证刻度均匀且数值好读。
+  static List<double> ticks(double maxSec, {int target = 5}) {
+    final step = tickStepSec(maxSec, target: target);
+    final out = <double>[];
+    for (var v = step; v < maxSec - 0.001; v += step) {
+      out.add(v);
+    }
+    return out;
+  }
+
+  /// 刻度间隔：优先选能整除 [maxSec] 的整齐值，无法整除时退到最接近
+  /// `maxSec / target` 的候选。
+  static double tickStepSec(double maxSec, {int target = 5}) {
+    const candidates = <double>[
+      30, 60, 120, 300, 600, 900, 1200, 1800, 2700, 3600, 5400, 7200,
+    ];
+    final ideal = maxSec / target;
+    double? exactBest;
+    var exactDelta = double.infinity;
+    var nearest = candidates.last;
+    var nearDelta = double.infinity;
+    for (final c in candidates) {
+      final ratio = maxSec / c;
+      final divides =
+          (ratio - ratio.roundToDouble()).abs() < 1e-9 && ratio.round() >= 2;
+      if (divides && (c - ideal).abs() < exactDelta) {
+        exactDelta = (c - ideal).abs();
+        exactBest = c;
+      }
+      final d = (c - ideal).abs();
+      if (d < nearDelta) {
+        nearDelta = d;
+        nearest = c;
+      }
+    }
+    return exactBest ?? nearest;
+  }
 }
 
-/// 曲线画笔：网格 + 阶梯插值折线 + 面渐变 + 控制点。
+/// 曲线画笔：网格 + 分段折线 + 面渐变 + 控制点。
 class WeightCurvePainter extends CustomPainter {
   WeightCurvePainter({
     required this.points,
     required this.selectedIndex,
     required this.enabled,
+    required this.maxSec,
     required this.accent,
     required this.grid,
     required this.text,
@@ -293,22 +411,26 @@ class WeightCurvePainter extends CustomPainter {
   final List<WeightCurvePoint> points;
   final int? selectedIndex;
   final bool enabled;
+  final double maxSec;
   final Color accent;
   final Color grid;
   final Color text;
   final Color background;
 
-  /// 正在把节点拖出图外（松手即删）：该节点画成删除色。
+  /// 正在把节点拖出图外（松手即删）：曲线与节点画成删除色。
   final bool deleting;
 
   /// 关闭态统一降到 38%（与 `SettingsTile` 的禁用透明度同口径）。
   static const double _disabledAlpha = 0.38;
 
+  static const Color _deleteColor = Color(0xFFE53935);
+
   @override
   void paint(Canvas canvas, Size size) {
     final plot = WeightCurveGeometry.plotRect(size);
     final dim = enabled ? 1.0 : _disabledAlpha;
-    final accentColor = accent.withValues(alpha: dim);
+    final accentColor =
+        (deleting ? _deleteColor : accent).withValues(alpha: dim);
     final gridColor = grid.withValues(alpha: 0.7 * dim);
     final textColor = text.withValues(alpha: dim);
 
@@ -322,12 +444,10 @@ class WeightCurvePainter extends CustomPainter {
     _drawLabels(canvas, size, plot, textColor);
 
     if (!enabled) _drawDisabledOverlay(canvas, plot, textColor);
+    if (deleting) _drawDeleteHint(canvas, plot);
   }
 
   void _drawGrid(Canvas canvas, Size size, Rect plot, Color color) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1;
     // 纵轴 0.5 / 0.75 / 1.0 / 1.25 / 1.5，1.0 为中性线加重。
     for (final f in const [0.5, 0.75, 1.0, 1.25, 1.5]) {
       final y = WeightCurveGeometry.yForFactor(f, size);
@@ -339,21 +459,28 @@ class WeightCurvePainter extends CustomPainter {
           ..strokeWidth = f == 1.0 ? 1.4 : 1,
       );
     }
-    // 横轴刻度：1 / 5 / 10 / 30 / 60 分钟（与标签一致）。
-    for (final sec in _xTicks) {
-      final x = WeightCurveGeometry.xForSec(sec, size);
+    // 横轴：等距刻度（线性轴，不是对数）。
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1;
+    for (final sec in WeightCurveGeometry.ticks(maxSec)) {
+      final x = WeightCurveGeometry.xForSec(sec, size, maxSec: maxSec);
       canvas.drawLine(Offset(x, plot.top), Offset(x, plot.bottom), paint);
     }
   }
 
-  static const List<double> _xTicks = [60, 300, 600, 1800, 3600];
-
   void _drawCurve(
       Canvas canvas, Size size, Rect plot, Color accentColor, double dim) {
-    if (points.isEmpty) return;
+    if (points.isEmpty) {
+      // 空态：一条 ×1.0 的中性虚线，提示「当前不削弱」。
+      final y = WeightCurveGeometry.yForFactor(WeightCurve.neutralFactor, size);
+      _dashedLine(canvas, Offset(plot.left, y), Offset(plot.right, y),
+          accentColor.withValues(alpha: 0.35 * dim));
+      return;
+    }
     final pts = [
       for (final p in points)
-        WeightCurveGeometry.offsetFor(point: p, size: size),
+        WeightCurveGeometry.offsetFor(point: p, size: size, maxSec: maxSec),
     ];
 
     // 曲线本体：左端外推为常数（从绘图区左缘平拉到首点），段间直连，
@@ -392,18 +519,37 @@ class WeightCurvePainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
 
-    for (var i = 0; i < pts.length; i++) {
-      final isSelected = selectedIndex == i;
-      final isDeleting = deleting && isSelected;
-      final color = isDeleting
-          ? const Color(0xFFE53935).withValues(alpha: dim)
-          : accentColor;
-      canvas.drawCircle(pts[i], isSelected ? 7 : 5, Paint()..color = color);
+    for (final p in pts) {
+      canvas.drawCircle(p, 5, Paint()..color = accentColor);
       canvas.drawCircle(
-        pts[i],
-        isSelected ? 3.2 : 2.2,
+        p,
+        2.2,
         Paint()..color = Colors.white.withValues(alpha: dim),
       );
+    }
+    // 选中点叠在最后加大绘制，避免被其它点遮住。
+    final sel = selectedIndex;
+    if (sel != null && sel >= 0 && sel < pts.length) {
+      canvas.drawCircle(pts[sel], 7, Paint()..color = accentColor);
+      canvas.drawCircle(
+        pts[sel],
+        3.2,
+        Paint()..color = Colors.white.withValues(alpha: dim),
+      );
+    }
+  }
+
+  void _dashedLine(Canvas canvas, Offset a, Offset b, Color color) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.6;
+    const dash = 6.0;
+    const gap = 5.0;
+    var x = a.dx;
+    while (x < b.dx) {
+      final end = math.min(x + dash, b.dx);
+      canvas.drawLine(Offset(x, a.dy), Offset(end, a.dy), paint);
+      x = end + gap;
     }
   }
 
@@ -417,28 +563,21 @@ class WeightCurvePainter extends CustomPainter {
       _text(canvas, entry.$2, Offset(plot.left - 6, y),
           color: color, alignRight: true, anchorMiddle: true);
     }
-    for (final entry in const [
-      (60.0, '1 分'),
-      (300.0, '5 分'),
-      (600.0, '10 分'),
-      (1800.0, '30 分'),
-      (3600.0, '1 时'),
-    ]) {
-      final x = WeightCurveGeometry.xForSec(entry.$1, size);
-      _text(canvas, entry.$2, Offset(x, plot.bottom + 7),
+    for (final sec in WeightCurveGeometry.ticks(maxSec)) {
+      final x = WeightCurveGeometry.xForSec(sec, size, maxSec: maxSec);
+      _text(canvas, formatDuration(sec.round()), Offset(x, plot.bottom + 7),
           color: color, anchorMiddle: true);
     }
   }
 
   void _drawDisabledOverlay(Canvas canvas, Rect plot, Color color) {
-    _text(
-      canvas,
-      '已关闭，曲线不生效',
-      plot.center,
-      color: color,
-      anchorMiddle: true,
-      fontSize: 12,
-    );
+    _text(canvas, '已关闭，曲线不生效', plot.center,
+        color: color, anchorMiddle: true, fontSize: 12);
+  }
+
+  void _drawDeleteHint(Canvas canvas, Rect plot) {
+    _text(canvas, '松手删除此点', Offset(plot.center.dx, plot.top + 12),
+        color: _deleteColor, anchorMiddle: true, fontSize: 12);
   }
 
   void _text(
@@ -470,6 +609,7 @@ class WeightCurvePainter extends CustomPainter {
       !listEquals(points, oldDelegate.points) ||
       selectedIndex != oldDelegate.selectedIndex ||
       enabled != oldDelegate.enabled ||
+      maxSec != oldDelegate.maxSec ||
       deleting != oldDelegate.deleting ||
       accent != oldDelegate.accent;
 }
