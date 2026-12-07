@@ -621,9 +621,11 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
   /// 时长增益入口的当前值文案：关闭 / 未设置 / N 个控制点。
   String _weightCurveValue() {
     if (!_settings.weightCurveEnabled) return '关';
-    final n = WeightCurve.fromSettings(true, _settings.weightCurvePoints)
-        .points
-        .length;
+    final n = WeightCurve.fromSettings(
+      true,
+      _settings.weightCurvePoints,
+      maxSec: _settings.weightCurveMaxSec,
+    ).points.length;
     return n == 0 ? '未设置' : '$n 点';
   }
 
@@ -632,9 +634,11 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
       context,
       initialEnabled: _settings.weightCurveEnabled,
       initialPoints: _settings.weightCurvePoints,
-      onSaved: (enabled, points) {
+      initialMaxSec: _settings.weightCurveMaxSec,
+      onSaved: (enabled, points, maxSec) {
         setState(() {
           _settings.weightCurveEnabled = enabled;
+          _settings.weightCurveMaxSec = maxSec;
           _settings.weightCurvePoints = points;
         });
       },
