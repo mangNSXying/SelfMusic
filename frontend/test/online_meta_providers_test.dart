@@ -131,6 +131,7 @@ Map<String, Object> _qqLyricMusicu({
   String lyric = '',
   String trans = '',
   int crypt = 0,
+  String qrc = '',
 }) =>
     {
       'u.y.qq.com/cgi-bin/musicu.fcg': {
@@ -141,6 +142,7 @@ Map<String, Object> _qqLyricMusicu({
             'crypt': crypt,
             'lyric': lyric.isEmpty ? '' : base64.encode(utf8.encode(lyric)),
             'trans': trans.isEmpty ? '' : base64.encode(utf8.encode(trans)),
+            'qrc': qrc,
           },
         },
       },
@@ -305,6 +307,28 @@ void main() {
     }));
     final r = await qq.fetchLyric('001p7ZZ83R1M9z');
     expect(r.syncedLyrics, contains('[00:02.00]fallback'));
+  });
+
+  test('QQ 歌词：明文 qrc 字段有内容时解出逐字', () async {
+    // 实测公开接口通常 qrc 为空占位；这里验证「将来有内容时」能解出。
+    const qrcBody = '[0,2000]你(0,400)好(400,400)世(800,400)界(1200,400)';
+    final qq = QqProvider(
+        dio: _dioOf(_qqLyricMusicu(
+            lyric: '[00:00.00]你好世界\n', qrc: qrcBody)));
+    final r = await qq.fetchLyric('001p7ZZ83R1M9z');
+    expect(r.syncedLyrics, contains('[00:00.00]你好世界'));
+    expect(r.tokenLyrics, isNotNull);
+    expect(r.tokenLyrics, contains('<'));
+    expect(r.tokenLyrics, contains('你'));
+  });
+
+  test('QQ 歌词：qrc 为空占位时不产出逐字', () async {
+    final qq = QqProvider(
+        dio: _dioOf(_qqLyricMusicu(
+            lyric: '[00:01.00]普通歌词\n', qrc: ' ')));
+    final r = await qq.fetchLyric('001p7ZZ83R1M9z');
+    expect(r.syncedLyrics, contains('普通歌词'));
+    expect(r.tokenLyrics, isNull, reason: '空占位不应造出逐字');
   });
 
   test('QQ 歌词：主口失败回落旧接口（base64 自动解）', () async {

@@ -787,11 +787,14 @@ class LocalIndex {
   ///
   /// [romaji] 为空表示清除。无既有歌词行时直接忽略——罗马音离不开原文，
   /// 单独存在没有意义。
+  ///
+  /// 按 [webdavRefVariants] 逐个 UPDATE：读取侧（[romajiOf]）会遍历编码
+  /// 变体，写入若只匹配单一形态，形态不同时会**静默落空**（表现为「存了但
+  /// 读不到」）。
   Future<void> setRomaji(String sourceKey, String ref, String? romaji) {
     final v = (romaji ?? '').trim();
-    return _writer!.exec('''
-      UPDATE song_lyrics SET romaji=? WHERE source_key=? AND ref=?
-    ''', [v.isEmpty ? null : v, sourceKey, ref]);
+    return _updateAllRefVariants(
+        'romaji', v.isEmpty ? null : v, sourceKey, ref);
   }
 
   /// 读取逐字歌词（Enhanced LRC 原文）。无记录返回 null。
@@ -813,11 +816,34 @@ class LocalIndex {
   /// 与 [setRomaji] 同构：[tokens] 为空表示清除。**手工编辑歌词后必须调本方法
   /// 传 null 清空**——文本一改，旧的字符索引全部失效，留着会让逐字高亮错位到
   /// 完全不相干的文字上。
+  ///
+  /// 同样按 [webdavRefVariants] 逐个 UPDATE，避免 ref 编码形态不一致时
+  /// 静默落空。
   Future<void> setTokens(String sourceKey, String ref, String? tokens) {
     final v = (tokens ?? '').trim();
-    return _writer!.exec('''
-      UPDATE song_lyrics SET tokens=? WHERE source_key=? AND ref=?
-    ''', [v.isEmpty ? null : v, sourceKey, ref]);
+    return _updateAllRefVariants(
+        'tokens', v.isEmpty ? null : v, sourceKey, ref);
+  }
+
+  /// 对某列的「附加轨」写入：按 [webdavRefVariants] 逐个 UPDATE。
+  ///
+  /// 读取侧（[romajiOf] / [tokensOf]）遍历编码变体，写入若只匹配单一形态，
+  /// 形态不同时会**静默落空**（表现为「存了但读不到」）。这里统一遍历，
+  /// 保证与读取口径一致。
+  ///
+  /// [column] 只接受内部常量（不是用户输入），故可安全拼进 SQL。
+  Future<void> _updateAllRefVariants(
+    String column,
+    String? value,
+    String sourceKey,
+    String ref,
+  ) {
+    final variants = webdavRefVariants(ref);
+    return _writer!.exec(
+      'UPDATE song_lyrics SET $column=? WHERE source_key=? AND ref IN '
+      '(${sql_util.sqlPlaceholders(variants.length)})',
+      [value, sourceKey, ...variants],
+    );
   }
 
   /// 标记「已查过但无歌词」：仅在没有记录时写入空串，

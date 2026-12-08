@@ -267,43 +267,68 @@ class QqProvider {
     final d = req['data'];
     if (d is! Map) return null;
 
-    // 加密歌词（QRC）：解密后同时得到标准 LRC 正文与逐字时间轴，省一次
-    // 旧接口请求。解密失败不抛错——回落旧接口拿正文（无逐字）。
+    // 逐字数据：优先看明文 `qrc` 字段，其次看 `crypt≠0` 的加密 `lyric`。
+    //
+    // 实测（2026-12）当前公开接口对抽样歌曲恒返回 `crypt=0` 且 `qrc` 为空
+    // 占位，即**基本拿不到逐字**。这里仍两条都试，是为接口将来变化留路。
     final crypt = d['crypt'];
     final encrypted = crypt is num && crypt != 0;
+    final tokenLyrics = _extractQrcTokens(d);
+
+    // 加密态下 `lyric` 是密文，不能当明文正文用——正文留给旧接口（它回
+    // 明文 LRC）。这是既有的回落语义，不要因为取逐字而改变。
     if (encrypted) {
-      final raw = _str(d['lyric']);
-      final decoded = _decodeQrc(raw, _b64(d['trans']));
-      if (decoded != null) return decoded;
-      return null;
+      if (tokenLyrics == null) return null;
+      return (
+        syncedLyrics: null,
+        plainLyrics: null,
+        romaLyrics: null,
+        tokenLyrics: tokenLyrics,
+      );
     }
 
     final lyric = _b64(d['lyric']);
-    if (lyric.isEmpty) return null;
-    return _mapLyric(lyric, _b64(d['trans']));
+    if (lyric.isEmpty && tokenLyrics == null) return null;
+    final base = _mapLyric(lyric, _b64(d['trans']));
+    return (
+      syncedLyrics: base.syncedLyrics,
+      plainLyrics: base.plainLyrics,
+      romaLyrics: base.romaLyrics,
+      tokenLyrics: tokenLyrics,
+    );
   }
 
-  /// 解 QRC 密文 → (正文 LRC, 逐字 Enhanced LRC)。任何失败返回 null。
-  static ({
-    String? syncedLyrics,
-    String? plainLyrics,
-    String? romaLyrics,
-    String? tokenLyrics,
-  })? _decodeQrc(String encrypted, String trans) {
+  /// 从返回值里取逐字数据（Enhanced LRC）。取不到返回 null。
+  ///
+  /// 两条路：明文的 `qrc` 字段（少数情况有内容），或 `crypt≠0` 时对
+  /// `lyric` 解密。任一成功即用。
+  static String? _extractQrcTokens(Map<dynamic, dynamic> d) {
+    // 1) 明文 qrc 字段。实测通常只有 1 个字符（空占位）。
+    final plainQrc = _str(d['qrc']);
+    if (plainQrc.trim().length > 8) {
+      final tokens = qrcToEnhancedLrc(_extractQrcContentOrSelf(plainQrc));
+      if (tokens != null) return tokens;
+    }
+    // 2) crypt≠0：解密 lyric。
+    final crypt = d['crypt'];
+    if (crypt is num && crypt != 0) {
+      final enhanced = _decodeQrcTokens(_str(d['lyric']));
+      if (enhanced != null) return enhanced;
+    }
+    return null;
+  }
+
+  /// qrc 字段可能是 XML 外壳，也可能直接是 LyricContent 正文。
+  static String _extractQrcContentOrSelf(String raw) =>
+      extractQrcLyricContent(raw) ?? raw;
+
+  /// 解 QRC 密文 → Enhanced LRC。任何失败返回 null。
+  static String? _decodeQrcTokens(String encrypted) {
     if (encrypted.trim().isEmpty) return null;
     try {
       final xml = qrcDecrypt(encrypted);
       final content = extractQrcLyricContent(xml);
-      final lrc = qrcToLrc(content);
-      if (lrc == null) return null;
-      // QRC 的 LyricContent 自带译文段落时会被拼进正文；外部 trans 轨道
-      // 一般是独立 LRC，按时间轴并入更稳。
-      return (
-        syncedLyrics: trans.isEmpty ? lrc : mergeLyricTranslation(lrc, trans),
-        plainLyrics: null,
-        romaLyrics: null,
-        tokenLyrics: qrcToEnhancedLrc(content),
-      );
+      return qrcToEnhancedLrc(content);
     } catch (_) {
       return null;
     }
