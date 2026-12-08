@@ -220,9 +220,9 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
   String _lastTokens = '';
   bool _tokensDirty = false;
 
-  /// 隐藏的 TabController 由 [LyricSectionTabs] 驱动；分组数量在窗口生命
-  /// 期内固定（打开时读库决定），因此只需一个实例。
-  late final TabController _tabs;
+  /// 分组切换控制器。在线获取可能增减分组（`TabController.length` 不可变），
+  /// 故非 final、需要时重建。
+  late TabController _tabs;
 
   /// 当前可用的分组（顺序固定：歌词 → 罗马音 → 逐字）。
   late List<LyricSection> _sections;
@@ -462,17 +462,93 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
     );
     if (!mounted) return;
     // 用户已有未保存编辑时保留现状，否则用在线新值回填。
-    if (_dirty) {
+    if (_dirty || _romajiDirty || _tokensDirty) {
       AppToast.show('已保留当前编辑（在线结果未自动覆盖）', isError: false);
       return;
     }
-    final lyrics = context
-        .read<DirectSourceManager>()
-        .index
-        .lyricsOf(widget.song.sourceKey, widget.song.sourceRef);
+    // 三份内容都要回填：在线保存会同时写 content / romaji / tokens，
+    // 只刷正文会让罗马音与逐字停留在旧值（或空）。
+    final direct = context.read<DirectSourceManager>();
+    final key = widget.song.sourceKey;
+    final ref = widget.song.sourceRef;
+    final lyrics = direct.index.lyricsOf(key, ref);
+    final romaji = direct.index.romajiOf(key, ref);
+    final tokens = direct.index.tokensOf(key, ref);
+    _syncAllFromIndex(lyrics: lyrics, romaji: romaji, tokens: tokens);
+  }
+
+  /// 用库里的最新值重建三份控制器与分组。
+  ///
+  /// 在线获取可能新增了原本不存在的罗马音/逐字（或反过来清空），所以分组
+  /// 列表也要重算——只在「数量变了」时换 TabController（length 不可变）。
+  void _syncAllFromIndex({
+    required String? lyrics,
+    required String? romaji,
+    required String? tokens,
+  }) {
     if (lyrics != null && lyrics != _controller.text) {
       _setText(lyrics);
+      _initialText = lyrics;
+      _lastText = lyrics;
     }
+
+    // 罗马音：有值才建控制器，否则释放。
+    final hasRomaji = romaji != null && romaji.isNotEmpty;
+    if (hasRomaji) {
+      if (_romajiController == null) {
+        _romajiController = TextEditingController(text: romaji);
+        _romajiController!.addListener(_onRomajiChanged);
+      } else if (_romajiController!.text != romaji) {
+        _romajiController!.text = romaji;
+      }
+      _initialRomaji = romaji;
+      _lastRomaji = romaji;
+    } else if (_romajiController != null) {
+      _romajiController!.removeListener(_onRomajiChanged);
+      _romajiController!.dispose();
+      _romajiController = null;
+      _initialRomaji = '';
+      _lastRomaji = '';
+    }
+
+    // 逐字：同上。
+    final hasTokens = tokens != null && tokens.isNotEmpty;
+    if (hasTokens) {
+      if (_tokensController == null) {
+        _tokensController = TextEditingController(text: tokens);
+        _tokensController!.addListener(_onTokensChanged);
+      } else if (_tokensController!.text != tokens) {
+        _tokensController!.text = tokens;
+      }
+      _initialTokens = tokens;
+      _lastTokens = tokens;
+    } else if (_tokensController != null) {
+      _tokensController!.removeListener(_onTokensChanged);
+      _tokensController!.dispose();
+      _tokensController = null;
+      _initialTokens = '';
+      _lastTokens = '';
+    }
+
+    final sections = lyricSectionsOf(
+      content: _controller.text,
+      romaji: romaji,
+      tokens: tokens,
+    );
+    final needRebuildTabs = !sameLyricSections(sections, _sections);
+    if (needRebuildTabs) {
+      // TabController 的 length 不可变：先释放旧的，再用新分组建一个新的。
+      _tabs.removeListener(_onTabChanged);
+      _tabs.dispose();
+      _tabs = TabController(length: sections.length, vsync: this)
+        ..addListener(_onTabChanged);
+    }
+    setState(() {
+      _dirty = false;
+      _romajiDirty = false;
+      _tokensDirty = false;
+      _sections = sections;
+    });
   }
 
   Future<void> _save() async {

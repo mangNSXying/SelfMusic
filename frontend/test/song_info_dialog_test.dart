@@ -544,4 +544,40 @@ void main() {
     expect(direct.index.lyricsOf('local:info', '/music/a.flac'),
         contains('Hello'), reason: '正文不应被罗马音页的编辑影响');
   });
+
+  testWidgets('歌词子窗：库里新增逐字后重新打开可见（对应在线获取回填）', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index
+          .setLyrics('local:info', '/music/a.flac', '[00:01.00]Hello\n');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 首次打开：没有逐字，页签不应出现。
+    await _openDialog(tester, direct, _song());
+    await tester.tap(find.textContaining('点击查看/编辑'));
+    await tester.pumpAndSettle();
+    expect(find.text('逐字歌词'), findsNothing);
+
+    // 模拟「在线获取」写入逐字后返回：关掉子窗、写库、再打开。
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() async {
+      await direct.index.setTokens('local:info', '/music/a.flac',
+          '[00:01.00]<00:01.00>He<00:01.30>llo');
+    });
+
+    await _openDialog(tester, direct, _song());
+    await tester.tap(find.textContaining('点击查看/编辑'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('逐字歌词'), findsOneWidget,
+        reason: '库里有了逐字，重新打开应看到页签');
+    await tester.tap(find.text('逐字歌词'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('<00:01.00>He'), findsOneWidget);
+  });
 }
