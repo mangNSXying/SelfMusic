@@ -417,6 +417,34 @@ int sungCharCount(List<LyricToken> tokens, Duration pos) {
   return count;
 }
 
+/// 返回 [pos] 时刻已唱到的**字符进度**（带小数）。
+///
+/// 与 [sungCharCount] 的区别：正在唱的那一段会返回小数部分，表示它在
+/// 本段时长里已经走了多少。渲染层据此把「当前字」按比例填充，而不是
+/// 等到整段结束才整字点亮。
+///
+/// 例：某字从 1000ms 唱到 1400ms，在 1200ms 时返回 `n + 0.5`
+/// （`n` 是它之前已唱满的字数）。
+double sungCharProgress(List<LyricToken> tokens, Duration pos) {
+  if (tokens.isEmpty) return 0;
+  final ms = pos.inMilliseconds;
+  var count = 0;
+  for (var i = 0; i < tokens.length; i++) {
+    final t = tokens[i];
+    if (t.time.inMilliseconds > ms) break;
+    final chars = t.text.characters.length;
+    final nextMs = i + 1 < tokens.length ? tokens[i + 1].time.inMilliseconds : null;
+    // 落在本段区间内：按时间比例给出小数进度。
+    if (nextMs != null && nextMs > t.time.inMilliseconds && ms < nextMs) {
+      final frac =
+          (ms - t.time.inMilliseconds) / (nextMs - t.time.inMilliseconds);
+      return count + chars * frac.clamp(0.0, 1.0);
+    }
+    count += chars;
+  }
+  return count.toDouble();
+}
+
 /// 去掉所有时间标签（`[mm:ss.xx]` 与 `<mm:ss.xx>`）后的正文，用于判断
 /// 「两份歌词是否只差时间轴」。
 String lyricBodyWithoutTimeline(String raw) => raw

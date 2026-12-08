@@ -321,6 +321,30 @@ void main() {
       expect(sungCharCount(const [], const Duration(seconds: 9)), 0);
     });
 
+    test('sungCharProgress：字内也返回小数进度', () {
+      // 「ab」从 1000 唱到 2000，「cd」从 2000 唱到 3000；每段拆成 2 个字，
+      // 故单字时长 500ms。
+      final segs = splitIntoTokens(
+        const [
+          LyricToken(Duration(milliseconds: 1000), 'ab'),
+          LyricToken(Duration(milliseconds: 2000), 'cd'),
+        ],
+        const [1000, 1000],
+      );
+      // 段首：第 1 个字刚开始，进度 0。
+      expect(sungCharProgress(segs, const Duration(milliseconds: 1000)), 0);
+      // 半个字：0.5（正在唱第 1 个字的一半）。
+      expect(sungCharProgress(segs, const Duration(milliseconds: 1250)), 0.5);
+      // 唱满第 1 个字、第 2 个字刚开始：恰好 1.0。
+      expect(sungCharProgress(segs, const Duration(milliseconds: 1500)), 1.0);
+      // 第 2 个字走一半：1.5。
+      expect(sungCharProgress(segs, const Duration(milliseconds: 1750)), 1.5);
+      // 早于首段：0；超出末段：满进度。
+      expect(sungCharProgress(segs, const Duration(milliseconds: 500)), 0);
+      expect(sungCharProgress(segs, const Duration(milliseconds: 9999)), 4.0);
+      expect(sungCharProgress(const [], const Duration(seconds: 9)), 0);
+    });
+
     test('mergeRomaji 不丢已并入的 tokens', () {
       const lines = [
         LyricLine(Duration(seconds: 1), 'Hi', null, null,

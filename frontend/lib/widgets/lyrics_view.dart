@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
@@ -50,11 +51,16 @@ class _LyricsViewState extends State<LyricsView> {
   /// 当前高亮行（-1 = 尚无高亮行，如播放位置早于第一句歌词）。
   int _current = -1;
 
-  /// 当前行已唱到的字素簇数（逐字着色用）。
+  /// 当前行已唱到的**字符进度**（可含小数：正在唱的那个字走了多少）。
   ///
   /// 位置流每秒数十次（真机实测手机 68 次/秒），不能每个事件都重建整表。
-  /// 与 [_current] 同理：只有这个数字变了才 setState。
-  int _sungCount = 0;
+  /// 与 [_current] 同理：只有这个值变了才 setState。字内进度变化远小于
+  /// 一个字的量级，用 [progressEpsilon] 过滤掉亚像素级抖动。
+  double _sungProgress = 0;
+
+  /// 字内进度的重绘阈值：约 1/8 个字。低于它视觉上看不出差别，却会因
+  /// 位置流的高频推送导致整表频繁重建。
+  static const double _progressEpsilon = 0.125;
 
   /// 本段内容的首次归位用瞬时跳转（进歌词页 / 切歌），之后换行才用动画，
   /// 避免从顶部一路滑到很后面。
@@ -110,7 +116,7 @@ class _LyricsViewState extends State<LyricsView> {
     _posSub = widget.player.lyricPositionStream.listen(_onPosition);
   }
 
-  /// 位置事件：仅在「当前高亮行号」或「已唱字数」变化时重建；无论是否变化
+  /// 位置事件：仅在「当前高亮行号」或「字内进度」变化时重建；无论是否变化
   /// 都安排一次跟焦（自愈式复核，行号没变也可能因懒构建/页面刚可见而滚丢）。
   void _onPosition(Duration pos) {
     if (!mounted) return;
@@ -119,17 +125,16 @@ class _LyricsViewState extends State<LyricsView> {
     final idx = lyricIndexAt(lines, pos);
     // 逐字进度：只在这一行有 tokens 时计算，否则恒 0（不参与渲染）。
     final sung = (idx >= 0 && lines[idx].hasTokens)
-        ? sungCharCount(lines[idx].tokens, pos)
-        : 0;
+        ? sungCharProgress(lines[idx].tokens, pos)
+        : 0.0;
     if (idx != _current) {
       setState(() {
         _current = idx;
-        _sungCount = sung;
+        _sungProgress = sung;
       });
-    } else if (sung != _sungCount) {
-      // 同一行内逐字推进：高频（每字一次），但只在跨越字符边界时触发，
-      // 远低于位置事件频率。
-      setState(() => _sungCount = sung);
+    } else if ((sung - _sungProgress).abs() >= _progressEpsilon) {
+      // 同一行内逐字推进：按 1/8 字粒度重建，视觉平滑且不跟位置流同频。
+      setState(() => _sungProgress = sung);
     }
     _scheduleFollow();
   }
@@ -327,8 +332,8 @@ class _LyricsViewState extends State<LyricsView> {
                   final near = (li - _current).abs() <= 1;
                   final translation = line.translation;
                   final romaji = line.romaji;
-                  // 逐字着色：仅当前行 + 有 tokens + 开关开。已唱字数由
-                  // _sungCount 驱动（位置流不直接触发重建，见 _onPosition），
+                  // 逐字着色：仅当前行 + 有 tokens + 开关开。字内进度由
+                  // _sungProgress 驱动（位置流不直接触发重建，见 _onPosition），
                   // 这里只读已算好的值。
                   final perChar = active && showPerChar && line.hasTokens;
                   return InkWell(
@@ -346,7 +351,7 @@ class _LyricsViewState extends State<LyricsView> {
                         // 逐字时传原文：tokens 的字符索引按原文计算，简繁
                         // 转换必须放到切分之后逐段做，否则索引会错位。
                         text: perChar ? line.text : zhDisplay(line.text),
-                        sungChars: perChar ? _sungCount : null,
+                        sungProgress: perChar ? _sungProgress : null,
                         translation: (showTranslation && translation != null)
                             ? zhDisplay(translation)
                             : null,
@@ -587,10 +592,11 @@ class _LyricRowText extends StatelessWidget {
   final String? translation;
   final String? romaji;
 
-  /// 已唱到的字素簇数（null = 不启用逐字，整行同色）。
+  /// 已唱到的字符进度（null = 不启用逐字，整行同色）。
   ///
-  /// 启用时 [text] 是**原文**（未经简繁转换），切分后逐段再转换。
-  final int? sungChars;
+  /// 含小数：整数部分表示已唱满几个字素簇，小数部分表示当前那个字
+  /// 在本段时长里走了多少。启用时 [text] 是**原文**（未经简繁转换）。
+  final double? sungProgress;
 
   /// 主文本样式（含当前状态的字号/字重/颜色）。
   final TextStyle mainStyle;
@@ -611,7 +617,7 @@ class _LyricRowText extends StatelessWidget {
     required this.subStyle,
     this.romaji,
     this.romajiStyle,
-    this.sungChars,
+    this.sungProgress,
     this.scale = 1.0,
   });
 
@@ -625,12 +631,12 @@ class _LyricRowText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sung = sungChars;
+    final sung = sungProgress;
     final main = (sung == null)
         ? _FadingText(text: text, style: mainStyle)
         : _PerCharText(
             text: text,
-            sungChars: sung,
+            sungProgress: sung,
             style: mainStyle,
             unsungColor: _unsungColor(mainStyle.color ?? Colors.white),
           );
@@ -656,61 +662,151 @@ class _LyricRowText extends StatelessWidget {
   }
 }
 
-/// 逐字着色的主文本：已唱前缀用主色、未唱后缀用淡色。
+/// 逐字着色的主文本：已唱部分用主色，未唱部分用淡色。
 ///
-/// 布局必须与 [_FadingText] 完全一致——只换 color，其他样式全部继承
-/// [style]，因此字号/字重/字体/行高都不变，行高与折行不会因逐字而漂移
-/// （跟焦计算依赖这一点）。
+/// 与「整行切换」的区别：已唱边界按 [sungProgress] 的小数部分在当前字内部
+/// 按比例推进（字内也有进度），而不是等一个字唱完才整体点亮。
 ///
-/// 不参与颜色补间：逐字推进本身就是渐进的，再叠加 200ms 补间只会让
-/// 高亮滞后于演唱。切换行时由外层的行级动画负责观感。
+/// 实现：排一次版得到字形盒子（`getBoxesForSelection`），把「已唱小数」
+/// 换算成 x 偏移，再用 ClipRect 分两层绘制。布局尺寸完全由同一份 [style]
+/// 决定，因此行高与折行不会因逐字而漂移（跟焦计算依赖这一点）。
 class _PerCharText extends StatelessWidget {
   final String text;
-  final int sungChars;
+
+  /// 已唱字符数（可含小数，表示当前字唱了多少比例）。
+  final double sungProgress;
   final TextStyle style;
   final Color unsungColor;
 
   const _PerCharText({
     required this.text,
-    required this.sungChars,
+    required this.sungProgress,
     required this.style,
     required this.unsungColor,
   });
 
   @override
   Widget build(BuildContext context) {
-    // 按字素簇切分，与 tokens 的计数口径一致（emoji 不被劈开）。
-    final chars = text.characters.toList();
-    final n = sungChars.clamp(0, chars.length);
-    if (n == 0) {
-      return RichText(
-        textAlign: TextAlign.center,
-        text: TextSpan(
-          style: style.copyWith(color: unsungColor),
-          text: zhDisplay(text),
-        ),
-      );
-    }
-    if (n >= chars.length) {
-      return RichText(
-        textAlign: TextAlign.center,
-        text: TextSpan(style: style, text: zhDisplay(text)),
-      );
-    }
-    // 两段都各自做简繁转换——按已切分的原文片段转，索引不会错位。
-    final sungPart = zhDisplay(chars.take(n).join());
-    final unsungPart = zhDisplay(chars.skip(n).join());
-    return RichText(
-      textAlign: TextAlign.center,
-      text: TextSpan(
-        style: style,
-        children: [
-          TextSpan(text: sungPart),
-          TextSpan(text: unsungPart, style: TextStyle(color: unsungColor)),
-        ],
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth;
+        final display = zhDisplay(text);
+        // 简繁转换后字数可能变化；进度按**原文**字素簇算，比例换算到显示串。
+        final srcCount = text.characters.length;
+        final shownCount = display.characters.length;
+        final ratio = srcCount == 0 ? 0.0 : shownCount / srcCount;
+        final shownProgress = (sungProgress * ratio)
+            .clamp(0.0, shownCount.toDouble());
+
+        final painter = TextPainter(
+          text: TextSpan(style: style, text: display),
+          textDirection: TextDirection.ltr,
+          textAlign: TextAlign.center,
+          maxLines: 1,
+        )..layout(maxWidth: maxWidth);
+
+        final cut = _cutOffset(painter, display, shownProgress);
+        final width = painter.width;
+        final height = painter.height;
+        final left = math.max((maxWidth - width) / 2, 0.0);
+
+        return SizedBox(
+          width: maxWidth,
+          height: height,
+          child: Stack(
+            children: [
+              // 未唱层：整行淡色铺底。
+              Positioned(
+                left: left,
+                top: 0,
+                child: CustomPaint(
+                  size: Size(width, height),
+                  painter: _TextLayerPainter(
+                      painter, style.copyWith(color: unsungColor)),
+                ),
+              ),
+              // 已唱层：裁到 cut 为止，用主色覆盖。
+              if (cut > 0)
+                Positioned(
+                  left: left,
+                  top: 0,
+                  child: ClipRect(
+                    clipper: _LeftClipper(cut),
+                    child: CustomPaint(
+                      size: Size(width, height),
+                      painter: _TextLayerPainter(painter, style),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
+
+  /// 已唱边界的 x 偏移（相对文字左端）。
+  ///
+  /// 把小数进度拆成「整字 + 字内比例」：整字用其右缘，小数在当前字宽度内
+  /// 线性推进。长音节（拖长音）因此能平滑填充。
+  double _cutOffset(
+      TextPainter painter, String display, double progress) {
+    if (progress <= 0) return 0;
+    if (progress >= display.characters.length) return painter.width;
+
+    final full = progress.floor().clamp(0, display.characters.length);
+    final frac = (progress - full).clamp(0.0, 1.0);
+    // 字形盒子：一次取全行，避免逐字重复排版。
+    final boxes = painter.getBoxesForSelection(
+      TextSelection(baseOffset: 0, extentOffset: display.length),
+    );
+    if (boxes.isEmpty) {
+      // 退化：按字符占比估算（理论上不会走到）。
+      return painter.width * (progress / display.characters.length);
+    }
+    // 字素簇 → 文本框偏移。CJK 场景下通常 1 字 = 1 box。
+    double edgeAt(int charCount) {
+      if (charCount <= 0) return boxes.first.left;
+      final idx = charCount - 1;
+      if (idx < boxes.length) return boxes[idx].right;
+      return boxes.last.right;
+    }
+
+    final done = edgeAt(full);
+    if (frac <= 0) return done - boxes.first.left;
+    final next = edgeAt(full + 1);
+    return (done + (next - done) * frac) - boxes.first.left;
+  }
+}
+
+/// 只裁剪左侧 [width] 范围内的内容。
+class _LeftClipper extends CustomClipper<Rect> {
+  final double width;
+  const _LeftClipper(this.width);
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTWH(0, 0, width, size.height);
+
+  @override
+  bool shouldReclip(_LeftClipper oldClipper) => oldClipper.width != width;
+}
+
+/// 用指定样式重绘已排版文本（只换颜色，不重新排版字形布局）。
+class _TextLayerPainter extends CustomPainter {
+  final TextPainter painter;
+  final TextStyle style;
+  const _TextLayerPainter(this.painter, this.style);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    painter.text = TextSpan(style: style, text: painter.text!.toPlainText());
+    painter.layout();
+    painter.paint(canvas, Offset.zero);
+  }
+
+  @override
+  bool shouldRepaint(_TextLayerPainter old) =>
+      old.style.color != style.color || old.painter != painter;
 }
 
 /// 单行文本：颜色从当前值补间到目标值（布局属性不参与补间）。
