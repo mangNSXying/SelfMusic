@@ -784,6 +784,7 @@ abstract class MusicSource {
   **行高必须在换行帧定稿**（2026-10-15 真机反馈「每次换行收尾补 4px」的根因）：字号/字重若走 200ms 补间，行高在换行后持续变化（当前行变高 4.5px、上一行同步变矮），目标由「上一行行顶 + 本行行高×对齐位」共同决定 → 动画落点必然差几像素，收尾还得补一次；**长行/长译文更糟**：折行数在补间中途跨越阈值突然 +1 行，目标整行跳变（≥24px）→ 每次都二次校正。故行文本拆 `_LyricRowText`/`_FadingText`：字号/字重同帧切换，只有颜色补间（颜色不影响排版）。回归用例：`test/lyrics_follow_test.dart`「换行后行高同帧定稿」「长行折行（行数随状态变化）时同样一次落位」——两条用例在旧写法下必失败（实测：折行用例报 `Expected >110, Actual 88`）
 - **后台播放**：Android 走 `audio_service` 自研处理器（`SelfMusicAudioHandler`），返回桌面 / 切后台**继续播放**；通知栏「退出软件」/ 划掉任务 / 侧边栏「退出」才真正停止。**前台服务恒注册**，`notification_controls=false` 只隐藏通知里的 5 个按钮（后台保活不受该开关影响）；鸿蒙 AVSession 桥同理恒注册（见「[鸿蒙适配](#鸿蒙适配)」）。
 - **睡眠定时四模式**：指定时间 / 时长 / 曲数 / 列表结尾（+ 播放完最后曲目）；「指定时长/曲数」滚轮选择并**记忆上次值**（`sleep_default_duration_minutes` / `sleep_default_count`）；「播放结束退出软件」仅当次生效（开时 `shutdown()` 后 `exit(0)`，否则暂停驻留）。
+- **退出前补推同步**（`SyncEngine.syncBeforeExit`，`exitAppGracefully` 里经 `beforeExitSyncHook` 调用）：`shutdown()` 落库时最终断点在位置确有前进时**强制**进 outbox（跳过 25s 节流），随后 push-only 一轮把它推走（封顶 5s，失败静默，本机数据已落库下次启动补推）；收口期间 `_draining/_exiting` 关掉 tick/poke 与 ack 回调（播放器已 teardown），避免「退出后最后一段进度要等下次启动才回传」。睡眠定时退出、侧栏退出、桌面托盘退出、Android 通知栏退出共用这一处。
 - **播放页控件隐藏**（`player_auto_hide_idle_sec`，默认 5，0=不隐藏）：仅播放页计静置；超时淡出左上「返回内容」与封面右上「更多」两个纯入口；根布局 `Listener(translucent)` 任何触摸都重新计时，进入歌单页 / 歌词页 / 切到内容区不参与隐藏。
 
 ### 间距与圆角 token

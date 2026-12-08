@@ -267,6 +267,10 @@ Future<void> main() async {
     // 重建/源重载，避免同步与渲染抢同一轮事件循环（同步后台化）。
     final sync =
         SyncEngine(api: api, index: direct.index, settings: direct.settings);
+    // 退出收口：shutdown() 刚落的最终断点/播放时长还在 outbox 里，退进程前补推
+    // 一轮（钩子自带 5s 封顶，失败静默）——睡眠定时「播放结束退出软件」、侧栏
+    // 退出、通知栏退出都经 exitAppGracefully 走这一处。
+    beforeExitSyncHook = sync.syncBeforeExit;
     sync.onSourcesApplied = () {
       scheduleAfterFrame(() {
         unawaited(direct.reloadSourcesFromIndex());
