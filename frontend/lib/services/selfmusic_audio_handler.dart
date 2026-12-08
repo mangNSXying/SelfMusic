@@ -1,8 +1,7 @@
-import 'dart:io';
-
 import 'package:audio_service/audio_service.dart';
 
 import '../models/song.dart';
+import '../platform/app_background.dart';
 import '../providers/player_provider.dart';
 
 /// audio_service 通知栏/媒体会话处理器（settings.md §3.6）。
@@ -173,10 +172,11 @@ class SelfMusicAudioHandler extends BaseAudioHandler {
         _player?.cycleMode();
         break;
       case 'exit_app':
-        // 退出软件：落盘断点/队列后结束进程（与「退出软件」（侧栏/睡眠定时）同语义）。
+        // 退出软件：落盘断点/队列并补推同步事件后结束进程（与「退出软件」
+        // （侧栏/睡眠定时）同语义，统一走 exitAppGracefully 收口）。
         await _player?.shutdown();
         await super.stop();
-        exit(0);
+        await exitAppGracefully();
     }
   }
 

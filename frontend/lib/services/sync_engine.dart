@@ -635,22 +635,86 @@ class SyncEngine {
     _stopSse();
   }
 
-  /// 外部请求同步（手动按钮/回前台）。[force] 跳过退避。
-  Future<void> syncNow({bool pullOnly = false, bool force = false}) {
+  /// 外部请求同步（手动按钮/回前台）。[force] 跳过退避；[pushOnly] 只推不拉
+  /// （退出收口用：远端快照在 teardown 期间没有意义，只会拖慢退出）。
+  Future<void> syncNow(
+      {bool pullOnly = false, bool force = false, bool pushOnly = false}) {
+    if (_exiting) return Future<void>.value();
     final inflight = _inflight;
     if (inflight != null) {
       _dirty = true;
       return inflight;
     }
-    final f = _run(pullOnly: pullOnly, force: force);
+    final f = _run(pullOnly: pullOnly, force: force, pushOnly: pushOnly);
     _inflight = f;
     return f.whenComplete(() {
       _inflight = null;
+      // 收口期间不再补跑：push 轮已由 [syncBeforeExit] 自己按剩余量驱动。
       if (_dirty) {
         _dirty = false;
-        unawaited(syncNow());
+        if (!_draining) unawaited(syncNow());
       }
     });
+  }
+
+  /// 已进入退出收口：自动轮（tick/poke）停发，只放行 [syncBeforeExit] 自己
+  /// 发起的 push 轮，避免收口期间又冒出新一轮抢在 exit 前重连/拉取。
+  bool _draining = false;
+
+  /// 收口已结束：进程即将退出，此后 [syncNow] 一律空操作。
+  bool _exiting = false;
+
+  /// 退出前的最后同步：把 outbox 里尚未确认的事件推完再退进程。
+  ///
+  /// `PlayerProvider.shutdown()` 刚落的最终断点与播放时长只在本机 outbox 里，
+  /// 退进程会连同 2s 定时器一起带走——不在这里补推，最后一段进度就只能等下次
+  /// 启动才回传。push-only：退出不需要远端快照，pull 只会拖长等退出的时间。
+  ///
+  /// 整轮封顶 [timeout]：服务端不可达时用户要的是「退出」，不是「等网络」；
+  /// 失败静默，本机数据已落库，下次启动照样补推。
+  Future<void> syncBeforeExit(
+      {Duration timeout = const Duration(seconds: 5)}) async {
+    if (_draining || _exiting) return;
+    if (!settings.syncEnabled || api.baseUrl.isEmpty) return;
+    _draining = true;
+    // 先停表断 SSE：收口期间不再起新轮，迟到的 pull 也不会把长连接建回来。
+    stop();
+    final deadline = DateTime.now().add(timeout);
+    var pending = 0;
+    try {
+      // 在飞的一轮可能是 pullOnly（推不动 outbox）或正卡在拉取：先等它收尾，
+      // 否则下面的 syncNow 只会原样复用这一轮，一条也推不出去。
+      final inflight = _inflight;
+      if (inflight != null) {
+        final left = deadline.difference(DateTime.now());
+        if (left > Duration.zero) {
+          try {
+            await inflight.timeout(left);
+          } catch (_) {}
+        }
+      }
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final left = deadline.difference(DateTime.now());
+        if (left <= Duration.zero) break;
+        pending = await index.pendingOutboxCount();
+        if (pending == 0) break;
+        try {
+          await syncNow(force: true, pushOnly: true).timeout(left);
+        } catch (_) {}
+        final after = await index.pendingOutboxCount();
+        // 一条都没推掉（断网/服务端不可达）：同口径重试只会拖长退出。
+        if (after >= pending) {
+          pending = after;
+          break;
+        }
+        pending = after;
+      }
+    } catch (e) {
+      debugPrint('SyncEngine 退出前同步失败（忽略）：$e');
+    } finally {
+      _exiting = true;
+      perfLog('sync.exit', 'pending=$pending');
+    }
   }
 
   /// 启动序（Root boot 用）：等「已发起/在飞行」的首轮 pull 收尾，**不**再强制
@@ -699,7 +763,10 @@ class SyncEngine {
     }
   }
 
-  Future<void> _run({required bool pullOnly, required bool force}) async {
+  Future<void> _run(
+      {required bool pullOnly,
+      required bool force,
+      bool pushOnly = false}) async {
     if (!settings.syncEnabled) {
       _logIdle('同步开关关闭');
       return;
@@ -737,6 +804,18 @@ class SyncEngine {
       if (!pullOnly) await _push(clientId);
       perfLog('sync.run push',
           '${swPush.elapsedMilliseconds}ms pushed=$lastPushed');
+      if (pushOnly) {
+        // 退出收口：只到 push 为止。pull 的快照落库 + 回调会把已 teardown 的
+        // 播放器（队列/历史/断点镜像）再动一遍，退出路径上纯属浪费与风险。
+        settings.lastSyncAt = DateTime.now().toIso8601String();
+        _failCount = 0;
+        _lastFailAt = null;
+        lastError = '';
+        _noteNetworkResult(true);
+        perfLog('sync.run total',
+            '${sw.elapsedMilliseconds}ms pushOnly=true pushed=$lastPushed');
+        return;
+      }
       final swPull = Stopwatch()..start();
       await _pull(clientId);
       perfLog('sync.run pull',
@@ -911,7 +990,7 @@ class SyncEngine {
             rejectedOps[playlist] = op is String ? op : '';
           }
         }
-        if (rejectedOps.isNotEmpty) {
+        if (rejectedOps.isNotEmpty && !_draining) {
           onBreakpointRejected?.call(rejectedOps);
         }
       }
@@ -945,7 +1024,8 @@ class SyncEngine {
         }
         final sentRow = sentBpByPlaylist[uuid];
         final sent = sentRow?.payload['deep_list'];
-        final cb = onBreakpointSnapshot;
+        // 收口路径上播放器已 teardown：镜像已落库，回执交给下次启动自行收敛。
+        final cb = _draining ? null : onBreakpointSnapshot;
         if (cb != null) {
           try {
             await cb(snap, sent is List ? sent : const []);
@@ -973,7 +1053,7 @@ class SyncEngine {
         }
       }
       if (ackedOps.isNotEmpty) {
-        final cb = onBreakpointAcked;
+        final cb = _draining ? null : onBreakpointAcked;
         if (cb != null) {
           try {
             await cb(ackedOps);
@@ -1006,7 +1086,7 @@ class SyncEngine {
         // 不置 _breakpointsDirty：merged 只补历史，不能触发
         // applyNewerMirrorIfAny 切歌/seek（尤其非当前歌单的回执）。
         final sent = sendByUuid[eventUuid]?.payload['deep_list'];
-        final cb = onBreakpointMerged;
+        final cb = _draining ? null : onBreakpointMerged;
         if (cb != null) {
           try {
             await cb(snap, sent is List ? sent : const []);

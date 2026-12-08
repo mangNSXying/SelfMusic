@@ -35,12 +35,27 @@ Future<bool> moveAppToBackground() async {
 /// 播控中心幽灵卡）。未注册（非鸿蒙/桥未建）直接跳过。
 Future<void> Function()? beforeExitHook;
 
-/// 退出进程的统一收口：先跑 [beforeExitHook]（异常吞掉，不许拦住退出），
-/// 再 exit(0)。调用方仍需先完成各自的播放器 shutdown / 断点落库。
+/// 退出进程前的同步钩子（main.dart 注入 `SyncEngine.syncBeforeExit`）：
+/// `shutdown()` 只把最终断点/播放时长写进本机 outbox，不退进程前推一轮，
+/// 它们就要等下次启动才回传（见 sync_engine 的 [syncBeforeExit]）。
+/// 钩子内部自带超时，异常吞掉——退出永远优先。未注入（未配对/测试）直接跳过。
+Future<void> Function()? beforeExitSyncHook;
+
+/// 退出软件的统一收口：先补推未确认的同步事件，再跑 [beforeExitHook]，
+/// 最后 exit(0)。调用方仍需先完成各自的播放器 shutdown / 断点落库
+/// （顺序不能反：事件是在 shutdown 里才入队的）。
 Future<void> exitAppGracefully() async {
   // 桌面端窗口几何写入带防抖（见 DesktopWindowState）：退进程前补一次，
   // 避免「刚拖完窗口就退出」丢状态；非桌面平台内部直接返回。
   await DesktopWindowState.instance.flush();
+  final sync = beforeExitSyncHook;
+  if (sync != null) {
+    try {
+      await sync();
+    } catch (_) {
+      // 同步失败不许拦住退出：本机数据已落库，下次启动补推。
+    }
+  }
   final hook = beforeExitHook;
   if (hook != null) {
     try {

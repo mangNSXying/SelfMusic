@@ -305,6 +305,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   String? _lastBpKey;
   int _lastBpAtMs = 0;
 
+  /// 断点节流键：所属同步歌单 + 歌曲身份。同一首在不同歌单各有一条断点，
+  /// 键必须带歌单，否则会互相顶掉节流窗口。
+  String _bpKeyOf(Song s) => '$_syncPlaylistUuid|${s.source}|${s.sourceRef}';
+
   /// 上次入队（或恢复/采用）的断点位置：`occurred_at` 语义=「最后操作时间」，
   /// 暂停态原样补写（生命周期/退出落盘）不刷新时钟不重推（[-1]=从未上报）。
   int _lastBpPosMs = -1;
@@ -5651,7 +5655,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final key = '$uuid|${cur.source}|${cur.sourceRef}';
+    final key = _bpKeyOf(cur);
     // head 意图只由显式参数给出（`_play` 的切歌是唯一需要产生 play_track 的
     // 路径，且它已经直传 intent）。这里不再按「当前曲变了」反推意图：
     // 位置流也会改 key，反推会把一条普通心跳升格成真实操作，重复参与 head 仲裁。
@@ -6448,7 +6452,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 恢复本机断点同样不立即回推（复用 25s 节流 + 装载后记录位置进
       // [_lastBpPosMs]：暂停态原样补写不再入队）：避免本机旧位置以更新的
       // occurred_at 覆盖正在播放的领播端；随后真实播放位置流会重新入队。
-      _lastBpKey = '$_syncPlaylistUuid|${_current!.source}|${_current!.sourceRef}';
+      _lastBpKey = _bpKeyOf(_current!);
       _lastBpAtMs = DateTime.now().millisecondsSinceEpoch;
       // 从断点位置起装载（暂停态）：目标歌曲本机无源（如同步来的歌单行但未配置
       // 对应源）时，静默退到其后第一首可播曲目（与 _restoreFromMirror 一致），
@@ -6594,7 +6598,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 记录位置：无变化补写永不回推）。
     _breakpointBaselineAt = DateTime.tryParse(m.compareClock);
     final adopted = _current!;
-    _lastBpKey = '$_syncPlaylistUuid|${adopted.source}|${adopted.sourceRef}';
+    _lastBpKey = _bpKeyOf(adopted);
     _lastBpAtMs = DateTime.now().millisecondsSinceEpoch;
     // v2：采用远端 head/history 后推进本地版本；pending head 已由服务端
     // 裁决（接受或拒绝），这里都清掉，避免后续快照被旧 guard 永久挡住。
@@ -7560,7 +7564,23 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 延迟装载态没有真实播放器位置（idle=0）：用乐观断点落库，否则
     // 冷启动后未播放就退出会把断点清零。播放页进度条会构造播放器，故
     // 不能只在 p == null 分支兜底。
-    await _saveState(_positionForPersist, src: 'shutdown');
+    //
+    // 退出是最后一次落盘：位置相较上次入队确有前进时强制进 outbox（跳过
+    // 25s 节流），否则最末一段进度要等下一个心跳才有机会上推。位置没变则
+    // 维持普通补写——别把陈旧断点盖上 now 再推给服务端。
+    //
+    // 容差 1s：`_positionForPersist` 可能是播放器插值（关掉播放器后取的是
+    // 最后已知位置），几毫秒的抖动不算「进度前进了」。
+    final pos = _positionForPersist;
+    final cur = _current;
+    final bpChanged = cur != null &&
+        (_bpKeyOf(cur) != _lastBpKey ||
+            (pos.inMilliseconds - _lastBpPosMs).abs() > 1000 ||
+            _roundPlayedSec != _lastBpRoundSec);
+    await _saveState(pos,
+        forceBreakpoint: bpChanged,
+        intent: bpChanged ? 'pause' : null,
+        src: 'shutdown');
     // 退出前等写隔离队列落库（否则最后断点/设置随进程一起消失）。
     try {
       await _index?.flushWrites();
