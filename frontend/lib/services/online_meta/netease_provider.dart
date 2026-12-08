@@ -152,17 +152,30 @@ class NeteaseProvider {
     final romalrc = data['romalrc'] is Map
         ? ((data['romalrc'] as Map)['lyric'] as String?)?.trim() ?? ''
         : '';
-    // yrc 是顶层字符串字段（与 lrc/tlyric 的嵌套结构不同）。
-    final yrc = data['yrc'] is String ? (data['yrc'] as String).trim() : '';
-    final hasSync = lrc.isNotEmpty && lrc.contains('[');
+    // yrc 是嵌套 Map（`{lyric: ...}`），与 lrc/tlyric 同构，不是顶层字符串。
+    final yrc = data['yrc'] is Map
+        ? ((data['yrc'] as Map)['lyric'] as String?)?.trim() ?? ''
+        : '';
+    // 逐字与行级正文**同源产出**：有 yrc 时由它同时转出 LRC 与 ELRC，
+    // 保证两份的行文本与时间轴完全一致（服务端另回的 `lrc` 可能与 yrc
+    // 版本不同）。无 yrc 时才退回 `lrc` 字段。
+    final yrcLrc = yrcToLrc(yrc);
+    final enhanced = yrcToEnhancedLrc(yrc);
+    final hasYrc = yrcLrc != null && enhanced != null;
+    final plainSync = lrc.isNotEmpty && lrc.contains('[');
+    final hasSync = hasYrc || plainSync;
     return (
-      syncedLyrics: hasSync ? mergeLyricTranslation(lrc, tlyric) : null,
+      // 译文照常按时间轴并入——yrc 转出的 LRC 与 `lrc` 的行时间同源，
+      // 用哪份做底都能配上 tlyric。
+      syncedLyrics: hasSync
+          ? mergeLyricTranslation(hasYrc ? yrcLrc : lrc, tlyric)
+          : null,
       plainLyrics: hasSync
           ? null
           : (lrc.isEmpty ? (tlyric.isEmpty ? null : tlyric) : lrc),
       // 罗马音/逐字只在有同步正文时才有意义（要按时间轴对齐）。
       romaLyrics: hasSync && romalrc.isNotEmpty ? romalrc : null,
-      tokenLyrics: hasSync ? yrcToEnhancedLrc(yrc) : null,
+      tokenLyrics: hasSync ? enhanced : null,
     );
   }
 

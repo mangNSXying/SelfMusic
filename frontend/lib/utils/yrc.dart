@@ -65,7 +65,17 @@ String? qrcToEnhancedLrc(String? raw) =>
 /// 供「解出 QRC 后同时得到正文与逐字」用，省一次旧接口请求。
 ///
 /// 无 `[mm:ss.xx]` 之外的可识别行时返回 null。
-String? qrcToLrc(String? raw) {
+String? qrcToLrc(String? raw) => _segToLrc(raw, _qrcSeg);
+
+/// 把 yrc 正文转成标准 LRC 正文。
+///
+/// 与 [yrcToEnhancedLrc] 同源：同一份 yrc 同时给出**行级 LRC** 与**逐字**，
+/// 两份都保留——客户端不支持逐字时仍能正常显示，也让「正文」不必依赖
+/// 服务端另回的 `lrc` 字段（两者可能有版本差异）。
+String? yrcToLrc(String? raw) => _segToLrc(raw, _yrcSeg);
+
+/// 行头 `[start,dur]` + 段括号 → 标准 LRC（段括号全部剥掉，只留行时间）。
+String? _segToLrc(String? raw, RegExp segPattern) {
   final src = (raw ?? '').replaceFirst('\uFEFF', '').trim();
   if (src.isEmpty) return null;
   final out = <String>[];
@@ -82,7 +92,7 @@ String? qrcToLrc(String? raw) {
     final lineMs = int.tryParse(head.group(1)!);
     if (lineMs == null) continue;
     final body = line.substring(head.end);
-    final text = body.replaceAll(_qrcSeg, '');
+    final text = body.replaceAll(segPattern, '');
     if (text.trim().isEmpty) continue;
     out.add('[${_lrcTag(lineMs)}]$text');
   }

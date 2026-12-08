@@ -39,6 +39,13 @@ class OnlineLyricCandidate {
   final String? tokenLyrics;
   final bool instrumental;
 
+  /// 来源内**数字** ID（仅 QQ 用）。
+  ///
+  /// QQ 的 `GetPlayLyricInfo` 要数字 `songID`，而 [onlineId] 存的是字符串
+  /// `songmid`。搜索接口同时回了 `songid`，带上它可以省掉一次
+  /// `fcg_play_single_song` 的查询。为空时取词链路会自己补查。
+  final int? numericId;
+
   /// 匹配权重（调用方按 MusicPlayer2 权重公式填充，用于最佳匹配高亮）。
   final double matchWeight;
 
@@ -53,6 +60,7 @@ class OnlineLyricCandidate {
     this.plainLyrics,
     this.romaLyrics,
     this.tokenLyrics,
+    this.numericId,
     this.instrumental = false,
     this.matchWeight = 0,
   });
@@ -68,6 +76,7 @@ class OnlineLyricCandidate {
         plainLyrics: plainLyrics,
         romaLyrics: romaLyrics,
         tokenLyrics: tokenLyrics,
+        numericId: numericId,
         instrumental: instrumental,
         matchWeight: w,
       );
@@ -90,6 +99,7 @@ class OnlineLyricCandidate {
         plainLyrics: plainLyrics ?? this.plainLyrics,
         romaLyrics: romaLyrics ?? this.romaLyrics,
         tokenLyrics: tokenLyrics ?? this.tokenLyrics,
+        numericId: numericId,
         instrumental: instrumental,
         matchWeight: matchWeight,
       );

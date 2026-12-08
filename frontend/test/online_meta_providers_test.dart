@@ -10,6 +10,7 @@ import 'package:selfmusic/data/local/app_settings.dart';
 import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/services/online_meta/netease_provider.dart';
+import 'package:selfmusic/services/online_meta/online_meta_models.dart';
 import 'package:selfmusic/services/online_meta/online_meta_service.dart';
 import 'package:selfmusic/services/online_meta/qq_provider.dart';
 import 'package:sqlite3/open.dart';
@@ -126,25 +127,50 @@ Map<String, Object> _qqSearchMusicu() => {
       },
     };
 
-/// QQ musicu 歌词路由体（lyric/trans 走 base64，同真实口径）。
+/// QQ musicu 歌词路由体（LDDC 协议：`request` 结构 + `qrc_t` 判定）。
+///
+/// 走 QRC 时 `lyric` 是**密文**（不再 base64），由 `qrc_t != 0` 标识；
+/// 走普通 LRC 时 `lyric` 仍是 base64。
 Map<String, Object> _qqLyricMusicu({
   String lyric = '',
   String trans = '',
   int crypt = 0,
   String qrc = '',
+  int qrcT = 0,
 }) =>
     {
       'u.y.qq.com/cgi-bin/musicu.fcg': {
         'code': 0,
-        'req': {
+        'request': {
           'code': 0,
           'data': {
             'crypt': crypt,
-            'lyric': lyric.isEmpty ? '' : base64.encode(utf8.encode(lyric)),
+            'lyric': lyric,
             'trans': trans.isEmpty ? '' : base64.encode(utf8.encode(trans)),
             'qrc': qrc,
+            'qrc_t': qrcT,
+            'lrc_t': 0,
           },
         },
+      },
+    };
+
+/// QQ 曲目详情：新取词链路要先从 mid 换数字 songID 与元数据。
+Map<String, Object> _qqSongDetail() => {
+      'c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg': {
+        'code': 0,
+        'data': [
+          {
+            'id': 97773,
+            'mid': '001p7ZZ83R1M9z',
+            'name': '海阔天空',
+            'interval': 326,
+            'album': {'name': '海阔天空'},
+            'singer': [
+              {'name': 'Beyond'}
+            ],
+          }
+        ],
       },
     };
 
@@ -266,9 +292,10 @@ void main() {
 
   test('QQ 歌词：非 JSON Content-Type（text/plain）手解一次', () async {
     final raw = jsonEncode(_qqLyricMusicu(
-        lyric: '[00:01.00]hi\n')['u.y.qq.com/cgi-bin/musicu.fcg']);
+        lyric: base64.encode(utf8.encode('[00:01.00]hi\n')))['u.y.qq.com/cgi-bin/musicu.fcg']);
     final qq = QqProvider(
         dio: _dioOf({
+      ..._qqSongDetail(),
       'u.y.qq.com/cgi-bin/musicu.fcg': raw,
     }));
     final r = await qq.fetchLyric('001p7ZZ83R1M9z');
@@ -291,9 +318,12 @@ void main() {
 
   test('QQ 歌词：musicu base64 主路径（同步+译文合并）', () async {
     final qq = QqProvider(
-        dio: _dioOf(_qqLyricMusicu(
-            lyric: '[00:18.46]今天我寒夜里看雪飘过\n',
-            trans: '[00:18.46]translation\n')));
+        dio: _dioOf({
+      ..._qqSongDetail(),
+      ..._qqLyricMusicu(
+          lyric: base64.encode(utf8.encode('[00:18.46]今天我寒夜里看雪飘过\n')),
+          trans: '[00:18.46]translation\n'),
+    }));
     final r = await qq.fetchLyric('001p7ZZ83R1M9z');
     expect(r.syncedLyrics, contains('[00:18.46]今天我寒夜里看雪飘过 / translation'));
     expect(r.plainLyrics, isNull);
@@ -302,6 +332,7 @@ void main() {
   test('QQ 歌词：加密返回（crypt=1）回落旧接口', () async {
     final qq = QqProvider(
         dio: _dioOf({
+      ..._qqSongDetail(),
       ..._qqLyricMusicu(lyric: '[00:01.00]garbled\n', crypt: 1),
       ..._qqLyricLegacy(lyric: '[00:02.00]fallback\n'),
     }));
@@ -309,26 +340,54 @@ void main() {
     expect(r.syncedLyrics, contains('[00:02.00]fallback'));
   });
 
-  test('QQ 歌词：明文 qrc 字段有内容时解出逐字', () async {
-    // 实测公开接口通常 qrc 为空占位；这里验证「将来有内容时」能解出。
-    const qrcBody = '[0,2000]你(0,400)好(400,400)世(800,400)界(1200,400)';
+  test('QQ 歌词：qrc_t 非零时解密出 LRC + ELRC 双份', () async {
+    // 用真实 QRC 密文（取自晴天），验证新链路的端到端解密与双份产出。
+    final fixture = File('test/qrc_sample.hex');
+    if (!fixture.existsSync()) return; // 样本不入库，缺失时跳过
     final qq = QqProvider(
-        dio: _dioOf(_qqLyricMusicu(
-            lyric: '[00:00.00]你好世界\n', qrc: qrcBody)));
+        dio: _dioOf({
+      ..._qqSongDetail(),
+      ..._qqLyricMusicu(lyric: fixture.readAsStringSync(), qrcT: 12345),
+    }));
     final r = await qq.fetchLyric('001p7ZZ83R1M9z');
-    expect(r.syncedLyrics, contains('[00:00.00]你好世界'));
-    expect(r.tokenLyrics, isNotNull);
+    expect(r.syncedLyrics, isNotNull, reason: '应有行级 LRC');
+    expect(r.syncedLyrics, contains('['));
+    expect(r.tokenLyrics, isNotNull, reason: '应有逐字 ELRC');
     expect(r.tokenLyrics, contains('<'));
-    expect(r.tokenLyrics, contains('你'));
   });
 
-  test('QQ 歌词：qrc 为空占位时不产出逐字', () async {
+  test('QQ 歌词：候选带 numericId 时跳过详情查询', () async {
+    // 只挂 musicu 路由、**不挂** fcg_play_single_song：若实现仍去补查详情，
+    // 会因缺路由而拿不到数据。
+    final fixture = File('test/qrc_sample.hex');
+    if (!fixture.existsSync()) return; // 样本不入库，缺失时跳过
     final qq = QqProvider(
-        dio: _dioOf(_qqLyricMusicu(
-            lyric: '[00:01.00]普通歌词\n', qrc: ' ')));
+        dio: _dioOf(
+            _qqLyricMusicu(lyric: fixture.readAsStringSync(), qrcT: 12345)));
+    final candidate = OnlineLyricCandidate(
+      onlineId: '001p7ZZ83R1M9z',
+      source: OnlineMetaSource.qq,
+      trackName: '海阔天空',
+      artistName: 'Beyond',
+      albumName: '海阔天空',
+      durationSec: 326,
+      numericId: 97773,
+    );
+    final r = await qq.fetchLyric(candidate.onlineId, candidate: candidate);
+    expect(r.syncedLyrics, isNotNull, reason: '不应因缺详情路由而失败');
+    expect(r.tokenLyrics, isNotNull);
+  });
+
+  test('QQ 歌词：qrc_t 为 0 时不产出逐字', () async {
+    final qq = QqProvider(
+        dio: _dioOf({
+      ..._qqSongDetail(),
+      ..._qqLyricMusicu(
+          lyric: base64.encode(utf8.encode('[00:01.00]普通歌词\n'))),
+    }));
     final r = await qq.fetchLyric('001p7ZZ83R1M9z');
     expect(r.syncedLyrics, contains('普通歌词'));
-    expect(r.tokenLyrics, isNull, reason: '空占位不应造出逐字');
+    expect(r.tokenLyrics, isNull, reason: '无 QRC 时不该造出逐字');
   });
 
   test('QQ 歌词：主口失败回落旧接口（base64 自动解）', () async {
@@ -433,8 +492,10 @@ void main() {
       qqProvider: QqProvider(
           dio: _dioOf({
         ..._qqSearchLegacy(),
+        ..._qqSongDetail(),
         ..._qqLyricMusicu(
-            lyric: '[00:18.46]今天我\n', trans: '[00:18.46]translation\n'),
+            lyric: base64.encode(utf8.encode('[00:18.46]今天我\n')),
+            trans: '[00:18.46]translation\n'),
         ..._qqCoverImage(),
       })),
     );

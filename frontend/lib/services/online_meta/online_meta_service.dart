@@ -216,7 +216,7 @@ class OnlineMetaService {
     if (candidate.hasContent) return candidate;
     switch (candidate.source) {
       case OnlineMetaSource.qq:
-        final r = await qq.fetchLyric(candidate.onlineId);
+        final r = await qq.fetchLyric(candidate.onlineId, candidate: candidate);
         return candidate.withLyrics(
             syncedLyrics: r.syncedLyrics,
             plainLyrics: r.plainLyrics,

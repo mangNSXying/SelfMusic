@@ -127,6 +127,8 @@ class QqProvider {
         artistName: _namesOf(e['singer']),
         albumName: _str(e['albumname']),
         durationSec: interval == null || interval <= 0 ? null : interval,
+        // 搜索口直接回了数字 `songid`——取词用它，省掉一次详情查询。
+        numericId: (e['songid'] as num?)?.toInt(),
       ));
       if (out.length >= limit) break;
     }
@@ -215,7 +217,7 @@ class QqProvider {
         String? plainLyrics,
         String? romaLyrics,
         String? tokenLyrics,
-      })> fetchLyric(String songmid) async {
+      })> fetchLyric(String songmid, {OnlineLyricCandidate? candidate}) async {
     final mid = songmid.trim();
     if (mid.isEmpty) {
       return (
@@ -228,7 +230,7 @@ class QqProvider {
 
     Object? primaryError;
     try {
-      final r = await _lyricMusicu(mid);
+      final r = await _lyricMusicu(mid, candidate);
       if (r != null) return r;
     } catch (e) {
       primaryError = e;
@@ -241,99 +243,221 @@ class QqProvider {
     }
   }
 
+  /// QQ 音乐取词（LDDC 口径）。
+  ///
+  /// 与旧路径的关键差异：**必须显式要 QRC**。
+  /// - 旧参数 `{songMID, trans:1}` 只回普通 LRC（`crypt=0`）
+  /// - 这里补 `crypt:1` + `qrc:1`，服务端才回加密逐字
+  ///
+  /// 还需要数字 `songID` 与 base64 元数据（歌名/歌手/专辑）+ 秒级时长。
+  /// 这些搜索阶段就有（候选的 [OnlineLyricCandidate.numericId] 等字段），
+  /// 优先直接使用；缺失时才回落到 [_songDetail] 补查。
+  ///
+  /// `comm` 里带设备指纹，并用 `GetSession` 换匿名会话——歌词接口本身不受
+  /// 搜索那套 2001 风控影响，但带上更稳。
+  ///
+  /// 解密后**同时产出两份**：标准 LRC 正文 + Enhanced LRC 逐字。
   Future<
       ({
         String? syncedLyrics,
         String? plainLyrics,
         String? romaLyrics,
         String? tokenLyrics,
-      })?> _lyricMusicu(String mid) async {
+      })?> _lyricMusicu(
+    String mid, [
+    OnlineLyricCandidate? candidate,
+  ]) async {
+    final comm = await _sessionComm();
+    final detail = await _resolveDetail(mid, candidate);
+    if (detail == null) return null;
+
     final resp = await dio.post(
       musicuUrl,
       data: {
-        'comm': {'ct': '19', 'cv': '1859', 'uin': '0'},
-        'req': {
+        'comm': comm,
+        'request': {
           'method': 'GetPlayLyricInfo',
           'module': 'music.musichallSong.PlayLyricInfo',
-          'param': {'songMID': mid, 'trans': 1},
+          'param': {
+            'songID': detail.id,
+            'songName': _b64Raw(detail.title),
+            'singerName': _b64Raw(detail.singer),
+            'albumName': _b64Raw(detail.album),
+            'interval': detail.intervalSec,
+            'crypt': 1,
+            'qrc': 1,
+            'qrc_t': 0,
+            'lrc_t': 0,
+            'roma': 1,
+            'roma_t': 0,
+            'trans': 1,
+            'trans_t': 0,
+            'ct': 19,
+            'cv': 2111,
+            'type': 0,
+          },
         },
       },
       options: Options(contentType: Headers.jsonContentType),
     );
-    final data = _asMap(resp.data);
-    if (data == null) return null;
-    final req = data['req'];
+    final body = _asMap(resp.data);
+    final req = body?['request'] ?? body?['req'];
     if (req is! Map || req['code'] != 0) return null;
     final d = req['data'];
     if (d is! Map) return null;
 
-    // 逐字数据：优先看明文 `qrc` 字段，其次看 `crypt≠0` 的加密 `lyric`。
-    //
-    // 实测（2026-12）当前公开接口对抽样歌曲恒返回 `crypt=0` 且 `qrc` 为空
-    // 占位，即**基本拿不到逐字**。这里仍两条都试，是为接口将来变化留路。
+    // `qrc_t` 非零表示有加密逐字；`lrc_t` 为行级版本的更新时间。
+    // 有 qrc_t 时 `lyric` 是 QRC 密文，解一次同时得到 LRC 与逐字。
+    final hasQrc = (d['qrc_t'] is num && d['qrc_t'] != 0);
     final crypt = d['crypt'];
     final encrypted = crypt is num && crypt != 0;
-    final tokenLyrics = _extractQrcTokens(d);
+    final lyricRaw = _str(d['lyric']);
 
-    // 加密态下 `lyric` 是密文，不能当明文正文用——正文留给旧接口（它回
-    // 明文 LRC）。这是既有的回落语义，不要因为取逐字而改变。
-    if (encrypted) {
-      if (tokenLyrics == null) return null;
-      return (
-        syncedLyrics: null,
-        plainLyrics: null,
-        romaLyrics: null,
-        tokenLyrics: tokenLyrics,
-      );
+    if ((hasQrc || encrypted) && lyricRaw.isNotEmpty) {
+      final decoded = _decodeQrcBoth(lyricRaw, _b64(d['trans']));
+      if (decoded != null) return decoded;
+      // 解不开就交给旧接口（它回明文）——绝不能把密文当正文用。
+      return null;
     }
 
-    final lyric = _b64(d['lyric']);
-    if (lyric.isEmpty && tokenLyrics == null) return null;
-    final base = _mapLyric(lyric, _b64(d['trans']));
-    return (
-      syncedLyrics: base.syncedLyrics,
-      plainLyrics: base.plainLyrics,
-      romaLyrics: base.romaLyrics,
-      tokenLyrics: tokenLyrics,
-    );
+    // 无 QRC：按旧口径读明文/纯文本。
+    final lyric = _b64(lyricRaw);
+    if (lyric.isEmpty) return null;
+    return _mapLyric(lyric, _b64(d['trans']));
   }
 
-  /// 从返回值里取逐字数据（Enhanced LRC）。取不到返回 null。
+  /// 解 QRC 密文 → (LRC 正文, Enhanced LRC 逐字)。
   ///
-  /// 两条路：明文的 `qrc` 字段（少数情况有内容），或 `crypt≠0` 时对
-  /// `lyric` 解密。任一成功即用。
-  static String? _extractQrcTokens(Map<dynamic, dynamic> d) {
-    // 1) 明文 qrc 字段。实测通常只有 1 个字符（空占位）。
-    final plainQrc = _str(d['qrc']);
-    if (plainQrc.trim().length > 8) {
-      final tokens = qrcToEnhancedLrc(_extractQrcContentOrSelf(plainQrc));
-      if (tokens != null) return tokens;
-    }
-    // 2) crypt≠0：解密 lyric。
-    final crypt = d['crypt'];
-    if (crypt is num && crypt != 0) {
-      final enhanced = _decodeQrcTokens(_str(d['lyric']));
-      if (enhanced != null) return enhanced;
-    }
-    return null;
-  }
-
-  /// qrc 字段可能是 XML 外壳，也可能直接是 LyricContent 正文。
-  static String _extractQrcContentOrSelf(String raw) =>
-      extractQrcLyricContent(raw) ?? raw;
-
-  /// 解 QRC 密文 → Enhanced LRC。任何失败返回 null。
-  static String? _decodeQrcTokens(String encrypted) {
-    if (encrypted.trim().isEmpty) return null;
+  /// 两份来自同一份 `LyricContent`：正文由段文本拼接、逐字保留内联时间。
+  /// 这样即使客户端不支持逐字，标准 LRC 也照常可用。
+  static ({
+    String? syncedLyrics,
+    String? plainLyrics,
+    String? romaLyrics,
+    String? tokenLyrics,
+  })? _decodeQrcBoth(String encrypted, String trans) {
     try {
       final xml = qrcDecrypt(encrypted);
       final content = extractQrcLyricContent(xml);
-      return qrcToEnhancedLrc(content);
+      final lrc = qrcToLrc(content);
+      if (lrc == null) return null;
+      return (
+        syncedLyrics: trans.isEmpty ? lrc : mergeLyricTranslation(lrc, trans),
+        plainLyrics: null,
+        romaLyrics: null,
+        tokenLyrics: qrcToEnhancedLrc(content),
+      );
     } catch (_) {
       return null;
     }
   }
 
+  /// 匿名会话的 `comm`（`GetSession` 换 uid/sid/userip）。
+  ///
+  /// 失败时降级为基础 `comm`：歌词接口本身不强制会话，带上只是稳定性更好。
+  /// 结果缓存在 [_session] 里，避免每次取词都多一次请求。
+  Map<String, Object?>? _session;
+  Future<Map<String, Object?>> _sessionComm() async {
+    final cached = _session;
+    if (cached != null) return cached;
+    final base = <String, Object?>{
+      'ct': 11,
+      'cv': '1003006',
+      'v': '1003006',
+      'os_ver': '15',
+      'phonetype': '24122RKC7C',
+      // 设备指纹：QQ 侧对匿名请求的风控依赖这些字段的形态。
+      'rom':
+          'Redmi/miro/miro:15/AE3A.240806.005/OS2.0.105.0.VOMCNXM:user/release-keys',
+      'tmeAppID': 'qqmusiclight',
+      'nettype': 'NETWORK_WIFI',
+      'udid': '0',
+    };
+    try {
+      final resp = await dio.post(
+        musicuUrl,
+        data: {
+          'comm': base,
+          'request': {
+            'method': 'GetSession',
+            'module': 'music.getSession.session',
+            'param': {'caller': 0, 'uid': '0', 'vkey': 0},
+          },
+        },
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      final session = _asMap(resp.data)?['request']?['data']?['session'];
+      if (session is Map) {
+        base['uid'] = session['uid'];
+        base['sid'] = session['sid'];
+        base['userip'] = session['userip'];
+      }
+    } catch (_) {
+      // 取会话失败不影响取词，用基础 comm 继续。
+    }
+    return _session = base;
+  }
+
+  /// 解析取词所需的元数据：优先用候选自带的信息，缺失才查详情。
+  ///
+  /// 搜索阶段已经拿到 `songid` / 歌名 / 歌手 / 专辑 / 时长，直接用可以
+  /// **省掉一次** `fcg_play_single_song` 请求（候选常来自搜索结果）。
+  Future<_QqSongDetail?> _resolveDetail(
+      String mid, OnlineLyricCandidate? candidate) async {
+    if (candidate != null && candidate.numericId != null) {
+      return _QqSongDetail(
+        id: candidate.numericId!,
+        title: candidate.trackName,
+        singer: candidate.artistName,
+        album: candidate.albumName,
+        intervalSec: (candidate.durationSec ?? 0).round(),
+      );
+    }
+    return _songDetail(mid);
+  }
+
+  /// 曲目详情（数字 songID + base64 元数据所需的原始字段）。
+  ///
+  /// 复用现有 `fcg_play_single_song`：一次请求同时给出 id / 歌名 / 歌手 /
+  /// 专辑 / 时长，正好是歌词接口要的全部参数。
+  final Map<String, _QqSongDetail> _detailCache = {};
+  Future<_QqSongDetail?> _songDetail(String mid) async {
+    final cached = _detailCache[mid];
+    if (cached != null) return cached;
+    try {
+      final resp = await dio.get(
+        '$apiBase/v8/fcg-bin/fcg_play_single_song.fcg',
+        queryParameters: {'songmid': mid, 'format': 'json'},
+      );
+      final data = _asMap(resp.data)?['data'];
+      if (data is! List || data.isEmpty) return null;
+      final t = data.first;
+      if (t is! Map) return null;
+      final id = t['id'];
+      if (id is! num) return null;
+      final singers = t['singer'];
+      final detail = _QqSongDetail(
+        id: id.toInt(),
+        title: _str(t['name']).isEmpty ? _str(t['title']) : _str(t['name']),
+        singer: singers is List
+            ? singers
+                .whereType<Map>()
+                .map((e) => _str(e['name']))
+                .where((e) => e.isNotEmpty)
+                .join('/')
+            : '',
+        album: t['album'] is Map ? _str((t['album'] as Map)['name']) : '',
+        intervalSec: (t['interval'] is num) ? (t['interval'] as num).toInt() : 0,
+      );
+      _detailCache[mid] = detail;
+      return detail;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// base64（UTF-8），QQ 的 `songName`/`singerName`/`albumName` 用这个编码。
+  static String _b64Raw(String s) => base64.encode(utf8.encode(s));
   Future<
       ({
         String? syncedLyrics,
@@ -495,4 +619,25 @@ class QqProvider {
       return s;
     }
   }
+}
+
+/// 曲目详情：歌词接口所需的数字 ID 与元数据。
+///
+/// QQ 的 `GetPlayLyricInfo` 要 `songID`（数字）+ base64 的歌名/歌手/专辑 +
+/// 秒级时长；而我们的候选只有 `songmid`（字符串）。这些字段由
+/// `fcg_play_single_song` 一次给出，故整体缓存。
+class _QqSongDetail {
+  final int id;
+  final String title;
+  final String singer;
+  final String album;
+  final int intervalSec;
+
+  const _QqSongDetail({
+    required this.id,
+    required this.title,
+    required this.singer,
+    required this.album,
+    required this.intervalSec,
+  });
 }

@@ -119,4 +119,42 @@ void main() {
             ? false
             : '缺少本地样本 test/qrc_sample.txt');
   });
+
+  group('yrc → 标准 LRC（与逐字同源产出）', () {
+    test('剥掉段括号，只留行时间与文本', () {
+      expect(
+        yrcToLrc('[12000,1300](12000,400,0)Hel(12400,300,0)lo'),
+        '[00:12.00]Hello',
+      );
+    });
+
+    test('中日文逐字同样可转行级', () {
+      expect(
+        yrcToLrc('[5000,900](5000,300,0)あ(5300,300,0)い(5600,300,0)う'),
+        '[00:05.00]あいう',
+      );
+    });
+
+    test('元信息行原样保留', () {
+      expect(
+        yrcToLrc('[ti:标题]\n[0,1000](0,1000,0)作词 : X'),
+        '[ti:标题]\n[00:00.00]作词 : X',
+      );
+    });
+
+    test('与 yrcToEnhancedLrc 的行文本完全一致', () {
+      const raw = '[11000,12960](11000,890,0)誰(11890,9800,0)が(21690,400,0)袖';
+      final lrc = yrcToLrc(raw)!;
+      final elrc = yrcToEnhancedLrc(raw)!;
+      // 去掉 ELRC 的内联标签后，两份的行文本必须相同。
+      final stripped = elrc.replaceAll(RegExp(r'<[^>]*>'), '');
+      expect(stripped, lrc);
+    });
+
+    test('空值返回 null', () {
+      expect(yrcToLrc(null), isNull);
+      expect(yrcToLrc(''), isNull);
+      expect(yrcToLrc('[1000,500]'), isNull);
+    });
+  });
 }
