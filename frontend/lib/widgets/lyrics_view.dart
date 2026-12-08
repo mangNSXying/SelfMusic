@@ -617,25 +617,10 @@ class _LyricRowText extends StatelessWidget {
 
   static const Duration _fade = Duration(milliseconds: 200);
 
-  /// 未唱部分的颜色：参考桌面歌词「伪逐字」的思路（同字重同字号，只靠
-  /// 颜色拉开层次），但落点不同。
-  ///
-  /// 桌面歌词浮在任意桌面背景上，未唱色直接是强调色 0x88 alpha。歌词页贴
-  /// 在主题 surface 上，纯降 alpha 有个绕不开的两难（实测对比度）：
-  /// - 深色主题：alpha 0.38 时未唱vs背景仅 2.05（接近不可读）；
-  ///   提到 0.62 又让未唱vs已唱只剩 1.39（层次糊掉）。
-  ///
-  /// 症结是「只沿 alpha 一个维度调」——它同时影响两个对比度且方向相反。
-  /// 改成**沿亮度下压 0.40**：这是实测的平衡点，未唱vs已唱 1.89（优于旧
-  /// 方案 1.84）、vs 深色背景 1.99（与旧方案持平）、浅色主题下两项都更好。
-  /// 下压更多会让深色下未唱色接近背景（0.48 时仅 1.65）。
+  /// 未唱部分的颜色：主色的低透明度版本（保留色相，亮度差异明显）。
   Color _unsungColor(Color base) {
-    final hsl = HSLColor.fromColor(base);
-    return hsl
-        .withLightness((hsl.lightness - 0.40).clamp(0.0, 1.0))
-        // 同时降饱和度，避免暗调下颜色发脏。
-        .withSaturation((hsl.saturation * 0.72).clamp(0.0, 1.0))
-        .toColor();
+    // 用 alpha 而非混合，保证在任意背景下都能看出「未唱」是暗的。
+    return base.withValues(alpha: base.a * 0.38);
   }
 
   @override
