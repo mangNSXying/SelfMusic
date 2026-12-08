@@ -461,4 +461,87 @@ void main() {
       dir.deleteSync(recursive: true);
     } catch (_) {}
   });
+
+  testWidgets('歌词子窗：有逐字数据时出现「逐字歌词」页签并可切换', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]Hello\n');
+      await direct.index.setTokens(
+          'local:info', '/music/a.flac', '[00:01.00]<00:01.00>He<00:01.30>llo');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    await tester.tap(find.textContaining('点击查看/编辑'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('逐字歌词'), findsOneWidget, reason: '有数据时页签应出现');
+    await tester.tap(find.text('逐字歌词'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('<00:01.00>He'), findsOneWidget,
+        reason: '切到逐字页应看到 Enhanced LRC');
+  });
+
+  testWidgets('歌词子窗：无逐字数据时不出现「逐字歌词」页签', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index
+          .setLyrics('local:info', '/music/a.flac', '[00:01.00]只有正文\n');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    await tester.tap(find.textContaining('点击查看/编辑'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('逐字歌词'), findsNothing, reason: '没有数据就不该出现页签');
+  });
+
+  testWidgets('歌词子窗：有罗马音时可编辑并保存', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index
+          .setLyrics('local:info', '/music/a.flac', '[00:01.00]Hello\n');
+      await direct.index
+          .setRomaji('local:info', '/music/a.flac', '[00:01.00]hai\n');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    await tester.tap(find.textContaining('点击查看/编辑'));
+    await tester.pumpAndSettle();
+
+    // 罗马音页签应与浏览窗一致地出现。
+    expect(find.text('罗马音'), findsOneWidget, reason: '编辑窗也要有罗马音入口');
+    await tester.tap(find.text('罗马音'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('hai'), findsOneWidget);
+
+    // 改成新内容并保存。
+    await tester.enterText(
+        find.byType(TextField).first, '[00:01.00]hello-romaji\n');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pumpAndSettle();
+
+    expect(direct.index.romajiOf('local:info', '/music/a.flac'),
+        contains('hello-romaji'), reason: '罗马音编辑应落库');
+    expect(direct.index.lyricsOf('local:info', '/music/a.flac'),
+        contains('Hello'), reason: '正文不应被罗马音页的编辑影响');
+  });
 }

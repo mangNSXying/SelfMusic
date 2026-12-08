@@ -67,32 +67,42 @@ void main() {
     expect(backfilled!.hasContent, isTrue);
   });
 
-  testWidgets('歌词详情：罗马音属于本次保存内容，需一并原样展示', (tester) async {
-    // 直接构造带罗马音的候选：initState 就会渲染，无需取词。
+  testWidgets('歌词详情：罗马音与逐字各占一个分组，切换后可见', (tester) async {
     await tester.pumpWidget(_host(LyricDetailDialog(
-      key: const ValueKey('with-romaji'),
-      candidate: _cand(synced: '[00:01.00]さよなら\n')
-          .withLyrics(romaLyrics: '[00:01.00]sayonara\n'),
-      ensure: (c) async => c,
-    )));
-    await tester.pumpAndSettle();
-    final text = _fieldText(tester);
-    expect(text, contains('さよなら'));
-    expect(text, contains('sayonara'), reason: '罗马音不展示就是信息不全');
-  });
-
-  testWidgets('歌词详情：逐字数据也属于保存内容，需原样展示', (tester) async {
-    await tester.pumpWidget(_host(LyricDetailDialog(
-      key: const ValueKey('with-tokens'),
+      key: const ValueKey('with-tabs'),
       candidate: _cand(synced: '[00:01.00]Hello\n').withLyrics(
+        romaLyrics: '[00:01.00]hai',
         tokenLyrics: '[00:01.00]<00:01.00>He<00:01.30>llo',
       ),
       ensure: (c) async => c,
     )));
     await tester.pumpAndSettle();
-    final text = _fieldText(tester);
-    expect(text, contains('Hello'));
-    expect(text, contains('<00:01.00>He'), reason: '逐字标签需原样可见');
+
+    // 默认在「歌词」页。
+    expect(find.text('歌词'), findsWidgets);
+    expect(_fieldText(tester), contains('Hello'));
+
+    // 切到罗马音。
+    await tester.tap(find.text('罗马音'));
+    await tester.pumpAndSettle();
+    expect(_fieldText(tester), contains('hai'));
+
+    // 切到逐字。
+    await tester.tap(find.text('逐字歌词'));
+    await tester.pumpAndSettle();
+    expect(_fieldText(tester), contains('<00:01.00>He'));
+  });
+
+  testWidgets('歌词详情：只有一个分组时不显示页签', (tester) async {
+    await tester.pumpWidget(_host(LyricDetailDialog(
+      key: const ValueKey('one-section'),
+      candidate: _cand(synced: '[00:01.00]只有正文\n'),
+      ensure: (c) async => c,
+    )));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TabBar), findsNothing, reason: '单组不必多一层壳');
+    expect(_fieldText(tester), contains('只有正文'));
   });
 
   testWidgets('歌词详情：已有正文不再取词', (tester) async {

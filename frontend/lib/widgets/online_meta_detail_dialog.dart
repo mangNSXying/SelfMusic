@@ -21,8 +21,13 @@ import '../services/online_meta/online_meta_models.dart';
 import '../utils/duration_format.dart';
 import '../utils/zh_variant.dart';
 import 'app_dialog_actions.dart';
+import 'lyric_section_tabs.dart';
 import '../theme/app_spacing.dart';
 
+/// 歌词详情窗：只读展示候选的多份歌词表示（歌词 / 罗马音 / 逐字）。
+///
+/// 分组定义与编辑窗共用 [LyricSection]（见 `lyric_section_tabs.dart`），
+/// 保证两处「有哪些组、什么顺序、什么时候出现」完全一致。
 class LyricDetailDialog extends StatefulWidget {
   final OnlineLyricCandidate candidate;
 
@@ -47,17 +52,32 @@ class LyricDetailDialog extends StatefulWidget {
   State<LyricDetailDialog> createState() => _LyricDetailDialogState();
 }
 
-class _LyricDetailDialogState extends State<LyricDetailDialog> {
+class _LyricDetailDialogState extends State<LyricDetailDialog>
+    with SingleTickerProviderStateMixin {
   late OnlineLyricCandidate _c;
   late final TextEditingController _text;
   bool _loading = false;
   String _error = '';
 
+  /// 分组切换控制器。分组数量在取词后可能变化（首次取词才拿到逐字），
+  /// 而 TabController 的 length 不可变，故非 final、按需重建。
+  ///
+  /// 用分组而非把所有内容拼在一起：逐字数据往往比正文长数倍，拼在一起既难
+  /// 读也难单独复制。没有内容的分组不出现。
+  late TabController _tabs;
+
+  /// 当前可用的分组（按固定顺序），空组不参与。
+  List<LyricSection> _sections = const [];
+  int _sectionIndex = 0;
+
   @override
   void initState() {
     super.initState();
     _c = widget.candidate;
-    _text = TextEditingController(text: _renderLyrics(_c));
+    _sections = _sectionsOf(_c);
+    _tabs = TabController(length: _sections.length, vsync: this);
+    _text = TextEditingController(text: _bodyOf(_sectionIndex));
+    _tabs.addListener(_onTabChanged);
     if (!_c.hasContent) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _load();
@@ -67,33 +87,57 @@ class _LyricDetailDialogState extends State<LyricDetailDialog> {
 
   @override
   void dispose() {
+    _tabs.removeListener(_onTabChanged);
+    _tabs.dispose();
     _text.dispose();
     super.dispose();
   }
 
-  /// 正文变化（首次取词/重试）后同步到只读文本框。
-  void _syncText() {
-    final text = _renderLyrics(_c);
-    if (_text.text != text) _text.text = text;
+  void _onTabChanged() {
+    if (!mounted || _tabs.indexIsChanging) return;
+    if (_tabs.index == _sectionIndex) return;
+    setState(() => _sectionIndex = _tabs.index);
+    _syncText();
   }
 
-  /// 原样展示候选正文——**忠实信源，不做任何投影**。
-  ///
-  /// 与「歌词」编辑窗口同口径：时间标签、`[ti:]/[ar:]/[al:]/[by:]` 元信息、
-  /// 首个时间标签前的 `作词/作曲` 块、纯时间行、`原文 / 译文` 分隔符全部
-  /// 原样保留。任何有损处理（去时间轴、拆译文、丢元信息）只应发生在展示层
-  /// （歌词页、桌面歌词），这里若也处理，用户就看不到即将保存的真实内容。
-  ///
-  /// 罗马音（`romalrc`）与逐字（Enhanced LRC，来自 yrc / QRC）同属本次要
-  /// 保存的信息，按「正文 → 罗马音 → 逐字」顺序原样附在末尾。藏起来就是
-  /// 信息不全。
-  static String _renderLyrics(OnlineLyricCandidate c) {
-    final parts = <String>[
-      c.saveContent,
-      (c.romaLyrics ?? '').trim(),
-      (c.tokenLyrics ?? '').trim(),
-    ].where((e) => e.isNotEmpty).toList();
-    return parts.join('\n');
+  /// 有内容的分组（顺序固定：歌词 → 罗马音 → 逐字）。
+  static List<LyricSection> _sectionsOf(OnlineLyricCandidate c) =>
+      lyricSectionsOf(
+        content: c.saveContent,
+        romaji: c.romaLyrics,
+        tokens: c.tokenLyrics,
+      );
+
+  /// 当前分组的原文（**不做任何投影**：与编辑窗口同口径，忠实信源）。
+  String _bodyOf(int index) {
+    if (_sections.isEmpty) return '';
+    final s = _sections[index.clamp(0, _sections.length - 1)];
+    return switch (s) {
+      LyricSection.lyrics => _c.saveContent,
+      LyricSection.romaji => (_c.romaLyrics ?? '').trim(),
+      LyricSection.tokens => (_c.tokenLyrics ?? '').trim(),
+    };
+  }
+
+  /// 正文变化（首次取词/重试）后：重建分组并按当前页同步文本。
+  void _syncText() {
+    final sections = _sectionsOf(_c);
+    if (!sameLyricSections(sections, _sections)) {
+      // 分组数量变了（如首次取词后突然有了逐字）：重建 TabController。
+      final old = _tabs;
+      setState(() {
+        _sections = sections;
+        _sectionIndex = 0;
+      });
+      // TabController 的 length 不可变，只能换一个实例。
+      _tabs.removeListener(_onTabChanged);
+      old.dispose();
+      _tabs = TabController(length: sections.length, vsync: this)
+        ..addListener(_onTabChanged);
+      _sectionIndex = 0;
+    }
+    final text = _bodyOf(_sectionIndex);
+    if (_text.text != text) _text.text = text;
   }
 
   Future<void> _load() async {
@@ -163,6 +207,8 @@ class _LyricDetailDialogState extends State<LyricDetailDialog> {
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.65)),
             ),
             const Divider(height: 16),
+            LyricSectionTabs(controller: _tabs, sections: _sections),
+            if (_sections.length > 1) const SizedBox(height: kSpace8),
             Expanded(child: _body()),
           ],
         ),
@@ -183,7 +229,8 @@ class _LyricDetailDialogState extends State<LyricDetailDialog> {
     if (_loading && !_c.hasContent) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (!_c.hasContent) {
+    // 只有「歌词」分组为空才提示无正文；罗马音/逐字为空的分组压根不出现。
+    if (!_c.hasContent && _sectionIndex == 0) {
       return Center(
         child: Text(_error.isEmpty ? '该候选暂无歌词正文' : _error,
             textAlign: TextAlign.center),
