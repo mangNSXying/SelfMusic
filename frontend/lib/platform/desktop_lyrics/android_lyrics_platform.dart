@@ -23,6 +23,9 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
   @override
   bool get supportsMultiColumn => false;
 
+  /// 真实 Canvas 绘制，可在栏内平移超长文字。
+  @override
+  bool get supportsTextScroll => true;
 
   bool _showing = false;
 

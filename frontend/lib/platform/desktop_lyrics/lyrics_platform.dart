@@ -54,6 +54,17 @@ abstract class DesktopLyricsPlatform {
   /// 其余自绘平台为 true。
   bool get supportsMultiColumn;
 
+  /// 是否支持「超长歌词按进度横向滚动」。
+  ///
+  /// 滚动要求整行文字都在可见画布内。Android 悬浮层的窗口是 matchParent
+  /// 全屏、绘制是真实 Canvas（`CustomPaint` 默认不裁剪溢出内容），因此可以
+  /// 直接在 Dart 侧平移绘制。
+  ///
+  /// Windows / Linux 走「Dart 出位图 → 原生贴图」：位图尺寸就是面板尺寸，
+  /// 超出部分在光栅化时就被画布裁掉，滚动只会露出空白。要让它们支持滚动，
+  /// 必须让位图比窗口宽、由原生按偏移采样——那是原生侧的改造，本期不做，
+  /// 这两端继续用省略号截断。
+  bool get supportsTextScroll;
 
   /// 是否需要（以及是否已获得）跨应用悬浮权限。
   ///

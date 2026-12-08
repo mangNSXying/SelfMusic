@@ -58,6 +58,9 @@ class OhosLyricsPlatform implements DesktopLyricsPlatform {
   @override
   bool get supportsMultiColumn => false;
 
+  /// 系统组件自绘，无滚动可调。
+  @override
+  bool get supportsTextScroll => false;
 
   @override
   Future<bool> hasPermission() async => true;

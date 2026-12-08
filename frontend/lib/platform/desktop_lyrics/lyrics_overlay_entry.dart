@@ -188,6 +188,8 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
         lineProgress: _progress,
         playing: _playing,
         karaoke: _highlightMode == 1,
+        // 真实 Canvas 绘制：超长句按进度横向滚动，不截断。
+        textScroll: true,
         currentOnLeft: _currentOnLeft,
         fontFamily: _fontFamily,
         toolbarVisible: _toolbarVisible,

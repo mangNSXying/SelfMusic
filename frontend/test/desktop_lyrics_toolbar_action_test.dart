@@ -25,6 +25,8 @@ class _EventPlatform implements DesktopLyricsPlatform {
   @override
   bool get supportsMultiColumn => true;
 
+  @override
+  bool get supportsTextScroll => true;
 
   @override
   Future<bool> hasPermission() async => true;

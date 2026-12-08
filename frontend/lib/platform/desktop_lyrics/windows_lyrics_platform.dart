@@ -210,6 +210,8 @@ class WindowsLyricsPlatform
   @override
   bool get supportsMultiColumn => true;
 
+  @override
+  bool get supportsTextScroll => false;
 
   @override
   Future<bool> hasPermission() async => true;

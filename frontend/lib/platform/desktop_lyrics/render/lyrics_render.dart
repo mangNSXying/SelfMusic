@@ -187,6 +187,7 @@ class LyricsRenderSpec {
     this.playing = false,
     this.karaoke = false,
     this.currentOnLeft = true,
+    this.textScroll = false,
     this.fontFamily,
     this.toolbarVisible = false,
     this.toolbarActions = const [],
@@ -213,6 +214,12 @@ class LyricsRenderSpec {
   /// 当前句在左（「自动交替」由控制器按句翻转后随帧下发）。
   final bool currentOnLeft;
 
+  /// 是否允许超长句横向滚动（仅真实 Canvas 平台，见
+  /// `DesktopLyricsPlatform.supportsTextScroll`）。
+  ///
+  /// 为 false 时走省略号截断——位图管线会把超出画布的部分裁掉，硬滚只会
+  /// 露出空白。
+  final bool textScroll;
 
   /// Flutter 侧家族名（自定义字体为 `SelfMusicCustomFont_<digest>`）。
   ///
@@ -245,6 +252,7 @@ class LyricsColumnBox {
     this.subDim,
     this.subOffset,
     required this.karaoke,
+    this.clipRect,
   });
 
   /// 主色文字（已唱/整行高亮）。
@@ -264,6 +272,11 @@ class LyricsColumnBox {
   /// 是否按进度裁剪（只有当前句 + 伪逐字模式为 true）。
   final bool karaoke;
 
+  /// 主句的可见窗口：非空时绘制主句需裁到这个矩形内。
+  ///
+  /// 仅当文字超出栏宽、需要横向滚动时才有值。译文不参与滚动（它按栏宽
+  /// 独立排版，超长仍是省略号）。
+  final Rect? clipRect;
 
   double get height => main.height + (sub == null ? 0 : sub!.height);
 }
@@ -430,19 +443,28 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
   // （文档口径：相对 inactiveColor 的**额外**淡化比例）。
   final nextColor = _fade(Color(style.inactiveColor), style.nextLineOpacity);
 
-  TextPainter layoutText(String text, TextStyle st) => TextPainter(
+  TextPainter layoutText(String text, TextStyle st,
+          {bool allowOverflow = false}) =>
+      TextPainter(
         text: TextSpan(text: text, style: st),
         textDirection: TextDirection.ltr,
         maxLines: 1,
-        ellipsis: '…',
+        // 允许溢出的栏不做省略号截断：完整排版后由绘制阶段做横向滚动。
+        ellipsis: allowOverflow ? null : '…',
         textWidthBasis: TextWidthBasis.longestLine,
-      )..layout(maxWidth: colW);
+      )..layout(maxWidth: allowOverflow ? double.infinity : colW);
 
   final mainColor = Color(style.textColor);
   final dimColor = Color(style.inactiveColor);
 
-  final curMain = layoutText(mainText, mainStyle.copyWith(color: mainColor));
-  final curDim = layoutText(mainText, mainStyle.copyWith(color: dimColor));
+  // 当前句是否完整排版（不截断）：只有真实 Canvas 平台能滚动，位图管线
+  // 必须继续截断，否则超出画布的部分在光栅化时就被裁掉。
+  final allowOverflow = spec.textScroll;
+  final curMain =
+      layoutText(mainText, mainStyle.copyWith(color: mainColor),
+          allowOverflow: allowOverflow);
+  final curDim = layoutText(mainText, mainStyle.copyWith(color: dimColor),
+      allowOverflow: allowOverflow);
   // 当前句的译文跟随高亮：整行模式下直接用主色；伪逐字模式下也有一份
   // 主色版本，由绘制阶段按行内进度做同样的裁剪（与主句口径一致）。
   final curSub = hasTranslation
@@ -517,8 +539,15 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     required bool karaoke,
     required bool alignLeft,
     required double colX,
+    bool scrollable = false,
   }) {
-    final mainX = alignLeft ? colX : colX + colW - main.width;
+    // 可滚动栏：文字完整排版后可能超出栏宽。按当前行内进度把「超出量」
+    // 线性映射成横向偏移——唱到 0% 显示开头，唱到 100% 正好露出末尾。
+    //
+    // 这就是「播放并滚动」的语义：进度即滚动位置，不需要独立动画状态。
+    final overflow = scrollable ? math.max(main.width - colW, 0.0) : 0.0;
+    final scroll = overflow * spec.lineProgress.clamp(0.0, 1.0);
+    final mainX = alignLeft ? colX - scroll : colX + colW - main.width + scroll;
     final mainY = contentTop + (contentH - columnHeight(main, sub)) / 2;
     columns.add(LyricsColumnBox(
       main: main,
@@ -533,6 +562,10 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
               mainY + main.height + style.lineGap,
             ),
       karaoke: karaoke,
+      // 栏内可见区：绘制时裁到这个矩形，滚动才有「窗口」效果。
+      clipRect: overflow > 0
+          ? Rect.fromLTWH(colX, mainY - 2, colW, main.height + 4)
+          : null,
     ));
   }
 
@@ -547,6 +580,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
       karaoke: spec.karaoke,
       alignLeft: currentOnLeft,
       colX: currentOnLeft ? leftX : rightX,
+      scrollable: allowOverflow,
     );
     addColumn(
       main: nextMain,
@@ -561,7 +595,12 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
   } else {
     // 单句：整行居中（与 Android 单列、旧原生 textAlign 默认值一致）。
     //
-    final mainX = kLyricsPaddingH + (areaW - curMain.width) / 2;
+    // 超长时同样按进度横向滚动：居中排版下滚动偏移范围是
+    // `main.width - areaW`，唱到 0% 露出开头、100% 露出末尾。
+    final overflow =
+        allowOverflow ? math.max(curMain.width - areaW, 0.0) : 0.0;
+    final scroll = overflow * spec.lineProgress.clamp(0.0, 1.0);
+    final mainX = kLyricsPaddingH + (areaW - curMain.width) / 2 + scroll;
     final mainY = contentTop + (contentH - curMain.height) / 2;
     columns.add(LyricsColumnBox(
       main: curMain,
@@ -576,6 +615,10 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
               mainY + curMain.height + style.lineGap,
             ),
       karaoke: spec.karaoke,
+      clipRect: overflow > 0
+          ? Rect.fromLTWH(
+              kLyricsPaddingH, mainY - 2, areaW, curMain.height + 4)
+          : null,
     ));
   }
 
@@ -740,6 +783,14 @@ void _paintColumn(
     strokePainter.paint(canvas, offset);
   }
 
+  // 滚动窗口：文字超出栏宽时裁到可见区（滚动效果靠主句偏移实现）。
+  // 所有图层都要裁——否则 base/top 两层的溢出部分会画到栏外。
+  final clip = column.clipRect;
+  if (clip != null) {
+    canvas.save();
+    canvas.clipRect(clip);
+  }
+
   switch (layer) {
     case LyricsBitmapLayer.top:
       // 覆盖层只画已唱色文字，**不裁剪**：`[0, split)` 的裁剪由原生按
@@ -818,6 +869,7 @@ void _paintColumn(
       }
   }
 
+  if (clip != null) canvas.restore();
 }
 
 /// [CustomPaint] 用的绘制器（Android 悬浮层、预览）。
