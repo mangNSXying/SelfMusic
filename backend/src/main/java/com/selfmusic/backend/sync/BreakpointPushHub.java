@@ -140,11 +140,11 @@ public class BreakpointPushHub {
             try {
                 entry.getValue().send(SseEmitter.event().comment("ping"));
             } catch (Exception e) {
+                // 写失败即死连接，只摘除。再调 complete() 会对已失败的响应二次 flush，
+                // 失败被 DeferredResult 吞下后触发 ASYNC 派发，刷出无意义的报错栈。
                 emitters.remove(entry.getKey(), entry.getValue());
-                try {
-                    entry.getValue().complete();
-                } catch (Exception ignored) {
-                }
+                log.debug("sync.sse heartbeat failed client={} err={}",
+                        entry.getKey(), e.toString());
             }
         }
     }
@@ -190,11 +190,8 @@ public class BreakpointPushHub {
             emitter.send(SseEmitter.event().name(event).data(json, MediaType.TEXT_PLAIN));
             return true;
         } catch (Exception e) {
+            // 同上：死连接不补 complete()，避免二次 flush 触发 ASYNC 派发。
             emitters.remove(clientId, emitter);
-            try {
-                emitter.complete();
-            } catch (Exception ignored) {
-            }
             log.debug("sync.sse send failed client={} event={} err={}",
                     clientId, event, e.toString());
             return false;

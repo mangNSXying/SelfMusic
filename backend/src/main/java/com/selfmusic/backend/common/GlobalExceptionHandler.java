@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.server.ResponseStatusException;
 
 @RestControllerAdvice
@@ -30,6 +31,17 @@ public class GlobalExceptionHandler {
         log.warn("ResponseStatusException [{}]: {}", status, msg);
         return ResponseEntity.status(e.getStatusCode())
                 .body(ApiResponse.error(status, msg));
+    }
+
+    /**
+     * 客户端已断开（SSE 被掐、浏览器取消长请求）时容器会重新派发异常到此。
+     * 响应早已提交甚至已不可写，此时既不能改状态码也不能写 JSON body——任何
+     * 写入尝试都会再次失败并刷出噪音栈（ApiResponse 无处可序列化）。此处只
+     * 静默结束请求，不记录、不写响应。
+     */
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleAsyncNotUsable(AsyncRequestNotUsableException e) {
+        log.debug("async request not usable: {}", e.getMessage());
     }
 
     @ExceptionHandler(Exception.class)
