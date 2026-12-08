@@ -18,6 +18,10 @@ class LyricsPlatformStub implements DesktopLyricsPlatform {
   bool get isSelfDrawn => false;
 
   @override
+  bool get supportsMultiColumn => false;
+
+
+  @override
   Future<bool> hasPermission() async => false;
 
   @override

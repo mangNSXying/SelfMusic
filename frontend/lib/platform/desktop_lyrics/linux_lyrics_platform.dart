@@ -103,6 +103,10 @@ class LinuxLyricsPlatform
   bool get isSelfDrawn => true;
 
   @override
+  bool get supportsMultiColumn => true;
+
+
+  @override
   Future<bool> hasPermission() async => true;
 
   @override

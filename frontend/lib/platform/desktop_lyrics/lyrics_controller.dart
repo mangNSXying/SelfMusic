@@ -80,6 +80,9 @@ class DesktopLyricsController extends ChangeNotifier {
 
   /// 桌面歌词是否由本应用自绘（决定样式类设置与锁定开关是否可用）。
   bool get isSelfDrawn => _platform.isSelfDrawn;
+
+  /// 是否支持多栏排版（「显示下一句」「当前句位置」）。
+  bool get supportsMultiColumn => _platform.supportsMultiColumn;
   bool get enabled => _enabled;
   bool get visible => _visible;
   bool get locked => _locked;
@@ -566,6 +569,9 @@ class DesktopLyricsController extends ChangeNotifier {
       // 字体：桌面端不再交给原生解析，Dart 绘制直接用 Flutter 家族名；
       // 这里同步到 style 上是为了让桌面平台层取到同一个值。
       fontFamily: _renderFontFamily,
+      // 单栏平台（Android）强制隐藏下一句：只是渲染期的覆盖，**不写回
+      // 设置**——该值随多设备同步，写回会污染桌面端的偏好。
+      showNextLine: _platform.supportsMultiColumn ? _style.showNextLine : false,
     ));
   }
 

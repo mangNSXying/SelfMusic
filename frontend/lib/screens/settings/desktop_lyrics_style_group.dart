@@ -72,6 +72,8 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
     // 不隐藏而是**整组置灰**：用户能看到这里有哪些可调项，也明白换到其它
     // 平台就有；直接隐藏会让人以为应用没有这个能力。
     final available = lyrics.isSelfDrawn;
+    // 单栏平台（Android）固定单句：排版类设置（下一句 / 当前句位置）置灰。
+    final multiColumn = lyrics.supportsMultiColumn;
 
     final style = _style;
     // 色点要显示**实际生效**的颜色：未手动指定时跟随全局强调色，
@@ -165,15 +167,20 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
             onTap: _pickWidth,
           ),
         ),
+        // 单栏平台（Android）固定单句：这两项置灰，避免用户调了却没效果。
+        // 用 `enabled` 而非隐藏——让用户知道该能力存在，只是本平台不适用。
         widget.anchor(
           '桌面歌词当前句位置',
           SettingsTile.value(
             title: '当前句位置',
-            description: style.currentSide == LyricsCurrentSide.auto
-                ? '每换一句左右互换'
-                : '左右双栏中当前句固定在一侧',
-            value: style.currentSide.label,
-            onTap: _pickCurrentSide,
+            description: multiColumn
+                ? (style.currentSide == LyricsCurrentSide.auto
+                    ? '每换一句左右互换'
+                    : '左右双栏中当前句固定在一侧')
+                : '本平台固定单句显示，无左右分栏',
+            value: multiColumn ? style.currentSide.label : '单句',
+            onTap: multiColumn ? _pickCurrentSide : null,
+            enabled: multiColumn,
           ),
         ),
         widget.anchor(
@@ -189,9 +196,12 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
           '桌面歌词显示下一句',
           SettingsTile.toggle(
             title: '显示下一句',
-            description: '在当前句下方淡化显示下一句',
-            value: style.showNextLine,
-            onChanged: (v) => _apply(style.copyWith(showNextLine: v)),
+            description: multiColumn
+                ? '在当前句下方淡化显示下一句'
+                : '本平台固定单句显示',
+            value: multiColumn && style.showNextLine,
+            onChanged:
+                multiColumn ? (v) => _apply(style.copyWith(showNextLine: v)) : null,
           ),
         ),
         widget.anchor(
@@ -258,7 +268,7 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
       const SettingsSectionHeader('桌面歌词'),
       if (!available)
         const SettingsGroupNote(
-          '当前平台使用系统自带的桌面歌词组件，样式与位置由系统决定，以下设置不生效',
+          '当前平台由系统接管桌面歌词（系统组件自绘并自行决定样式与位置），以下设置不适用',
         ),
     ];
     if (available) {

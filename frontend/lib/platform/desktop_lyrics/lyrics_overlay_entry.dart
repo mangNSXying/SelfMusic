@@ -204,24 +204,28 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
         // 属定位量而非内部间距，故不由 4pt 网格推导，见 DEVELOPER.md
         // 「间距与圆角 token」的孤例约定。
         padding: const EdgeInsets.only(bottom: kOverlayBottomInset),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapUp: (details) {
-            // 命中已显示的工具栏按钮则执行动作，否则展开工具栏。
-            // 命中矩形在隐藏时也会生成（桌面端复用布局），这里按可见性门控，
-            // 避免点歌词本体时误触发看不见的按钮。
-            final action = _toolbarVisible
-                ? layout.hitTestToolbar(details.localPosition)
-                : null;
-            if (action != null) {
-              _onAction(action);
-            } else {
-              _showToolbar();
-            }
-          },
-          child: CustomPaint(
-            size: Size(width, layout.height),
-            painter: _OverlayPainter(layout),
+        // 原生窗口高度是固定的条带值（不是全屏）。排版结果若超出会被裁掉，
+        // 这里用裁剪明确边界——同时避免布局溢出断言。
+        child: ClipRect(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (details) {
+              // 命中已显示的工具栏按钮则执行动作，否则展开工具栏。
+              // 命中矩形在隐藏时也会生成（桌面端复用布局），这里按可见性门控，
+              // 避免点歌词本体时误触发看不见的按钮。
+              final action = _toolbarVisible
+                  ? layout.hitTestToolbar(details.localPosition)
+                  : null;
+              if (action != null) {
+                _onAction(action);
+              } else {
+                _showToolbar();
+              }
+            },
+            child: CustomPaint(
+              size: Size(width, layout.height),
+              painter: _OverlayPainter(layout),
+            ),
           ),
         ),
       ),

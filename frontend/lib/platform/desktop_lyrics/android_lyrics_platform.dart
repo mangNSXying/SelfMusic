@@ -19,7 +19,23 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
   @override
   bool get isSelfDrawn => true;
 
+  /// 单句模式：悬浮窗铺满屏幕，双栏会让字幕区变窄且加大透明遮挡范围。
+  @override
+  bool get supportsMultiColumn => false;
+
+
   bool _showing = false;
+
+  /// 悬浮窗高度（逻辑像素）。
+  ///
+  /// 只覆盖「单句歌词 + 译文 + 工具栏 + 上下内边距」这一条带，**不能用
+  /// matchParent**——全屏透明窗口会把整块屏幕的触摸都吃掉（`focusPointer`
+  /// 只让窗口**外**的触摸透传，全屏就没有「窗口外」）。
+  ///
+  /// 取一个偏保守的固定值而非按实际排版精算：窗口创建时还没有帧数据，
+  /// 且窗口高度变化会带来重建成本。单句模式（`supportsMultiColumn=false`）
+  /// 下高度是确定的上界，够用。
+  static const int _overlayHeight = 190;
 
   @override
   Future<bool> hasPermission() => FlutterOverlayWindow.isPermissionGranted();
@@ -51,11 +67,19 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
     if (!_showing) {
       try {
         await FlutterOverlayWindow.showOverlay(
-          height: WindowSize.matchParent,
+          // **不要用 matchParent**：那会创建一个铺满屏幕的透明窗口，
+          // `defaultFlag` 只含 FLAG_NOT_FOCUSABLE（不含 NOT_TOUCHABLE），
+          // 整块透明区域都会吃掉触摸——用户点哪里都没反应。
+          //
+          // 高度取「单句歌词 + 工具栏」的估算值，配合下方 Alignment 贴底，
+          // 把窗口限制在真正有内容的条带内。
+          height: _overlayHeight,
           width: WindowSize.matchParent,
           alignment: OverlayAlignment.bottomCenter,
-          // 锁定 = 点击穿透（与桌面端的 clickThrough 语义对齐）。
-          flag: locked ? OverlayFlag.clickThrough : OverlayFlag.defaultFlag,
+          // 未锁定：FLAG_NOT_TOUCH_MODAL，窗口内可点（展开工具栏）、
+          // 窗口外透传给下层应用。
+          // 锁定：clickThrough（FLAG_NOT_TOUCHABLE），完全穿透。
+          flag: locked ? OverlayFlag.clickThrough : OverlayFlag.focusPointer,
           enableDrag: !locked,
           overlayTitle: '桌面歌词',
           overlayContent: '正在显示歌词',

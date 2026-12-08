@@ -42,6 +42,19 @@ abstract class DesktopLyricsPlatform {
   /// 只会与系统重复。
   bool get isSelfDrawn;
 
+  /// 是否支持「多栏 / 显示下一句」这类横向排版设置。
+  ///
+  /// Android 悬浮层是**铺满屏幕**的透明窗口，双栏排版会让字幕区又窄又容易
+  /// 截断，而且窗口越大，透明区域吃掉触摸的范围越大。因此 Android 固定为
+  /// **单句模式**：
+  /// - 渲染时强制 `showNextLine = false`（覆盖样式，不写回设置，避免污染
+  ///   跨端同步的值）；
+  /// - 设置页把「显示下一句」「当前句位置」置灰。
+  ///
+  /// 其余自绘平台为 true。
+  bool get supportsMultiColumn;
+
+
   /// 是否需要（以及是否已获得）跨应用悬浮权限。
   ///
   /// 桌面端恒为 true（无需权限）；Android 需 SYSTEM_ALERT_WINDOW。

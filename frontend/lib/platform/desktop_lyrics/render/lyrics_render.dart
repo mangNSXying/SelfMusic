@@ -213,6 +213,7 @@ class LyricsRenderSpec {
   /// 当前句在左（「自动交替」由控制器按句翻转后随帧下发）。
   final bool currentOnLeft;
 
+
   /// Flutter 侧家族名（自定义字体为 `SelfMusicCustomFont_<digest>`）。
   ///
   /// 改造后由 Dart 绘制，**不再需要原生家族名 + 字体路径**那条链路。
@@ -262,6 +263,7 @@ class LyricsColumnBox {
 
   /// 是否按进度裁剪（只有当前句 + 伪逐字模式为 true）。
   final bool karaoke;
+
 
   double get height => main.height + (sub == null ? 0 : sub!.height);
 }
@@ -558,6 +560,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     );
   } else {
     // 单句：整行居中（与 Android 单列、旧原生 textAlign 默认值一致）。
+    //
     final mainX = kLyricsPaddingH + (areaW - curMain.width) / 2;
     final mainY = contentTop + (contentH - curMain.height) / 2;
     columns.add(LyricsColumnBox(
@@ -814,6 +817,7 @@ void _paintColumn(
         sub.paint(canvas, subOffset);
       }
   }
+
 }
 
 /// [CustomPaint] 用的绘制器（Android 悬浮层、预览）。
