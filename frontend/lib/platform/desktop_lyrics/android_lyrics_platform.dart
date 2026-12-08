@@ -29,16 +29,17 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
 
   bool _showing = false;
 
-  /// 悬浮窗高度（逻辑像素）。
+  /// 当前锁定态（resize 时需与之一致）。
+  bool _locked = false;
+
+  /// 悬浮窗**初始**高度（逻辑像素）。
   ///
-  /// 只覆盖「单句歌词 + 译文 + 工具栏 + 上下内边距」这一条带，**不能用
-  /// matchParent**——全屏透明窗口会把整块屏幕的触摸都吃掉（`focusPointer`
-  /// 只让窗口**外**的触摸透传，全屏就没有「窗口外」）。
+  /// 真实高度由悬浮层算完布局后自报（见 [_resizeTo]），这里只是创建窗口
+  /// 时的占位值——首次 `showOverlay` 必须给一个尺寸，不能等回报。
   ///
-  /// 取一个偏保守的固定值而非按实际排版精算：窗口创建时还没有帧数据，
-  /// 且窗口高度变化会带来重建成本。单句模式（`supportsMultiColumn=false`）
-  /// 下高度是确定的上界，够用。
-  static const int _overlayHeight = 190;
+  /// 取单句带译文的上界附近，避免首帧比内容矮导致文字被临时裁掉；
+  /// 随后一帧内就会被 resize 到精确值。
+  static const int _initialOverlayHeight = 190;
 
   @override
   Future<bool> hasPermission() => FlutterOverlayWindow.isPermissionGranted();
@@ -57,6 +58,8 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
     required LyricsStyle style,
     bool paused = false,
   }) async {
+    // 记录锁定态：resize 时要与它保持一致（漏传会把可拖动行为改回默认）。
+    _locked = locked;
     // 彻底关闭（或用户手动隐藏）：销毁悬浮层。
     if (!enabled || (!visible && !paused)) {
       if (_showing) {
@@ -76,7 +79,7 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
           //
           // 高度取「单句歌词 + 工具栏」的估算值，配合下方 Alignment 贴底，
           // 把窗口限制在真正有内容的条带内。
-          height: _overlayHeight,
+          height: _initialOverlayHeight,
           width: WindowSize.matchParent,
           alignment: OverlayAlignment.bottomCenter,
           // 未锁定：FLAG_NOT_TOUCH_MODAL，窗口内可点（展开工具栏）、
@@ -123,6 +126,16 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
   Stream<LyricsPlatformEvent> get events =>
       FlutterOverlayWindow.overlayListener.map((event) {
         if (event is Map) {
+          // 悬浮层自报窗口高度：独立引擎算完布局才知道真实需要多高
+          // （字号、译文、工具栏显隐都会影响）。窗口必须跟着变——留大了
+          // 就是一大块透明死区吃掉触摸，留小了会裁掉文字。
+          if (event['type'] == 'resize') {
+            final h = (event['height'] as num?)?.toDouble();
+            if (h != null && h > 0) {
+              unawaited(_resizeTo(h));
+            }
+            return const LyricsPlatformEvent();
+          }
           // 悬浮层工具栏点击：`{type: 'action', action: '<id>'}`。
           if (event['type'] == 'action') {
             return LyricsPlatformEvent(
@@ -137,6 +150,30 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
         }
         return const LyricsPlatformEvent();
       });
+
+  /// 已应用的窗口高度，避免重复 resize（插件调用跨平台通道，不便宜）。
+  int? _appliedHeight;
+
+  /// 按悬浮层自报的高度调整原生窗口（逻辑像素，插件内部转 dp）。
+  ///
+  /// 宽度保持 matchParent：贴底居中，宽度交满屏不会挡住别的区域（高度
+  /// 才是决定遮挡范围的因素）。`enableDrag` 与当前锁定态保持一致——
+  /// 漏传会把手势行为意外改回默认可拖动。
+  Future<void> _resizeTo(double logicalHeight) async {
+    final h = logicalHeight.round();
+    if (h <= 0 || h == _appliedHeight) return;
+    _appliedHeight = h;
+    try {
+      await FlutterOverlayWindow.resizeOverlay(
+        WindowSize.matchParent,
+        h,
+        !_locked,
+      );
+    } catch (_) {
+      // 悬浮层已销毁：忽略，下次 showOverlay 会用新高度重来。
+      _appliedHeight = null;
+    }
+  }
 
   @override
   Future<void> dispose() async {

@@ -144,6 +144,28 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
     super.dispose();
   }
 
+  /// 上次回报给主引擎的窗口高度（逻辑像素，含贴底偏移）。
+  ///
+  /// 独立引擎才知道真实排版高度（字号、译文、工具栏显隐都影响它），
+  /// 原生窗口必须跟着变，否则要么裁掉文字、要么留一大块透明死区
+  /// （那正是「全屏吞触摸」的由来）。
+  double? _reportedHeight;
+
+  /// 排版后把「需要多高」回报给主引擎，由它调 `resizeOverlay`。
+  ///
+  /// 只在变化超过 1px 时上报，避免每帧抖动引起频繁 resize。
+  void _reportWindowHeight(double height) {
+    final target = height + kOverlayBottomInset;
+    final last = _reportedHeight;
+    if (last != null && (target - last).abs() < 1) return;
+    _reportedHeight = target;
+    // fire-and-forget：窗口尺寸变化不影响绘制，失败也没关系。
+    unawaited(FlutterOverlayWindow.shareData({
+      'type': 'resize',
+      'height': target,
+    }).catchError((_) => null));
+  }
+
   void _showToolbar() {
     // 锁定 = 整层不响应交互（插件只支持整窗级 FLAG_NOT_TOUCHABLE），
     // 所以锁定态下工具栏出不来，解锁要回设置页。
@@ -199,6 +221,11 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
       width: width,
     );
 
+    // 布局算完才知道窗口该多高：放到帧末上报，避免在 build 里做副作用。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _reportWindowHeight(layout.height);
+    });
+
     return Align(
       alignment: Alignment.bottomCenter,
       child: Padding(
@@ -206,8 +233,8 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
         // 属定位量而非内部间距，故不由 4pt 网格推导，见 DEVELOPER.md
         // 「间距与圆角 token」的孤例约定。
         padding: const EdgeInsets.only(bottom: kOverlayBottomInset),
-        // 原生窗口高度是固定的条带值（不是全屏）。排版结果若超出会被裁掉，
-        // 这里用裁剪明确边界——同时避免布局溢出断言。
+        // 原生窗口高度跟随排版结果（见 [_reportWindowHeight]）。这里再裁
+        // 一层兜底：窗口还没 resize 完的那一帧可能比内容矮。
         child: ClipRect(
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
