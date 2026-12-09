@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi' show DynamicLibrary;
 import 'dart:io';
 
@@ -10,6 +11,7 @@ import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/screens/player/player_now_playing.dart';
+import 'package:selfmusic/utils/lyric_scale.dart' show kLyricUnsungAlpha;
 import 'package:selfmusic/widgets/lyrics_view.dart' show perCharFillPath;
 import 'package:sqlite3/open.dart';
 
@@ -175,6 +177,53 @@ void main() {
     });
     expect(player.lyricLines.first.hasTokens, isFalse,
         reason: '文本不一致必须丢弃 tokens');
+  });
+
+  testWidgets('当前行未唱色取桌面歌词「当前句未唱」档（0x88）', (tester) async {
+    late final DirectSourceManager direct;
+    late final PlayerProvider player;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      player = await _playerWithCurrent();
+    });
+    final pos = StreamController<Duration>.broadcast();
+    player.lyricsPositionOverride = pos.stream;
+    addTearDown(() {
+      pos.close();
+      player.dispose();
+      direct.dispose();
+    });
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    player.debugApplyLyrics(_plainLrc);
+    await tester.runAsync(() async {
+      await player.debugApplyTokens(_enhanced);
+    });
+    await tester.pumpWidget(await _host(direct, player));
+    await tester.pump();
+
+    // 位置推到第一行中间 → 该行成为当前行并进入逐字绘制。
+    pos.add(const Duration(milliseconds: 1500));
+    await tester.pump();
+    await tester.pump();
+
+    final perChar = tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .where((c) => c.painter.runtimeType.toString() == '_PerCharPainter')
+        .toList();
+    expect(perChar, isNotEmpty, reason: '当前行应走逐字绘制');
+
+    final painter = perChar.first.painter as dynamic;
+    final sungColor =
+        (painter.sung as TextPainter).text!.style!.color!;
+    final unsungColor =
+        (painter.unsung as TextPainter).text!.style!.color!;
+    expect(sungColor.a, closeTo(1.0, 0.01), reason: '已唱是主色全亮');
+    expect(unsungColor.a, closeTo(kLyricUnsungAlpha, 0.01),
+        reason: '未唱应取桌面歌词「当前句未唱」档');
+    expect(unsungColor.a, greaterThan(0.38), reason: '比原先的下一句档更亮');
   });
 
   group('逐字填充区域', () {

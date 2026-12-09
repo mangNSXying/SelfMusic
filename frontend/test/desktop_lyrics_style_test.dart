@@ -2,6 +2,7 @@ import 'package:flutter/painting.dart' show Color;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:selfmusic/platform/desktop_lyrics/lyrics_frame.dart';
 import 'package:selfmusic/platform/desktop_lyrics/lyrics_style.dart';
+import 'package:selfmusic/utils/lyric_scale.dart' show kLyricUnsungAlpha;
 
 void main() {
   group('LyricsStyle 默认值（双行排版）', () {
@@ -219,6 +220,26 @@ void main() {
         lessThan(defaults.indexOf(LyricsToolbarAction.lock)),
       );
       expect(defaults.last, LyricsToolbarAction.close);
+    });
+  });
+
+  group('三档颜色的档位口径', () {
+    // 歌词页的逐字高亮只有「已唱 / 当前句未唱」两档，必须与桌面歌词的第二档
+    // 取同一个不透明度，否则同一首歌在两处观感不一致。
+    test('歌词页未唱档 = 桌面歌词「当前句未唱」', () {
+      const style = LyricsStyle();
+      final inactiveAlpha = (style.inactiveColor >> 24 & 0xFF) / 255;
+      expect(inactiveAlpha, closeTo(kLyricUnsungAlpha, 0.005),
+          reason: 'LyricsStyle.inactiveColor 默认 alpha 应等于 kLyricUnsungAlpha');
+    });
+
+    test('下一句比当前句未唱更淡', () {
+      const style = LyricsStyle();
+      final inactiveAlpha = (style.inactiveColor >> 24 & 0xFF) / 255;
+      final nextAlpha = inactiveAlpha * style.nextLineOpacity;
+      expect(nextAlpha, lessThan(inactiveAlpha));
+      expect(nextAlpha, lessThan(kLyricUnsungAlpha),
+          reason: '下一句必须比歌词页的未唱更淡，三档才拉得开');
     });
   });
 }

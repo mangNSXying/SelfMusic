@@ -626,10 +626,15 @@ class _LyricRowText extends StatelessWidget {
 
   static const Duration _fade = Duration(milliseconds: 200);
 
-  /// 未唱部分的颜色：主色的低透明度版本（保留色相，亮度差异明显）。
+  /// 未唱部分的颜色：对齐桌面歌词「当前句未唱」那一档。
+  ///
+  /// 桌面歌词有三档：已唱（[LyricsStyle.textColor] 全亮）、当前句未唱
+  /// （[LyricsStyle.inactiveColor]，默认 alpha `0x88`）、下一句（在未唱色上
+  /// 再乘 `nextLineOpacity` 0.45）。此前这里用 0.38，观感相当于「下一句」
+  /// 那档，当前句内部明暗差过大；改成 0x88 后三档层级与桌面歌词一致。
   Color _unsungColor(Color base) {
     // 用 alpha 而非混合，保证在任意背景下都能看出「未唱」是暗的。
-    return base.withValues(alpha: base.a * 0.38);
+    return base.withValues(alpha: base.a * kLyricUnsungAlpha);
   }
 
   @override

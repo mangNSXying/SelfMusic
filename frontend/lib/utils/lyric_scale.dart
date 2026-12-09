@@ -6,6 +6,13 @@ const double kLyricActiveFontSize = 19;
 const double kLyricLineHeight = 1.5;
 const double kLyricRowVerticalPadding = 9;
 
+/// 当前行「未唱」部分的不透明度，对齐桌面歌词三档里的**当前句未唱**。
+///
+/// 桌面歌词：已唱 = 主色全亮；当前句未唱 = 主色 alpha `0x88`；
+/// 下一句 = 未唱色再乘 `nextLineOpacity`（默认 0.45）。歌词页的逐字高亮
+/// 只有前两档，取同一个 `0x88` 才能与桌面歌词观感一致。
+const double kLyricUnsungAlpha = 0x88 / 255;
+
 /// 高 1 时最小的歌词行高：非当前行、无译文——字号 16 × 行高 1.5 +
 /// 上下内边距 9 × 2 = 42。当前行字号 19、译文行和长句折行只会更高，
 /// 因此按该最小值反推字号时，实际可见行数不会超过目标。
