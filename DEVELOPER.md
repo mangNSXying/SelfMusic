@@ -124,7 +124,7 @@ selfmusic/
 │   ├── lib/
 │   │   ├── main.dart                 # 入口 + Provider 装配 / Root
 │   │   ├── platform/                 # ★ 平台收口层（平台差异收敛，bootstrap 装配），当前只有 harmonyos/
-│   │   ├── theme/                    # 可配置主题（app_theme / theme_provider）
+│   │   ├── theme/                    # 可配置主题（app_theme / theme_provider / app_spacing / app_shadows / app_surfaces）
 │   │   ├── layout/                   # 窗口骨架与判屏几何（app_shell / sidebar / top_bar / queue_panel / screen_metrics）
 │   │   ├── navigation/               # 内容栈入口（detail_target）
 │   │   ├── providers/                # 状态（auth / library / player / navigation / playlists / direct_source_manager）

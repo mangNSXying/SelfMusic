@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'app_metrics.dart';
+import 'app_surfaces.dart';
 import '../theme/app_spacing.dart';
 
 /// 模块化主题核心：基于语义化颜色 token 生成 ThemeData。
@@ -16,6 +17,9 @@ class AppColorPalette {
   final Color textSecondary;
   final Color divider;
 
+  /// 结构描边：区域边界、卡片外框、表格冻结列/表头线。
+  final Color hairline;
+
   const AppColorPalette({
     required this.background,
     required this.surface,
@@ -24,6 +28,7 @@ class AppColorPalette {
     required this.textPrimary,
     required this.textSecondary,
     required this.divider,
+    required this.hairline,
   });
 
   /// 从 seed 色派生完整的语义化配色。
@@ -53,6 +58,8 @@ class AppColorPalette {
     final textSecondary =
         isLight ? const Color(0xFF6B7270) : const Color(0xFF9BA5A1);
     final divider = isLight ? const Color(0xFFE4E9E7) : const Color(0xFF2A3330);
+    // 结构描边沿用原来的中性色：这轮只加阴影/弱化线，不改配色。
+    final hairline = divider;
 
     return AppColorPalette(
       background: bg,
@@ -62,6 +69,7 @@ class AppColorPalette {
       textPrimary: textPrimary,
       textSecondary: textSecondary,
       divider: divider,
+      hairline: hairline,
     );
   }
 }
@@ -159,6 +167,15 @@ class AppTheme {
       onPrimary: pal.onAccent,
       surface: pal.surface,
       onSurface: pal.textPrimary,
+      // 关键一步：全站 25 处手写 `cs.outlineVariant` 边框靠这里一次性收敛到
+      // 统一 hairline。不覆写时它是 seed 派生色，与主题的 `pal.divider`
+      // 是两个不相干的中性色——同一件视觉工作写了七八个值。
+      outline: pal.hairline,
+      outlineVariant: pal.hairline,
+      // 次要前景色同理：不覆写时它是 seed 派生色，实测与 `onSurface`
+      // 几乎同色，导致「副标题/说明行」看起来和主信息一样重。
+      // 统一到调色板里显式定义的 `textSecondary`（浅色 #6B7270 / 深色 #9BA5A1）。
+      onSurfaceVariant: pal.textSecondary,
     );
 
     // 全 App 按钮统一 12px 圆角矩形（与卡片/输入框一致），不再使用
@@ -182,6 +199,13 @@ class AppTheme {
               : pal.accent.withValues(alpha: 0.5),
         );
       }),
+    );
+
+    final surfaces = AppSurfaces.build(
+      brightness: brightness,
+      accent: accent,
+      hairline: pal.hairline,
+      raised: pal.surface,
     );
 
     final theme = ThemeData(
@@ -214,9 +238,50 @@ class AppTheme {
         centerTitle: false,
       ),
       dividerTheme: DividerThemeData(color: pal.divider, thickness: 1),
+      // 卡片不再吃 M3 默认的 elevation 1 + primary 染色（那一层是 Material 的
+      // 「阴影」，与本主题的 hairline + 统一阴影语言冲突）。统一为浮动面板：
+      // 0 高度 + hairline 描边 + 由 [AppPanel] 提供的阴影。
+      cardTheme: CardThemeData(
+        elevation: 0,
+        margin: EdgeInsets.zero,
+        color: pal.surface,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(kRadius16),
+          side: BorderSide(color: pal.hairline),
+        ),
+      ),
+      // 弹窗/菜单/底部弹层仍走 Material 默认表面与 M3 层高——这一轮只压缩
+      // 圆角到应用语言（16 / 12 / 16），背景与阴影保持原样。
+      dialogTheme: DialogThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(kRadius16),
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(kRadius12),
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(kRadius16)),
+        ),
+      ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: pal.surface,
+        // 全站输入框提示语统一为次要文字：比输入内容更小更浅。
+        //
+        // 注意：提示语比输入文字小时，**该输入框必须显式给 `TextField.style`**。
+        // Material 用输入文字的 font metrics 定位提示语，`style` 为 null 时
+        // 回退到 `bodyLarge`（fontSize 为 null，实际落到引擎默认 14），
+        // 与 13 号提示语的行高不一致，表现为"提示语偏下"。
+        //
+        // 仍有约 (字号差 × 1px) 的残差（实测输入 14 / 提示 13 差 1px），这是
+        // "提示语更小"这项设计选择的固有代价；要归零只能让两者同字号。
+        hintStyle: TextStyle(color: pal.textSecondary, fontSize: 13),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(kRadius12),
           borderSide: BorderSide(color: pal.divider),
@@ -234,10 +299,25 @@ class AppTheme {
         backgroundColor: pal.surface,
         indicatorColor: pal.accent.withValues(alpha: 0.15),
       ),
+      // 列表行的形状与选中态统一在这里定：`ListTile` 的 hover/聚焦高亮与
+      // 选中底色都由同一个 `shape` 裁剪，几何天然一致（此前选中态是行背后
+      // 手绘的内缩卡片，与整行矩形的高亮对不上）。
+      //
+      // `contentPadding` 必须显式给成左右对称：Material 3 的默认值是
+      // `EdgeInsetsDirectional.only(start: 16, end: 24)`——右边比左边多 8px
+      // （M3 给 trailing 留的余量）。不抹平的话，列表的右边距会明显大于左边。
       listTileTheme: ListTileThemeData(
         iconColor: pal.textSecondary,
         textColor: pal.textPrimary,
+        contentPadding: const EdgeInsets.symmetric(horizontal: kSpace16),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(kRadius12),
+        ),
+        selectedTileColor: pal.accent.withValues(alpha: 0.10),
       ),
+      // 面的层次（描边/行线/浮起填充/阴影）统一挂在主题上：跟着
+      // `ThemeProvider` 的缓存一起失效重建，调用点不手写颜色。
+      extensions: <ThemeExtension<dynamic>>[surfaces],
     );
 
     return AppTheme._(
