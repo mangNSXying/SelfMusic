@@ -264,7 +264,8 @@ void main() {
       expect(find.text('共 2 个播放源'), findsOneWidget);
       expect(tester.getTopLeft(find.text('源甲').first).dx, rowX);
 
-      // 左栏当前行有底色提示。
+      // 左栏当前行有底色提示（`tileColor` 与 hover 高亮同源，
+      // 都由 `listTileTheme.shape` 裁剪，几何一致）。
       final tile = tester.widget<ListTile>(find
           .ancestor(of: find.text('源甲').first, matching: find.byType(ListTile))
           .first);

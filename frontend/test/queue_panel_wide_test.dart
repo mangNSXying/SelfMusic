@@ -114,9 +114,12 @@ void main() {
     // 计数栏：与窄屏窗口一致，显示队列真实长度。
     expect(find.text('共 3 首歌曲'), findsOneWidget);
     expect(tester.getSize(find.byType(QueuePanel)).width, kQueuePanelWidth);
-    // 三列条固定 84：内容 60 + 上下各 12 安全区。
-    expect(tester.getSize(find.byType(MiniPlayerBar)).height,
-        kMiniPlayerBarHeight);
+    // 三列条总高 = 内容条高 + 悬浮卡片留白（左右各 kMiniCardMargin，
+    // 上 kMiniCardMarginTop、下 kMiniCardMargin）。卡片必须与边缘脱开，
+    // 四角才不会被裁掉。
+    expect(
+        tester.getSize(find.byType(MiniPlayerBar)).height,
+        kMiniPlayerBarHeight + kMiniCardMargin + kMiniCardMarginTop);
     // 右列三枚工具同尺寸、同图标、同间距（队列保留自己的上滑手势）。
     final modeButton = find.descendant(
         of: find.byType(ModeButton), matching: find.byType(IconButton));

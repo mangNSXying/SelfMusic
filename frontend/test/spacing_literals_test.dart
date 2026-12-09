@@ -23,6 +23,8 @@ void main() {
       'lib/theme/app_spacing.dart': 'token 定义',
       'lib/theme/app_metrics.dart': '派生常量定义',
       'lib/theme/app_theme.dart': '主题定义',
+      // 阴影规格：模糊半径/偏移不是间距，且同样需要单一事实源。
+      'lib/theme/app_shadows.dart': '阴影规格',
     };
 
     final spacingPattern = RegExp(

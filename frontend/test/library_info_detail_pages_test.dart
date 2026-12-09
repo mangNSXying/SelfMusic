@@ -13,6 +13,7 @@ import 'package:selfmusic/screens/library_info/format_detail_screen.dart';
 import 'package:selfmusic/screens/library_info/library_info_content.dart';
 import 'package:selfmusic/screens/library_info/meta_detail_screen.dart';
 import 'package:selfmusic/screens/library_info/play_detail_screen.dart';
+import 'package:selfmusic/widgets/app_panel.dart';
 import 'package:sqlite3/open.dart';
 
 DynamicLibrary _openOnLinux() {
@@ -254,7 +255,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 一张卡片承载三条 CoverageCell，文案走 infoCountLabel 口径。
-    expect(find.byType(Card), findsOneWidget);
+    expect(find.byType(AppPanel), findsOneWidget);
     expect(find.byType(LinearProgressIndicator), findsNWidgets(3));
     expect(find.text('125 首 · 50%'), findsOneWidget);
     expect(find.text('75 首 · 30%'), findsOneWidget);
@@ -293,7 +294,7 @@ void main() {
     expect(find.text('mp3'), findsOneWidget);
     expect(find.text('50.0%'), findsOneWidget);
     // 有格式行就不可能再有卡片。
-    expect(find.byType(Card), findsNothing);
+    expect(find.byType(AppPanel), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
