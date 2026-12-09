@@ -123,9 +123,13 @@ class _LyricsViewState extends State<LyricsView> {
     if (lines.isEmpty) return;
     final idx = lyricIndexAt(lines, pos);
     // 逐字进度：只在这一行有 tokens 时计算，否则恒 0（不参与渲染）。
-    final sung = (idx >= 0 && lines[idx].hasTokens)
-        ? sungCharProgress(lines[idx].tokens, pos)
-        : 0.0;
+    // 行尾传下一行起点——末字没有后继 token，缺了它会在起点处直接满进度
+    // （观感上是「闪现完成」）。
+    var sung = 0.0;
+    if (idx >= 0 && lines[idx].hasTokens) {
+      final end = idx + 1 < lines.length ? lines[idx + 1].time : null;
+      sung = sungCharProgress(lines[idx].tokens, pos, lineEnd: end);
+    }
     if (idx != _current) {
       setState(() {
         _current = idx;

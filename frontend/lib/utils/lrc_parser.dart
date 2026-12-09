@@ -353,31 +353,43 @@ List<LyricLine> mergeEnhancedLrc(List<LyricLine> lines, String? enhanced) {
   }
   if (byTime.isEmpty) return lines;
 
-  return lines.map((l) {
+  return lines.asMap().entries.map((e) {
+    final l = e.value;
     final segs = _nearestValue(byTime, l.time.inMilliseconds);
     if (segs == null) return l;
     final joined = segs.map((s) => s.text).join();
     // 文本必须完全一致才能安全映射字符索引。
     if (joined != l.text) return l;
+    // 末段时长用下一行起点兜底，否则该词的字会同时点亮。
+    final next = e.key + 1 < lines.length
+        ? lines[e.key + 1].time.inMilliseconds
+        : null;
     return LyricLine(
       l.time,
       l.text,
       l.translation,
       l.romaji,
-      splitIntoTokens(segs, _durationsOf(segs)),
+      splitIntoTokens(segs, _durationsOf(segs, lineEndMs: next)),
     );
   }).toList();
 }
 
-/// 由相邻段起点推出各段时长；末段用 0（终点由下一行起点兜底）。
-List<int> _durationsOf(List<LyricToken> segs) {
+/// 由相邻段起点推出各段时长。
+///
+/// [lineEndMs] 是行尾（下一行起点）。末段没有后继起点，不传时长就是 0，
+/// 该词的所有字会挤在同一时刻点亮——传入行尾才能把它们摊开。
+List<int> _durationsOf(List<LyricToken> segs, {int? lineEndMs}) {
   final out = <int>[];
   for (var i = 0; i < segs.length; i++) {
     if (i + 1 < segs.length) {
       final d = segs[i + 1].time.inMilliseconds - segs[i].time.inMilliseconds;
       out.add(d > 0 ? d : 0);
     } else {
-      out.add(0);
+      final d = lineEndMs != null
+          ? lineEndMs - segs[i].time.inMilliseconds
+          // 全曲末行没有下一行：沿用上一段时长做近似。
+          : (out.isNotEmpty ? out.last : 0);
+      out.add(d > 0 ? d : 0);
     }
   }
   return out;
@@ -425,7 +437,14 @@ int sungCharCount(List<LyricToken> tokens, Duration pos) {
 ///
 /// 例：某字从 1000ms 唱到 1400ms，在 1200ms 时返回 `n + 0.5`
 /// （`n` 是它之前已唱满的字数）。
-double sungCharProgress(List<LyricToken> tokens, Duration pos) {
+///
+/// [lineEnd] 是本行结束时刻（通常是下一行的起点）。**末字**没有后继起点，
+/// 不传就会在它开始的那一刻直接返回满进度（观感上「闪现完成」）。
+double sungCharProgress(
+  List<LyricToken> tokens,
+  Duration pos, {
+  Duration? lineEnd,
+}) {
   if (tokens.isEmpty) return 0;
   final ms = pos.inMilliseconds;
   var count = 0;
@@ -433,9 +452,11 @@ double sungCharProgress(List<LyricToken> tokens, Duration pos) {
     final t = tokens[i];
     if (t.time.inMilliseconds > ms) break;
     final chars = t.text.characters.length;
-    final nextMs = i + 1 < tokens.length ? tokens[i + 1].time.inMilliseconds : null;
+    final nextMs = i + 1 < tokens.length
+        ? tokens[i + 1].time.inMilliseconds
+        : (lineEnd?.inMilliseconds ?? _tailEndMs(tokens));
     // 落在本段区间内：按时间比例给出小数进度。
-    if (nextMs != null && nextMs > t.time.inMilliseconds && ms < nextMs) {
+    if (nextMs > t.time.inMilliseconds && ms < nextMs) {
       final frac =
           (ms - t.time.inMilliseconds) / (nextMs - t.time.inMilliseconds);
       return count + chars * frac.clamp(0.0, 1.0);
@@ -443,6 +464,22 @@ double sungCharProgress(List<LyricToken> tokens, Duration pos) {
     count += chars;
   }
   return count.toDouble();
+}
+
+/// 末字没有后继起点、调用方也没给行尾时的兜底：用本行相邻 token 的平均间隔。
+int _tailEndMs(List<LyricToken> tokens) {
+  final last = tokens.last.time.inMilliseconds;
+  var sum = 0;
+  var n = 0;
+  for (var i = 1; i < tokens.length; i++) {
+    final d = tokens[i].time.inMilliseconds - tokens[i - 1].time.inMilliseconds;
+    if (d > 0) {
+      sum += d;
+      n++;
+    }
+  }
+  final avg = n == 0 ? 400 : sum ~/ n;
+  return last + (avg > 0 ? avg : 400);
 }
 
 /// 去掉所有时间标签（`[mm:ss.xx]` 与 `<mm:ss.xx>`）后的正文，用于判断

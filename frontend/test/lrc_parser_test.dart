@@ -345,6 +345,47 @@ void main() {
       expect(sungCharProgress(const [], const Duration(seconds: 9)), 0);
     });
 
+    test('sungCharProgress：末字按行尾插值，不会瞬间满格', () {
+      // 「ab」1000→2000，拆成 a@1000、b@1500；末字 b 的终点要靠 lineEnd。
+      final segs = splitIntoTokens(
+        const [LyricToken(Duration(milliseconds: 1000), 'ab')],
+        const [1000],
+      );
+      const end = Duration(milliseconds: 2000);
+      // 末字刚开始：1.0，不是 2.0（旧行为会在这里直接返回满进度）。
+      expect(sungCharProgress(segs, const Duration(milliseconds: 1500),
+          lineEnd: end), 1.0);
+      expect(sungCharProgress(segs, const Duration(milliseconds: 1750),
+          lineEnd: end), 1.5);
+      expect(sungCharProgress(segs, const Duration(milliseconds: 2000),
+          lineEnd: end), 2.0);
+    });
+
+    test('sungCharProgress：无行尾时用相邻间隔兜底', () {
+      final segs = splitIntoTokens(
+        const [
+          LyricToken(Duration(milliseconds: 1000), 'ab'),
+          LyricToken(Duration(milliseconds: 2000), 'cd'),
+        ],
+        const [1000, 1000],
+      );
+      // 相邻间隔都是 500，末字 d@2500 的兜底终点是 3000。
+      expect(sungCharProgress(segs, const Duration(milliseconds: 2750)), 3.5);
+      expect(sungCharProgress(segs, const Duration(milliseconds: 3200)), 4.0);
+    });
+
+    test('mergeEnhancedLrc：末词按下一行起点摊开', () {
+      // 末段词若时长按 0 处理，三个字会挤在同一时刻同时点亮。
+      const lines = [
+        LyricLine(Duration(milliseconds: 1000), 'Hello', null, null),
+        LyricLine(Duration(milliseconds: 3000), 'Next', null, null),
+      ];
+      final merged = mergeEnhancedLrc(lines, '[00:01.00]<00:01.00>He<00:01.20>llo');
+      final times = merged.first.tokens!.map((t) => t.time.inMilliseconds).toList();
+      expect(times, [1000, 1100, 1200, 1800, 2400],
+          reason: 'llo 的 3 个字要分布在 1200→3000 之间');
+    });
+
     test('mergeRomaji 不丢已并入的 tokens', () {
       const lines = [
         LyricLine(Duration(seconds: 1), 'Hi', null, null,
