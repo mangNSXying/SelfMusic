@@ -18,6 +18,7 @@ import 'app_dialog_actions.dart';
 import 'app_toast.dart';
 import 'context_menu.dart';
 import 'row_list.dart';
+import 'section_title.dart' show secondaryTextStyle;
 import 'selection_badge.dart';
 import 'song_info_dialog.dart';
 import 'song_row_view.dart';
@@ -461,6 +462,7 @@ class SongTile extends StatelessWidget {
         view.subtitleText,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
+        style: secondaryTextStyle(context),
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -495,10 +497,7 @@ class SongTile extends StatelessWidget {
   Widget _buildTableTile(BuildContext context, DirectSourceManager direct,
       SongRowView view, SongTableLayout layout, SongTableCells cells) {
     final cs = Theme.of(context).colorScheme;
-    final secondary = Theme.of(context)
-        .textTheme
-        .bodySmall
-        ?.copyWith(color: cs.onSurfaceVariant);
+    final secondary = secondaryTextStyle(context);
     final selectedPrimary = (selectionMode && selected) || playing;
     return ListTile(
       // 表格行没有副标题，ListTile 默认按单行 56px 计算内容位置；外层固定
@@ -654,6 +653,7 @@ class SongTile extends StatelessWidget {
           _subtitle,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
+          style: secondaryTextStyle(context),
         ),
         // 尾部：多选态保留时长（信息）但隐藏单曲菜单（防误触）；
         // 普通态是 [宽行信息] + 时长 + 三点菜单。

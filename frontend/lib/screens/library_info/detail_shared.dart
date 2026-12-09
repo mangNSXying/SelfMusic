@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/haptics.dart';
 import '../../theme/app_spacing.dart';
+import '../../widgets/app_panel.dart';
 
 /// 歌曲信息页统一的宽度/断点口径。
 const double kInfoContentMaxWidth = 1080;
@@ -200,9 +201,7 @@ class InfoCard extends StatelessWidget {
         ],
       ),
     );
-    return Card(
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
+    return AppPanel(
       child: onTap == null
           ? body
           : InkWell(

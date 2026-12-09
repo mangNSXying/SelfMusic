@@ -8,6 +8,7 @@ import '../providers/playlists_provider.dart';
 import '../utils/song_title_format.dart';
 import 'app_dialog_actions.dart';
 import 'app_toast.dart';
+import 'section_title.dart' show secondaryTextStyle;
 import '../theme/app_spacing.dart';
 
 /// 弹出「加入歌单」选择器（stage2.md §5）：底部弹层列出歌单，无歌单可现场新建。
@@ -172,7 +173,8 @@ class _AddToPlaylistSheet extends StatelessWidget {
                           ),
                           title: Text(p.name,
                               maxLines: 1, overflow: TextOverflow.ellipsis),
-                          subtitle: Text('${provider.countOf(p.id)} 首'),
+                          subtitle: Text('${provider.countOf(p.id)} 首',
+                              style: secondaryTextStyle(context)),
                           trailing: editMode
                               ? Checkbox(
                                   value: containing.contains(p.id),

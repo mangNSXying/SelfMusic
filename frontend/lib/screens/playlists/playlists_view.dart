@@ -11,6 +11,7 @@ import '../../providers/navigation_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/playlists_provider.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/app_surfaces.dart';
 import '../../utils/collection_sort.dart';
 import '../../widgets/app_dialog_actions.dart';
 import '../../widgets/context_menu.dart';
@@ -19,6 +20,7 @@ import '../../widgets/count_header.dart';
 import '../../widgets/detail_presentation.dart';
 import '../../widgets/list_detail_split.dart';
 import '../../widgets/row_list.dart';
+import '../../widgets/section_title.dart' show secondaryTextStyle;
 import '../../widgets/selection_badge.dart';
 import '../../widgets/square_card.dart';
 import '../../widgets/list_selection.dart';
@@ -255,9 +257,9 @@ class _PlaylistsViewState extends State<PlaylistsView>
       child: ListTile(
         selected: _sel.active && _sel.contains(p.id),
         // 分栏时高亮右栏当前歌单（多选态优先用 selected 的既有配色）。
-        tileColor: active && !_sel.active
-            ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.10)
-            : null,
+        // 底色与 hover 形状同源：两者都由 `listTileTheme.shape` 裁剪。
+        tileColor:
+            active && !_sel.active ? surfacesOf(context).selectedFill : null,
         // 歌单行无封面，勾选框顶替图标行首；有封面的行改为叠在封面左上角
         // （见 SongTile / SquareCard）。
         leading: _sel.active
@@ -273,7 +275,8 @@ class _PlaylistsViewState extends State<PlaylistsView>
                 .textTheme
                 .bodyLarge
                 ?.copyWith(fontWeight: FontWeight.w600)),
-        subtitle: Text('${provider.countOf(p.id)} 首'),
+        subtitle: Text('${provider.countOf(p.id)} 首',
+            style: secondaryTextStyle(context)),
         trailing: _sel.active ? null : _playlistMenu(provider, p),
         onTap: _sel.active
             ? () => _toggleSelect(p.id)

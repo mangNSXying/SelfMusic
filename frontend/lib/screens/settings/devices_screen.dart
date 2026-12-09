@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../services/api_client.dart';
 import '../../theme/app_metrics.dart';
 import '../../widgets/app_toast.dart';
+import '../../widgets/app_panel.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/context_menu.dart';
 import '../../widgets/row_action_button.dart';
@@ -407,15 +408,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
     return GestureDetector(
       onSecondaryTapDown: (details) => _openMenuAt(d, details.globalPosition),
-      child: Card(
+      child: AppPanel(
         key: ValueKey('deviceCard-${d['id']}'),
-        margin: EdgeInsets.zero,
-        elevation: 0,
-        color: scheme.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(kButtonRadius),
-          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.6)),
-        ),
+        radius: kButtonRadius,
         child: Padding(
           padding:
               const EdgeInsets.fromLTRB(kSpace16, kSpace12, kSpace4, kSpace12),

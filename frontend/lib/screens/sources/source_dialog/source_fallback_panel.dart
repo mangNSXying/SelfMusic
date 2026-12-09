@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../data/sources/music_source.dart';
 import '../../../theme/app_spacing.dart';
+import '../../../widgets/app_panel.dart';
 import '../../../widgets/single_choice_group.dart';
 import '../../../widgets/status_chip.dart';
 
@@ -35,9 +36,8 @@ class SourceFallbackSlot {
     this.errorField,
   });
 
-  factory SourceFallbackSlot.empty() =>
-      SourceFallbackSlot(
-          form: SourceFormModel(kind: SourceKind.webdav, isFallback: true));
+  factory SourceFallbackSlot.empty() => SourceFallbackSlot(
+      form: SourceFormModel(kind: SourceKind.webdav, isFallback: true));
 
   factory SourceFallbackSlot.fromRaw(Map<String, dynamic> raw) {
     final kind = switch ((raw['kind'] as String? ?? '').trim()) {
@@ -143,94 +143,92 @@ class SourceFallbackPanel extends StatelessWidget {
   }
 
   Widget _card(BuildContext context, int i) {
-    final cs = Theme.of(context).colorScheme;
     final slot = slots[i];
     final label = fallbackLabel(i);
-    return Container(
-      margin: const EdgeInsets.only(top: kSpace8),
-      decoration: BoxDecoration(
-        border: Border.all(color: cs.outlineVariant),
-        borderRadius: BorderRadius.circular(kRadius12),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SourceCollapsibleHeader(
-            title: label,
-            summary: slot.summary,
-            expanded: slot.expanded,
-            onTap: () => _toggle(slot),
-            trailing: [
-              if (slot.testStatus == ConnectionStatus.ok)
-                StatusChip(
-                  text: '已验证',
-                  foreground: Theme.of(context).colorScheme.primary,
+    return Padding(
+      padding: const EdgeInsets.only(top: kSpace8),
+      child: AppPanel(
+        radius: kRadius12,
+        tone: AppPanelTone.flat,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SourceCollapsibleHeader(
+              title: label,
+              summary: slot.summary,
+              expanded: slot.expanded,
+              onTap: () => _toggle(slot),
+              trailing: [
+                if (slot.testStatus == ConnectionStatus.ok)
+                  StatusChip(
+                    text: '已验证',
+                    foreground: Theme.of(context).colorScheme.primary,
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.close, size: 18),
+                  tooltip: '删除$label',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: enabled ? () => onRemove(i) : null,
                 ),
-              IconButton(
-                icon: const Icon(Icons.close, size: 18),
-                tooltip: '删除$label',
-                visualDensity: VisualDensity.compact,
-                onPressed: enabled ? () => onRemove(i) : null,
-              ),
-            ],
-          ),
-          if (slot.expanded)
-            Padding(
-              padding:
-                  const EdgeInsets.fromLTRB(kSpace12, 0, kSpace12, kSpace12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Divider(height: 1),
-                  const SizedBox(height: kSpace12),
-                  SingleChoiceGroup<SourceKind>(
-                    options: remoteKindOptions,
-                    value: slot.form.kind,
-                    onChanged: enabled
-                        ? (v) {
-                            slot.form.changeKind(v);
-                            slot.testStatus = ConnectionStatus.idle;
-                            slot.testResult = null;
-                            onChanged();
-                          }
-                        : null,
-                  ),
-                  const SizedBox(height: kSpace12),
-                  SourceFormBuilder(
-                    model: slot.form,
-                    enabled: enabled,
-                    errors: slot.errorField == null
-                        ? const {}
-                        : {
-                            slot.errorField!: '请检查该字段',
-                          },
-                    onChanged: () {
-                      slot.testStatus = ConnectionStatus.idle;
-                      slot.testResult = null;
-                      onChanged();
-                    },
-                    onImportKeyFile: () => onPickKeyFile(i),
-                    onClearKey: () {
-                      slot.form[SourceFieldId.keyPem].clear();
-                      slot.form.keyFileName = null;
-                      onChanged();
-                    },
-                    sectionTrailing: (title) {
-                      if (title != '连接') return null;
-                      return ConnectionTestRow(
-                        status: slot.testStatus,
-                        onTest: () => _test(context, i),
-                        testLabel: '测试',
-                        result: slot.testResult,
-                        enabled: enabled,
-                      );
-                    },
-                  ),
-                ],
-              ),
+              ],
             ),
-        ],
+            if (slot.expanded)
+              Padding(
+                padding:
+                    const EdgeInsets.fromLTRB(kSpace12, 0, kSpace12, kSpace12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Divider(height: 1),
+                    const SizedBox(height: kSpace12),
+                    SingleChoiceGroup<SourceKind>(
+                      options: remoteKindOptions,
+                      value: slot.form.kind,
+                      onChanged: enabled
+                          ? (v) {
+                              slot.form.changeKind(v);
+                              slot.testStatus = ConnectionStatus.idle;
+                              slot.testResult = null;
+                              onChanged();
+                            }
+                          : null,
+                    ),
+                    const SizedBox(height: kSpace12),
+                    SourceFormBuilder(
+                      model: slot.form,
+                      enabled: enabled,
+                      errors: slot.errorField == null
+                          ? const {}
+                          : {
+                              slot.errorField!: '请检查该字段',
+                            },
+                      onChanged: () {
+                        slot.testStatus = ConnectionStatus.idle;
+                        slot.testResult = null;
+                        onChanged();
+                      },
+                      onImportKeyFile: () => onPickKeyFile(i),
+                      onClearKey: () {
+                        slot.form[SourceFieldId.keyPem].clear();
+                        slot.form.keyFileName = null;
+                        onChanged();
+                      },
+                      sectionTrailing: (title) {
+                        if (title != '连接') return null;
+                        return ConnectionTestRow(
+                          status: slot.testStatus,
+                          onTest: () => _test(context, i),
+                          testLabel: '测试',
+                          result: slot.testResult,
+                          enabled: enabled,
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

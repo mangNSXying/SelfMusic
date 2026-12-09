@@ -15,6 +15,7 @@ import '../../providers/navigation_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/playlists_provider.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/app_surfaces.dart';
 import '../../utils/collection_sort.dart';
 import '../../widgets/app_dialog_actions.dart';
 import '../../widgets/app_toast.dart';
@@ -25,6 +26,7 @@ import '../../widgets/detail_presentation.dart';
 import '../../widgets/list_detail_split.dart';
 import '../../widgets/sort_menu_button.dart';
 import '../../widgets/row_list.dart';
+import '../../widgets/section_title.dart' show secondaryTextStyle;
 import '../../widgets/square_card.dart';
 import '../../widgets/view_mode_toggle.dart';
 import 'source_browse_view.dart';
@@ -314,9 +316,8 @@ class _DirectSourceCard extends StatelessWidget {
           _openSourceMenuAt(context, sourceKey, direct, d.globalPosition),
       child: ListTile(
         // 分栏时高亮右栏当前源（与歌单/专辑/歌手左栏同一配色）。
-        tileColor: plain && active
-            ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.10)
-            : null,
+        // 底色与 hover 形状同源：两者都由 `listTileTheme.shape` 裁剪。
+        tileColor: plain && active ? surfacesOf(context).selectedFill : null,
         leading: _SourceKindIcon(kind: s.kind),
         title: Text(s.name,
             maxLines: 1,
@@ -325,7 +326,7 @@ class _DirectSourceCard extends StatelessWidget {
                 .textTheme
                 .titleMedium
                 ?.copyWith(fontWeight: FontWeight.w600)),
-        subtitle: Text(subtitle),
+        subtitle: Text(subtitle, style: secondaryTextStyle(context)),
         trailing: _SourceMenu(sourceKey: sourceKey, direct: direct),
         onTap: () => _openSource(context, sourceKey),
       ),

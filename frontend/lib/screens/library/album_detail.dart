@@ -8,8 +8,10 @@ import '../../navigation/detail_target.dart';
 import '../../models/song.dart';
 import '../../models/album.dart';
 import '../../utils/zh_variant.dart';
+import '../../theme/app_surfaces.dart';
 import '../../widgets/detail_presentation.dart';
 import '../../widgets/draggable_sheet.dart';
+import '../../widgets/section_title.dart' show secondaryTextStyle;
 import '../../widgets/song_tile.dart';
 import '../../widgets/square_card.dart';
 import 'entry_songs_view.dart';
@@ -64,11 +66,8 @@ class AlbumListTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListTile(
-      // tileColor 由 ListTile 自己画在 Material 上：不插入额外图层，
-      // 墨迹/涟漪仍落在正确的 Material 上（见 page_transition 的历史坑）。
-      tileColor: active
-          ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.10)
-          : null,
+      // 底色与 hover 形状同源：两者都由 `listTileTheme.shape` 裁剪。
+      tileColor: active ? surfacesOf(context).selectedFill : null,
       leading:
           CoverThumb(coverPath: album.coverPath, fallbackIcon: Icons.album),
       title: Text(zhDisplay(album.album),
@@ -82,7 +81,9 @@ class AlbumListTile extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           text: TextSpan(
-              style: DefaultTextStyle.of(context).style,
+              // 字号/字重取次要样式；颜色由 albumSubtitleSpan 内部按
+              // 歌手顺序分档（首位较实、其余更淡），这里只做基底。
+              style: secondaryTextStyle(context),
               children: [albumSubtitleSpan(context, album)])),
       onTap: () => openAlbum(context, album),
     );

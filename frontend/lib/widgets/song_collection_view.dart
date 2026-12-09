@@ -21,6 +21,7 @@ import 'list_selection.dart';
 import 'locate_current_button.dart';
 import 'row_action_button.dart';
 import 'row_list.dart';
+import 'section_title.dart' show secondaryTextStyle;
 import 'selection_badge.dart';
 import 'selection_bar.dart';
 import 'song_row_view.dart';
@@ -1020,6 +1021,7 @@ class _SongCollectionViewState extends State<SongCollectionView> {
             : '${f.total} 首',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
+        style: secondaryTextStyle(context),
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -1094,6 +1096,7 @@ class _SongCollectionViewState extends State<SongCollectionView> {
         _sel.active ? '已选 $selected / ${g.count} 首' : '${g.count} 首',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
+        style: secondaryTextStyle(context),
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,

@@ -23,9 +23,21 @@ class SearchField extends StatelessWidget {
       child: TextField(
         controller: controller,
         onChanged: onChanged,
+        // 文字在输入框内垂直居中（默认按顶部基线对齐，视觉上偏上）。
+        textAlignVertical: TextAlignVertical.center,
+        // 显式给 `style`：Material 用输入文字的 font metrics 定位提示语，
+        // `style` 为 null 时会回退到引擎默认 14，与 13 号提示语的行高不一致，
+        // 表现为"提示语偏下"。
+        style: const TextStyle(fontSize: 13),
         decoration: InputDecoration(
           hintText: hintText,
-          prefixIcon: const Icon(Icons.search),
+          // 图标自带左右内边距：`prefixIcon` 存在时 contentPadding 的横向值
+          // 会被忽略，只能靠图标自身的 padding 撑开间隙。
+          prefixIcon: const Padding(
+            padding: EdgeInsets.symmetric(horizontal: kSpace12),
+            child: Icon(Icons.search),
+          ),
+          prefixIconConstraints: const BoxConstraints(minHeight: 24),
           suffixIcon: query.isEmpty
               ? null
               : IconButton(

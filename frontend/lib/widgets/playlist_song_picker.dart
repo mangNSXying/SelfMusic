@@ -16,6 +16,7 @@ import 'draggable_sheet.dart';
 import 'list_selection.dart';
 import 'row_list.dart';
 import 'search_field.dart';
+import 'section_title.dart' show secondaryTextStyle;
 import 'song_row_view.dart';
 import 'song_tile.dart';
 import '../theme/app_spacing.dart';
@@ -305,6 +306,7 @@ class _PlaylistSongPickerState extends State<_PlaylistSongPicker> {
         SongRowView.subtitleOf(s),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
+        style: secondaryTextStyle(context),
       ),
       trailing: added
           ? Text('已在歌单', style: TextStyle(color: cs.onSurfaceVariant))

@@ -11,10 +11,12 @@ import '../../widgets/app_dialog_actions.dart';
 import '../../widgets/draggable_sheet.dart';
 import '../../widgets/row_list.dart';
 import '../../widgets/row_action_button.dart';
+import '../../widgets/section_title.dart' show secondaryTextStyle;
 import '../../widgets/song_tile.dart';
 import '../../widgets/square_card.dart';
 import 'artist_detail.dart';
 import '../../theme/app_spacing.dart';
+import '../../theme/app_surfaces.dart';
 
 /// 打开歌手（卡片/列表两种形态共用，唯一分流入口）。
 ///
@@ -112,6 +114,7 @@ Future<void> _showAmbiguousPicker(
                           ].join(' · '),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
+                          style: secondaryTextStyle(context),
                         ),
                         onTap: () async {
                           await resolver.bindManual(canonicalKey, h);
@@ -199,9 +202,8 @@ class ArtistListTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListTile(
-      tileColor: active
-          ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.10)
-          : null,
+      // 底色与 hover 形状同源：两者都由 `listTileTheme.shape` 裁剪。
+      tileColor: active ? surfacesOf(context).selectedFill : null,
       // 歌手用圆形头像（其余集合行统一圆角方形）。
       leading: CoverThumb(
         coverPath: artist.coverPath,
@@ -219,7 +221,9 @@ class ArtistListTile extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text('${artist.songCount}首 · ${artist.albumCount}张专辑',
-              maxLines: 1, overflow: TextOverflow.ellipsis),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: secondaryTextStyle(context)),
           if (artist.resolveState == ArtistResolveState.confirm)
             ..._statusChip(context),
         ],
