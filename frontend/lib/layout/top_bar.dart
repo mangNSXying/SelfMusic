@@ -6,6 +6,8 @@ import '../services/haptics.dart';
 import '../theme/app_theme.dart';
 import '../utils/motion.dart';
 import '../theme/app_spacing.dart';
+import '../theme/app_surfaces.dart';
+import '../widgets/section_title.dart' show secondaryTextStyle;
 
 /// 顶栏：上层 = 汉堡 + 搜索框（提示语随当前区域变化）；下层 = 导航（歌单/喜欢/播放源/歌曲/专辑/歌手）。
 ///
@@ -48,14 +50,24 @@ class TopBar extends StatelessWidget {
           children: [
             _UpperRow(nav: nav, onSidebarToggle: onSidebarToggle),
             _NavBar(nav: nav),
-            const Divider(height: 1),
           ],
         ),
       );
     }
     // 适配手机状态栏：无 AppBar 时顶栏会顶到状态栏，这里让出顶部安全区。
     // 收起时这层占位仍保留，内容不会顶进状态栏。
-    return SafeArea(bottom: false, child: bar);
+    //
+    // 顶栏**不另起底色**：与内容区同底色，只用一根浅线收口，避免在
+    // 内容上方再横一条色带。线以下才是内容（这里也不投阴影——顶栏是
+    // Column 的第一个子节点，后面的内容是不透明 Material 且后绘制，会把
+    // 向下扩散的阴影整条盖住，写了只是多一遍绘制）。
+    final surfaces = surfacesOf(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: surfaces.hairline)),
+      ),
+      child: SafeArea(bottom: false, child: bar),
+    );
   }
 
   /// 有收起状态时按它收缩；没有则原样返回。
@@ -178,11 +190,37 @@ class _UpperRowState extends State<_UpperRow> {
                 _searchFocus.unfocus();
               },
               onTapOutside: (_) => _searchFocus.unfocus(),
+              textAlignVertical: TextAlignVertical.center,
               textInputAction: TextInputAction.search,
+              // 输入文字保持默认字号（不覆盖）；提示语 13 比它小一档。
+              //
+              // 这里必须显式给 `style` 一个**非空**的样式：Material 用输入
+              // 文字的 font metrics 定位提示语，`style` 为 null 时它回退到
+              // 主题的 `bodyLarge`（其 fontSize 为 null，实际落到引擎默认 14），
+              // 提示语字号一变，两者行高就不再一致。
+              //
+              // 已知限制：提示语比输入文字小，就会有约 (字号差 × 1px) 的竖直
+              // 偏移。实测 14/13 差 1px、14/13.5 才完全抵消；要彻底归零就得
+              // 让两者同字号。这里选择保留 1px 差以换取「提示语更小」的层次。
+              style: const TextStyle(fontSize: 14),
               decoration: InputDecoration(
                 hintText: hint,
-                prefixIcon: const Icon(Icons.search),
+                // 提示语比输入文字小一档，层次更清楚。
+                hintStyle: secondaryTextStyle(context, fontSize: 13),
+                // 图标自带左右内边距：这是唯一能同时撑开「字段→图标」与
+                // 「图标→文字」的办法。`prefixIcon` 存在时 `contentPadding`
+                // 的横向值会被忽略（实测 h12 与 h0 的图标→文字都是 4px），
+                // 而放大 `prefixIconConstraints` 只会把图标整体右移、间隙不变。
+                prefixIcon: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: kSpace12),
+                  child: Icon(Icons.search),
+                ),
+                prefixIconConstraints: const BoxConstraints(minHeight: kSpace24),
                 isDense: true,
+                // 横向保留 12：它管的是**无图标一侧**（右侧清除按钮/文字右缘），
+                // 与上面的图标内边距配合，使输入框左右两端都有留白。
+                contentPadding: const EdgeInsets.symmetric(
+                    horizontal: kSpace12, vertical: kSpace8),
                 suffixIcon: _searchCtrl.text.isEmpty
                     ? null
                     : IconButton(
@@ -403,7 +441,6 @@ class _SettingsTopBar extends StatelessWidget {
             ],
           ),
         ),
-        const Divider(height: 1),
       ],
     );
   }
@@ -443,7 +480,6 @@ class _ToolTopBar extends StatelessWidget {
             ],
           ),
         ),
-        const Divider(height: 1),
       ],
     );
   }

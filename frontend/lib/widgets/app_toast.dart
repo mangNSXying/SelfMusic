@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_spacing.dart';
+import '../theme/app_surfaces.dart';
 
 /// 全局 toast 顶层钥匙：挂到 `MaterialApp.scaffoldMessengerKey`，
 /// 供任意页面/Provider 弹 toast，无需持有 BuildContext。（自顶向下经
@@ -137,6 +138,7 @@ class _ToastBubble extends StatelessWidget {
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(kRadius8),
+        boxShadow: surfacesOf(context).shadowMedium,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,

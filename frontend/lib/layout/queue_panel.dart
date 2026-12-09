@@ -16,6 +16,7 @@ import '../widgets/song_list.dart';
 import '../widgets/queue_song_tile.dart';
 import '../widgets/song_row_view.dart';
 import '../theme/app_spacing.dart';
+import '../theme/app_surfaces.dart';
 
 /// 宽屏右侧常驻面板宽度（[AppShell] 横排传入；窄屏走统一拖拽式窗口，不用宽）。
 ///
@@ -297,14 +298,17 @@ class _QueuePanelState extends State<QueuePanel> {
       if (queue.isNotEmpty && widget.open) _focus.request();
     }
 
+    // 右队列同样是**贴边面板**：无圆角、无描边，阴影与侧栏同一档
+    // （[AppSurfaces.shadowSide]），只用来与内容区划界。阴影落在
+    // [AppShell] 为内容区预留的内缩里；本 widget 外侧被槽位 ClipRect 裁掉。
     return Container(
       width: widget.width,
-      color: Theme.of(context).colorScheme.surface,
+      color: surfacesOf(context).raised,
       // 面板自带 Material：宽屏侧板（Scaffold）能让 SongTile/ListTile
       // 找到 Material 祖先。Material 放在带色 Container 之内，避免
       // ListTile 断言「Material 与 ListTile 之间夹带背景色 ColoredBox」。
       child: Material(
-        color: Theme.of(context).colorScheme.surface,
+        color: Colors.transparent,
         // 宽屏侧板形态整高直达屏幕顶（与内容列并排，TopBar 的 SafeArea
         // 管不到这里），顶部内容需自行让开状态栏；底色仍满高。
         child: SafeArea(

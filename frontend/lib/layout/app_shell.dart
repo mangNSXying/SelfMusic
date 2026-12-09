@@ -6,16 +6,13 @@ import 'package:provider/provider.dart';
 import '../providers/navigation_provider.dart';
 import '../utils/interaction_gate.dart';
 import '../utils/motion.dart';
+import '../theme/app_surfaces.dart';
 import '../widgets/draggable_sheet.dart';
 import 'screen_metrics.dart';
 import 'sidebar.dart';
 import 'top_bar.dart';
 import 'queue_panel.dart';
 import 'mini_player_bar.dart';
-
-/// 宽屏侧边栏宽度（展开态；收起为 0）。判屏时按**目标宽度**扣减，见
-/// [ScreenMetrics] 的文件头注释。
-const double kSidebarWidth = 260;
 
 /// 布局壳：桌面 = [侧边栏 | 顶栏+内容 | 队列面板]，窄屏 = 抽屉 + 顶栏。
 ///
@@ -234,39 +231,80 @@ class _AppShellState extends State<AppShell> {
             (wide && queueOpen ? kQueuePanelWidth : 0.0))
         .clamp(0.0, double.infinity);
 
-    final contentColumn = Column(
+    // 侧栏/队列是贴边面板，与内容区的分界由内容列**边缘**的一层阴影表达。
+    //
+    // 为什么阴影不画在面板上：面板槽位有 `ClipRect`（300ms 伸缩动画防溢出），
+    // 画在盒外的部分会被裁成硬边；内容列没有这层裁剪。
+    // 为什么也不画在内容列的 `BoxDecoration` 上：内容是不透明 Material，会直接
+    // 盖掉自己的背景阴影，且右侧面板后绘制会盖掉右边界。
+    // 所以用叠在内容列之上的两条边缘细线承载阴影：左右同档（数值相同、
+    // 方向相反），绘制顺序也一致，不会"一边重一边轻"。
+    final surfaces = surfacesOf(context);
+    final showLeftEdge = wide && _sidebarVisible;
+    final showRightEdge = wide && queueOpen;
+
+    final contentColumn = Stack(
+      fit: StackFit.expand,
       children: [
-        // 图层隔离：顶栏/迷你条高频重建（滑动跟手、播放进度）不脏内容页，
-        // 内容页横滑/列表滚动各自独立栅格化，降低掉帧。
-        RepaintBoundary(
-          child: TopBar(
-            onSidebarToggle: _toggleSidebar,
-            collapsed: _topCollapsed,
-          ),
-        ),
-        Expanded(
-          // 顶栏已用 SafeArea 消费过状态栏；内容区不能再叠加一次系统安全区。
-          // Flutter 的 ListView/GridView 在 padding==null 时会把 MediaQuery.padding
-          //（状态栏+手势条）自动加为滚动内边距——这正是 UI4「列表均多一条空白」的根因。
-          child: MediaQuery.removePadding(
-            context: context,
-            removeTop: true,
-            removeBottom: true,
-            // 内容区滚动通知统一冒泡到门控（不影响原层级与栅格化隔离）。
-            child: RepaintBoundary(
-              child: NotificationListener<ScrollNotification>(
-                onNotification: _onScrollNotification,
-                // 判屏口径下发给内容页：窄屏/横屏/大横屏的唯一出口。
-                child: ScreenMetrics(
-                  windowSize: size,
-                  contentWidth: contentWidth,
-                  child: widget.content,
+        Positioned.fill(
+          child: Column(
+            children: [
+              // 图层隔离：顶栏/迷你条高频重建（滑动跟手、播放进度）不脏内容页，
+              // 内容页横滑/列表滚动各自独立栅格化，降低掉帧。
+              RepaintBoundary(
+                child: TopBar(
+                  onSidebarToggle: _toggleSidebar,
+                  collapsed: _topCollapsed,
                 ),
               ),
-            ),
+              Expanded(
+                // 顶栏已用 SafeArea 消费过状态栏；内容区不能再叠加一次系统安全区。
+                // Flutter 的 ListView/GridView 在 padding==null 时会把 MediaQuery.padding
+                //（状态栏+手势条）自动加为滚动内边距——这正是 UI4「列表均多一条空白」的根因。
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeTop: true,
+                  removeBottom: true,
+                  // 内容区滚动通知统一冒泡到门控（不影响原层级与栅格化隔离）。
+                  child: RepaintBoundary(
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: _onScrollNotification,
+                      // 判屏口径下发给内容页：窄屏/横屏/大横屏的唯一出口。
+                      child: ScreenMetrics(
+                        windowSize: size,
+                        contentWidth: contentWidth,
+                        child: widget.content,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const RepaintBoundary(child: MiniPlayerBar()),
+            ],
           ),
         ),
-        const RepaintBoundary(child: MiniPlayerBar()),
+        if (showLeftEdge)
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: surfaces.edgeWidth,
+            child: IgnorePointer(
+              child:
+                  DecoratedBox(decoration: surfaces.edgeScrim(atRight: false)),
+            ),
+          ),
+        if (showRightEdge)
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: surfaces.edgeWidth,
+            child: IgnorePointer(
+              child:
+                  DecoratedBox(decoration: surfaces.edgeScrim(atRight: true)),
+            ),
+          ),
       ],
     );
 
@@ -286,6 +324,7 @@ class _AppShellState extends State<AppShell> {
               child: IgnorePointer(
                 ignoring: !wide || !_sidebarVisible,
                 child: wide
+                    // 侧栏自己留 [kSpace8] 内缩，阴影落在缩进里不会被 ClipRect 裁掉。
                     ? const SizedBox(width: kSidebarWidth, child: Sidebar())
                     : const SizedBox.shrink(),
               ),

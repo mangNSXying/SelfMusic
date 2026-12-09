@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../theme/app_spacing.dart';
+import '../theme/app_surfaces.dart';
 
 /// 内容页「左列表 / 右详情」分栏容器（大横屏 + 列表模式）。
 ///
@@ -40,9 +41,10 @@ class ListDetailSplit extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SizedBox(width: listWidth, child: RepaintBoundary(child: list)),
-        // 1px 竖分隔线：与行分隔线同宽同色，两栏视觉上同属一块面板。
+        // 1px 竖分隔线：两栏同属一层，没有浮起关系，所以只保留浅线、不投影
+        // （给其中一栏加阴影反而会暗示一个不存在的层级）。
         ColoredBox(
-          color: Theme.of(context).colorScheme.outlineVariant,
+          color: surfacesOf(context).hairline,
           child: const SizedBox(width: 1),
         ),
         Expanded(child: RepaintBoundary(child: detail)),

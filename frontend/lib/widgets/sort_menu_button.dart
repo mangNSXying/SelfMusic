@@ -60,7 +60,7 @@ class SortMenuButton extends StatelessWidget {
       color: active ? Theme.of(context).colorScheme.primary : null,
       menuColor: Theme.of(context).colorScheme.surfaceContainerHigh,
       menuShape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.all(Radius.circular(12)),
+        borderRadius: BorderRadius.all(Radius.circular(kRadius12)),
       ),
       // 保持「贴着按钮下沿弹出」（框架默认 over 会盖住按钮）。
       menuPosition: PopupMenuPosition.under,

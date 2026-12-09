@@ -677,6 +677,8 @@ class _SheetOverlayState extends State<_SheetOverlay> {
         builder: (c2, scrollCtrl) => Material(
           key: const ValueKey('app_sheet_surface'),
           color: surface,
+          // 阴影走主题的 elevation（shadowColor 已在 dialogTheme /
+          // bottomSheetTheme 对齐同一套暗部语言），这里不再单独调。
           elevation: 8,
           clipBehavior: Clip.antiAlias,
           shape: const RoundedRectangleBorder(

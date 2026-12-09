@@ -5,6 +5,7 @@ import '../screens/settings/settings_focus.dart';
 import '../screens/settings/settings_search_index.dart';
 import '../services/haptics.dart';
 import '../theme/app_theme.dart';
+import '../theme/app_surfaces.dart';
 import '../theme/theme_provider.dart';
 import '../utils/app_exit.dart';
 import 'screen_metrics.dart';
@@ -25,10 +26,19 @@ class Sidebar extends StatelessWidget {
 
     // 用 Material 承载底色：ListTile 的选中底色/墨迹画在最近的 Material 上，
     // 若外层是 ColoredBox 会被盖住（选中分区看不出高亮）。
-    return Material(
-      color: Theme.of(context).colorScheme.surface,
-      child: SizedBox(
-        width: 260,
+    //
+    // 侧栏是**贴边面板**：无圆角、无描边。与内容区的分界由 `AppShell` 在内容
+    // 列一侧铺的渐变遮罩表达（见 `AppSurfaces.edgeScrim`）—— 遮罩必须画在
+    // 内容之上，画在面板内会被面板自己的实色填充盖住。
+    //
+    // 宽度**必须在这里钉死**：宽屏外层 `AppShell` 虽已给了 `kSidebarWidth`，
+    // 但窄屏走的是 `Scaffold.drawer`，那里没有宽度约束，而 Material 的 Drawer
+    // 默认约束是 `BoxConstraints.expand(width: 304)`——`expand` 会在窗口更窄时
+    // 把侧栏拉到满屏。固定宽度让两种形态一致。
+    return SizedBox(
+      width: kSidebarWidth,
+      child: Material(
+        color: surfacesOf(context).raised,
         child: SafeArea(
           child: Column(
             children: [
@@ -153,10 +163,17 @@ class _SettingsListState extends State<_SettingsList> {
           child: TextField(
             controller: _searchCtrl,
             onChanged: _onQueryChanged,
+            // 与提示语同字号：两者行高一致才能精确居中。
             style: const TextStyle(fontSize: 13),
             decoration: InputDecoration(
               hintText: '搜索设置',
-              prefixIcon: const Icon(Icons.search, size: 18),
+              // 图标自带左右内边距：`prefixIcon` 存在时 contentPadding 的
+              // 横向值会被忽略，只能靠图标自身的 padding 撑开间隙。
+              prefixIcon: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: kSpace8),
+                child: Icon(Icons.search, size: 18),
+              ),
+              prefixIconConstraints: const BoxConstraints(minHeight: 24),
               suffixIcon: _query.isEmpty
                   ? null
                   : IconButton(
@@ -184,11 +201,8 @@ class _SettingsListState extends State<_SettingsList> {
                         dense: true,
                         leading: Icon(item.icon),
                         title: Text(item.label),
+                        // 选中底色与 hover 形状都来自 `listTileTheme`，几何同源。
                         selected: widget.selected == item,
-                        selectedTileColor: Theme.of(context)
-                            .colorScheme
-                            .primary
-                            .withValues(alpha: 0.12),
                         onTap: () {
                           Haptics.fire(HapticStrength.selection);
                           _openSection(item);

@@ -21,10 +21,35 @@ import '../widgets/pressable.dart';
 import 'queue_panel.dart';
 import 'screen_metrics.dart';
 import '../theme/app_spacing.dart';
+import '../theme/app_surfaces.dart';
 
 /// 迷你条高度始终固定为 72：三列与回退同高，不随内容/进度行变化。
 /// 三列内容列 48，上下各留 12 安全区。
 const double kMiniPlayerBarHeight = 72;
+
+/// 悬浮卡片相对内容区左右/底部的留白。
+///
+/// 卡片必须与边缘脱开：贴边时四角会被裁掉，阴影也没有落点，读不出"浮起"。
+/// 底部留白计入条高之外（条总高 = [kMiniPlayerBarHeight] + 此处 + 上边距），
+/// 内容列的内部几何（48 内容列、上下 12）完全不变。
+const double kMiniCardMargin = kSpace8;
+
+/// 卡片顶边与内容区的间距只留一点点：顶部阴影本来就要压在内容上。
+const double kMiniCardMarginTop = kSpace4;
+
+/// 迷你条上沿装饰：圆角卡片 + 上沿 hairline + 朝上的阴影。
+///
+/// 空态 / 单行回退 / 宽屏三列三种形态共用一份，不再各抄一条 `Border(top)`。
+/// 浅线 + 浅阴影并存：线负责读得出边界，阴影负责把它从内容区托起来。
+BoxDecoration miniBarEdgeDecoration(BuildContext context) {
+  final surfaces = surfacesOf(context);
+  return BoxDecoration(
+    color: Theme.of(context).colorScheme.surface,
+    borderRadius: BorderRadius.circular(kRadius16),
+    border: Border.all(color: surfaces.hairline),
+    boxShadow: [surfaces.shadowUpward],
+  );
+}
 
 /// 三列左封面列与中播控列统一的垂直占高：两边都是 48，
 /// 条高 72 时上下各 12，不靠内容反向撑高。
@@ -224,64 +249,74 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
       onVerticalDragStart: _onDragStart,
       onVerticalDragUpdate: _onDragUpdate,
       onVerticalDragEnd: _onDragEnd,
-      child: Material(
-        color: cs.surface,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            // 固定高度 + 实际宽度：队列/侧栏 300ms 伸缩期间按真实可用宽
-            // 切三列/回退，不把宽布局硬塞进动画中的窄列。
-            final wide =
-                wideWindow && constraints.maxWidth >= kMiniWideMinWidth;
-            return wide
-                ? _buildWide(context, player, nav, song,
-                    settings.songTitleFormat, cs, queueOpen)
-                : _buildCompact(
-                    context,
-                    player,
-                    nav,
-                    song,
-                    settings.songTitleFormat,
-                    cs,
-                    queueOpen,
-                    constraints.maxWidth);
-          },
+      child: Padding(
+        // 卡片与内容区脱开：左右/底部留白，四角与阴影才看得见。
+        padding: const EdgeInsets.fromLTRB(kMiniCardMargin, kMiniCardMarginTop,
+            kMiniCardMargin, kMiniCardMargin),
+        child: Material(
+          // 底色与圆角都由内层 [miniBarEdgeDecoration] 画（悬浮卡片）。
+          // 这里必须透明：否则这层方形填充会把内层的圆角盖掉。
+          color: Colors.transparent,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 固定高度 + 实际宽度：队列/侧栏 300ms 伸缩期间按真实可用宽
+              // 切三列/回退，不把宽布局硬塞进动画中的窄列。
+              final wide =
+                  wideWindow && constraints.maxWidth >= kMiniWideMinWidth;
+              return wide
+                  ? _buildWide(context, player, nav, song,
+                      settings.songTitleFormat, cs, queueOpen)
+                  : _buildCompact(
+                      context,
+                      player,
+                      nav,
+                      song,
+                      settings.songTitleFormat,
+                      cs,
+                      queueOpen,
+                      constraints.maxWidth);
+            },
+          ),
         ),
       ),
     );
   }
 
   Widget _buildEmpty(NavigationProvider nav, ColorScheme cs) {
-    return Material(
-      color: cs.surface,
-      child: InkWell(
-        onTap: () {
-          Haptics.fire(HapticStrength.light);
-          nav.select(NavSection.sources);
-        },
-        child: Container(
-          height: kMiniPlayerBarHeight,
-          padding: const EdgeInsets.symmetric(horizontal: kSpace16),
-          decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: cs.outlineVariant)),
-          ),
-          child: Row(
-            children: [
-              _coverPlaceholder(cs, kMiniBarCoverSize),
-              const SizedBox(width: kSpace12),
-              Expanded(
-                child: Text(
-                  '还没有播放队列，去播放源页添加歌曲',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodyMedium
-                      ?.copyWith(color: cs.onSurface.withValues(alpha: 0.6)),
+    return Padding(
+      // 与有队列时同一套卡片留白：切到空态卡片不会突然贴边。
+      padding: const EdgeInsets.fromLTRB(kMiniCardMargin, kMiniCardMarginTop,
+          kMiniCardMargin, kMiniCardMargin),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            Haptics.fire(HapticStrength.light);
+            nav.select(NavSection.sources);
+          },
+          child: Container(
+            height: kMiniPlayerBarHeight,
+            padding: const EdgeInsets.symmetric(horizontal: kSpace16),
+            decoration: miniBarEdgeDecoration(context),
+            child: Row(
+              children: [
+                _coverPlaceholder(cs, kMiniBarCoverSize),
+                const SizedBox(width: kSpace12),
+                Expanded(
+                  child: Text(
+                    '还没有播放队列，去播放源页添加歌曲',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodyMedium
+                        ?.copyWith(color: cs.onSurface.withValues(alpha: 0.6)),
+                  ),
                 ),
-              ),
-              Icon(Icons.chevron_right,
-                  color: cs.onSurface.withValues(alpha: 0.4)),
-            ],
+                Icon(Icons.chevron_right,
+                    color: cs.onSurface.withValues(alpha: 0.4)),
+              ],
+            ),
           ),
         ),
       ),
@@ -310,9 +345,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
       child: Container(
         height: kMiniPlayerBarHeight,
         padding: EdgeInsets.symmetric(horizontal: t.horizontalPadding),
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: cs.outlineVariant)),
-        ),
+        decoration: miniBarEdgeDecoration(context),
         child: Row(
           children: [
             Expanded(
@@ -354,9 +387,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     return Container(
       height: kMiniPlayerBarHeight,
       padding: const EdgeInsets.symmetric(horizontal: kSpace16),
-      decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: cs.outlineVariant)),
-      ),
+      decoration: miniBarEdgeDecoration(context),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [

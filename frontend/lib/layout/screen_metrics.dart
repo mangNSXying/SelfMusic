@@ -19,6 +19,12 @@ import '../theme/app_theme.dart';
 /// 两栏可用的最低内容区宽度（左栏 280 + 右栏 360）。
 const double kSplitMinContentWidth = 640;
 
+/// 宽屏侧栏槽宽（[AppShell] 的伸缩动画与 [Sidebar] 自身共用这一个值）。
+///
+/// 放在这里而不是 `app_shell.dart`：侧栏是它的使用方，若反过来从
+/// `app_shell` 取会形成循环依赖。
+const double kSidebarWidth = 260;
+
 /// 左栏宽度下限（列表行 44 封面 + 标题 + 副标题的最小可用宽度）。
 const double kSplitListMinWidth = 280;
 
@@ -40,8 +46,7 @@ double splitListWidth(double contentWidth) =>
 /// 宽屏判定唯一口径：宽 ≥900，或横屏（宽 > 高）。
 ///
 /// AppShell、Sidebar、队列面板、歌曲信息页共用，避免各处各写一份。
-bool isWideWindow(Size size) =>
-    size.width >= 900 || size.width > size.height;
+bool isWideWindow(Size size) => size.width >= 900 || size.width > size.height;
 
 /// 判屏口径。
 ///
