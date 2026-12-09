@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../services/haptics.dart';
 import '../utils/cover_thumb.dart';
 import '../utils/motion.dart';
+import 'row_list.dart' show contentInsetLeft;
 import 'selection_badge.dart';
 import '../theme/app_spacing.dart';
 
@@ -237,6 +238,12 @@ class SquareCardGrid extends StatefulWidget {
   /// 单项最大宽度（与旧 maxCrossAxisExtent 语义一致）。
   static const double maxItemWidth = 220;
   static const double gap = 16;
+
+  /// 卡片网格的左右留白（历史常量；实际留白由 [contentInsetLeft] 决定）。
+  ///
+  /// 保留它只为「不自适应」的调用方与既有测试；新代码请用
+  /// [contentInsetLeft]——列表行与卡片必须共用同一个左缘，否则切换
+  /// 列表/卡片视图时内容会横向跳。
   static const double sidePadding = 16;
 
   /// 卡宽补间的最短触发量：内容区一次跳变 ≥ 该值才走补间
@@ -292,10 +299,21 @@ class _SquareCardGridState extends State<SquareCardGrid>
   /// 上一次的目标宽度，用来判断本次变化是否达到 [SquareCardGrid.motionTriggerDelta]。
   double? _lastTargetWidth;
 
+  /// 当前左右留白（宽屏 32 / 窄屏 16），在 [didChangeDependencies] 里刷新。
+  double _side = SquareCardGrid.sidePadding;
+
   @override
   void initState() {
     super.initState();
     _lastTargetWidth = widget.targetWidth;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 缓存本帧的左右留白：`didUpdateWidget` 里没有可用的 context，
+    // 而补间要按同一口径换算卡宽。
+    _side = contentInsetLeft(context);
   }
 
   /// `targetWidth` 走构造函数，变化时由这里到达（不是 didChangeDependencies：
@@ -322,8 +340,8 @@ class _SquareCardGridState extends State<SquareCardGrid>
     }
     // 轨道开合（侧栏 260 / 队列 360）：卡宽从屏幕上当前值补间到终态，
     // 与槽的 AnimatedContainer 同一时长同一条曲线。
-    _fromItemW = _currentItemW > 0 ? _currentItemW : _itemWidthFor(target);
-    _toItemW = _itemWidthFor(target);
+    _fromItemW = _currentItemW > 0 ? _currentItemW : _itemWidthFor(target, _side);
+    _toItemW = _itemWidthFor(target, _side);
     _ctrl.forward(from: 0);
   }
 
@@ -334,8 +352,11 @@ class _SquareCardGridState extends State<SquareCardGrid>
   }
 
   /// 目标宽下「恰好铺满」的卡宽（静止态口径，与旧实现逐像素一致）。
-  static double _itemWidthFor(double width) {
-    final avail = math.max(0.0, width - SquareCardGrid.sidePadding * 2);
+  ///
+  /// [side] 由调用方按宽窄屏传入（见 [contentInsetLeft]），使卡片与列表行
+  /// 共用同一个左缘。
+  static double _itemWidthFor(double width, double side) {
+    final avail = math.max(0.0, width - side * 2);
     final cols = math.max(
         1,
         ((avail + SquareCardGrid.gap) /
@@ -370,12 +391,12 @@ class _SquareCardGridState extends State<SquareCardGrid>
       animation: _ctrl,
       builder: (context, _) => LayoutBuilder(
         builder: (context, constraints) {
-          final avail = math.max(
-              0.0, constraints.maxWidth - SquareCardGrid.sidePadding * 2);
+          final avail =
+              math.max(0.0, constraints.maxWidth - _side * 2);
           // 补间进行中用动画值；静止 / 拖拽时用实时约束的铺满值。
           final itemW = _ctrl.isAnimating
               ? math.max(1.0, _animatedItemW)
-              : _itemWidthFor(constraints.maxWidth);
+              : _itemWidthFor(constraints.maxWidth, _side);
           _currentItemW = itemW;
           // 列数由「当前卡宽」反推：卡宽连续 ⇒ 只在真放得下时变，
           // 且变的那一刻卡宽不变（只换位置）。epsilon 只为抵消浮点欠冲，
@@ -385,7 +406,7 @@ class _SquareCardGridState extends State<SquareCardGrid>
               ((avail + SquareCardGrid.gap + 0.01) /
                       (itemW + SquareCardGrid.gap))
                   .floor());
-          final gridW = SquareCardGrid.sidePadding * 2 +
+          final gridW = _side * 2 +
               cols * itemW +
               (cols - 1) * SquareCardGrid.gap;
           return Align(
@@ -400,8 +421,7 @@ class _SquareCardGridState extends State<SquareCardGrid>
                     itemW, MediaQuery.devicePixelRatioOf(context)),
                 child: GridView.builder(
                   controller: widget.controller,
-                  padding: const EdgeInsets.fromLTRB(SquareCardGrid.sidePadding,
-                      0, SquareCardGrid.sidePadding, kSpace16),
+                  padding: EdgeInsets.fromLTRB(_side, 0, _side, kSpace16),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: cols,
                     mainAxisSpacing: SquareCardGrid.gap,

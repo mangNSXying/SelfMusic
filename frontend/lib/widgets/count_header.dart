@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../theme/app_metrics.dart';
 import '../utils/motion.dart';
 import '../theme/app_spacing.dart';
+import 'row_list.dart' show contentInsetLeft;
 
 /// 内容页共用计数头（改进 B6-U5 / 效果修复）：图标 + 「共 N …」一行。
 ///
@@ -96,8 +97,10 @@ class CountHeader extends StatelessWidget {
     return Padding(
       // 上下 6 不归并到 4pt 网格：计数头与多选栏必须等高，
       // content_layout_test 断言了这个几何（改 8 会高 4px）。
+      // 左边与列表行/卡片共用同一个内容左缘（[contentInsetLeft]），
+      // 否则切换列表/卡片视图时，表头会比内容多缩进一截。
       padding: EdgeInsets.fromLTRB(
-        kSpace16 * scale,
+        contentInsetLeft(context) * scale,
         6 * scale,
         trailing == null ? kSpace16 * scale : kSpace8 * scale,
         6 * scale,

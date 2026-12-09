@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../layout/screen_metrics.dart' show isWideWindow;
 import '../theme/app_metrics.dart';
+import '../theme/app_spacing.dart';
+import '../theme/app_surfaces.dart';
 
 /// 内容列表行高（72 高度 ListTile + 1px 分隔线）。
 ///
@@ -28,6 +31,48 @@ const double kRowExtent = kRowHeight + kRowSeparatorHeight;
 /// 分隔线缩进（与行内 leading 对齐：44 封面 + 左右内边距）。
 const double kRowDividerIndent = 72;
 
+/// 行分隔线：弱一档的 `dividerSubtle`，只在扫视时起横向定位作用。
+///
+/// 三个列表外壳共用这一处，避免同一条线在三处各写一个色阶。
+///
+/// [endIndent] 不给时默认与 [indent] 相同——行线前后两段都留白，读起来是
+/// "两行之间的一段"而不是"从某处一直划到屏幕边缘"。此前只有 `indent`，
+/// 右端顶到列表边缘，视觉上像没画完。
+Widget rowSeparator(BuildContext context,
+        {double? indent, double? endIndent}) =>
+    Divider(
+      height: kRowSeparatorHeight,
+      thickness: kRowSeparatorHeight,
+      indent: indent,
+      endIndent: endIndent ?? indent,
+      color: surfacesOf(context).dividerSubtle,
+    );
+
+/// 内容的统一左缘（列表行封面、卡片封面、计数头图标共用同一个基准）。
+///
+/// 行贴到滚动区边缘时，行内的 hover/选中高亮四角会被裁掉，也读不出
+/// "这是一块"的边界——所以宽屏要把行从边缘推进来一层。
+///
+/// **宽屏 32 / 窄屏 16**：宽屏多出来的 16 就是列表行的内缩层。窄屏不留这层
+/// （否则行内容离边缘太远、可用宽也被白白吃掉），只保留 `ListTile` 自身的 16。
+///
+/// 列表与卡片必须用同一个值：此前列表是「内缩 16 + ListTile 16」= 32，
+/// 而卡片网格只有自己的 `sidePadding` 16，切换视图时内容会横向跳 16px。
+double contentInsetLeft(BuildContext context) =>
+    isWideWindow(MediaQuery.sizeOf(context))
+        ? kSpace16 + kSpace16
+        : kSpace16;
+
+/// 列表行相对内容左缘的额外内缩（= [contentInsetLeft] 减去 `ListTile` 的 16）。
+///
+/// 宽屏 16、窄屏 0；`RowList` 的分隔线缩进同步按它扣减。
+double rowListInsetOf(BuildContext context) =>
+    contentInsetLeft(context) - kSpace16;
+
+/// [rowListInsetOf] 的 `EdgeInsets` 形式（供 `padding:` 直接用）。
+EdgeInsets rowListPaddingOf(BuildContext context) =>
+    EdgeInsets.symmetric(horizontal: rowListInsetOf(context));
+
 /// 固定行高列表外壳：统一 `itemExtent`、末行不带分隔线、可选下拉刷新。
 ///
 /// [itemBuilder] 只负责行本体，分隔线与行高由外壳统一提供。
@@ -50,6 +95,11 @@ class RowList extends StatelessWidget {
   final double rowHeight;
   final double dividerIndent;
 
+  /// 行内容的左右内缩；null = 按宽窄屏自动取 [rowListPaddingOf]。
+  ///
+  /// 分隔线缩进会扣掉同样的量，保证线与行内容仍然对齐。
+  final EdgeInsetsGeometry? inset;
+
   const RowList({
     super.key,
     required this.count,
@@ -58,20 +108,25 @@ class RowList extends StatelessWidget {
     this.onRefresh,
     this.rowHeight = kRowHeight,
     this.dividerIndent = kRowDividerIndent,
+    this.inset,
   });
 
   @override
   Widget build(BuildContext context) {
     final last = count - 1;
+    final inset = this.inset ?? rowListPaddingOf(context);
+    final pad = inset.horizontal / 2;
     final list = ListView.builder(
       controller: controller,
       itemExtent: rowHeight + kRowSeparatorHeight,
       itemCount: count,
       itemBuilder: (c, i) => Column(
         children: [
-          SizedBox(height: rowHeight, child: itemBuilder(c, i)),
-          if (i != last)
-            Divider(height: kRowSeparatorHeight, indent: dividerIndent),
+          SizedBox(
+            height: rowHeight,
+            child: Padding(padding: inset, child: itemBuilder(c, i)),
+          ),
+          if (i != last) rowSeparator(c, indent: dividerIndent - pad),
         ],
       ),
     );
@@ -101,6 +156,11 @@ class VariableRowList extends StatelessWidget {
   final ScrollController? controller;
   final RefreshCallback? onRefresh;
 
+  /// 行内容的左右内缩；null = 按宽窄屏自动取 [rowListPaddingOf]。
+  ///
+  /// 分隔线缩进同步扣减。
+  final EdgeInsetsGeometry? inset;
+
   const VariableRowList({
     super.key,
     required this.count,
@@ -110,11 +170,14 @@ class VariableRowList extends StatelessWidget {
     this.dividerIndentOf,
     this.controller,
     this.onRefresh,
+    this.inset,
   });
 
   @override
   Widget build(BuildContext context) {
     final last = count - 1;
+    final inset = this.inset ?? rowListPaddingOf(context);
+    final pad = inset.horizontal / 2;
     bool divider(int i) => showDividerOf?.call(i) ?? i != last;
     final list = ListView.builder(
       controller: controller,
@@ -123,12 +186,13 @@ class VariableRowList extends StatelessWidget {
           rowHeightOf(i) + (divider(i) ? kRowSeparatorHeight : 0),
       itemBuilder: (c, i) => Column(
         children: [
-          SizedBox(height: rowHeightOf(i), child: itemBuilder(c, i)),
+          SizedBox(
+            height: rowHeightOf(i),
+            child: Padding(padding: inset, child: itemBuilder(c, i)),
+          ),
           if (divider(i))
-            Divider(
-              height: kRowSeparatorHeight,
-              indent: dividerIndentOf?.call(i) ?? kRowDividerIndent,
-            ),
+            rowSeparator(c,
+                indent: (dividerIndentOf?.call(i) ?? kRowDividerIndent) - pad),
         ],
       ),
     );
@@ -155,25 +219,35 @@ class SliverRowList extends StatelessWidget {
   final double rowHeight;
   final double dividerIndent;
 
+  /// 行内容的左右内缩；null = 按宽窄屏自动取 [rowListPaddingOf]。
+  ///
+  /// 分隔线缩进同步扣减。
+  final EdgeInsetsGeometry? inset;
+
   const SliverRowList({
     super.key,
     required this.count,
     required this.itemBuilder,
     this.rowHeight = kRowHeight,
     this.dividerIndent = kRowDividerIndent,
+    this.inset,
   });
 
   @override
   Widget build(BuildContext context) {
     final last = count - 1;
+    final inset = this.inset ?? rowListPaddingOf(context);
+    final pad = inset.horizontal / 2;
     return SliverFixedExtentList(
       itemExtent: rowHeight + kRowSeparatorHeight,
       delegate: SliverChildBuilderDelegate(
         (c, i) => Column(
           children: [
-            SizedBox(height: rowHeight, child: itemBuilder(c, i)),
-            if (i != last)
-              Divider(height: kRowSeparatorHeight, indent: dividerIndent),
+            SizedBox(
+              height: rowHeight,
+              child: Padding(padding: inset, child: itemBuilder(c, i)),
+            ),
+            if (i != last) rowSeparator(c, indent: dividerIndent - pad),
           ],
         ),
         childCount: count,

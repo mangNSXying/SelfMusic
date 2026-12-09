@@ -1,4 +1,4 @@
-﻿import 'dart:math' as math;
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
@@ -9,6 +9,7 @@ import '../providers/direct_source_manager.dart';
 import 'resizable_table_header.dart';
 import 'table_columns.dart';
 import '../theme/app_spacing.dart';
+import '../theme/app_surfaces.dart';
 
 /// 通用「可拖拽列宽 + 分页」表格（元数据 / 播放 / 格式 / 歌手 / 总览共用）。
 ///
@@ -169,7 +170,8 @@ class _ResizablePaginatedTableState<T>
     final maxPage = _maxPage(total);
     final page = widget.paginated ? _page.clamp(0, maxPage) : 0;
     final start = page * _rowsPerPage;
-    final end = widget.paginated ? math.min(start + _rowsPerPage, total) : total;
+    final end =
+        widget.paginated ? math.min(start + _rowsPerPage, total) : total;
     final pageRows = start < total ? widget.rows.sublist(start, end) : <T>[];
     final freeze = widget.freezeFirstColumn && widget.columns.length > 1;
 
@@ -324,8 +326,9 @@ class _ResizablePaginatedTableState<T>
     final cs = Theme.of(context).colorScheme;
     final spec = widget.columns.first;
     final active = widget.sortIndex == 0;
-    final label =
-        active ? '${spec.label} ${widget.sortAscending ? '↑' : '↓'}' : spec.label;
+    final label = active
+        ? '${spec.label} ${widget.sortAscending ? '↑' : '↓'}'
+        : spec.label;
     return Container(
       decoration: BoxDecoration(
         color: Theme.of(context).scaffoldBackgroundColor,
@@ -357,7 +360,7 @@ class _ResizablePaginatedTableState<T>
 
   Widget _virtualRows(List<T> pageRows, TableColumnLayout layout) {
     if (pageRows.isEmpty) return _empty();
-    final cs = Theme.of(context).colorScheme;
+    final rowLine = surfacesOf(context).dividerSubtle;
     return ListView.builder(
       key: ValueKey('${widget.resetToken}|$_page|$_rowsPerPage'),
       itemExtent: widget.rowHeight,
@@ -369,14 +372,13 @@ class _ResizablePaginatedTableState<T>
           child: Container(
             height: widget.rowHeight,
             decoration: BoxDecoration(
-              border: Border(
-                bottom:
-                    BorderSide(color: cs.outlineVariant.withValues(alpha: 0.6)),
-              ),
+              border: Border(bottom: BorderSide(color: rowLine)),
             ),
             child: layout.buildCells(
-              [for (var c = 0; c < widget.columns.length; c++)
-                widget.cellBuilder(context, row, c)],
+              [
+                for (var c = 0; c < widget.columns.length; c++)
+                  widget.cellBuilder(context, row, c)
+              ],
             ),
           ),
         );
@@ -391,7 +393,7 @@ class _ResizablePaginatedTableState<T>
     bool skipFirst = false,
   }) {
     if (pageRows.isEmpty) return _empty();
-    final cs = Theme.of(context).colorScheme;
+    final rowLine = surfacesOf(context).dividerSubtle;
     final cols = skipFirst ? widget.columns.sublist(1) : widget.columns;
     final rowLayout = skipFirst
         ? TableColumnLayout(
@@ -415,15 +417,10 @@ class _ResizablePaginatedTableState<T>
             child: Container(
               height: widget.rowHeight,
               decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                      color: cs.outlineVariant.withValues(alpha: 0.6)),
-                ),
+                border: Border(bottom: BorderSide(color: rowLine)),
               ),
               child: rowLayout.buildCells([
-                for (var c = skipFirst ? 1 : 0;
-                    c < widget.columns.length;
-                    c++)
+                for (var c = skipFirst ? 1 : 0; c < widget.columns.length; c++)
                   widget.cellBuilder(context, row, c),
               ]),
             ),
@@ -437,6 +434,7 @@ class _ResizablePaginatedTableState<T>
   /// 左内边距归首列所有（见 _body 的 firstWidth），故这里只留左侧对齐。
   Widget _frozenRows(List<T> pageRows) {
     final cs = Theme.of(context).colorScheme;
+    final rowLine = surfacesOf(context).dividerSubtle;
     return Container(
       decoration: BoxDecoration(
         color: Theme.of(context).scaffoldBackgroundColor,
@@ -450,10 +448,7 @@ class _ResizablePaginatedTableState<T>
               padding: EdgeInsets.only(left: widget.padding.left),
               alignment: Alignment.centerLeft,
               decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                      color: cs.outlineVariant.withValues(alpha: 0.6)),
-                ),
+                border: Border(bottom: BorderSide(color: rowLine)),
               ),
               child: widget.cellBuilder(context, row, 0),
             ),
@@ -495,8 +490,7 @@ class _ResizablePaginatedTableState<T>
           IconButton(
             tooltip: '上一页',
             icon: const Icon(Icons.chevron_left),
-            onPressed:
-                page > 0 ? () => setState(() => _page = page - 1) : null,
+            onPressed: page > 0 ? () => setState(() => _page = page - 1) : null,
           ),
           IconButton(
             tooltip: '下一页',
