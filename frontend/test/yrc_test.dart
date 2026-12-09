@@ -156,5 +156,43 @@ void main() {
       expect(yrcToLrc(''), isNull);
       expect(yrcToLrc('[1000,500]'), isNull);
     });
+
+    test('来源专属元信息 [kana:...] 丢弃，不污染正文（QRC）', () {
+      // QRC 的注音行内部混着词级时间戳，混进标准 LRC 后下游会当歌词行解析。
+      const raw = '[ti:标题]\n'
+          '[kana:1よる1か1ふ(9201,192)た(9393,258)]\n'
+          '[11000,12960]誰(11000,890)が(11890,9800)';
+      final lrc = qrcToLrc(raw)!;
+      expect(lrc, isNot(contains('kana')));
+      expect(lrc, isNot(contains('(9201,192)')));
+      expect(lrc, contains('[ti:标题]'), reason: '标准元信息要保留');
+      expect(lrc, contains('[00:11.00]誰が'));
+    });
+
+    test('来源专属元信息 [kana:...] 丢弃，不污染正文（yrc）', () {
+      const raw = '[ti:标题]\n'
+          '[kana:1よる1か1ふ(9201,192)た(9393,258)]\n'
+          '[11000,12960](11000,890,0)誰(11890,9800,0)が';
+      final lrc = yrcToLrc(raw)!;
+      expect(lrc, isNot(contains('kana')));
+      expect(lrc, isNot(contains('9201')));
+      expect(lrc, contains('[ti:标题]'));
+      expect(lrc, contains('[00:11.00]誰が'));
+    });
+
+    test('逐字同样丢弃 [kana:...]', () {
+      const raw = '[kana:1よる(9201,192)]\n'
+          '[11000,12960](11000,890,0)誰(11890,9800,0)が';
+      final elrc = yrcToEnhancedLrc(raw)!;
+      expect(elrc, isNot(contains('kana')));
+      expect(elrc, isNot(contains('9201')));
+      expect(elrc, contains('誰'));
+
+      const rawQrc = '[kana:1よる(9201,192)]\n'
+          '[11000,12960]誰(11000,890)が(11890,9800)';
+      final elrc2 = qrcToEnhancedLrc(rawQrc)!;
+      expect(elrc2, isNot(contains('kana')));
+      expect(elrc2, contains('誰'));
+    });
   });
 }

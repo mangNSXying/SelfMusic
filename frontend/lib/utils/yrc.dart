@@ -82,11 +82,16 @@ String? _segToLrc(String? raw, RegExp segPattern) {
   for (final rawLine in src.split(RegExp(r'\r?\n'))) {
     final line = rawLine.trim();
     if (line.isEmpty) continue;
-    // 元信息行（`[ti:]`/`[ar:]`/`[kana:]` 等）原样保留，交给解析器处理。
-    if (RegExp(r'^\[[A-Za-z]+:').hasMatch(line)) {
+    // 标准 LRC 元信息（`[ti:]`/`[ar:]`/`[al:]`/`[by:]`/`[offset:]`）原样保留，
+    // 交给解析器处理。
+    if (_standardMetaTag.hasMatch(line)) {
       out.add(line);
       continue;
     }
+    // 来源专属元信息一律丢弃：`[kana:...]` 是 QRC 的注音数据，内部混着
+    // 词级时间戳 `(1547,224)`——它既不是标准 LRC 元信息，也不该出现在正文，
+    // 留着会让下游解析器把它当歌词行。
+    if (_anyMetaTag.hasMatch(line)) continue;
     final head = _lineHead.firstMatch(line);
     if (head == null) continue;
     final lineMs = int.tryParse(head.group(1)!);
@@ -98,6 +103,14 @@ String? _segToLrc(String? raw, RegExp segPattern) {
   }
   return out.isEmpty ? null : out.join('\n');
 }
+
+/// 标准 LRC 元信息标签（只保留这些）。
+final RegExp _standardMetaTag =
+    RegExp(r'^\[(ti|ar|al|au|by|offset|re|ve|tool|length):',
+        caseSensitive: false);
+
+/// 任意 `[tag:value]` 形式的标签，用于识别来源专属元信息（如 `[kana:...]`）。
+final RegExp _anyMetaTag = RegExp(r'^\[[A-Za-z]+:.*\]$');
 
 /// 统一转换。段时长被丢弃——起点序列已足够（下一段起点即上一段终点）。
 String? _toEnhancedLrc(
@@ -112,6 +125,9 @@ String? _toEnhancedLrc(
   for (final rawLine in src.split(RegExp(r'\r?\n'))) {
     final line = rawLine.trim();
     if (line.isEmpty) continue;
+    // 来源专属元信息（`[kana:...]` 等）丢弃：逐字页只该有「行时间 + 逐字
+    // 时间 + 正文」，注音数据混进来既不能渲染也会污染 token。
+    if (_anyMetaTag.hasMatch(line)) continue;
     final head = _lineHead.firstMatch(line);
     if (head == null) continue;
     final lineMs = int.tryParse(head.group(1)!);
