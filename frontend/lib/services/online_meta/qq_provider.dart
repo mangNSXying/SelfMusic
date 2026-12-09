@@ -314,7 +314,13 @@ class QqProvider {
     final lyricRaw = _str(d['lyric']);
 
     if ((hasQrc || encrypted) && lyricRaw.isNotEmpty) {
-      final decoded = _decodeQrcBoth(lyricRaw, _b64(d['trans']));
+      final decoded = _decodeQrcBoth(
+        lyricRaw,
+        _b64(d['trans']),
+        // 罗马音是同结构的独立 QRC 轨（`roma_t` 非零为密文），行时间与歌词
+        // 完全对齐，可直接作为一份独立 LRC 存进 `romaji` 列。
+        _qrcContent(d['roma'], d['roma_t']),
+      );
       if (decoded != null) return decoded;
       // 解不开就交给旧接口（它回明文）——绝不能把密文当正文用。
       return null;
@@ -326,16 +332,39 @@ class QqProvider {
     return _mapLyric(lyric, _b64(d['trans']));
   }
 
-  /// 解 QRC 密文 → (LRC 正文, Enhanced LRC 逐字)。
+  /// 取一条 QRC 轨的 `LyricContent`（歌词 / 罗马音共用同一套 XML 结构）。
+  ///
+  /// `updatedAt` 非零表示密文（`crypt` 语义同 `qrc_t`）；为零按明文处理，
+  /// 此时只有带时间轴的串才可用。
+  static String? _qrcContent(Object? payload, Object? updatedAt) {
+    final raw = _str(payload);
+    if (raw.isEmpty) return null;
+    final isEncrypted = updatedAt is num && updatedAt != 0;
+    if (!isEncrypted) return raw.contains('[') ? raw : null;
+    try {
+      return extractQrcLyricContent(qrcDecrypt(raw));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 解 QRC 密文 → (LRC 正文, Enhanced LRC 逐字, 罗马音 LRC)。
   ///
   /// 两份来自同一份 `LyricContent`：正文由段文本拼接、逐字保留内联时间。
   /// 这样即使客户端不支持逐字，标准 LRC 也照常可用。
+  ///
+  /// [romaContent] 是已解密的罗马音轨 `LyricContent`（缺失为 null），其行
+  /// 时间与正文同源，故可原样转成一份独立的 LRC。
   static ({
     String? syncedLyrics,
     String? plainLyrics,
     String? romaLyrics,
     String? tokenLyrics,
-  })? _decodeQrcBoth(String encrypted, String trans) {
+  })? _decodeQrcBoth(
+    String encrypted,
+    String trans,
+    String? romaContent,
+  ) {
     try {
       final xml = qrcDecrypt(encrypted);
       final content = extractQrcLyricContent(xml);
@@ -344,7 +373,7 @@ class QqProvider {
       return (
         syncedLyrics: trans.isEmpty ? lrc : mergeLyricTranslation(lrc, trans),
         plainLyrics: null,
-        romaLyrics: null,
+        romaLyrics: romaContent == null ? null : qrcToLrc(romaContent),
         tokenLyrics: qrcToEnhancedLrc(content),
       );
     } catch (_) {

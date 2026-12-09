@@ -137,6 +137,8 @@ Map<String, Object> _qqLyricMusicu({
   int crypt = 0,
   String qrc = '',
   int qrcT = 0,
+  String roma = '',
+  int romaT = 0,
 }) =>
     {
       'u.y.qq.com/cgi-bin/musicu.fcg': {
@@ -150,6 +152,8 @@ Map<String, Object> _qqLyricMusicu({
             'qrc': qrc,
             'qrc_t': qrcT,
             'lrc_t': 0,
+            'roma': roma,
+            'roma_t': romaT,
           },
         },
       },
@@ -354,6 +358,42 @@ void main() {
     expect(r.syncedLyrics, contains('['));
     expect(r.tokenLyrics, isNotNull, reason: '应有逐字 ELRC');
     expect(r.tokenLyrics, contains('<'));
+  });
+
+  test('QQ 歌词：roma 轨转成独立罗马音 LRC', () async {
+    // QQ 的 `roma` 与 `lyric` 同结构（QRC XML + LyricContent），行时间同源。
+    // 这里用明文轨（`roma_t == 0`）验证接线与转换，密文分支由上面那组样本覆盖。
+    final fixture = File('test/qrc_sample.hex');
+    if (!fixture.existsSync()) return; // 样本不入库，缺失时跳过
+    const romaContent = '[0,1000]\n'
+        '[1000,2000]sha (1000,300)la (1300,500)la (1800,200)';
+    final qq = QqProvider(
+      dio: _dioOf({
+        ..._qqSongDetail(),
+        ..._qqLyricMusicu(
+          lyric: fixture.readAsStringSync(),
+          qrcT: 12345,
+          roma: romaContent,
+        ),
+      }),
+    );
+    final r = await qq.fetchLyric('001p7ZZ83R1M9z');
+    expect(r.romaLyrics, isNotNull, reason: '应产出罗马音 LRC');
+    expect(r.romaLyrics, contains('[00:01.00]sha la la'));
+    expect(r.romaLyrics, isNot(contains('(')), reason: '段括号要剥掉');
+    expect(r.syncedLyrics, isNotNull, reason: '正文不受影响');
+  });
+
+  test('QQ 歌词：无 roma 轨时 romaLyrics 为空', () async {
+    final fixture = File('test/qrc_sample.hex');
+    if (!fixture.existsSync()) return;
+    final qq = QqProvider(
+        dio: _dioOf({
+      ..._qqSongDetail(),
+      ..._qqLyricMusicu(lyric: fixture.readAsStringSync(), qrcT: 12345),
+    }));
+    final r = await qq.fetchLyric('001p7ZZ83R1M9z');
+    expect(r.romaLyrics, isNull);
   });
 
   test('QQ 歌词：候选带 numericId 时跳过详情查询', () async {
