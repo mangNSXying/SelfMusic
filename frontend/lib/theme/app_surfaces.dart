@@ -37,24 +37,24 @@ class AppSurfaces extends ThemeExtension<AppSurfaces> {
   /// 接缝遮罩的宽度：投影从面板边缘向内铺开这么宽。
   final double edgeWidth;
 
-  /// 分界遮罩：铺在面板靠内容区的一侧，模拟一档高斯模糊的衰减。
+  /// 分界遮罩：铺在面板靠内容区的一侧，从接缝处最浓、向外衰减到 0。
   ///
   /// 为什么不用 `BoxShadow`：它的可见浓度与投射面积成正比，画在窄带上会被
   /// 模糊半径稀释到看不见（1px 带 + 24px 模糊 ≈ 1% 不透明度）。渐变直接
   /// 铺在内容上，浓度就是给定的 alpha，不随宽度衰减。
   ///
-  /// 为什么是「0 → 峰值 → 0」而不是「满浓度 → 透明」：迷你条的阴影由模糊
-  /// 半径从实心向两侧衰减，边缘处浓度接近 0；单边斜坡会让分界线本身成为
-  /// 一条硬边，看起来比迷你条重得多。三段色标才是同一档的观感。
+  /// **接缝一侧必须是峰值（stop 0），不能是 0**：曾用「0 → 峰值 → 0」三段色标
+  /// 去模拟模糊的两侧衰减，结果接缝处完全透明、最暗点被推到内侧约 8px，
+  /// 跨过边界时出现一个「先变亮再变暗」的台阶，看上去就是阴影没接上。
+  /// 真实的投影在贴合处最浓，只朝外衰减，所以是单边斜坡。
   BoxDecoration edgeScrim({required bool atRight}) {
     final c = shadowEdge.color;
-    final clear = c.withValues(alpha: 0);
     return BoxDecoration(
       gradient: LinearGradient(
+        // atRight = 面板在右（右队列）：接缝在遮罩的右端。
         begin: atRight ? Alignment.centerRight : Alignment.centerLeft,
         end: atRight ? Alignment.centerLeft : Alignment.centerRight,
-        colors: [clear, c, clear],
-        stops: const [0.0, 0.35, 1.0],
+        colors: [c, c.withValues(alpha: 0)],
       ),
     );
   }
