@@ -10,6 +10,7 @@ import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/screens/player/player_now_playing.dart';
+import 'package:selfmusic/widgets/lyrics_view.dart' show perCharFillPath;
 import 'package:sqlite3/open.dart';
 
 /// 歌词页逐字高亮：按字点亮、行高不变（跟焦依赖）。
@@ -174,5 +175,71 @@ void main() {
     });
     expect(player.lyricLines.first.hasTokens, isFalse,
         reason: '文本不一致必须丢弃 tokens');
+  });
+
+  group('逐字填充区域', () {
+    // 回归：曾把 getBoxesForSelection 的盒子下标当字素下标用，而它按**行**
+    // 返回盒子（单行只有 1 个整行盒子），导致整行在第一个字的时长内就填满。
+    TextPainter layout(String text) => TextPainter(
+          text: TextSpan(text: text, style: const TextStyle(fontSize: 20)),
+          textDirection: TextDirection.ltr,
+        )..layout();
+
+    List<int> endsOf(String text) {
+      final out = <int>[];
+      var acc = 0;
+      for (final c in text.characters) {
+        acc += c.length;
+        out.add(acc);
+      }
+      return out;
+    }
+
+    test('进度 0.5 只填第一个字的一半', () {
+      const text = '一二三四';
+      final p = layout(text);
+      final w = p.width / 4;
+      final path = perCharFillPath(
+          p, endsOf(text), 0.5, Size(p.width, p.height));
+      expect(path.getBounds().width, closeTo(w * 0.5, 0.5),
+          reason: '半个字就是半个字宽，不是半行');
+    });
+
+    test('进度 1.0 只填满第一个字', () {
+      const text = '一二三四';
+      final p = layout(text);
+      final w = p.width / 4;
+      final path = perCharFillPath(
+          p, endsOf(text), 1.0, Size(p.width, p.height));
+      expect(path.getBounds().width, closeTo(w, 0.5));
+    });
+
+    test('进度 2.5 填两个字加半个', () {
+      const text = '一二三四';
+      final p = layout(text);
+      final w = p.width / 4;
+      final path = perCharFillPath(
+          p, endsOf(text), 2.5, Size(p.width, p.height));
+      expect(path.getBounds().width, closeTo(w * 2.5, 0.5));
+    });
+
+    test('进度 0 为空，满进度为整行', () {
+      const text = '一二三四';
+      final p = layout(text);
+      final zero =
+          perCharFillPath(p, endsOf(text), 0, Size(p.width, p.height));
+      expect(zero.getBounds().isEmpty, isTrue);
+      final full =
+          perCharFillPath(p, endsOf(text), 4, Size(p.width, p.height));
+      expect(full.getBounds().width, closeTo(p.width, 0.5));
+    });
+
+    test('进度超过字数时按整行处理', () {
+      const text = '一二';
+      final p = layout(text);
+      final path =
+          perCharFillPath(p, endsOf(text), 9, Size(p.width, p.height));
+      expect(path.getBounds().width, closeTo(p.width, 0.5));
+    });
   });
 }

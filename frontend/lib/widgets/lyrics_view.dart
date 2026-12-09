@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
@@ -667,10 +666,14 @@ class _LyricRowText extends StatelessWidget {
 /// 与「整行切换」的区别：已唱边界按 [sungProgress] 的小数部分在当前字内部
 /// 按比例推进（字内也有进度），而不是等一个字唱完才整体点亮。
 ///
-/// 实现：排一次版得到字形盒子（`getBoxesForSelection`），把「已唱小数」
-/// 换算成 x 偏移，再用 ClipRect 分两层绘制。布局尺寸完全由同一份 [style]
-/// 决定，因此行高与折行不会因逐字而漂移（跟焦计算依赖这一点）。
-class _PerCharText extends StatelessWidget {
+/// 实现：同一份文本排两次版（只差颜色），下层铺淡色、上层主色裁到「已唱
+/// 区域」再画。裁剪区域由 `getBoxesForSelection` 得出——它按**行**返回盒子，
+/// 正好匹配「已唱前缀」这种连续区间，折行也不会错（单行时只返回 1 个整行
+/// 盒子，所以不能拿它当逐字盒子用）。
+///
+/// 布局尺寸完全由同一份 [style] 决定，因此行高与折行不会因逐字而漂移
+/// （跟焦计算依赖这一点）。
+class _PerCharText extends StatefulWidget {
   final String text;
 
   /// 已唱字符数（可含小数，表示当前字唱了多少比例）。
@@ -686,127 +689,152 @@ class _PerCharText extends StatelessWidget {
   });
 
   @override
+  State<_PerCharText> createState() => _PerCharTextState();
+}
+
+class _PerCharTextState extends State<_PerCharText> {
+  TextPainter? _sung;
+  TextPainter? _unsung;
+
+  /// 每个字素簇的结束偏移（UTF-16），用于把「第几个字」换算成选区。
+  List<int> _ends = const [];
+  String? _layoutKey;
+  double _maxWidth = 0;
+
+  /// 排版只在文本/样式/可用宽度变化时重算——进度每帧都变，排版不能跟着做。
+  void _ensureLayout(double maxWidth) {
+    final key = '${widget.text}\u0000${widget.style.hashCode}'
+        '\u0000${widget.unsungColor.toARGB32()}\u0000$maxWidth';
+    if (_layoutKey == key && _sung != null) return;
+    _layoutKey = key;
+    _maxWidth = maxWidth;
+
+    final display = zhDisplay(widget.text);
+    TextPainter build(Color color) => TextPainter(
+          text: TextSpan(
+              text: display, style: widget.style.copyWith(color: color)),
+          textDirection: TextDirection.ltr,
+          textAlign: TextAlign.center,
+        )..layout(maxWidth: maxWidth);
+    _sung = build(widget.style.color ?? Colors.white);
+    _unsung = build(widget.unsungColor);
+
+    final ends = <int>[];
+    var acc = 0;
+    for (final c in display.characters) {
+      acc += c.length;
+      ends.add(acc);
+    }
+    _ends = ends;
+  }
+
+  /// 已唱区域（多行时为多个矩形，按行分布）。
+  Path _fillPath(double progress) {
+    final painter = _sung!;
+    return perCharFillPath(
+        painter, _ends, progress, Size(_maxWidth, painter.height));
+  }
+
+  @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final maxWidth = constraints.maxWidth;
-        final display = zhDisplay(text);
+        _ensureLayout(maxWidth);
         // 简繁转换后字数可能变化；进度按**原文**字素簇算，比例换算到显示串。
-        final srcCount = text.characters.length;
-        final shownCount = display.characters.length;
+        final srcCount = widget.text.characters.length;
+        final shownCount = _ends.length;
         final ratio = srcCount == 0 ? 0.0 : shownCount / srcCount;
-        final shownProgress = (sungProgress * ratio)
+        final progress = (widget.sungProgress * ratio)
             .clamp(0.0, shownCount.toDouble());
-
-        final painter = TextPainter(
-          text: TextSpan(style: style, text: display),
-          textDirection: TextDirection.ltr,
-          textAlign: TextAlign.center,
-          maxLines: 1,
-        )..layout(maxWidth: maxWidth);
-
-        final cut = _cutOffset(painter, display, shownProgress);
-        final width = painter.width;
-        final height = painter.height;
-        final left = math.max((maxWidth - width) / 2, 0.0);
 
         return SizedBox(
           width: maxWidth,
-          height: height,
-          child: Stack(
-            children: [
-              // 未唱层：整行淡色铺底。
-              Positioned(
-                left: left,
-                top: 0,
-                child: CustomPaint(
-                  size: Size(width, height),
-                  painter: _TextLayerPainter(
-                      painter, style.copyWith(color: unsungColor)),
-                ),
-              ),
-              // 已唱层：裁到 cut 为止，用主色覆盖。
-              if (cut > 0)
-                Positioned(
-                  left: left,
-                  top: 0,
-                  child: ClipRect(
-                    clipper: _LeftClipper(cut),
-                    child: CustomPaint(
-                      size: Size(width, height),
-                      painter: _TextLayerPainter(painter, style),
-                    ),
-                  ),
-                ),
-            ],
+          height: _sung!.height,
+          child: CustomPaint(
+            painter: _PerCharPainter(
+              sung: _sung!,
+              unsung: _unsung!,
+              fill: _fillPath(progress),
+            ),
           ),
         );
       },
     );
   }
+}
 
-  /// 已唱边界的 x 偏移（相对文字左端）。
-  ///
-  /// 把小数进度拆成「整字 + 字内比例」：整字用其右缘，小数在当前字宽度内
-  /// 线性推进。长音节（拖长音）因此能平滑填充。
-  double _cutOffset(
-      TextPainter painter, String display, double progress) {
-    if (progress <= 0) return 0;
-    if (progress >= display.characters.length) return painter.width;
-
-    final full = progress.floor().clamp(0, display.characters.length);
-    final frac = (progress - full).clamp(0.0, 1.0);
-    // 字形盒子：一次取全行，避免逐字重复排版。
-    final boxes = painter.getBoxesForSelection(
-      TextSelection(baseOffset: 0, extentOffset: display.length),
-    );
-    if (boxes.isEmpty) {
-      // 退化：按字符占比估算（理论上不会走到）。
-      return painter.width * (progress / display.characters.length);
-    }
-    // 字素簇 → 文本框偏移。CJK 场景下通常 1 字 = 1 box。
-    double edgeAt(int charCount) {
-      if (charCount <= 0) return boxes.first.left;
-      final idx = charCount - 1;
-      if (idx < boxes.length) return boxes[idx].right;
-      return boxes.last.right;
-    }
-
-    final done = edgeAt(full);
-    if (frac <= 0) return done - boxes.first.left;
-    final next = edgeAt(full + 1);
-    return (done + (next - done) * frac) - boxes.first.left;
+/// 逐字已唱区域（裁剪路径）。
+///
+/// [ends] 是每个字素簇在文本中的**结束偏移**（UTF-16），[progress] 为已唱字
+/// 数（可含小数）。结果按行分段：已唱满的字取连续前缀，当前字取按比例截断
+/// 的自身盒子。
+///
+/// 关键：`getBoxesForSelection` 是按**行**返回盒子的（单行时只有一个整行
+/// 盒子），所以必须用「选区」来表达前缀，不能拿盒子下标当字素下标——那样
+/// 会让整行在第一个字的时长内就填满。
+@visibleForTesting
+Path perCharFillPath(
+  TextPainter painter,
+  List<int> ends,
+  double progress,
+  Size size,
+) {
+  final path = Path();
+  final n = ends.length;
+  if (n == 0 || progress <= 0) return path;
+  if (progress >= n) {
+    path.addRect(Offset.zero & size);
+    return path;
   }
+
+  final full = progress.floor();
+  final frac = (progress - full).clamp(0.0, 1.0);
+
+  if (full > 0) {
+    final boxes = painter.getBoxesForSelection(
+        TextSelection(baseOffset: 0, extentOffset: ends[full - 1]));
+    for (final b in boxes) {
+      path.addRect(Rect.fromLTRB(b.left, b.top, b.right, b.bottom));
+    }
+  }
+  if (frac > 0) {
+    final start = full == 0 ? 0 : ends[full - 1];
+    final boxes = painter.getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: ends[full]));
+    for (final b in boxes) {
+      path.addRect(Rect.fromLTRB(
+          b.left, b.top, b.left + (b.right - b.left) * frac, b.bottom));
+    }
+  }
+  return path;
 }
 
-/// 只裁剪左侧 [width] 范围内的内容。
-class _LeftClipper extends CustomClipper<Rect> {
-  final double width;
-  const _LeftClipper(this.width);
+/// 下层淡色 + 上层主色（裁到 [fill]）。
+class _PerCharPainter extends CustomPainter {
+  final TextPainter sung;
+  final TextPainter unsung;
+  final Path fill;
 
-  @override
-  Rect getClip(Size size) => Rect.fromLTWH(0, 0, width, size.height);
-
-  @override
-  bool shouldReclip(_LeftClipper oldClipper) => oldClipper.width != width;
-}
-
-/// 用指定样式重绘已排版文本（只换颜色，不重新排版字形布局）。
-class _TextLayerPainter extends CustomPainter {
-  final TextPainter painter;
-  final TextStyle style;
-  const _TextLayerPainter(this.painter, this.style);
+  const _PerCharPainter({
+    required this.sung,
+    required this.unsung,
+    required this.fill,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
-    painter.text = TextSpan(style: style, text: painter.text!.toPlainText());
-    painter.layout();
-    painter.paint(canvas, Offset.zero);
+    unsung.paint(canvas, Offset.zero);
+    if (fill.getBounds().isEmpty) return;
+    canvas.save();
+    canvas.clipPath(fill);
+    sung.paint(canvas, Offset.zero);
+    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_TextLayerPainter old) =>
-      old.style.color != style.color || old.painter != painter;
+  bool shouldRepaint(_PerCharPainter old) =>
+      old.sung != sung || old.unsung != unsung || old.fill != fill;
 }
 
 /// 单行文本：颜色从当前值补间到目标值（布局属性不参与补间）。
