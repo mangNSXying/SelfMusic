@@ -715,7 +715,10 @@ class _PerCharTextState extends State<_PerCharText> {
               text: display, style: widget.style.copyWith(color: color)),
           textDirection: TextDirection.ltr,
           textAlign: TextAlign.center,
-        )..layout(maxWidth: maxWidth);
+          // 必须撑满可用宽度：否则段落宽度 = 文字自身宽度，TextAlign.center
+          // 无处可中，文字会从 x=0 开始画（表现为左对齐）。
+          // 裁剪矩形与原图共用这套坐标，所以两边会一起居中。
+        )..layout(minWidth: maxWidth, maxWidth: maxWidth);
     _sung = build(widget.style.color ?? Colors.white);
     _unsung = build(widget.unsungColor);
 

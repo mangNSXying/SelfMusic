@@ -241,5 +241,27 @@ void main() {
           perCharFillPath(p, endsOf(text), 9, Size(p.width, p.height));
       expect(path.getBounds().width, closeTo(p.width, 0.5));
     });
+
+    // 回归：排版时若只给 maxWidth 不给 minWidth，段落宽度会收缩到文字自身
+    // 宽度，TextAlign.center 无处可中，逐字行会贴左边（普通行走 Column 居中
+    // 所以看起来正常，两者对不齐）。
+    test('窄文字在可用宽度内水平居中', () {
+      const text = '一二三';
+      const canvasWidth = 400.0;
+      final p = TextPainter(
+        text: const TextSpan(text: text, style: TextStyle(fontSize: 20)),
+        textDirection: TextDirection.ltr,
+        textAlign: TextAlign.center,
+      )..layout(minWidth: canvasWidth, maxWidth: canvasWidth);
+
+      // 取前两个字（未满，避免走「整行 = 整个画布」的短路）。
+      final path = perCharFillPath(
+          p, endsOf(text), 2, Size(canvasWidth, p.height));
+      final bounds = path.getBounds();
+      final textWidth = 3 * 20.0;
+      expect(bounds.left, closeTo((canvasWidth - textWidth) / 2, 1.0),
+          reason: '应从居中位置开始，而不是 x=0');
+      expect(bounds.width, closeTo(2 * 20.0, 1.0));
+    });
   });
 }
