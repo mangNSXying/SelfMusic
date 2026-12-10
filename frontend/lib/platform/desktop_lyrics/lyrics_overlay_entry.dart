@@ -49,6 +49,8 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
   String? _next;
   String? _nextTranslation;
   double _progress = 0;
+  double _charProgress = 0;
+  bool _perChar = false;
   int _highlightMode = 0;
   bool _playing = false;
   bool _locked = false;
@@ -82,6 +84,8 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
           _next = event['next'] as String?;
           _nextTranslation = event['nextTranslation'] as String?;
           _progress = (event['lineProgress'] as num?)?.toDouble() ?? 0;
+          _charProgress = (event['charProgress'] as num?)?.toDouble() ?? 0;
+          _perChar = (event['perChar'] as bool?) ?? false;
           _playing = (event['playing'] as bool?) ?? _playing;
           _currentOnLeft = (event['currentOnLeft'] as bool?) ?? true;
           final mode = (event['highlight'] as String?) ?? 'line';
@@ -208,6 +212,8 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
         next: _next,
         nextTranslation: _nextTranslation,
         lineProgress: _progress,
+        charProgress: _charProgress,
+        perChar: _perChar,
         playing: _playing,
         karaoke: _highlightMode == 1,
         // 真实 Canvas 绘制：超长句按进度横向滚动，不截断。

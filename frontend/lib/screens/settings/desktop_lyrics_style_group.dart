@@ -112,7 +112,7 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
               title: '高亮方式',
               description:
                   _settings.desktopLyricHighlight == DesktopLyricHighlight.karaoke
-                      ? '已唱部分随进度点亮，未唱部分淡化'
+                      ? '已唱的字逐个点亮；歌曲没有逐字时间轴时按整行进度推进'
                       : '当前句整行点亮',
               value: _settings.desktopLyricHighlight.label,
               onTap: _pickHighlight,
@@ -134,8 +134,8 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
           _colorTile(
             title: '未唱颜色',
             description: style.inactiveColorCustom
-                ? '伪逐字模式下未唱部分，也是译文的基色'
-                : '伪逐字模式下未唱部分（默认跟随强调色）',
+                ? '逐字高亮时未唱的字，也是译文的基色'
+                : '逐字高亮时未唱的字（默认跟随强调色）',
             color: Color(resolved.inactiveColor),
             onPick: _pickInactiveColor,
           ),

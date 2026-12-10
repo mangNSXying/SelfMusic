@@ -184,6 +184,8 @@ class LyricsRenderSpec {
     this.next,
     this.nextTranslation,
     this.lineProgress = 0,
+    this.charProgress = 0,
+    this.perChar = false,
     this.playing = false,
     this.karaoke = false,
     this.currentOnLeft = true,
@@ -206,9 +208,15 @@ class LyricsRenderSpec {
   /// 当前句行内进度（0..1）。
   final double lineProgress;
 
+  /// 当前句字级进度（单位：字素簇，0..字数）。仅 [perChar] 为 true 时有效。
+  final double charProgress;
+
+  /// 当前句是否有字级时间轴（有则按字填充，否则退回 [lineProgress]）。
+  final bool perChar;
+
   final bool playing;
 
-  /// 是否伪逐字高亮（`highlightMode == 1`）。
+  /// 是否逐字高亮（`highlightMode == 1`）。
   final bool karaoke;
 
   /// 当前句在左（「自动交替」由控制器按句翻转后随帧下发）。
@@ -253,6 +261,7 @@ class LyricsColumnBox {
     this.subOffset,
     required this.karaoke,
     this.clipRect,
+    this.charEdges = const [],
   });
 
   /// 主色文字（已唱/整行高亮）。
@@ -269,7 +278,7 @@ class LyricsColumnBox {
 
   final Offset? subOffset;
 
-  /// 是否按进度裁剪（只有当前句 + 伪逐字模式为 true）。
+  /// 是否按进度裁剪（只有当前句 + 逐字高亮为 true）。
   final bool karaoke;
 
   /// 主句的可见窗口：非空时绘制主句需裁到这个矩形内。
@@ -277,6 +286,12 @@ class LyricsColumnBox {
   /// 仅当文字超出栏宽、需要横向滚动时才有值。译文不参与滚动（它按栏宽
   /// 独立排版，超长仍是省略号）。
   final Rect? clipRect;
+
+  /// 每个字素簇的**右边界 x**（相对主句排版的左原点，即 0 起算）。
+  ///
+  /// 空 = 本栏走线性填充（无字级时间轴，或是译文）。
+  /// 长度可能小于文本字数：超长句被省略号截断时，只保留可见那几个字的边界。
+  final List<double> charEdges;
 
   double get height => main.height + (sub == null ? 0 : sub!.height);
 }
@@ -302,10 +317,10 @@ class LyricsButtonBox {
   final bool active;
 }
 
-/// 一条「已唱带」：伪逐字时按进度从左往右填充的矩形区域。
+/// 一条「已唱带」：逐字高亮时按进度从左往右填充的矩形区域。
 ///
-/// 原生拿到 `top` 图后，只需在这些带的 `[textLeft, textLeft + textWidth * p)`
-/// 区间内把 `top` 覆盖到 `base` 上，就能得到与 `full` 相同的画面。
+/// 原生拿到 `top` 图后，只需在这些带的 `[left, split_x)` 区间内把 `top`
+/// 覆盖到 `base` 上，就能得到与 `full` 相同的画面。
 ///
 /// 之所以要显式几何、而不是让原生「按整张图某个 x 阈值裁」：
 /// 主句与译文的宽度不同（居中/右对齐时起点也不同），各自的进度分界
@@ -318,6 +333,8 @@ class LyricsCaughtBand {
     required this.bottom,
     required this.textLeft,
     required this.textWidth,
+    this.charEdges = const [],
+    this.splitX = 0,
   });
 
   /// 覆盖区域（含字形溢出的一点点余量，与 `full` 的 clipRect 一致）。
@@ -326,9 +343,54 @@ class LyricsCaughtBand {
   final double right;
   final double bottom;
 
-  /// 文字起点与宽度：`split = textLeft + textWidth * progress`。
+  /// 文字起点与宽度（线性填充时用：`split = textLeft + textWidth * progress`）。
   final double textLeft;
   final double textWidth;
+
+  /// 字素右边界（相对 [textLeft]）。空 = 线性填充。
+  final List<double> charEdges;
+
+  /// 本帧已唱的绝对 x 分界（由 [resolved] 算好）。
+  ///
+  /// 原生只认这个值：它不需要知道进度语义（线性 / 逐字），也不必重复做
+  /// 一遍字符查表——几何与时间轴都只存在 Dart 一侧。
+  final double splitX;
+
+  /// 按当前进度算出一条可下发的带。
+  LyricsCaughtBand resolved({
+    required double lineProgress,
+    required double charProgress,
+  }) {
+    final edges = charEdges;
+    double split;
+    if (edges.isEmpty) {
+      split = textLeft + textWidth * lineProgress.clamp(0.0, 1.0);
+    } else {
+      // 逐字：进度单位是「第几个字」。整字前缀直接取边界，当前字按小数
+      // 比例在它自己的宽度内推进——这就是与线性插值的本质区别。
+      final n = edges.length;
+      final p = charProgress.clamp(0.0, n.toDouble());
+      if (p >= n) {
+        split = textLeft + edges.last;
+      } else {
+        final full = p.floor();
+        final frac = p - full;
+        final x0 = full == 0 ? 0.0 : edges[full - 1];
+        final x1 = edges[full];
+        split = textLeft + x0 + (x1 - x0) * frac;
+      }
+    }
+    return LyricsCaughtBand(
+      left: left,
+      top: top,
+      right: right,
+      bottom: bottom,
+      textLeft: textLeft,
+      textWidth: textWidth,
+      charEdges: edges,
+      splitX: split,
+    );
+  }
 
   Map<String, Object?> toMap() => {
         'left': left,
@@ -337,6 +399,8 @@ class LyricsCaughtBand {
         'bottom': bottom,
         'textLeft': textLeft,
         'textWidth': textWidth,
+        // 原生只用这个：绝对 x 分界，不再自己按进度算。
+        'splitX': splitX,
       };
 }
 
@@ -350,6 +414,7 @@ class LyricsLayout {
     required this.columns,
     required this.buttons,
     required this.progress,
+    this.charProgress = 0,
     this.strokeColor,
     required this.strokeWidth,
     required this.semanticLabel,
@@ -366,8 +431,11 @@ class LyricsLayout {
   final List<LyricsColumnBox> columns;
   final List<LyricsButtonBox> buttons;
 
-  /// 当前句行内进度（0..1），伪逐字裁剪用。
+  /// 当前句行内进度（0..1）。用于线性填充、横向滚动。
   final double progress;
+
+  /// 当前句字级进度（单位：字素簇）。有字级时间轴时优先用它填充。
+  final double charProgress;
 
   final Color? strokeColor;
   final double strokeWidth;
@@ -481,6 +549,13 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
       ? layoutText(spec.nextTranslation!, subStyle.copyWith(color: dimColor))
       : null;
 
+  // 字素右边界：只有「逐字高亮 + 本帧有字级时间轴」才需要。
+  //
+  // 在布局阶段算一次（每行只算一次，不是每帧），之后绘制与原生合成都只
+  // 用这组固定边界 + 一个标量进度。
+  final curCharEdges =
+      (spec.karaoke && spec.perChar) ? _charEdgesOf(curMain, mainText) : const <double>[];
+
   double columnHeight(TextPainter main, TextPainter? sub) =>
       main.height + (sub == null ? 0 : style.lineGap + sub.height);
 
@@ -540,6 +615,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     required bool alignLeft,
     required double colX,
     bool scrollable = false,
+    List<double> charEdges = const [],
   }) {
     // 可滚动栏：文字完整排版后可能超出栏宽。按当前行内进度把「超出量」
     // 线性映射成横向偏移——唱到 0% 显示开头，唱到 100% 正好露出末尾。
@@ -566,6 +642,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
       clipRect: overflow > 0
           ? Rect.fromLTWH(colX, mainY - 2, colW, main.height + 4)
           : null,
+      charEdges: charEdges,
     ));
   }
 
@@ -581,6 +658,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
       alignLeft: currentOnLeft,
       colX: currentOnLeft ? leftX : rightX,
       scrollable: allowOverflow,
+      charEdges: curCharEdges,
     );
     addColumn(
       main: nextMain,
@@ -619,6 +697,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
           ? Rect.fromLTWH(
               kLyricsPaddingH, mainY - 2, areaW, curMain.height + 4)
           : null,
+      charEdges: curCharEdges,
     ));
   }
 
@@ -643,7 +722,8 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
   final caughtBands = <LyricsCaughtBand>[];
   for (final column in columns) {
     if (!column.karaoke) continue;
-    void addBand(TextPainter painter, Offset offset) {
+    void addBand(TextPainter painter, Offset offset,
+        {List<double> charEdges = const []}) {
       caughtBands.add(LyricsCaughtBand(
         left: offset.dx - 1,
         top: offset.dy - 2,
@@ -651,10 +731,12 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
         bottom: offset.dy + painter.height + 2,
         textLeft: offset.dx,
         textWidth: painter.width,
+        charEdges: charEdges,
       ));
     }
 
-    addBand(column.main, column.mainOffset);
+    // 主句带字素边界（逐字时），译文没有字级时间轴，走线性。
+    addBand(column.main, column.mainOffset, charEdges: column.charEdges);
     final sub = column.sub;
     final subOffset = column.subOffset;
     if (sub != null && subOffset != null) addBand(sub, subOffset);
@@ -668,6 +750,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     columns: columns,
     buttons: buttons,
     progress: spec.lineProgress.clamp(0.0, 1.0),
+    charProgress: spec.charProgress,
     strokeColor: style.strokeWidth > 0 ? Color(style.strokeColor) : null,
     strokeWidth: style.strokeWidth,
     semanticLabel: mainText,
@@ -675,6 +758,79 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     toolbarVisible: spec.toolbarVisible,
     positionMenuOpen: spec.positionMenuOpen,
   );
+}
+
+/// 算出每个字素簇的右边界 x（相对排版左原点）。
+///
+/// 用「累计前缀选区」而不是遍历盒子：`getBoxesForSelection` 是**按行**
+/// 返回盒子的，单行时只有一个整行盒子，拿盒子下标当字素下标会让整行在
+/// 第一个字的时长内就填满（播放页的 `perCharFillPath` 注释里记录过这个坑）。
+///
+/// 超长句被省略号截断时，截断之后的字素取不到盒子，这里直接停下——
+/// 返回的边界数少于字数，对应「可见的那几个字」。它们本来就是看不见的，
+/// 不参与填充不影响观感。
+List<double> _charEdgesOf(TextPainter painter, String text) {
+  final out = <double>[];
+  var acc = 0;
+  for (final c in text.characters) {
+    acc += c.length;
+    final List<TextBox> boxes;
+    try {
+      boxes = painter.getBoxesForSelection(
+        TextSelection(baseOffset: 0, extentOffset: acc),
+      );
+    } catch (_) {
+      break; // 选区超出已排版范围（截断/异常）时停止。
+    }
+    if (boxes.isEmpty) break;
+    out.add(boxes.last.right);
+  }
+  return out;
+}
+
+/// 逐字填充区域：已唱满的字整段 + 当前字按小数比例横切。
+///
+/// 返回**画布坐标**下的 Path（已叠加 [offset]）。用一个 Path 而不是单矩形，
+/// 是为了给后续支持折行留口子——现在桌面端是单行，退化成若干个横向矩形。
+Path _charFillPath(
+  List<double> edges,
+  double charProgress,
+  Offset offset,
+  double height,
+) {
+  final path = Path();
+  final n = edges.length;
+  if (n == 0) return path;
+
+  final top = offset.dy - 2;
+  final bottom = offset.dy + height + 2;
+  final p = charProgress.clamp(0.0, n.toDouble());
+
+  if (p >= n) {
+    path.addRect(Rect.fromLTRB(offset.dx, top, offset.dx + edges.last, bottom));
+    return path;
+  }
+
+  final full = p.floor();
+  final frac = p - full;
+
+  // 已唱满的前缀：一个字素到它的右边界为止。
+  if (full > 0) {
+    path.addRect(
+        Rect.fromLTRB(offset.dx, top, offset.dx + edges[full - 1], bottom));
+  }
+  // 当前字按小数比例推进。
+  if (frac > 0) {
+    final x0 = full == 0 ? 0.0 : edges[full - 1];
+    final x1 = edges[full];
+    path.addRect(Rect.fromLTRB(
+      offset.dx + x0,
+      top,
+      offset.dx + x0 + (x1 - x0) * frac,
+      bottom,
+    ));
+  }
+  return path;
 }
 
 /// 位图分层（桌面端伪逐字优化用）。
@@ -809,22 +965,38 @@ void _paintColumn(
       if (column.karaoke && layout.progress < 0.999) {
         // 未唱段：淡化色整段铺底。
         column.mainDim.paint(canvas, offset);
-        // 已唱段：裁到进度位置后用主色覆盖。
-        //
-        // **裁剪位置取整**：原生分层合成只能按整数像素裁剪，若这里用浮点
-        // 就会出现「单图与分层合成在交界列差几级 alpha」。取整后两者逐像素
-        // 一致（亚像素级的差异在 30fps 填充里不可见）。
-        final split = (offset.dx + main.width * layout.progress).roundToDouble();
-        if (split > offset.dx) {
-          canvas.save();
-          canvas.clipRect(Rect.fromLTRB(
-            offset.dx - 1,
-            offset.dy - 2,
-            split,
-            offset.dy + main.height + 2,
-          ));
-          main.paint(canvas, offset);
-          canvas.restore();
+        if (column.charEdges.isNotEmpty) {
+          // 逐字：按字素边界填。与线性版的区别就在「分界怎么算」——
+          // 每个字的时长方差很大，不能按宽度等比。
+          final fill = _charFillPath(
+              column.charEdges, layout.charProgress, offset, main.height);
+          if (fill.getBounds().isEmpty) {
+            // 一个字都没唱到。
+          } else {
+            canvas.save();
+            canvas.clipPath(fill);
+            main.paint(canvas, offset);
+            canvas.restore();
+          }
+        } else {
+          // 已唱段：裁到进度位置后用主色覆盖。
+          //
+          // **裁剪位置取整**：原生分层合成只能按整数像素裁剪，若这里用浮点
+          // 就会出现「单图与分层合成在交界列差几级 alpha」。取整后两者逐像素
+          // 一致（亚像素级的差异在 30fps 填充里不可见）。
+          final split =
+              (offset.dx + main.width * layout.progress).roundToDouble();
+          if (split > offset.dx) {
+            canvas.save();
+            canvas.clipRect(Rect.fromLTRB(
+              offset.dx - 1,
+              offset.dy - 2,
+              split,
+              offset.dy + main.height + 2,
+            ));
+            main.paint(canvas, offset);
+            canvas.restore();
+          }
         }
       } else {
         main.paint(canvas, offset);

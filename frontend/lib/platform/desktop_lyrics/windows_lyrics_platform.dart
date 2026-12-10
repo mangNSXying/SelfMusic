@@ -363,7 +363,6 @@ class WindowsLyricsPlatform
     Uint8List top,
     int width,
     int height,
-    double progress,
     List<LyricsCaughtBand> bands,
     double logicalWidth,
     double logicalHeight,
@@ -373,7 +372,7 @@ class WindowsLyricsPlatform
       'top': top,
       'width': width,
       'height': height,
-      'progress': progress,
+      // 每条带自带 splitX：原生不解释进度语义（线性/逐字），只管照着裁。
       'bands': [for (final b in bands) b.toMap()],
       'logicalWidth': logicalWidth,
       'logicalHeight': logicalHeight,
@@ -381,12 +380,8 @@ class WindowsLyricsPlatform
   }
 
   /// 纯进度更新：原生用缓存的两张图合成，不重传像素。
-  Future<void> _updateProgress(
-    double progress,
-    List<LyricsCaughtBand> bands,
-  ) async {
+  Future<void> _updateProgress(List<LyricsCaughtBand> bands) async {
     await _invoke('updateProgress', {
-      'progress': progress,
       'bands': [for (final b in bands) b.toMap()],
     });
   }

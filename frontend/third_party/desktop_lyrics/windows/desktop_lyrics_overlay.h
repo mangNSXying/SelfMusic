@@ -52,6 +52,13 @@ struct CaughtBand {
   double bottom = 0;
   double text_left = 0;
   double text_width = 0;
+
+  /// 本帧已唱的**绝对 x 分界**（逻辑像素，已含 text_left）。
+  ///
+  /// Dart 一并把「线性/逐字」两种进度语义折算好了：逐字时它是按字素边界
+  /// 查表得到的非等比位置，线性时等价于 `text_left + text_width * p`。
+  /// 原生只照着裁，不需要理解进度语义，也不必再做一遍字符查表。
+  double split_x = 0;
 };
 
 /// 透明的分层歌词窗口。
@@ -95,7 +102,7 @@ class DesktopLyricsOverlay {
   /// 尺寸变化时会按底边为锚点调整窗口（避免工具栏显隐时歌词整体上跳）。
   void PresentBitmap(const uint8_t* rgba, int width, int height);
 
-  /// 贴分层位图：`base` 打底、`top` 按进度覆盖。
+  /// 贴分层位图：`base` 打底、`top` 按 `bands` 里的 `split_x` 覆盖。
   ///
   /// 伪逐字模式下换句时才调用。之后行内进度变化走 [UpdateProgress]，
   /// 不需要再从 Dart 传像素——这是把 CPU 从「每帧全军重传」降下来的关键。
@@ -103,12 +110,11 @@ class DesktopLyricsOverlay {
   /// `logical_width` / `logical_height` 是面板逻辑尺寸，用于把鼠标坐标
   /// 换算到与 `bands` 同一坐标系。
   void PresentBitmapLayers(const uint8_t* base, const uint8_t* top, int width,
-                           int height, double progress,
-                           const std::vector<CaughtBand>& bands,
+                           int height, const std::vector<CaughtBand>& bands,
                            double logical_width, double logical_height);
 
-  /// 只更新已唱进度：用缓存的 base/top 重新合成并贴图。
-  void UpdateProgress(double progress, const std::vector<CaughtBand>& bands);
+  /// 只更新已唱分界：用缓存的 base/top 重新合成并贴图。
+  void UpdateProgress(const std::vector<CaughtBand>& bands);
 
   /// 更新工具栏独立图层（预乘 RGBA）。
   ///
@@ -172,7 +178,7 @@ class DesktopLyricsOverlay {
   /// 用 base/top 与当前进度合成一帧并贴图。
   ///
   /// [bands] 用**逻辑像素**给出，这里按 `dpi_scale_` 换算成物理像素。
-  void ComposeAndPresent(double progress);
+  void ComposeAndPresent();
 
   /// 复用一张与位图同尺寸的 DIB/内存 DC（尺寸变化时才重建）。
   ///
@@ -267,9 +273,8 @@ class DesktopLyricsOverlay {
   /// 拖动期间工具栏层变化被延后（松手后补合成）。
   bool pending_toolbar_ = false;
 
-  /// 当前已唱带（逻辑像素，来自 Dart）与上次合成用的进度。
+  /// 当前已唱带（逻辑像素，来自 Dart；每条自带本帧 `split_x`）。
   std::vector<CaughtBand> caught_bands_;
-  double layer_progress_ = -1.0;
 
   /// ── 复用的贴图 DIB ──
   ///
@@ -291,13 +296,11 @@ class DesktopLyricsOverlay {
   std::vector<uint8_t> pending_layer_top_;
   int pending_layer_w_ = 0;
   int pending_layer_h_ = 0;
-  double pending_layer_progress_ = 0.0;
   std::vector<CaughtBand> pending_layer_bands_;
   double pending_layer_logical_w_ = 0;
   double pending_layer_logical_h_ = 0;
 
   bool pending_progress_ = false;
-  double pending_progress_value_ = 0.0;
   std::vector<CaughtBand> pending_progress_bands_;
 
   int overlay_width_ = 980;

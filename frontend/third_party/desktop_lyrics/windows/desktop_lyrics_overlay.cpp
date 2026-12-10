@@ -419,16 +419,16 @@ void DesktopLyricsOverlay::CompleteDrag() {
     pending_layer_base_.clear();
     pending_layer_top_.clear();
     PresentBitmapLayers(b.data(), t.data(), pending_layer_w_, pending_layer_h_,
-                        pending_layer_progress_, pending_layer_bands_,
-                        pending_layer_logical_w_, pending_layer_logical_h_);
+                        pending_layer_bands_, pending_layer_logical_w_,
+                        pending_layer_logical_h_);
     pending_progress_ = false;
   } else if (pending_progress_) {
     pending_progress_ = false;
-    UpdateProgress(pending_progress_value_, pending_progress_bands_);
+    UpdateProgress(pending_progress_bands_);
   }
   if (pending_toolbar_) {
     pending_toolbar_ = false;
-    ComposeAndPresent(layer_progress_ < 0 ? 1.0 : layer_progress_);
+    ComposeAndPresent();
   }
   if (toolbar_visible_) ArmToolbarHideTimer();
 }
@@ -553,14 +553,13 @@ void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
   layer_height_ = height;
   has_layers_ = true;
   caught_bands_.clear();
-  layer_progress_ = 1.0;
-  ComposeAndPresent(1.0);
+  ComposeAndPresent();
 }
 
 void DesktopLyricsOverlay::PresentBitmapLayers(
     const uint8_t* base, const uint8_t* top, int width, int height,
-    double progress, const std::vector<CaughtBand>& bands,
-    double logical_width, double logical_height) {
+    const std::vector<CaughtBand>& bands, double logical_width,
+    double logical_height) {
   if (!hwnd_ || base == nullptr || top == nullptr) return;
   if (width <= 0 || height <= 0) return;
   if (!enabled_) return;
@@ -575,7 +574,6 @@ void DesktopLyricsOverlay::PresentBitmapLayers(
     pending_layer_top_.assign(top, top + sz);
     pending_layer_w_ = width;
     pending_layer_h_ = height;
-    pending_layer_progress_ = progress;
     pending_layer_bands_ = bands;
     pending_layer_logical_w_ = logical_width;
     pending_layer_logical_h_ = logical_height;
@@ -596,31 +594,27 @@ void DesktopLyricsOverlay::PresentBitmapLayers(
   layer_height_ = height;
   has_layers_ = true;
   caught_bands_ = bands;
-  layer_progress_ = -1.0;  // 强制整块重合成
 
-  ComposeAndPresent(progress);
+  ComposeAndPresent();
 }
 
-void DesktopLyricsOverlay::UpdateProgress(double progress,
-                                          const std::vector<CaughtBand>& bands) {
+void DesktopLyricsOverlay::UpdateProgress(const std::vector<CaughtBand>& bands) {
   if (!hwnd_ || !has_layers_ || !enabled_) return;
   // 拖动期间不合成/贴图：同样的理由，会与 SetWindowPos 抢位置。
   if (dragging_) {
     pending_progress_ = true;
-    pending_progress_value_ = progress;
     pending_progress_bands_ = bands;
     return;
   }
   caught_bands_ = bands;
-  ComposeAndPresent(progress);
+  ComposeAndPresent();
 }
 
-void DesktopLyricsOverlay::ComposeAndPresent(double progress) {
+void DesktopLyricsOverlay::ComposeAndPresent() {
   if (!has_layers_ || layer_base_.empty()) return;
 
   const int width = layer_width_;
   const int height = layer_height_;
-  const double p = progress < 0.0 ? 0.0 : (progress > 1.0 ? 1.0 : progress);
 
   if (!EnsureDib(width, height)) return;
 
@@ -637,9 +631,10 @@ void DesktopLyricsOverlay::ComposeAndPresent(double progress) {
   // 「源覆盖目标」而不是直接 memcpy——但 top 已在 Dart 侧只画了当前句，
   // 因此按像素做 alpha over 才正确。
   for (const auto& band : caught_bands_) {
-    // 逻辑像素 → 物理像素。
-    const int split = static_cast<int>(
-        std::lround((band.text_left + band.text_width * p) * dpi_scale_));
+    // 逻辑像素 → 物理像素。分界由 Dart 按进度语义（线性/逐字）算好，这里
+    // 不再自己乘进度——逐字是查字素边界的非等比位置，本地重算会算错。
+    const int split =
+        static_cast<int>(std::lround(band.split_x * dpi_scale_));
     const int l = (std::max)(static_cast<int>(std::floor(band.left * dpi_scale_)), 0);
     const int r = (std::min)(static_cast<int>(std::ceil(band.right * dpi_scale_)),
                              width);
@@ -705,7 +700,6 @@ void DesktopLyricsOverlay::ComposeAndPresent(double progress) {
     }
   }
 
-  layer_progress_ = p;
   PresentDib(width, height);
 }
 
@@ -726,7 +720,7 @@ void DesktopLyricsOverlay::PresentToolbar(const uint8_t* rgba, int width,
     pending_toolbar_ = true;
     return;
   }
-  ComposeAndPresent(layer_progress_ < 0 ? 1.0 : layer_progress_);
+  ComposeAndPresent();
 }
 
 bool DesktopLyricsOverlay::EnsureDib(int width, int height) {

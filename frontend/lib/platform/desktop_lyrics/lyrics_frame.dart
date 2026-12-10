@@ -23,9 +23,25 @@ class LyricsFrame {
 
   /// 当前句的行内进度（0..1）。
   ///
-  /// 由「本行时间 → 下一行时间」线性插值，不是逐字时间轴
-  /// （LRC 只有行级时间）。
+  /// 由「本行时间 → 下一行时间」线性插值。用途：
+  /// - 无字级时间轴时的退路（[perChar] 为 false）；
+  /// - 超长句的横向滚动；
+  /// - 译文的填充（译文没有字级时间）。
   final double lineProgress;
+
+  /// 当前句的字级进度（单位：字素簇，0..字数）。
+  ///
+  /// 来自 Enhanced LRC / yrc / QRC 的 `LyricToken`（见 `sungCharProgress`）。
+  /// 只有 [perChar] 为 true 时有效。
+  ///
+  /// 用「字素」而不是 0..1 的比值：每个字的时长方差很大（「的」很快、
+  /// 「爱」很慢），归一化会丢掉当前字内部的小数进度。
+  final double charProgress;
+
+  /// 本帧当前句是否有字级时间轴（有才逐字填充，否则退回 [lineProgress]）。
+  ///
+  /// 与播放页 `perChar = active && showPerChar && line.hasTokens` 同口径。
+  final bool perChar;
 
   /// 是否正在播放。false 时原生层保持最后一帧不刷新。
   final bool playing;
@@ -46,6 +62,8 @@ class LyricsFrame {
     this.next,
     this.nextTranslation,
     this.lineProgress = 0,
+    this.charProgress = 0,
+    this.perChar = false,
     this.playing = false,
     this.highlight = DesktopLyricHighlight.line,
     this.currentOnLeft = true,
@@ -76,6 +94,14 @@ class LyricsFrame {
     bool ignoreProgress = false,
     bool ignorePlaying = false,
   }) {
+    // 逐字时比字级进度、否则比行级进度：两者单位不同（字素 vs 0..1），
+    // 混用同一个 epsilon 会把「逐字每帧都变」误判成同帧。
+    final progressSame = ignoreProgress ||
+        (perChar == other.perChar &&
+            (perChar
+                ? (charProgress - other.charProgress).abs() < progressEpsilon
+                : (lineProgress - other.lineProgress).abs() <
+                    progressEpsilon));
     return current == other.current &&
         translation == other.translation &&
         next == other.next &&
@@ -83,8 +109,8 @@ class LyricsFrame {
         (ignorePlaying || playing == other.playing) &&
         highlight == other.highlight &&
         currentOnLeft == other.currentOnLeft &&
-        (ignoreProgress ||
-            (lineProgress - other.lineProgress).abs() < progressEpsilon);
+        perChar == other.perChar &&
+        progressSame;
   }
 
   LyricsFrame copyWith({
@@ -93,6 +119,8 @@ class LyricsFrame {
     String? next,
     String? nextTranslation,
     double? lineProgress,
+    double? charProgress,
+    bool? perChar,
     bool? playing,
     DesktopLyricHighlight? highlight,
     bool? currentOnLeft,
@@ -103,6 +131,8 @@ class LyricsFrame {
       next: next ?? this.next,
       nextTranslation: nextTranslation ?? this.nextTranslation,
       lineProgress: lineProgress ?? this.lineProgress,
+      charProgress: charProgress ?? this.charProgress,
+      perChar: perChar ?? this.perChar,
       playing: playing ?? this.playing,
       highlight: highlight ?? this.highlight,
       currentOnLeft: currentOnLeft ?? this.currentOnLeft,
@@ -116,6 +146,8 @@ class LyricsFrame {
         'next': next,
         'nextTranslation': nextTranslation,
         'lineProgress': lineProgress,
+        'charProgress': charProgress,
+        'perChar': perChar,
         'playing': playing,
         'highlight': highlight.name,
         'currentOnLeft': currentOnLeft,
@@ -123,6 +155,8 @@ class LyricsFrame {
 
   @override
   String toString() => 'LyricsFrame(current: $current, next: $next, '
-      'progress: ${lineProgress.toStringAsFixed(3)}, playing: $playing, '
+      'progress: ${lineProgress.toStringAsFixed(3)}, '
+      'charProgress: ${charProgress.toStringAsFixed(2)}'
+      '${perChar ? '(per-char)' : ''}, playing: $playing, '
       'highlight: ${highlight.name})';
 }

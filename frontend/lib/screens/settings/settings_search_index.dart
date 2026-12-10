@@ -169,7 +169,7 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.appearance,
     group: '桌面歌词',
     label: '桌面歌词未唱颜色',
-    aliases: ['桌面歌词未唱', '未播放颜色', '伪逐字颜色'],
+    aliases: ['桌面歌词未唱', '未播放颜色', '伪逐字颜色', '逐字颜色'],
     visible: () => DesktopLyricsController.instance.isSelfDrawn,
   ),
   SettingsSearchEntry(

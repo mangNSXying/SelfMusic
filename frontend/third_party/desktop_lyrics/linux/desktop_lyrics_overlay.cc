@@ -352,13 +352,12 @@ void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
   layer_height_ = height;
   has_layers_ = true;
   caught_bands_.clear();
-  layer_progress_ = 1.0;
-  ComposeAndPresent(1.0);
+  ComposeAndPresent();
 }
 
 void DesktopLyricsOverlay::PresentBitmapLayers(
     const uint8_t* base, const uint8_t* top, int width, int height,
-    double progress, const std::vector<CaughtBand>& bands) {
+    const std::vector<CaughtBand>& bands) {
   if (base == nullptr || top == nullptr) return;
   if (width <= 0 || height <= 0) return;
 
@@ -369,16 +368,14 @@ void DesktopLyricsOverlay::PresentBitmapLayers(
   layer_height_ = height;
   has_layers_ = true;
   caught_bands_ = bands;
-  layer_progress_ = -1.0;  // 强制整块重合成
 
-  ComposeAndPresent(progress);
+  ComposeAndPresent();
 }
 
-void DesktopLyricsOverlay::UpdateProgress(double progress,
-                                          const std::vector<CaughtBand>& bands) {
+void DesktopLyricsOverlay::UpdateProgress(const std::vector<CaughtBand>& bands) {
   if (!has_layers_) return;
   caught_bands_ = bands;
-  ComposeAndPresent(progress);
+  ComposeAndPresent();
 }
 
 void DesktopLyricsOverlay::PresentToolbar(const uint8_t* rgba, int width,
@@ -399,23 +396,21 @@ void DesktopLyricsOverlay::PresentToolbar(const uint8_t* rgba, int width,
     TraceEvent("toolbar_layer", extra.str());
   }
   if (!has_layers_) return;
-  ComposeAndPresent(layer_progress_ < 0 ? 1.0 : layer_progress_);
+  ComposeAndPresent();
 }
 
-void DesktopLyricsOverlay::ComposeAndPresent(double progress) {
+void DesktopLyricsOverlay::ComposeAndPresent() {
   if (!has_layers_ || layer_base_.empty()) return;
 
   // 拖动期间不合成/贴图：`gtk_window_move` 在拖动中由窗管接管，这里若
   // 同时 resize/move 会把窗口拽回去，手感是「拖不动」。
   if (dragging_) {
     pending_progress_ = true;
-    pending_progress_value_ = progress;
     return;
   }
 
   const int width = layer_width_;
   const int height = layer_height_;
-  const double p = progress < 0.0 ? 0.0 : (progress > 1.0 ? 1.0 : progress);
 
   // 从 base 开始（整体复制，不保留上一帧残留）。
   composed_ = layer_base_;
@@ -423,13 +418,13 @@ void DesktopLyricsOverlay::ComposeAndPresent(double progress) {
   const auto* top = reinterpret_cast<const uint32_t*>(layer_top_.data());
   auto* dst = reinterpret_cast<uint32_t*>(composed_.data());
 
-  // 与 Windows 侧同口径：逻辑像素 → 物理像素，逐带按进度覆盖。
+  // 与 Windows 侧同口径：逻辑像素 → 物理像素，逐带按已算好的分界覆盖。
   const int scale = (window_ != nullptr) ? gtk_widget_get_scale_factor(window_) : 1;
   const double s = scale > 0 ? scale : 1.0;
 
   for (const auto& band : caught_bands_) {
-    const int split = static_cast<int>(
-        std::lround((band.text_left + band.text_width * p) * s));
+    // 分界由 Dart 按进度语义（线性/逐字）算好，这里不再自己乘进度。
+    const int split = static_cast<int>(std::lround(band.split_x * s));
     const int l = std::max(static_cast<int>(std::floor(band.left * s)), 0);
     const int r = std::min(static_cast<int>(std::ceil(band.right * s)), width);
     const int t = std::max(static_cast<int>(std::floor(band.top * s)), 0);
@@ -496,7 +491,6 @@ void DesktopLyricsOverlay::ComposeAndPresent(double progress) {
   bitmap_ = composed_;
   bitmap_width_ = width;
   bitmap_height_ = height;
-  layer_progress_ = p;
 
   if (!enabled_) return;
   ResizeForBitmap(width, height);
@@ -791,7 +785,7 @@ gboolean DesktopLyricsOverlay::OnButtonRelease(GtkWidget*, GdkEventButton* event
     // 拖动期间被延后的进度更新现在落地（拖动中不合成，见 ComposeAndPresent）。
     if (self->pending_progress_) {
       self->pending_progress_ = false;
-      self->ComposeAndPresent(self->pending_progress_value_);
+      self->ComposeAndPresent();
     }
     // 拖动期间不响应悬停显隐，结束后重新挂计时。
     if (self->toolbar_visible_) self->ArmToolbarHideTimer();

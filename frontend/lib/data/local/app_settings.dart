@@ -26,13 +26,13 @@ enum PlayerTransition {
       enumByNameOr(PlayerTransition.values, v, PlayerTransition.slide);
 }
 
-/// 桌面悬浮歌词的高亮方式（设置→界面→动效）。
+/// 桌面悬浮歌词的高亮方式（设置→界面→桌面歌词）。
 ///
-/// LRC 只有行级时间轴，没有逐字时间，因此「伪逐字」是按本行进度做整行
-/// 渐变填充，视觉上接近卡拉 OK，但不是真正的逐字同步。
+/// 「逐字」优先用字级时间轴（Enhanced LRC / yrc / QRC 的 `tokens`）按字填充；
+/// 歌曲没有逐字数据时自动退回行级线性插值，观感仍是整行随进度推进。
 enum DesktopLyricHighlight {
   line('整行高亮'),
-  karaoke('伪逐字高亮');
+  karaoke('逐字高亮');
 
   const DesktopLyricHighlight(this.label);
   final String label;

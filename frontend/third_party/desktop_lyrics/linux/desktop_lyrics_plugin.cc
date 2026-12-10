@@ -206,6 +206,8 @@ std::vector<desktop_lyrics::CaughtBand> ReadBands(FlValue* arguments) {
     band.bottom = ReadDoubleFromMap(entry, "bottom", 0.0);
     band.text_left = ReadDoubleFromMap(entry, "textLeft", 0.0);
     band.text_width = ReadDoubleFromMap(entry, "textWidth", 0.0);
+    // Dart 已按进度语义折算好的绝对分界；原生只照着裁。
+    band.split_x = ReadDoubleFromMap(entry, "splitX", 0.0);
     out.push_back(band);
   }
   return out;
@@ -247,7 +249,7 @@ void HandlePresentBitmapLayers(DesktopLyricsPlugin* plugin,
       fl_value_get_length(top) >= expected) {
     plugin->overlay->PresentBitmapLayers(
         fl_value_get_uint8_list(base), fl_value_get_uint8_list(top), w, h,
-        ReadDoubleFromMap(arguments, "progress", 0.0), ReadBands(arguments));
+        ReadBands(arguments));
   }
   *response_out = BuildSuccessResponse();
 }
@@ -256,8 +258,7 @@ void HandleUpdateProgress(DesktopLyricsPlugin* plugin, FlValue* arguments,
                           FlMethodResponse** response_out) {
   if (plugin != nullptr && plugin->overlay != nullptr && arguments != nullptr &&
       fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {
-    plugin->overlay->UpdateProgress(
-        ReadDoubleFromMap(arguments, "progress", 0.0), ReadBands(arguments));
+    plugin->overlay->UpdateProgress(ReadBands(arguments));
   }
   *response_out = BuildSuccessResponse();
 }

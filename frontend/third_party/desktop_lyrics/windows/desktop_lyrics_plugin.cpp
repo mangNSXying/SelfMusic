@@ -233,6 +233,8 @@ std::vector<CaughtBand> ReadBands(const flutter::EncodableMap& map) {
     band.bottom = ReadDoubleFromMap(*entry, "bottom", 0.0);
     band.text_left = ReadDoubleFromMap(*entry, "textLeft", 0.0);
     band.text_width = ReadDoubleFromMap(*entry, "textWidth", 0.0);
+    // Dart 已按进度语义折算好的绝对分界；原生只照着裁。
+    band.split_x = ReadDoubleFromMap(*entry, "splitX", 0.0);
     out.push_back(band);
   }
   return out;
@@ -388,14 +390,13 @@ void DesktopLyricsPlugin::HandleMethodCall(
       if (base != nullptr && top != nullptr && w > 0 && h > 0 &&
           base->size() >= static_cast<size_t>(w) * h * 4 &&
           top->size() >= static_cast<size_t>(w) * h * 4) {
-        const double progress = ReadDoubleFromMap(*arguments, "progress", 0.0);
         const int64_t started = SteadyUs();
         overlay_->PresentBitmapLayers(
-            base->data(), top->data(), w, h, progress, ReadBands(*arguments),
+            base->data(), top->data(), w, h, ReadBands(*arguments),
             ReadDoubleFromMap(*arguments, "logicalWidth", 0.0),
             ReadDoubleFromMap(*arguments, "logicalHeight", 0.0));
         std::ostringstream extra;
-        extra << "w=" << w << " h=" << h << " progress=" << progress;
+        extra << "w=" << w << " h=" << h;
         Trace("presentBitmapLayers", extra.str(), started);
       }
     }
@@ -405,9 +406,7 @@ void DesktopLyricsPlugin::HandleMethodCall(
   if (method == "updateProgress") {
     if (arguments != nullptr) {
       const int64_t started = SteadyUs();
-      overlay_->UpdateProgress(
-          ReadDoubleFromMap(*arguments, "progress", 0.0),
-          ReadBands(*arguments));
+      overlay_->UpdateProgress(ReadBands(*arguments));
       // 正常进度帧很便宜；只记录偏慢的，避免日志本身干扰分析。
       if (SteadyUs() - started >= 4000) {
         Trace("updateProgress_slow", "", started);

@@ -4,7 +4,7 @@
 /// `app_settings.dart` 需要 `LyricsStyle` 做持久化，而 `lyrics_frame.dart`
 /// 需要 `app_settings.dart` 里的 `DesktopLyricHighlight` 枚举。
 ///
-/// 高亮模式在这里用 int 表达（0=整行，1=伪逐字），避免本文件反向依赖
+/// 高亮模式在这里用 int 表达（0=整行，1=逐字），避免本文件反向依赖
 /// 枚举定义；控制器负责把枚举转换成 int。
 library;
 

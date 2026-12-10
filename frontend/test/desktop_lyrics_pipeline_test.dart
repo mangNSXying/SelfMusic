@@ -189,13 +189,20 @@ void main() {
       var singleCount = 0;
       final progresses = <double>[];
 
+      // 原生只吃 `splitX`，测试把它折回 0..1 的进度便于断言。
+      double progressOf(List<dynamic> bands) {
+        if (bands.isEmpty) return 0;
+        final b = bands.first;
+        if (b.textWidth == 0) return 0;
+        return (b.splitX - b.textLeft) / b.textWidth;
+      }
+
       final pipeline = DesktopLyricsBitmapPipeline(
         present: (rgba, w, h) async => singleCount++,
-        presentLayers: (base, top, w, h, progress, bands, lw, lh) async =>
-            layerCount++,
-        updateProgress: (progress, bands) async {
+        presentLayers: (base, top, w, h, bands, lw, lh) async => layerCount++,
+        updateProgress: (bands) async {
           progressCount++;
-          progresses.add(progress);
+          progresses.add(progressOf(bands));
         },
       );
 
@@ -242,9 +249,8 @@ void main() {
       var layerCount = 0;
       final pipeline = DesktopLyricsBitmapPipeline(
         present: (rgba, w, h) async {},
-        presentLayers: (base, top, w, h, progress, bands, lw, lh) async =>
-            layerCount++,
-        updateProgress: (progress, bands) async {},
+        presentLayers: (base, top, w, h, bands, lw, lh) async => layerCount++,
+        updateProgress: (bands) async {},
       );
 
       await pipeline.submit(
@@ -275,10 +281,15 @@ void main() {
 
       final pipeline = DesktopLyricsBitmapPipeline(
         present: (rgba, w, h) async {},
-        presentLayers: (base, top, w, h, progress, bands, lw, lh) async {},
-        updateProgress: (progress, bands) async {
+        presentLayers: (base, top, w, h, bands, lw, lh) async {},
+        updateProgress: (bands) async {
           progressCount++;
-          sent.add(progress);
+          if (bands.isEmpty) {
+            sent.add(0);
+          } else {
+            final b = bands.first;
+            sent.add(b.textWidth == 0 ? 0 : (b.splitX - b.textLeft) / b.textWidth);
+          }
           // 第一条故意卡住，模拟原生单帧耗时超过刷新间隔。
           if (progressCount == 1) await gate.future;
         },
@@ -320,9 +331,8 @@ void main() {
       var singleCount = 0;
       final pipeline = DesktopLyricsBitmapPipeline(
         present: (rgba, w, h) async => singleCount++,
-        presentLayers: (base, top, w, h, progress, bands, lw, lh) async =>
-            layerCount++,
-        updateProgress: (progress, bands) async {},
+        presentLayers: (base, top, w, h, bands, lw, lh) async => layerCount++,
+        updateProgress: (bands) async {},
       );
 
       await pipeline.submit(

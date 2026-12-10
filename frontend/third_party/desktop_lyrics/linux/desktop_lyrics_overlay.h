@@ -47,6 +47,12 @@ struct CaughtBand {
   double bottom = 0;
   double text_left = 0;
   double text_width = 0;
+
+  /// 本帧已唱的**绝对 x 分界**（逻辑像素，已含 text_left）。
+  ///
+  /// Dart 一并把「线性/逐字」两种进度语义折算好了：逐字时它是按字素边界
+  /// 查表得到的非等比位置。原生只照着裁，不需要理解进度语义。
+  double split_x = 0;
 };
 
 /// 透明的 GTK 歌词窗口。
@@ -90,11 +96,10 @@ class DesktopLyricsOverlay {
 
   /// 贴分层位图：`base` 打底、`top` 按进度覆盖（伪逐字换句时调用）。
   void PresentBitmapLayers(const uint8_t* base, const uint8_t* top, int width,
-                           int height, double progress,
-                           const std::vector<CaughtBand>& bands);
+                           int height, const std::vector<CaughtBand>& bands);
 
-  /// 只更新已唱进度：用缓存的 base/top 重新合成并重绘。
-  void UpdateProgress(double progress, const std::vector<CaughtBand>& bands);
+  /// 只更新已唱分界：用缓存的 base/top 重新合成并重绘。
+  void UpdateProgress(const std::vector<CaughtBand>& bands);
 
   /// 更新工具栏独立图层（预乘 RGBA）。
   ///
@@ -152,7 +157,7 @@ class DesktopLyricsOverlay {
   void UpdateLockHoverPolling();
 
   /// 用 base/top 与当前进度合成一帧并重绘。
-  void ComposeAndPresent(double progress);
+  void ComposeAndPresent();
 
   /// 命中测试：返回按钮 id（空 = 未命中）。
   std::string HitTestToolbar(double x, double y) const;
@@ -181,7 +186,6 @@ class DesktopLyricsOverlay {
   int layer_height_ = 0;
   bool has_layers_ = false;
   std::vector<CaughtBand> caught_bands_;
-  double layer_progress_ = -1.0;
   std::vector<uint8_t> composed_;
 
   /// 工具栏独立窄带（预乘 RGBA，与其它层同口径）。
@@ -193,7 +197,6 @@ class DesktopLyricsOverlay {
 
   /// 拖动期间被延后的进度更新（松手后补贴）。
   bool pending_progress_ = false;
-  double pending_progress_value_ = 0.0;
 
   std::vector<ToolbarButtonRect> toolbar_buttons_;
   bool toolbar_visible_ = false;

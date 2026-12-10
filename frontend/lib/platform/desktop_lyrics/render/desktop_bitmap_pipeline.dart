@@ -37,13 +37,11 @@ class DesktopLyricsBitmapPipeline {
       Uint8List top,
       int width,
       int height,
-      double progress,
       List<LyricsCaughtBand> bands,
       double logicalWidth,
       double logicalHeight,
     )? presentLayers,
-    Future<void> Function(double progress, List<LyricsCaughtBand> bands)?
-        updateProgress,
+    Future<void> Function(List<LyricsCaughtBand> bands)? updateProgress,
     Future<void> Function(
             Uint8List? rgba, int width, int height, bool visible)?
         presentToolbar,
@@ -62,7 +60,7 @@ class DesktopLyricsBitmapPipeline {
   /// 分层下发（base + top 两张预乘 RGBA）。
   ///
   /// [bands] 是已唱带几何：原生首次合成就要用它，不能等后续进度帧再补，
-  /// 否则会先闪一帧「全未唱」。
+  /// 否则会先闪一帧「全未唱」。每条带已带 `splitX`（本帧的绝对分界）。
   ///
   /// [logicalWidth] / [logicalHeight] 是面板的**逻辑尺寸**：原生用它把
   /// 鼠标坐标换算到与 [bands] 同一坐标系。不要让原生用 DPI 反推——窗口
@@ -73,15 +71,13 @@ class DesktopLyricsBitmapPipeline {
     Uint8List top,
     int width,
     int height,
-    double progress,
     List<LyricsCaughtBand> bands,
     double logicalWidth,
     double logicalHeight,
   )? _presentLayers;
 
-  /// 纯进度更新：原生用缓存的两张图按 [progress] 合成。
-  final Future<void> Function(double progress, List<LyricsCaughtBand> bands)?
-      _updateProgress;
+  /// 纯进度更新：原生用缓存的两张图按 [bands] 里的 `splitX` 合成。
+  final Future<void> Function(List<LyricsCaughtBand> bands)? _updateProgress;
 
   /// 工具栏独立图层（窄带）。`rgba == null` 表示沿用原生缓存，仅改可见性。
   final Future<void> Function(
@@ -191,7 +187,7 @@ class DesktopLyricsBitmapPipeline {
     _lastSignature = null;
     _layersDirty = true;
     // 分层缓存要重建，尚未发出的旧进度作废（否则会按旧已唱带合成新图）。
-    _pendingProgress = null;
+    _pendingProgressFrame = null;
   }
 
   /// 提交一帧。相同时自动跳过；转换期间的新帧会覆盖未完成的旧帧。
@@ -234,7 +230,7 @@ class DesktopLyricsBitmapPipeline {
       // 若每 33ms 就无条件发一次，而单次耗时超过 33ms，通道消息会无界积压，
       // 工具栏点击（同一平台线程的消息）就被排在越来越长的队尾。
       // 这里只保留最新进度，等上一条回包后再补发，丢弃中间值。
-      _enqueueProgress(frame.lineProgress.clamp(0.0, 1.0), _caughtBands);
+      _enqueueProgress(frame, _caughtBands);
       return;
     }
 
@@ -260,6 +256,8 @@ class DesktopLyricsBitmapPipeline {
         next: frame.next,
         nextTranslation: frame.nextTranslation,
         lineProgress: frame.lineProgress,
+        charProgress: frame.charProgress,
+        perChar: frame.perChar,
         playing: frame.playing,
         karaoke: karaoke,
         currentOnLeft: frame.currentOnLeft,
@@ -280,7 +278,7 @@ class DesktopLyricsBitmapPipeline {
 
     // 新的内容帧会重建 base/top：此前尚未发出的旧进度必须丢弃，
     // 否则它会在新图落地后按旧已唱带合成，出现一瞬间的错误裁剪。
-    _pendingProgress = null;
+    _pendingProgressFrame = null;
 
     if (urgent) {
       _pendingUrgent = pending;
@@ -440,13 +438,20 @@ class DesktopLyricsBitmapPipeline {
         final layers =
             await renderLyricsBitmapLayers(layout, pixelRatio: job.pixelRatio);
         if (_disposed) return false;
+        // 首次下发就带上本帧分界，避免先闪一帧「全未唱」。
+        final resolved = [
+          for (final b in layout.caughtBands)
+            b.resolved(
+              lineProgress: job.spec.lineProgress,
+              charProgress: job.spec.charProgress,
+            ),
+        ];
         await presentLayers(
           Uint8List.view(layers.base.buffer),
           Uint8List.view(layers.top.buffer),
           widthPx,
           heightPx,
-          job.spec.lineProgress.clamp(0.0, 1.0),
-          layout.caughtBands,
+          resolved,
           layout.width,
           layout.height,
         );
@@ -482,12 +487,12 @@ class DesktopLyricsBitmapPipeline {
   /// 同一时刻最多只有一条 `updateProgress` 在途；期间到来的新进度只覆盖
   /// 「待发」那一格。这样平台线程的消息队列不会被 30fps 的进度帧灌满，
   /// 工具栏点击不必排在长队后面。
-  double? _pendingProgress;
+  LyricsFrame? _pendingProgressFrame;
   List<LyricsCaughtBand> _pendingProgressBands = const [];
   bool _progressInFlight = false;
 
-  void _enqueueProgress(double progress, List<LyricsCaughtBand> bands) {
-    _pendingProgress = progress;
+  void _enqueueProgress(LyricsFrame frame, List<LyricsCaughtBand> bands) {
+    _pendingProgressFrame = frame;
     _pendingProgressBands = bands;
     if (_progressInFlight) {
       return;
@@ -499,12 +504,21 @@ class DesktopLyricsBitmapPipeline {
   Future<void> _drainProgress() async {
     try {
       while (!_disposed) {
-        final progress = _pendingProgress;
-        if (progress == null) break;
-        final bands = _pendingProgressBands;
-        _pendingProgress = null;
+        final frame = _pendingProgressFrame;
+        if (frame == null) break;
+        final geometry = _pendingProgressBands;
+        _pendingProgressFrame = null;
+        // 带几何是每行固定的，分界每帧都要按进度重算——原生只吃绝对
+        // `splitX`，不认识「线性 / 逐字」两种进度语义。
+        final resolved = [
+          for (final b in geometry)
+            b.resolved(
+              lineProgress: frame.lineProgress,
+              charProgress: frame.charProgress,
+            ),
+        ];
         try {
-          await _updateProgress?.call(progress, bands);
+          await _updateProgress?.call(resolved);
         } catch (e) {
           debugPrint('[desktop-lyrics] 进度更新失败（忽略）：$e');
         }
@@ -512,7 +526,7 @@ class DesktopLyricsBitmapPipeline {
     } finally {
       _progressInFlight = false;
       // 收尾瞬间若又来了新进度，重新启动一轮，避免停在旧画面。
-      if (_pendingProgress != null && !_disposed) {
+      if (_pendingProgressFrame != null && !_disposed) {
         _progressInFlight = true;
         unawaited(_drainProgress());
       }
@@ -522,7 +536,7 @@ class DesktopLyricsBitmapPipeline {
   void dispose() {
     _disposed = true;
     _pending = null;
-    _pendingProgress = null;
+    _pendingProgressFrame = null;
   }
 
   /// 画面指纹：内容 + 影响显示的样式字段。

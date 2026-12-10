@@ -25,7 +25,8 @@ import 'lyrics_trace.dart';
 ///   `player_provider.dart` 的 `lyricPositionStream` 注释）。
 /// - **节流**：行号变化立即下发；行内进度按阈值合并。位置事件频率可达
 ///   68 次/秒（见 `lyrics_view.dart` 的实测注释），绝不能每个事件都过平台通道。
-/// - **阈值随高亮模式变化**：伪逐字要看进度做像素级填充（delta 0.005），
+/// - **阈值随高亮模式变化**：逐字要看进度做像素级填充（有字级时间轴时
+///   1/8 字，无则 0.005 行进度），
 ///   整行高亮只需检测换行（delta 0.05）。
 /// - 切换高亮模式**不重算数据**，只重推一帧（帧里带模式，渲染层分叉）。
 class DesktopLyricsController extends ChangeNotifier {
@@ -209,15 +210,18 @@ class DesktopLyricsController extends ChangeNotifier {
   DesktopLyricHighlight get highlight =>
       _settings?.desktopLyricHighlight ?? DesktopLyricHighlight.line;
 
-  /// 高亮模式对应的原生编号（0=整行，1=伪逐字）。
+  /// 高亮模式对应的原生编号（0=整行，1=逐字）。
   int get _highlightModeInt =>
       highlight == DesktopLyricHighlight.karaoke ? 1 : 0;
 
   /// 上一帧与本帧相比，是否需要重绘。
   ///
-  /// **整行高亮下进度不参与比较**：绘制器只在伪逐字模式按进度裁剪文字，
-  /// 整行模式下 lineProgress 改到画面上一像素都不会变。若仍按进度判重，
+  /// **整行高亮下进度不参与比较**：绘制器只在逐字模式按进度裁剪文字，
+  /// 整行模式下进度改到画面上一像素都不会变。若仍按进度判重，
   /// 播放时会每跨 0.05 触发一次全量光栅化 + 几 MB 通道传输，CPU 持续拉满。
+  ///
+  /// 逐字时阈值按**字素**给（1/8 字）：与播放页 `_progressEpsilon` 同口径。
+  /// 字级进度单位是「第几个字」，0.005 会让每个字都触发 200 次重绘。
   ///
   /// 单独抽成静态纯函数，便于单测锁住这条策略。
   @visibleForTesting
@@ -226,10 +230,11 @@ class DesktopLyricsController extends ChangeNotifier {
     LyricsFrame next, {
     required bool karaoke,
   }) {
+    final epsilon = next.perChar ? 0.125 : 0.005;
     return !last.sameAs(
       next,
       ignoreProgress: !karaoke,
-      progressEpsilon: 0.005,
+      progressEpsilon: epsilon,
     );
   }
 
@@ -349,11 +354,11 @@ class DesktopLyricsController extends ChangeNotifier {
     final lines = player.lyricLines;
     final frame = _buildFrame(player, lines, pos ?? player.position);
 
-    // 整行高亮模式下**进度不影响画面**（绘制器只在伪逐字时按进度裁剪），
+    // 整行高亮模式下**进度不影响画面**（绘制器只在逐字时按进度裁剪），
     // 所以判重时完全不看进度：否则播放时每跨 0.05 就触发一次全量光栅化 +
     // 几 MB 通道传输，CPU 会持续被吃满。
     //
-    // 伪逐字模式仍然要跟进度（每 0.005 一次，约 30fps）。
+    // 逐字模式仍然要跟进度（有字级时间轴时按 1/8 字，无则每 0.005 行进度）。
     // `progressOnly` 不需要额外判断：needsRepaint 已是同口径的严格版本。
     final karaoke = highlight == DesktopLyricHighlight.karaoke;
     final last = _lastFrame;
@@ -399,6 +404,8 @@ class DesktopLyricsController extends ChangeNotifier {
         next: lines.length > 1 ? lines[1].text : null,
         nextTranslation: lines.length > 1 ? lines[1].translation : null,
         lineProgress: 0,
+        // 有字级时间轴就标上：显示原文（不套简繁转换），但一个字都不算唱过。
+        perChar: first.hasTokens,
         playing: playing,
         highlight: highlight,
       );
@@ -412,9 +419,20 @@ class DesktopLyricsController extends ChangeNotifier {
       next: next?.text,
       nextTranslation: next?.translation,
       lineProgress: _progressOf(cur, next, pos),
+      charProgress: _charProgressOf(cur, next, pos),
+      perChar: cur.hasTokens,
       playing: playing,
       highlight: highlight,
     );
+  }
+
+  /// 字级进度（单位：字素簇）。无 tokens 时返回 0，由 [lineProgress] 兜底。
+  ///
+  /// 直接复用 `lrc_parser` 里播放页同款的 `sungCharProgress`，保证两端
+  /// 逐字效果一致（包括末字用下一行起点收尾的处理）。
+  static double _charProgressOf(LyricLine cur, LyricLine? next, Duration pos) {
+    if (!cur.hasTokens) return 0;
+    return sungCharProgress(cur.tokens, pos, lineEnd: next?.time);
   }
 
   /// 行内进度：本行起点 → 下一行起点之间归一化。末行/无下一行视为 1.0。
@@ -443,8 +461,12 @@ class DesktopLyricsController extends ChangeNotifier {
     );
     // 简繁转换与播放页歌词口径一致（lyrics_view 每处都套 zhDisplay）。
     // 存储侧永远是原文，只在展示时转换；不做这一步悬浮层会与播放页不一致。
+    //
+    // **逐字时不能转**：`tokens` 的字符索引按原文计算，转换后字数可能变，
+    // 索引就全错位了。播放页同样是在 perChar 分支里直接传原文
+    // （见 lyrics_view.dart 的 `text: perChar ? line.text : zhDisplay(...)`）。
     final converted = frame.copyWith(
-      current: zhDisplay(frame.current),
+      current: frame.perChar ? frame.current : zhDisplay(frame.current),
       translation:
           frame.translation == null ? null : zhDisplay(frame.translation!),
       next: frame.next == null ? null : zhDisplay(frame.next!),
