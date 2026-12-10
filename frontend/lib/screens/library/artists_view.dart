@@ -7,9 +7,11 @@ import '../../providers/direct_source_manager.dart';
 import '../../data/local/app_settings.dart';
 import '../../layout/screen_metrics.dart';
 import '../../models/artist.dart';
+import '../../models/collection_filter.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/zh_variant.dart';
+import '../../widgets/collection_filter_button.dart';
 import '../../widgets/count_header.dart';
 import '../../widgets/list_detail_split.dart';
 import '../../widgets/row_list.dart';
@@ -59,10 +61,10 @@ class _ArtistsViewState extends State<ArtistsView>
   AppSettings Function() get appSettings =>
       () => context.read<DirectSourceManager>().settings;
 
-  /// 排序/过滤结果缓存：键 = (歌手全集大小, 简繁词库版本, 搜索词, 排序偏好)，
-  /// build 重跑不重排。
+  /// 排序/过滤结果缓存：键 = (歌手全集大小, 简繁词库版本, 搜索词, 排序偏好,
+  /// 中位统计筛选)，build 重跑不重排。
   List<Artist>? _lastBase;
-  (int, int, String, CollectionSort)? _sortedKey;
+  (int, int, String, CollectionSort, CollectionFilter?)? _sortedKey;
   List<Artist> _sorted = const [];
 
   /// 列表/网格共用：计数栏双击回顶。
@@ -74,14 +76,18 @@ class _ArtistsViewState extends State<ArtistsView>
     super.dispose();
   }
 
-  List<Artist> _filteredSorted(
-      List<Artist> artists, String search, CollectionSort pref) {
-    final key = (artists.length, zhVariantRevision, search, pref);
+  List<Artist> _filteredSorted(List<Artist> artists, String search,
+      CollectionSort pref, CollectionFilter? filter) {
+    final key = (artists.length, zhVariantRevision, search, pref, filter);
     if (_sortedKey == key && identical(artists, _lastBase)) return _sorted;
     _lastBase = artists;
     _sortedKey = key;
+    final matched = _filter(artists, search);
+    final visible = filter == null
+        ? matched
+        : matched.where((a) => filter.matches(a.stats)).toList();
     return _sorted = sortByCollection(
-        _filter(artists, search), pref, (a) => a.name,
+        visible, pref, (a) => a.name,
         countOf: (a) => a.songCount, statsOf: (a) => a.stats);
   }
 
@@ -107,8 +113,9 @@ class _ArtistsViewState extends State<ArtistsView>
     final direct = context.watch<DirectSourceManager>();
     // 订阅收窄（T011）：歌手页只关注全局搜索词；区段索引变更不重建、不重排。
     final search = context.select<NavigationProvider, String>((n) => n.search);
-    final artists =
-        _filteredSorted(lib.artists, search, direct.settings.sortArtists);
+    final filter = direct.settings.filterArtists;
+    final artists = _filteredSorted(
+        lib.artists, search, direct.settings.sortArtists, filter);
     final card = isCard;
     // 大横屏 + 列表模式：左列表 / 右详情（歌手 → 专辑两层详情都进右栏）。
     // 按自身分组判定：离屏缓存期间重建时全局分组可能已是别的页。
@@ -135,12 +142,26 @@ class _ArtistsViewState extends State<ArtistsView>
                 onChanged: (v) =>
                     setState(() => direct.settings.sortArtists = v),
               ),
+              CollectionFilterButton(
+                value: filter,
+                onChanged: (v) =>
+                    setState(() => direct.settings.filterArtists = v),
+              ),
             ],
           ),
         ),
         Expanded(
           child: artists.isEmpty
-              ? EmptyHint(onRefresh: lib.loadArtists)
+              ? (filter != null
+                  ? EmptyHint(
+                      onRefresh: () =>
+                          setState(() => direct.settings.filterArtists = null),
+                      title: '没有符合筛选的歌手',
+                      icon: Icons.filter_alt_off,
+                      actionIcon: Icons.filter_alt_off,
+                      actionLabel: '清除筛选',
+                    )
+                  : EmptyHint(onRefresh: lib.loadArtists))
               : card
                   ? RefreshIndicator(
                       onRefresh: lib.loadArtists,

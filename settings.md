@@ -159,7 +159,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 界面偏好（v2，默认关） | `song_title_format`、`zh_variant`、`player_transition`、`player_show_weight`、`lyrics_show_cover`、`lyric_show_translation`、`lyric_show_romaji`、`lyric_show_switch_button`、`lyric_show_per_char`、`player_auto_hide_idle_sec`、`long_press_collapse_groups` |
 | 主题外观（v2，默认关） | `theme_mode`、`theme_accent`、`theme_background`（自动背景=`''`） |
 
-**始终本机（不进入同步白名单）**：缓存容量/位置/收藏自动缓存/封面压缩、应用音量、均衡器、焦点/静音/断连暂停、屏幕常亮/限定蓝牙、歌词行数、界面字体/歌词目录、仅 Wi-Fi/扫描间隔、配对与网络凭据、HTTP/自签名、转码、通知栏/托盘、日志、快捷键、视图/排序/分组/列宽、导航状态、同步总开关/cursor/上次同步。
+**始终本机（不进入同步白名单）**：缓存容量/位置/收藏自动缓存/封面压缩、应用音量、均衡器、焦点/静音/断连暂停、屏幕常亮/限定蓝牙、歌词行数、界面字体/歌词目录、仅 Wi-Fi/扫描间隔、配对与网络凭据、HTTP/自签名、转码、通知栏/托盘、日志、快捷键、视图/排序/筛选/分组/列宽、导航状态、同步总开关/cursor/上次同步。
 
 **协议**：`setting.set`（载荷 `{key,value}`）→ 服务端 `client_settings` 逐键 LWW（`last_event_at`）；pull 每次带全量白名单当前值，新设备/新开类目无需等 cursor 事件。客户端按本机总开关/类目过滤，pending guard 为 `setting|<key>`（本地未推值不被远端旧值覆盖）；远端应用抑制回声，不重新入队。首次开启/新开类目时，拉取后只把**服务端没有的键**用本机值补种，已有键以服务端为准；主题未显式设置过的键不补种默认值（避免新设备用默认值覆盖云端）。服务端只接受 `SyncableSettings.KEYS` 白名单，值上限 64 KiB。界面偏好走 `AppSettings`；主题值仍存 `ThemeProvider` secure storage，通过 `syncValue` / `applyRemoteSyncValue` 外部桥读写，主题键不落 `app_settings`。
 

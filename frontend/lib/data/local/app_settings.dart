@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../models/collection_filter.dart';
 import '../../services/equalizer/equalizer_types.dart';
 import '../../platform/desktop_lyrics/lyrics_style.dart';
 import '../../utils/collection_sort.dart';
@@ -402,6 +403,10 @@ class AppSettings {
 
   /// 播放源详情歌曲排列方式（源内浏览页）。
   static const String kSortSourceSongs = 'sort_source_songs';
+
+  /// 专辑 / 歌手页的中位统计筛选（JSON：指标 + 闭区间；空串=未筛选）。
+  static const String kFilterAlbums = 'filter_albums';
+  static const String kFilterArtists = 'filter_artists';
 
   /// 各页分类方式（全局）：无 / 文件夹（直接父级或逐级）/ 专辑。
   static const String kGroupPlaylistDetail = 'group_playlist_detail';
@@ -1578,6 +1583,17 @@ class AppSettings {
   CollectionSort get sortSourceSongs => _sort(kSortSourceSongs);
   set sortSourceSongs(CollectionSort v) => _setSort(kSortSourceSongs, v);
 
+  CollectionFilter? _filter(String key) =>
+      CollectionFilter.fromJsonString(index.settingsGet(key));
+  void _setFilter(String key, CollectionFilter? v) =>
+      index.settingsSet(key, v?.toJsonString() ?? '');
+
+  CollectionFilter? get filterAlbums => _filter(kFilterAlbums);
+  set filterAlbums(CollectionFilter? v) => _setFilter(kFilterAlbums, v);
+
+  CollectionFilter? get filterArtists => _filter(kFilterArtists);
+  set filterArtists(CollectionFilter? v) => _setFilter(kFilterArtists, v);
+
   SongGroupMode get groupPlaylistDetail =>
       SongGroupModeX.parse(index.settingsGet(kGroupPlaylistDetail));
   set groupPlaylistDetail(SongGroupMode v) =>
@@ -1970,6 +1986,8 @@ class AppSettings {
     kSortPlaylists,
     kSortSources,
     kSortSourceSongs,
+    kFilterAlbums,
+    kFilterArtists,
     kGroupPlaylistDetail,
     kGroupFavorites,
     kGroupSongs,

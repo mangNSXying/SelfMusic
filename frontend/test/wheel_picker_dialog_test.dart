@@ -95,4 +95,104 @@ void main() {
     await tester.pumpAndSettle();
     expect(picked, 1);
   });
+
+  testWidgets('滚轮内联输入：键入值吸附到最近档位', (tester) async {
+    int? picked;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => Center(
+            child: ElevatedButton(
+              onPressed: () async {
+                picked = await showWheelPickerDialog<int>(
+                  context: context,
+                  title: '测试输入',
+                  columns: [
+                    WheelColumn(
+                      title: '最小',
+                      labels: const ['1.0', '1.1', '1.2'],
+                      input: WheelColumnInput(
+                        values: const [1.0, 1.1, 1.2],
+                        format: (v) => v.toStringAsFixed(1),
+                        decimals: 1,
+                      ),
+                    ),
+                  ],
+                  initialIndices: const [0],
+                  resultOf: (idx) => idx[0],
+                );
+              },
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    ));
+
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.text('最小'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), '1.2');
+    await tester.tap(find.widgetWithText(FilledButton, '确定'));
+    await tester.pumpAndSettle();
+    expect(picked, 2);
+  });
+
+  testWidgets('滚轮内联输入：normalizeIndices 联动修正另一列', (tester) async {
+    (int, int)? picked;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => Center(
+            child: ElevatedButton(
+              onPressed: () async {
+                picked = await showWheelPickerDialog<(int, int)>(
+                  context: context,
+                  title: '测试范围',
+                  columns: const [
+                    WheelColumn(
+                      title: '最小',
+                      labels: ['0', '1', '2', '3'],
+                      input: WheelColumnInput(
+                        values: [0, 1, 2, 3],
+                        format: _intText,
+                      ),
+                    ),
+                    WheelColumn(
+                      title: '最大',
+                      labels: ['0', '1', '2', '3'],
+                      input: WheelColumnInput(
+                        values: [0, 1, 2, 3],
+                        format: _intText,
+                      ),
+                    ),
+                  ],
+                  initialIndices: const [0, 2],
+                  normalizeIndices: (column, indices) {
+                    final next = List<int>.of(indices);
+                    if (column == 0 && next[0] > next[1]) next[1] = next[0];
+                    if (column == 1 && next[1] < next[0]) next[0] = next[1];
+                    return next;
+                  },
+                  resultOf: (idx) => (idx[0], idx[1]),
+                );
+              },
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    ));
+
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '3');
+    await tester.tap(find.widgetWithText(FilledButton, '确定'));
+    await tester.pumpAndSettle();
+    expect(picked, (3, 3));
+  });
 }
+
+String _intText(num value) => '${value.round()}';

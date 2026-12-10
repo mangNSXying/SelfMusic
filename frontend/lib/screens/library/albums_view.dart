@@ -7,9 +7,11 @@ import '../../providers/direct_source_manager.dart';
 import '../../data/local/app_settings.dart';
 import '../../layout/screen_metrics.dart';
 import '../../models/album.dart';
+import '../../models/collection_filter.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/zh_variant.dart';
+import '../../widgets/collection_filter_button.dart';
 import '../../widgets/count_header.dart';
 import '../../widgets/list_detail_split.dart';
 import '../../widgets/row_list.dart';
@@ -42,10 +44,10 @@ class _AlbumsViewState extends State<AlbumsView>
   AppSettings Function() get appSettings =>
       () => context.read<DirectSourceManager>().settings;
 
-  /// 排序/过滤结果缓存：键 = (专辑全集大小, 简繁词库版本, 搜索词, 排序偏好)，
-  /// build 重跑不重排。
+  /// 排序/过滤结果缓存：键 = (专辑全集大小, 简繁词库版本, 搜索词, 排序偏好,
+  /// 中位统计筛选)，build 重跑不重排。
   List<Album>? _lastBase;
-  (int, int, String, CollectionSort)? _sortedKey;
+  (int, int, String, CollectionSort, CollectionFilter?)? _sortedKey;
   List<Album> _sorted = const [];
 
   /// 列表/网格共用：计数栏双击回顶。
@@ -57,14 +59,18 @@ class _AlbumsViewState extends State<AlbumsView>
     super.dispose();
   }
 
-  List<Album> _filteredSorted(
-      List<Album> albums, String search, CollectionSort pref) {
-    final key = (albums.length, zhVariantRevision, search, pref);
+  List<Album> _filteredSorted(List<Album> albums, String search,
+      CollectionSort pref, CollectionFilter? filter) {
+    final key = (albums.length, zhVariantRevision, search, pref, filter);
     if (_sortedKey == key && identical(albums, _lastBase)) return _sorted;
     _lastBase = albums;
     _sortedKey = key;
+    final matched = _filter(albums, search);
+    final visible = filter == null
+        ? matched
+        : matched.where((a) => filter.matches(a.stats)).toList();
     return _sorted = sortByCollection(
-        _filter(albums, search), pref, (a) => a.album,
+        visible, pref, (a) => a.album,
         countOf: (a) => a.trackCount, statsOf: (a) => a.stats);
   }
 
@@ -88,8 +94,9 @@ class _AlbumsViewState extends State<AlbumsView>
     final direct = context.watch<DirectSourceManager>();
     // 订阅收窄（T011）：专辑页只关注全局搜索词；区段索引变更不重建、不重排。
     final search = context.select<NavigationProvider, String>((n) => n.search);
-    final albums =
-        _filteredSorted(lib.albums, search, direct.settings.sortAlbums);
+    final filter = direct.settings.filterAlbums;
+    final albums = _filteredSorted(
+        lib.albums, search, direct.settings.sortAlbums, filter);
     final card = isCard;
     // 大横屏 + 列表模式：左列表 / 右详情。判定走统一判屏口径。
     // 按自身分组判定：离屏缓存期间重建时全局分组可能已是别的页。
@@ -118,12 +125,26 @@ class _AlbumsViewState extends State<AlbumsView>
                 onChanged: (v) =>
                     setState(() => direct.settings.sortAlbums = v),
               ),
+              CollectionFilterButton(
+                value: filter,
+                onChanged: (v) =>
+                    setState(() => direct.settings.filterAlbums = v),
+              ),
             ],
           ),
         ),
         Expanded(
           child: albums.isEmpty
-              ? EmptyHint(onRefresh: lib.loadAlbums)
+              ? (filter != null
+                  ? EmptyHint(
+                      onRefresh: () =>
+                          setState(() => direct.settings.filterAlbums = null),
+                      title: '没有符合筛选的专辑',
+                      icon: Icons.filter_alt_off,
+                      actionIcon: Icons.filter_alt_off,
+                      actionLabel: '清除筛选',
+                    )
+                  : EmptyHint(onRefresh: lib.loadAlbums))
               : card
                   ? RefreshIndicator(
                       onRefresh: lib.loadAlbums,

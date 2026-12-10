@@ -282,7 +282,7 @@ selfmusic/
 | `cache` | 缓存/预载文件：`cache_key` PK、`path,size` + `cached_at,last_accessed_at`（LRU 用）+ `source_key/song_ref`（按歌曲统计淘汰）+ `kind`（user/preload_origin/preload_variant/legacy）+ `variant_of`（变体对应原 key） |
 | `play_meta` | 播放元数据：`(source_key,song_ref)` PK + `like_streak/dislike_streak/factor/frozen/is_favorite`（收藏统一收口）+ `play_sec` + `progress_hist` + `song_json` |
 | `playlists` / `playlist_items` | 歌单与条目（含快照字段 + `sort_order`、`source`、`client_uuid`、`deleted` 墓碑） |
-| `app_settings` | 客户端设置键值表（缓存配置 + 7 个排序持久化键等） |
+| `app_settings` | 客户端设置键值表（缓存配置 + 7 个排序持久化键 + 专辑/歌手筛选键等） |
 | `song_lyrics` | 歌词：`(source_key,ref)` PK + `content`（LRC）+ 三态收录 |
 | `play_state` | 断点：单行 `id=1`（`queue_json + idx + position_ms + updated_at` + `playlist_uuid` + `anchor_key` + `session_id` + `round_played_sec / round_song_key`） |
 | `weight_outbox` / `breakpoint_mirror` | 同步流水与跨设备断点镜像（镜像含 `deep_list_json` + `round_played_sec` + v2 `head_rev/history_rev/head_clock/head_op_id/head_session/head_playing/head_updated_at`） |
@@ -841,6 +841,7 @@ abstract class MusicSource {
 - 标题常驻加粗（`w600`），播放中 / 选中只叠主色区分；封面位恒为封面，播放指示 `graphic_eq` 排在标题之后。
 - 多选勾选框叠在封面左上角；多选态隐藏单曲三点菜单；「已选 N」与批量动作口径 = 当前可见项（搜索过滤后不统计也不作用）；队列面板不参与多选。
 - 歌曲列表计数栏右侧固定为工具条图标：**多选 / 全部展开 / 全部折叠 / 分类 / 排序**（展开/折叠仅在平铺分组或源页有文件夹时出现，按当前状态禁用）；进入多选后顶栏换成 **全选 / 全不选** 图标 + 批量动作三点菜单；「长按展开/折叠」只影响长按组头/文件夹行行为，不再改变工具条入口。
+- **专辑/歌手计数栏另有筛选**：`widgets/collection_filter_button.dart` 按组内歌曲统计中位数（权重/播放时长/播放次数/时长）的闭区间过滤，指标档位与解析见 `models/collection_filter.dart`；范围弹窗复用 `showWheelPickerDialog` 的列标题 + 内联数字输入（`WheelColumnInput`），筛选键存 `filter_albums` / `filter_artists`；筛选无结果时空态提供「清除筛选」。
 - **源页文件夹树**：`source_folders.dart` 的 `SourceFolderTree` 一次构建完整目录树（`SourceFolderTreeCache` 按路径列表身份缓存），`song_groups.dart` 的 `buildSourceTreeRows` 按展开集合先序扁平成带 `depth` 的行；文件夹行右侧只保留「展开/折叠」箭头（进入目录靠行点击/面包屑），展开状态按 collectionKey 持久化；A 模式长按选中子树，B 模式长按切换该文件夹展开；搜索态仍强制平铺。
 - **桌面鼠标右键 = 三点按钮同款菜单**（指针处展开，定位统一走 `widgets/context_menu.dart` 的 `showContextMenuAt`）；菜单项与选中回调必须三点/右键共用一份；多选态、已吊销设备等「按钮不出现」的场景右键同样不响应；触摸端无 secondary tap，行为不变。覆盖：歌曲行（含队列）、歌单行/卡片、播放源行/卡片、设备行、播放页封面。
 - 视图模式：`ViewModeState` mixin + `ViewModeSlot`（`view_mode_toggle.dart`）收口歌单 / 播放源 / 专辑 / 歌手四页切换。

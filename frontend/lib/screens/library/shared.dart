@@ -33,7 +33,20 @@ class DetailBackButton extends StatelessWidget {
 
 class EmptyHint extends StatelessWidget {
   final VoidCallback onRefresh;
-  const EmptyHint({required this.onRefresh});
+
+  /// 空态文案 / 图标与动作（默认「暂无内容」+「刷新/扫描」）。
+  final String title;
+  final IconData icon;
+  final IconData actionIcon;
+  final String actionLabel;
+
+  const EmptyHint({
+    required this.onRefresh,
+    this.title = '暂无内容',
+    this.icon = Icons.music_off,
+    this.actionIcon = Icons.refresh,
+    this.actionLabel = '刷新/扫描',
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -41,16 +54,16 @@ class EmptyHint extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.music_off,
+          Icon(icon,
               size: 72,
               color:
                   Theme.of(context).colorScheme.primary.withValues(alpha: 0.4)),
           const SizedBox(height: kSpace16),
-          const Text('暂无内容'),
+          Text(title),
           const SizedBox(height: kSpace8),
           TextButton.icon(
-              icon: const Icon(Icons.refresh),
-              label: const Text('刷新/扫描'),
+              icon: Icon(actionIcon),
+              label: Text(actionLabel),
               onPressed: onRefresh),
         ],
       ),
