@@ -563,7 +563,7 @@ void main() {
     await tester.tap(find.textContaining('点击查看/编辑'));
     await tester.pumpAndSettle();
 
-    // 默认步长 500ms，点一次「整体推迟」。
+    // 默认步长 500ms，点一次「整体快进」。
     await tester.tap(find.byIcon(Icons.fast_forward_rounded));
     await tester.pumpAndSettle();
     await tester.tap(find.text('保存'));
@@ -573,10 +573,10 @@ void main() {
 
     final lyrics = direct.index.lyricsOf('local:info', '/music/a.flac') ?? '';
     final tokens = direct.index.tokensOf('local:info', '/music/a.flac') ?? '';
-    expect(lyrics, contains('[00:01.50]Hello'), reason: '正文应整体推迟 0.5s');
+    expect(lyrics, contains('[00:01.50]Hello'), reason: '正文应整体快进 0.5s');
     expect(tokens, isNotEmpty, reason: '平移时间轴不应清空逐字');
     expect(tokens, contains('[00:01.50]<00:01.50>He<00:01.80>llo'),
-        reason: '逐字行时间与内联时间要同步推迟');
+        reason: '逐字行时间与内联时间要同步快进');
   });
 
   testWidgets('歌词子窗：按行微调只动当前行，三份一起走', (tester) async {
@@ -602,11 +602,11 @@ void main() {
     field.controller!.selection = const TextSelection.collapsed(offset: 1);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byIcon(Icons.add_circle_outline));
+    await tester.tap(find.byIcon(Icons.keyboard_double_arrow_right_rounded));
     await tester.pumpAndSettle();
 
     final body = field.controller!.text;
-    expect(body, contains('[00:01.50]Hello'), reason: '第 1 行推迟 0.5s');
+    expect(body, contains('[00:01.50]Hello'), reason: '第 1 行快进 0.5s');
     expect(body, contains('[00:05.00]World'), reason: '第 2 行不动');
 
     await tester.tap(find.text('保存'));
@@ -616,7 +616,7 @@ void main() {
 
     final tokens = direct.index.tokensOf('local:info', '/music/a.flac') ?? '';
     expect(tokens, contains('[00:01.50]<00:01.50>He<00:01.80>llo'),
-        reason: '第 1 行逐字同样推迟');
+        reason: '第 1 行逐字同样快进');
     expect(tokens, contains('[00:05.00]<00:05.00>Wo'),
         reason: '第 2 行逐字不动');
   });

@@ -25,8 +25,8 @@ enum LyricsToolbarAction {
   favorite('favorite', '喜欢'),
   settings('settings', '歌词设置'),
   lock('lock', '锁定'),
-  lyricAdvance('lyricAdvance', '整体提前'),
-  lyricDelay('lyricDelay', '整体推迟'),
+  lyricAdvance('lyricAdvance', '快退'),
+  lyricDelay('lyricDelay', '快进'),
   close('close', '关闭歌词'),
 
   // ── 位置工具（系统动作，不进入设置页的按钮多选）──
@@ -125,7 +125,7 @@ enum LyricsToolbarAction {
     close,
   ];
 
-  /// 旧版默认按钮集合（新增「整体提前/推迟」之前）。
+  /// 旧版默认按钮集合（新增「快退/快进」之前）。
   ///
   /// 仅用于升级迁移：旧安装的样式 JSON 里若仍是这套集合，读取侧一次性
   /// 补成 [defaultActions]，否则老用户看不到新按钮。

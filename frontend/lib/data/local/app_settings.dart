@@ -489,7 +489,7 @@ class AppSettings {
   /// 歌词追焦等待秒数（用户拖动歌词后多久恢复自动跟随；播放设置可调）。
   static const String kLyricFocusIdleSec = 'lyric_focus_idle_sec';
 
-  /// 歌词时间轴整体提前/推迟的单次调整步长（毫秒）。
+  /// 歌词时间轴整体快退/快进的单次调整步长（毫秒）。
   static const String kLyricShiftStepMs = 'lyric_shift_step_ms';
 
   /// 歌词最大行数（设置 → 界面 → 文字）：0=不限制；>0 时按歌词区可用高度
@@ -772,7 +772,7 @@ class AppSettings {
 
   static double _round1(double v) => (v * 10).round() / 10;
 
-  /// 旧版默认工具栏按钮集合不含「整体提前/推迟」。升级后若用户从未单独
+  /// 旧版默认工具栏按钮集合不含「快退/快进」。升级后若用户从未单独
   /// 改过工具栏按钮（独立键为空），且样式 JSON 里仍是旧默认集合，则一次性
   /// 补成新默认；之后用户取消勾选不会再被补回。
   void _migrateLyricsToolbarActions() {
@@ -1004,7 +1004,7 @@ class AppSettings {
   set lyricFocusIdleSec(int v) => _syncedSet(kLyricFocusIdleSec,
       v.clamp(lyricFocusIdleMinSec, lyricFocusIdleMaxSec).toString());
 
-  /// 歌词时间轴整体提前/推迟的单次步长（默认 0.5 秒）。
+  /// 歌词时间轴整体快退/快进的单次步长（默认 0.5 秒）。
   ///
   /// 存毫秒而不是秒：数字滚轮只接受整数，100ms 粒度也能避免浮点误差。
   int get lyricShiftStepMs => _normalizeLyricShiftStepMs(

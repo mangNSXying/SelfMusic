@@ -177,7 +177,7 @@ class _SongsSettingsState extends State<SongsSection> {
           '歌词时间调整步长',
           SettingsTile.value(
             title: '歌词时间调整步长',
-            description: '整体提前/推迟歌词时间轴的单次调整量',
+            description: '整体快退/快进歌词时间轴的单次调整量',
             value: _lyricShiftStepLabel,
             onTap: () => _editLyricShiftStep(context),
           ),
@@ -311,7 +311,7 @@ class _SongsSettingsState extends State<SongsSection> {
       values: wheelRange(AppSettings.lyricShiftStepMinMs,
           AppSettings.lyricShiftStepMaxMs, 100),
       labelOf: (ms) => '${(ms / 1000).toStringAsFixed(1)} 秒',
-      hint: '整体提前/推迟歌词时间轴时的单次调整量',
+      hint: '整体快退/快进歌词时间轴时的单次调整量',
     );
     if (picked == null || picked == current || !context.mounted) return;
     setState(() => _settings.lyricShiftStepMs = picked);

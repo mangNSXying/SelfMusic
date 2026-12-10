@@ -476,7 +476,7 @@ class SelfMusicApp extends StatelessWidget {
     desktopLyrics.favoriteToggler = (song) async {
       await direct.setFavorite(song, !direct.weight.isFavorite(song));
     };
-    // 悬浮层「整体提前/推迟」：先写应用缓存并立即刷新显示的歌词；
+    // 悬浮层「快退/快进」：先写应用缓存并立即刷新显示的歌词；
     // sidecar/内嵌由 DirectSourceManager 在切歌后按当时保存方式写回。
     desktopLyrics.lyricsShifter = (delta) async {
       final song = player.current;

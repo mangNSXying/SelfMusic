@@ -18,7 +18,7 @@ void main() {
 
     test('选项文案与枚举顺序符合设置页展示约定', () {
       expect(DesktopLyricHighlight.line.label, '整行高亮');
-      expect(DesktopLyricHighlight.karaoke.label, '伪逐字高亮');
+      expect(DesktopLyricHighlight.karaoke.label, '逐字高亮');
       // 默认项（line）必须是第一个，供单选默认值使用。
       expect(DesktopLyricHighlight.values.first, DesktopLyricHighlight.line);
     });

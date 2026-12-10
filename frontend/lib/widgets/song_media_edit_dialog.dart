@@ -422,7 +422,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
   String get _shiftStepLabel =>
       '${(_shiftStepMs / 1000).toStringAsFixed(1)} 秒';
 
-  /// 整体提前（[deltaMs] < 0）/ 推迟（> 0）歌词时间轴。
+  /// 整体快退（[deltaMs] < 0）/ 快进（> 0）歌词时间轴。
   ///
   /// 直接写控件而不是 [_setText]：让 [TextEditingController] 的监听走
   /// [_onChanged]，这次平移才会进入撤回栈。
@@ -787,13 +787,13 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
                 IconButton(
                   onPressed: _busy ? null : () => _shiftLyrics(-_shiftStepMs),
                   icon: const Icon(Icons.fast_rewind_rounded),
-                  tooltip: '整体提前 $_shiftStepLabel（同时作用于所有分组）',
+                  tooltip: '整体快退 $_shiftStepLabel（同时作用于所有分组）',
                   visualDensity: VisualDensity.compact,
                 ),
                 IconButton(
                   onPressed: _busy ? null : () => _shiftLyrics(_shiftStepMs),
                   icon: const Icon(Icons.fast_forward_rounded),
-                  tooltip: '整体推迟 $_shiftStepLabel（同时作用于所有分组）',
+                  tooltip: '整体快进 $_shiftStepLabel（同时作用于所有分组）',
                   visualDensity: VisualDensity.compact,
                 ),
                 const SizedBox(width: kSpace8),
@@ -802,20 +802,20 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
                   onPressed: (_busy || _cursorLineMs == null)
                       ? null
                       : () => _nudgeLine(-_shiftStepMs),
-                  icon: const Icon(Icons.remove_circle_outline),
+                  icon: const Icon(Icons.keyboard_double_arrow_left_rounded),
                   tooltip: _cursorLineMs == null
-                      ? '当前行提前（把光标停在某一行上）'
-                      : '当前行提前 $_shiftStepLabel',
+                      ? '当前行快退（把光标停在某一行上）'
+                      : '当前行快退 $_shiftStepLabel',
                   visualDensity: VisualDensity.compact,
                 ),
                 IconButton(
                   onPressed: (_busy || _cursorLineMs == null)
                       ? null
                       : () => _nudgeLine(_shiftStepMs),
-                  icon: const Icon(Icons.add_circle_outline),
+                  icon: const Icon(Icons.keyboard_double_arrow_right_rounded),
                   tooltip: _cursorLineMs == null
-                      ? '当前行推迟（把光标停在某一行上）'
-                      : '当前行推迟 $_shiftStepLabel',
+                      ? '当前行快进（把光标停在某一行上）'
+                      : '当前行快进 $_shiftStepLabel',
                   visualDensity: VisualDensity.compact,
                 ),
                 IconButton(
