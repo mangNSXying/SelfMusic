@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/collection_filter.dart';
 import '../../models/song.dart';
 import '../../data/local/app_settings.dart';
 import '../../providers/direct_source_manager.dart';
@@ -12,6 +13,7 @@ import '../../services/haptics.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/song_title_format.dart';
 import '../../utils/zh_variant.dart';
+import '../../widgets/collection_filter_button.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/current_song_focus.dart';
 import '../../widgets/list_selection.dart';
@@ -57,9 +59,9 @@ class _QueuePageState extends State<QueuePage> {
   /// 多选状态：key 一律取「真实队列下标」（可含同名歌，规避按 ref 撞键）。
   final Selection<int> _sel = Selection<int>();
 
-  /// 可见序列缓存守卫：队列长度 / 查询词 / 排序任一变化才重算
+  /// 可见序列缓存守卫：队列长度 / 查询词 / 排序 / 筛选任一变化才重算
   /// （播放事件频繁 notify，避免每次 build 重查权重库）。
-  (CollectionSort, String, int, int, int)? _sig;
+  (CollectionSort, String, int, int, int, CollectionFilter?)? _sig;
   List<int> _visible = const [];
 
   /// 行级视图数据缓存（R-1）。
@@ -87,8 +89,14 @@ class _QueuePageState extends State<QueuePage> {
     var offset = 0.0;
     if (queue.isNotEmpty) {
       _rebuildVisible(queue, '', direct);
-      _sig =
-          (_sort, '', queue.length, direct.settingsVersion, zhVariantRevision);
+      _sig = (
+        _sort,
+        '',
+        queue.length,
+        direct.settingsVersion,
+        zhVariantRevision,
+        direct.settings.filterQueue
+      );
       final pos =
           _visible.indexOf(player.currentIndex.clamp(0, queue.length - 1));
       if (pos > 0) offset = SongListLocator.offsetForRow(pos);
@@ -153,26 +161,34 @@ class _QueuePageState extends State<QueuePage> {
     return artist.contains(q);
   }
 
-  /// 先搜索过滤、再按设置排序，产出「真实队列下标」的展示序列。
-  /// 排序仅作用于展示层：行状态只与真实序列（positives 原序）挂接，播放顺序不动。
+  /// 先搜索/筛选、再按设置排序，产出「真实队列下标」的展示序列。
+  /// 排序/筛选仅作用于展示层：行状态只与真实序列挂接，播放顺序不动。
   void _rebuildVisible(List<Song> queue, String q, DirectSourceManager direct) {
+    final filter = direct.settings.filterQueue;
     final searched = <int>[
       for (var i = 0; i < queue.length; i++)
         if (_matches(queue[i], q, direct.settings.songTitleFormat)) i,
     ];
-    if (searched.length < 2 || _sort == CollectionSort.defaultOrder) {
-      _visible = searched;
+    // 权重/播放统计排序与筛选共用一次批量预取。
+    final keys = direct.weight.sortKeysOf(queue,
+        factors: _sort.isWeight || (filter?.usesWeight ?? false),
+        playSecs: _sort.isPlayStat || (filter?.usesPlaySec ?? false));
+    final matched = <int>[
+      for (final i in searched)
+        if (filter == null ||
+            filter.matchesSong(queue[i],
+                factorOf: keys.factorOf, playSecOf: keys.playSecOf))
+          i,
+    ];
+    if (matched.length < 2 || _sort == CollectionSort.defaultOrder) {
+      _visible = matched;
       return;
     }
-    final weight = direct.weight;
-    // 权重/播放统计排序一次批量读取（按 sourceKey 分组），避免逐首同步查库。
-    final keys = weight.sortKeysOf(queue,
-        factors: _sort.isWeight, playSecs: _sort.isPlayStat);
-    final songs = [for (final i in searched) queue[i]];
+    final songs = [for (final i in matched) queue[i]];
     _visible = [
       for (final i in songSortOrder(songs, _sort,
           factorOf: keys.factorOf, playSecOf: keys.playSecOf))
-        searched[i],
+        matched[i],
     ];
   }
 
@@ -220,8 +236,14 @@ class _QueuePageState extends State<QueuePage> {
     final queue = player.queue;
     final q = zhSearchFold(_query.trim()).toLowerCase();
     // settingsVersion 覆盖简繁显示切换；zhVariantRevision 覆盖词库预热完成。
-    final sig =
-        (_sort, q, queue.length, direct.settingsVersion, zhVariantRevision);
+    final sig = (
+      _sort,
+      q,
+      queue.length,
+      direct.settingsVersion,
+      zhVariantRevision,
+      direct.settings.filterQueue
+    );
     if (sig != _sig) {
       _sig = sig;
       _rebuildVisible(queue, q, direct);
@@ -271,6 +293,11 @@ class _QueuePageState extends State<QueuePage> {
                 setState(() => _sort = v);
                 direct.settings.sortQueue = v;
               },
+            ),
+            CollectionFilterButton(
+              value: direct.settings.filterQueue,
+              onChanged: (v) =>
+                  setState(() => direct.settings.filterQueue = v),
             ),
             IconButton(
               icon: Icon(Icons.delete_outline,
@@ -351,6 +378,11 @@ class _QueuePageState extends State<QueuePage> {
                     direct.settings.sortQueue = v;
                   },
                 ),
+                CollectionFilterButton(
+                  value: direct.settings.filterQueue,
+                  onChanged: (v) =>
+                      setState(() => direct.settings.filterQueue = v),
+                ),
                 ToolbarIconButton(
                   icon: Icons.delete_outline,
                   tooltip: '清空队列',
@@ -380,7 +412,30 @@ class _QueuePageState extends State<QueuePage> {
         return false;
       },
       child: _visible.isEmpty
-          ? Center(child: Text(queue.isEmpty ? '队列为空' : '无匹配歌曲'))
+          ? (direct.settings.filterQueue != null
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.filter_alt_off,
+                          size: 64,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withValues(alpha: 0.4)),
+                      const SizedBox(height: kSpace16),
+                      const Text('没有符合筛选的歌曲'),
+                      const SizedBox(height: kSpace8),
+                      TextButton.icon(
+                        icon: const Icon(Icons.filter_alt_off),
+                        label: const Text('清除筛选'),
+                        onPressed: () => setState(
+                            () => direct.settings.filterQueue = null),
+                      ),
+                    ],
+                  ),
+                )
+              : Center(child: Text(queue.isEmpty ? '队列为空' : '无匹配歌曲')))
           : RowList(
               controller: _scroll,
               count: _visible.length,

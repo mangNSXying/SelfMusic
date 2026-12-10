@@ -5,6 +5,7 @@ import '../../providers/player_provider.dart';
 import '../../providers/navigation_provider.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../models/song.dart';
+import '../../models/collection_filter.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/song_search.dart';
@@ -39,9 +40,9 @@ class _LikedViewState extends State<LikedView>
   List<Song> _favAll = const [];
 
   /// 排序/过滤结果按 (收藏版本, 设置版本, 元数据版本, 简繁词库版本, 搜索词,
-  /// 排序偏好) 缓存：
+  /// 排序偏好, 筛选) 缓存：
   /// build 因 AnyChange 重跑时不重排（权重排序每首一次 SQL）。
-  (int, int, int, int, String, CollectionSort)? _sortedKey;
+  (int, int, int, int, String, CollectionSort, CollectionFilter?)? _sortedKey;
   SortedResult _sorted = const SortedResult([], []);
 
   List<Song> _favoritesOf(DirectSourceManager direct) {
@@ -59,6 +60,7 @@ class _LikedViewState extends State<LikedView>
   /// 过滤 + 排序，命中缓存直接复用（喜欢页数据不变时 build 重跑 0 次排序/查询）。
   SortedResult _sortSongs(DirectSourceManager direct, String search) {
     final pref = direct.settings.sortFavorites;
+    final filter = direct.settings.filterFavorites;
     // 先按版本刷新收藏全集，再用刷新后的版本号做缓存键（避免首帧多排一次）。
     final all = _favoritesOf(direct);
     final key = (
@@ -67,13 +69,21 @@ class _LikedViewState extends State<LikedView>
       _favMetaVer,
       zhVariantRevision,
       search,
-      pref
+      pref,
+      filter
     );
     if (_sortedKey == key) return _sorted;
-    final filtered = filterSongs(all, search);
-    // 权重/播放统计排序批量预取（一次分片查询），不再逐首同步查库。
-    final keys = direct.weight.sortKeysOf(filtered,
-        factors: pref.isWeight, playSecs: pref.isPlayStat);
+    final searched = filterSongs(all, search);
+    // 权重/播放统计排序与筛选共用一次批量预取。
+    final keys = direct.weight.sortKeysOf(searched,
+        factors: pref.isWeight || (filter?.usesWeight ?? false),
+        playSecs: pref.isPlayStat || (filter?.usesPlaySec ?? false));
+    final filtered = filter == null
+        ? searched
+        : searched
+            .where((s) => filter.matchesSong(s,
+                factorOf: keys.factorOf, playSecOf: keys.playSecOf))
+            .toList();
     final songs = sortSongs(filtered, pref,
         factorOf: keys.factorOf, playSecOf: keys.playSecOf);
     _sortedKey = key;
@@ -101,6 +111,9 @@ class _LikedViewState extends State<LikedView>
             setState(() => direct.settings.groupFavorites = v),
         sort: direct.settings.sortFavorites,
         onSortChanged: (v) => setState(() => direct.settings.sortFavorites = v),
+        filter: direct.settings.filterFavorites,
+        onFilterChanged: (v) =>
+            setState(() => direct.settings.filterFavorites = v),
         sourceOf: (s) => lib.sourceFor(s.sourceKey),
         emptyText: res.raw.isEmpty ? '暂无喜欢的歌曲，去歌曲页点 ♡ 收藏' : '无匹配歌曲',
         countLabel: (n, _) => '共 $n 首歌曲',

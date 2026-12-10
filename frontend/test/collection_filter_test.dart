@@ -1,6 +1,17 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:selfmusic/models/collection_filter.dart';
 import 'package:selfmusic/models/collection_stats.dart';
+import 'package:selfmusic/models/song.dart';
+
+Song _song({int? duration}) => Song(
+      id: 1,
+      sourceKey: 'local:x',
+      title: 't',
+      source: 'local',
+      sourceRef: 'r',
+      fileSize: 0,
+      duration: duration,
+    );
 
 void main() {
   test('权重筛选：闭区间、空统计不命中', () {
@@ -68,6 +79,72 @@ void main() {
       expect(s.format(s.values.first), isNotEmpty);
       expect(s.rangeLabel(s.values.first, s.values.last), isNotEmpty);
     }
+  });
+
+  test('单曲口径：权重/播放统计/时长按歌曲实际值过滤', () {
+    final song = _song(duration: 240); // 4 分钟
+    double factor(Song s) => 1.1;
+    int playSec(Song s) => 600; // 10 分钟
+
+    const weight = CollectionFilter(
+      metric: CollectionFilterMetric.weight,
+      min: 1.0,
+      max: 1.2,
+    );
+    expect(weight.usesWeight, isTrue);
+    expect(weight.usesPlaySec, isFalse);
+    expect(weight.matchesSong(song, factorOf: factor, playSecOf: playSec),
+        isTrue);
+
+    const playTime = CollectionFilter(
+      metric: CollectionFilterMetric.playTime,
+      min: 10,
+      max: 10,
+    );
+    expect(playTime.usesWeight, isFalse);
+    expect(playTime.usesPlaySec, isTrue);
+    expect(
+        playTime.matchesSong(song, factorOf: factor, playSecOf: playSec),
+        isTrue);
+
+    // 播放次数 = 600s ÷ 240s = 2.5 次（与展示同口径）。
+    const playCount = CollectionFilter(
+      metric: CollectionFilterMetric.playCount,
+      min: 2.5,
+      max: 2.5,
+    );
+    expect(playCount.usesPlaySec, isTrue);
+    expect(
+        playCount.matchesSong(song,
+            factorOf: factor, playSecOf: playSec),
+        isTrue);
+
+    const duration = CollectionFilter(
+      metric: CollectionFilterMetric.duration,
+      min: 4,
+      max: 4,
+    );
+    expect(
+        duration.matchesSong(song, factorOf: factor, playSecOf: playSec),
+        isTrue);
+    // 时长未知：时长筛选不命中；其余指标不受影响。
+    final noDuration = _song();
+    expect(
+        duration.matchesSong(noDuration,
+            factorOf: factor, playSecOf: playSec),
+        isFalse);
+    expect(
+        weight.matchesSong(noDuration,
+            factorOf: factor, playSecOf: playSec),
+        isTrue);
+    expect(
+        playTime.matchesSong(noDuration,
+            factorOf: factor, playSecOf: playSec),
+        isTrue);
+    expect(
+        playCount.matchesSong(noDuration,
+            factorOf: factor, playSecOf: playSec),
+        isFalse); // duration 未知 → playCountOf 为 0，不命中 2.5
   });
 
   test('JSON 往返与非法值回退', () {

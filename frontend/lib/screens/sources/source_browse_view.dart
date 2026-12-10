@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/sources/music_source.dart';
 import '../../data/sources/scan_worker.dart';
+import '../../models/collection_filter.dart';
 import '../../models/song.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../providers/library_provider.dart';
@@ -73,7 +74,7 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
 
   /// 排序缓存：歌曲列表身份 + 排序偏好 + 影响权重的版本号。
   List<Song>? _sortedBase;
-  (CollectionSort, int, int, int, int)? _sortedKey;
+  (CollectionSort, CollectionFilter?, int, int, int, int)? _sortedKey;
   List<Song> _sortedSongs = const [];
 
   /// 源内相对路径（与 [_sortedSongs] 平行）缓存。
@@ -278,11 +279,13 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
     return _cachedSongs;
   }
 
-  /// 按播放源页的排列偏好排序（默认排序保持索引原序）。
+  /// 按播放源页的排列偏好排序（默认排序保持索引原序）；筛选在排序前。
   List<Song> _sorted(DirectSourceManager direct, List<Song> songs) {
     final pref = direct.settings.sortSourceSongs;
+    final filter = direct.settings.filterSourceSongs;
     final key = (
       pref,
+      filter,
       direct.metaVersion,
       direct.favoriteVersion,
       direct.settingsVersion,
@@ -291,11 +294,18 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
     if (identical(_sortedBase, songs) && _sortedKey == key) {
       return _sortedSongs;
     }
-    final keys = direct.weight
-        .sortKeysOf(songs, factors: pref.isWeight, playSecs: pref.isPlayStat);
+    final keys = direct.weight.sortKeysOf(songs,
+        factors: pref.isWeight || (filter?.usesWeight ?? false),
+        playSecs: pref.isPlayStat || (filter?.usesPlaySec ?? false));
+    final visible = filter == null
+        ? songs
+        : songs
+            .where((s) => filter.matchesSong(s,
+                factorOf: keys.factorOf, playSecOf: keys.playSecOf))
+            .toList();
     _sortedBase = songs;
     _sortedKey = key;
-    _sortedSongs = sortSongs(songs, pref,
+    _sortedSongs = sortSongs(visible, pref,
         factorOf: keys.factorOf, playSecOf: keys.playSecOf);
     return _sortedSongs;
   }
@@ -569,6 +579,9 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
               sort: settings.sortSourceSongs,
               onSortChanged: (v) =>
                   setState(() => settings.sortSourceSongs = v),
+              filter: settings.filterSourceSongs,
+              onFilterChanged: (v) =>
+                  setState(() => settings.filterSourceSongs = v),
               folderLabel: '文件夹（逐级）',
               folderNavigation: FolderNavigation.recursive,
               folderPaths: rels,

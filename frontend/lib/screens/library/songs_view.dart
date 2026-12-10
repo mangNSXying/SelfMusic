@@ -5,6 +5,7 @@ import '../../providers/player_provider.dart';
 import '../../providers/navigation_provider.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../models/song.dart';
+import '../../models/collection_filter.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/song_search.dart';
 import '../../utils/zh_variant.dart';
@@ -28,21 +29,29 @@ class _SongsViewState extends State<SongsView>
   bool get wantKeepAlive => true;
 
   /// 排序/过滤结果缓存（同喜欢页）：
-  /// 键 = (歌曲全集身份, 简繁词库版本, 搜索词, 排序偏好)。build 重跑不重排不重查。
+  /// 键 = (歌曲全集身份, 简繁词库版本, 搜索词, 排序偏好, 筛选)。
   List<Song>? _lastBase;
-  (int, int, String, CollectionSort)? _sortedKey;
+  (int, int, String, CollectionSort, CollectionFilter?)? _sortedKey;
   SortedResult _sorted = const SortedResult([], []);
 
   SortedResult _sortSongs(
       LibraryProvider lib, DirectSourceManager direct, String search) {
     final base = lib.songs;
     final pref = direct.settings.sortSongs;
-    final key = (base.length, zhVariantRevision, search, pref);
+    final filter = direct.settings.filterSongs;
+    final key = (base.length, zhVariantRevision, search, pref, filter);
     if (_sortedKey == key && identical(base, _lastBase)) return _sorted;
-    final filtered = filterSongs(base, search);
-    // 权重/播放统计排序批量预取（一次分片查询），不再逐首同步查库。
-    final keys = direct.weight.sortKeysOf(filtered,
-        factors: pref.isWeight, playSecs: pref.isPlayStat);
+    final searched = filterSongs(base, search);
+    // 权重/播放统计排序与筛选共用一次批量预取。
+    final keys = direct.weight.sortKeysOf(searched,
+        factors: pref.isWeight || (filter?.usesWeight ?? false),
+        playSecs: pref.isPlayStat || (filter?.usesPlaySec ?? false));
+    final filtered = filter == null
+        ? searched
+        : searched
+            .where((s) => filter.matchesSong(s,
+                factorOf: keys.factorOf, playSecOf: keys.playSecOf))
+            .toList();
     final songs = sortSongs(filtered, pref,
         factorOf: keys.factorOf, playSecOf: keys.playSecOf);
     _sortedKey = key;
@@ -74,6 +83,7 @@ class _SongsViewState extends State<SongsView>
 
     // 依据全局搜索词过滤（喜欢页共用同一匹配函数），再按本页排序偏好排序。
     final songs = _sortSongs(lib, direct, search).songs;
+    final filter = direct.settings.filterSongs;
 
     return Column(
       children: [
@@ -93,6 +103,9 @@ class _SongsViewState extends State<SongsView>
                 setState(() => direct.settings.groupSongs = v),
             sort: direct.settings.sortSongs,
             onSortChanged: (v) => setState(() => direct.settings.sortSongs = v),
+            filter: filter,
+            onFilterChanged: (v) =>
+                setState(() => direct.settings.filterSongs = v),
             sourceOf: (s) => lib.sourceFor(s.sourceKey),
             emptyText: '暂无歌曲',
             emptyPlaceholder: EmptyHint(onRefresh: lib.loadSongs),

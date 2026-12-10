@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../data/local/app_settings.dart';
 import '../data/local/table_column_weights.dart';
 import '../data/sources/music_source.dart';
+import '../models/collection_filter.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
@@ -15,6 +16,7 @@ import '../utils/song_groups.dart';
 import '../utils/source_folders.dart';
 import '../utils/toggle_cycle.dart';
 import '../utils/zh_variant.dart';
+import 'collection_filter_button.dart';
 import 'count_header.dart';
 import 'current_song_focus.dart';
 import 'list_selection.dart';
@@ -58,6 +60,10 @@ class SongCollectionView extends StatefulWidget {
   final CollectionSort sort;
   final ValueChanged<CollectionSort> onSortChanged;
   final SortScope sortScope;
+
+  /// 当前筛选；[onFilterChanged] 为空时不显示筛选按钮（未接入筛选的页面）。
+  final CollectionFilter? filter;
+  final ValueChanged<CollectionFilter?>? onFilterChanged;
 
   /// 是否显示排列按钮（所有接入页均显示）。
   final bool showSort;
@@ -127,6 +133,8 @@ class SongCollectionView extends StatefulWidget {
     required this.sort,
     required this.onSortChanged,
     this.sortScope = SortScope.songs,
+    this.filter,
+    this.onFilterChanged,
     this.showSort = true,
     this.folderLabel,
     required this.onPlay,
@@ -536,6 +544,28 @@ class _SongCollectionViewState extends State<SongCollectionView> {
     return _rowOffsets = out;
   }
 
+  /// 筛选后无结果：给出明确原因与一键清除入口。
+  Widget _filterEmptyState() {
+    final primary = Theme.of(context).colorScheme.primary;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.filter_alt_off,
+              size: 64, color: primary.withValues(alpha: 0.4)),
+          const SizedBox(height: kSpace16),
+          const Text('没有符合筛选的歌曲'),
+          const SizedBox(height: kSpace8),
+          TextButton.icon(
+            icon: const Icon(Icons.filter_alt_off),
+            label: const Text('清除筛选'),
+            onPressed: () => widget.onFilterChanged?.call(null),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // 表格模式按**本列表实际可用宽度**判定，而不是窗口宽：大横屏分栏时
@@ -770,6 +800,11 @@ class _SongCollectionViewState extends State<SongCollectionView> {
             scope: widget.sortScope,
             onChanged: widget.onSortChanged,
           ),
+        if (widget.onFilterChanged != null)
+          CollectionFilterButton(
+            value: widget.filter,
+            onChanged: widget.onFilterChanged!,
+          ),
       ],
     );
 
@@ -855,14 +890,16 @@ class _SongCollectionViewState extends State<SongCollectionView> {
               return false;
             },
             child: rows.isEmpty
-                ? (widget.emptyPlaceholder ??
-                    Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(kSpace24),
-                        child:
-                            Text(widget.emptyText, textAlign: TextAlign.center),
-                      ),
-                    ))
+                ? (widget.filter != null && widget.onFilterChanged != null
+                    ? _filterEmptyState()
+                    : (widget.emptyPlaceholder ??
+                        Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(kSpace24),
+                            child: Text(widget.emptyText,
+                                textAlign: TextAlign.center),
+                          ),
+                        )))
                 : useBlockHeaders
                     ? VariableRowList(
                         controller: _scroll,

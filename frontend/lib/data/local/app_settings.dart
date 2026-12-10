@@ -408,6 +408,13 @@ class AppSettings {
   static const String kFilterAlbums = 'filter_albums';
   static const String kFilterArtists = 'filter_artists';
 
+  /// 歌曲列表筛选（单曲口径，按页持久化）。
+  static const String kFilterSongs = 'filter_songs';
+  static const String kFilterFavorites = 'filter_favorites';
+  static const String kFilterPlaylistDetail = 'filter_playlist_detail';
+  static const String kFilterQueue = 'filter_queue';
+  static const String kFilterSourceSongs = 'filter_source_songs';
+
   /// 各页分类方式（全局）：无 / 文件夹（直接父级或逐级）/ 专辑。
   static const String kGroupPlaylistDetail = 'group_playlist_detail';
   static const String kGroupFavorites = 'group_favorites';
@@ -1594,6 +1601,24 @@ class AppSettings {
   CollectionFilter? get filterArtists => _filter(kFilterArtists);
   set filterArtists(CollectionFilter? v) => _setFilter(kFilterArtists, v);
 
+  CollectionFilter? get filterSongs => _filter(kFilterSongs);
+  set filterSongs(CollectionFilter? v) => _setFilter(kFilterSongs, v);
+
+  CollectionFilter? get filterFavorites => _filter(kFilterFavorites);
+  set filterFavorites(CollectionFilter? v) => _setFilter(kFilterFavorites, v);
+
+  CollectionFilter? get filterPlaylistDetail =>
+      _filter(kFilterPlaylistDetail);
+  set filterPlaylistDetail(CollectionFilter? v) =>
+      _setFilter(kFilterPlaylistDetail, v);
+
+  CollectionFilter? get filterQueue => _filter(kFilterQueue);
+  set filterQueue(CollectionFilter? v) => _setFilter(kFilterQueue, v);
+
+  CollectionFilter? get filterSourceSongs => _filter(kFilterSourceSongs);
+  set filterSourceSongs(CollectionFilter? v) =>
+      _setFilter(kFilterSourceSongs, v);
+
   SongGroupMode get groupPlaylistDetail =>
       SongGroupModeX.parse(index.settingsGet(kGroupPlaylistDetail));
   set groupPlaylistDetail(SongGroupMode v) =>
@@ -1988,6 +2013,11 @@ class AppSettings {
     kSortSourceSongs,
     kFilterAlbums,
     kFilterArtists,
+    kFilterSongs,
+    kFilterFavorites,
+    kFilterPlaylistDetail,
+    kFilterQueue,
+    kFilterSourceSongs,
     kGroupPlaylistDetail,
     kGroupFavorites,
     kGroupSongs,

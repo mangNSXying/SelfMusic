@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import '../utils/play_stats.dart';
 import 'collection_stats.dart';
+import 'song.dart';
 
 /// 专辑 / 歌手页的筛选指标（按组内歌曲统计中位数过滤）。
 enum CollectionFilterMetric { weight, playTime, playCount, duration }
@@ -25,6 +27,24 @@ class CollectionFilter {
     if (v == null) return false;
     return v >= min - 1e-9 && v <= max + 1e-9;
   }
+
+  /// 单曲是否命中筛选（歌曲列表用：单曲权重/播放统计/时长，非中位数）。
+  bool matchesSong(
+    Song song, {
+    required double Function(Song) factorOf,
+    required int Function(Song) playSecOf,
+  }) {
+    final v = spec.songValueOf(song,
+        factorOf: factorOf, playSecOf: playSecOf);
+    if (v == null) return false;
+    return v >= min - 1e-9 && v <= max + 1e-9;
+  }
+
+  /// 筛选是否依赖权重 / 累计播放秒数（决定排序键预取范围）。
+  bool get usesWeight => metric == CollectionFilterMetric.weight;
+  bool get usesPlaySec =>
+      metric == CollectionFilterMetric.playTime ||
+      metric == CollectionFilterMetric.playCount;
 
   /// 菜单/提示里的范围文案（如「1.0–1.2」「30–120 分钟」）。
   String get rangeLabel => spec.rangeLabel(min, max);
@@ -165,6 +185,23 @@ class CollectionFilterSpec {
 
   String rangeLabel(num min, num max) =>
       '${format(min)}–${format(max)}${unit.isEmpty ? '' : ' $unit'}';
+
+  /// 单曲口径：权重取单曲 factor、播放统计按单曲 play_sec 派生、时长取歌曲自身。
+  /// 缺失 [Song.duration] 的时长筛选返回 null（不命中）。
+  num? songValueOf(
+    Song song, {
+    required double Function(Song) factorOf,
+    required int Function(Song) playSecOf,
+  }) {
+    return switch (metric) {
+      CollectionFilterMetric.weight => factorOf(song),
+      CollectionFilterMetric.playTime => (playSecOf(song) / 60).round(),
+      CollectionFilterMetric.playCount =>
+        playCountOf(playSecOf(song), song.duration),
+      CollectionFilterMetric.duration =>
+        song.duration == null ? null : (song.duration! / 60).round(),
+    };
+  }
 
   /// 权重按 1 位小数展示；半档值（如 1.05/1.15）保留 2 位。
   static String _formatWeight(num value) {

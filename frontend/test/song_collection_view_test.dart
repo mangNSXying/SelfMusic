@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:provider/provider.dart';
+import 'package:selfmusic/models/collection_filter.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/player_provider.dart';
@@ -72,6 +73,8 @@ void main() {
     void Function(List<Song>)? onPlayGroup,
     void Function(List<Song>, int)? onPlay,
     String? folderLabel,
+    CollectionFilter? filter,
+    ValueChanged<CollectionFilter?>? onFilterChanged,
   }) async {
     await tester.pumpWidget(
       MultiProvider(
@@ -90,6 +93,8 @@ void main() {
               onGroupModeChanged: onMode,
               sort: direct.settings.sortSongs,
               onSortChanged: (_) {},
+              filter: filter,
+              onFilterChanged: onFilterChanged,
               folderNavigation: navigation,
               folderPaths: folderPaths,
               extraFolders: extraFolders,
@@ -769,6 +774,45 @@ void main() {
     await tester.tap(find.byTooltip('多选'));
     await tester.pump(const Duration(milliseconds: 50));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('筛选：工具条入口、无结果与清除', (tester) async {
+    var cleared = false;
+    CollectionFilter? changed;
+    const filter = CollectionFilter(
+      metric: CollectionFilterMetric.weight,
+      min: 1.4,
+      max: 1.5,
+    );
+    await pumpView(
+      tester,
+      songs: const [],
+      mode: SongGroupMode.none,
+      searching: false,
+      onMode: (_) {},
+      filter: filter,
+      onFilterChanged: (v) {
+        cleared = true;
+        changed = v;
+      },
+    );
+
+    expect(find.byIcon(Icons.filter_alt_outlined), findsOneWidget);
+    expect(find.text('没有符合筛选的歌曲'), findsOneWidget);
+
+    // 菜单仍可打开（四个指标）。
+    await tester.tap(find.byIcon(Icons.filter_alt_outlined));
+    await tester.pumpAndSettle();
+    for (final label in ['权重', '播放时长', '播放次数', '时长']) {
+      expect(find.text(label), findsOneWidget, reason: label);
+    }
+    await tester.tapAt(const Offset(2, 2));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('清除筛选'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(cleared, isTrue);
+    expect(changed, isNull);
   });
 
   testWidgets('工具条图标：多选/展开/折叠与多选态全选/全不选（窄屏不溢出）', (tester) async {

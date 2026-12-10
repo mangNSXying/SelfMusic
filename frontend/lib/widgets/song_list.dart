@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../data/local/local_index.dart';
 import '../data/local/song_weight_store.dart';
+import '../models/collection_filter.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/navigation_provider.dart';
@@ -80,9 +81,10 @@ class _SongListState extends State<SongList> {
   List<Song> _songs = const [];
   List<PlaylistItemRow> _items = const [];
 
-  /// 搜索过滤结果缓存（按歌单列表身份 + 搜索词）：build 重跑不重扫全单。
+  /// 搜索过滤结果缓存（按歌单列表身份 + 搜索词 + 筛选）：build 重跑不重扫全单。
   List<Song>? _filterBase;
   String? _filterQuery;
+  CollectionFilter? _filterValue;
   List<int> _visible = const [];
   List<Song> _displaySongs = const [];
 
@@ -271,16 +273,30 @@ class _SongListState extends State<SongList> {
     // 数据版本/元数据版本不变时复用缓存的歌单条目。
     _syncSongs(provider, direct.settings.sortPlaylistDetail, direct.weight,
         direct.metaVersion);
-    // 搜索：全局搜索框（内容区）或页内自带搜索框（歌单页）过滤；visible 为原始下标映射。
+    // 搜索/筛选：全局搜索框（内容区）或页内自带搜索框（歌单页）过滤；
+    // visible 为「排序后 _songs」的原始下标映射，播放仍用完整歌单队列。
     final query = (widget.globalSearch ? search.trim() : _localQuery.trim())
         .toLowerCase();
     final searching = query.isNotEmpty;
-    if (!identical(_filterBase, _songs) || _filterQuery != query) {
+    final filter = direct.settings.filterPlaylistDetail;
+    if (!identical(_filterBase, _songs) ||
+        _filterQuery != query ||
+        _filterValue != filter) {
       _filterBase = _songs;
       _filterQuery = query;
+      _filterValue = filter;
+      final keys = filter == null
+          ? null
+          : direct.weight.sortKeysOf(_songs,
+              factors: filter.usesWeight, playSecs: filter.usesPlaySec);
       _visible = <int>[
         for (var i = 0; i < _songs.length; i++)
-          if (songMatchesQuery(_songs[i], query)) i,
+          if (songMatchesQuery(_songs[i], query) &&
+              (filter == null ||
+                  filter.matchesSong(_songs[i],
+                      factorOf: keys!.factorOf,
+                      playSecOf: keys.playSecOf)))
+            i,
       ];
       _displaySongs = [for (final i in _visible) _songs[i]];
     }
@@ -362,6 +378,9 @@ class _SongListState extends State<SongList> {
             sort: direct.settings.sortPlaylistDetail,
             onSortChanged: (v) =>
                 setState(() => direct.settings.sortPlaylistDetail = v),
+            filter: filter,
+            onFilterChanged: (v) =>
+                setState(() => direct.settings.filterPlaylistDetail = v),
             sortScope: SortScope.songs,
             focusCurrent: true,
             focusTick: widget.focusTick,
