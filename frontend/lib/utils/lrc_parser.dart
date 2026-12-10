@@ -75,6 +75,9 @@ final RegExp _metaTag =
 /// 任意 `[tag:value]` 元信息行（合并译文时跳过，避免把 `[kana:...]` 当译文）。
 final RegExp _anyMetaTag = RegExp(r'^\[[A-Za-z]+:.*\]$');
 
+/// 纯占位译文（QQ 用 `//` 表示该行没有译文），不并入正文。
+final RegExp _placeholderTranslation = RegExp(r'^/+$');
+
 int _timeMsOf(RegExpMatch m) {
   final minutes = int.parse(m.group(1)!);
   final seconds = int.parse(m.group(2)!);
@@ -165,11 +168,11 @@ String mergeLyricTranslation(String lyric, String trans) {
     if (line.isEmpty || _anyMetaTag.hasMatch(line)) continue;
     final tags = _timeTag.allMatches(line).toList();
     if (tags.isEmpty) {
-      untimed.add(line);
+      if (!_placeholderTranslation.hasMatch(line)) untimed.add(line);
       continue;
     }
     final text = line.substring(tags.last.end).trim();
-    if (text.isEmpty) continue;
+    if (text.isEmpty || _placeholderTranslation.hasMatch(text)) continue;
     for (final tag in tags) {
       timed.add((_timeMsOf(tag), text));
     }

@@ -134,6 +134,7 @@ Map<String, Object> _qqSearchMusicu() => {
 Map<String, Object> _qqLyricMusicu({
   String lyric = '',
   String trans = '',
+  int transT = 0,
   int crypt = 0,
   String qrc = '',
   int qrcT = 0,
@@ -148,7 +149,11 @@ Map<String, Object> _qqLyricMusicu({
           'data': {
             'crypt': crypt,
             'lyric': lyric,
-            'trans': trans.isEmpty ? '' : base64.encode(utf8.encode(trans)),
+            // 非密文轨按旧口径 base64；trans_t 非零时保持密文原样。
+            'trans': trans.isEmpty
+                ? ''
+                : (transT != 0 ? trans : base64.encode(utf8.encode(trans))),
+            'trans_t': transT,
             'qrc': qrc,
             'qrc_t': qrcT,
             'lrc_t': 0,
@@ -358,6 +363,30 @@ void main() {
     expect(r.syncedLyrics, contains('['));
     expect(r.tokenLyrics, isNotNull, reason: '应有逐字 ELRC');
     expect(r.tokenLyrics, contains('<'));
+  });
+
+  test('QQ 歌词：trans_t 非零时解密翻译轨并合并', () async {
+    // 真实响应样本：lyric / trans 均为密文，且 trans 解出来是明文 LRC。
+    // 两个样本不入库（含版权歌词），缺失时跳过。
+    final lyric = File('test/qq_lyric_sample.hex');
+    final trans = File('test/qq_trans_sample.hex');
+    if (!lyric.existsSync() || !trans.existsSync()) return;
+    final qq = QqProvider(
+      dio: _dioOf({
+        ..._qqSongDetail(),
+        ..._qqLyricMusicu(
+          lyric: lyric.readAsStringSync(),
+          qrcT: 12345,
+          trans: trans.readAsStringSync(),
+          transT: 12345,
+        ),
+      }),
+    );
+    final r = await qq.fetchLyric('001p7ZZ83R1M9z');
+    expect(r.syncedLyrics, isNotNull);
+    expect(r.syncedLyrics, contains(' / '), reason: '译文应并入正文');
+    expect(r.syncedLyrics, isNot(contains(' / //')));
+    expect(r.tokenLyrics, contains('<'), reason: '逐字不受影响');
   });
 
   test('QQ 歌词：roma 轨转成独立罗马音 LRC', () async {

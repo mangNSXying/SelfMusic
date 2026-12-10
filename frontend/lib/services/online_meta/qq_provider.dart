@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import '../../utils/lrc_parser.dart';
 import '../../utils/yrc.dart';
 import 'online_meta_models.dart';
+import 'qq_lyric_track.dart';
 import 'qrc_decoder.dart';
 
 /// QQ音乐源（免费无登录：双端点互备，免 Cookie / 免签名）。
@@ -316,10 +317,10 @@ class QqProvider {
     if ((hasQrc || encrypted) && lyricRaw.isNotEmpty) {
       final decoded = _decodeQrcBoth(
         lyricRaw,
-        _b64(d['trans']),
-        // 罗马音是同结构的独立 QRC 轨（`roma_t` 非零为密文），行时间与歌词
-        // 完全对齐，可直接作为一份独立 LRC 存进 `romaji` 列。
-        _qrcContent(d['roma'], d['roma_t']),
+        // trans_t / roma_t 非零时两条轨同样是密文；trans 解出来是明文 LRC，
+        // roma 是 QRC XML，统一交给 decodeQqTrackLrc 归一。
+        decodeQqTrackLrc(d['trans'], d['trans_t']),
+        decodeQqTrackLrc(d['roma'], d['roma_t']),
       );
       if (decoded != null) return decoded;
       // 解不开就交给旧接口（它回明文）——绝不能把密文当正文用。
@@ -329,23 +330,8 @@ class QqProvider {
     // 无 QRC：按旧口径读明文/纯文本。
     final lyric = _b64(lyricRaw);
     if (lyric.isEmpty) return null;
-    return _mapLyric(lyric, _b64(d['trans']));
-  }
-
-  /// 取一条 QRC 轨的 `LyricContent`（歌词 / 罗马音共用同一套 XML 结构）。
-  ///
-  /// `updatedAt` 非零表示密文（`crypt` 语义同 `qrc_t`）；为零按明文处理，
-  /// 此时只有带时间轴的串才可用。
-  static String? _qrcContent(Object? payload, Object? updatedAt) {
-    final raw = _str(payload);
-    if (raw.isEmpty) return null;
-    final isEncrypted = updatedAt is num && updatedAt != 0;
-    if (!isEncrypted) return raw.contains('[') ? raw : null;
-    try {
-      return extractQrcLyricContent(qrcDecrypt(raw));
-    } catch (_) {
-      return null;
-    }
+    return _mapLyric(
+        lyric, decodeQqTrackLrc(d['trans'], d['trans_t']) ?? '');
   }
 
   /// 解 QRC 密文 → (LRC 正文, Enhanced LRC 逐字, 罗马音 LRC)。
@@ -353,8 +339,8 @@ class QqProvider {
   /// 两份来自同一份 `LyricContent`：正文由段文本拼接、逐字保留内联时间。
   /// 这样即使客户端不支持逐字，标准 LRC 也照常可用。
   ///
-  /// [romaContent] 是已解密的罗马音轨 `LyricContent`（缺失为 null），其行
-  /// 时间与正文同源，故可原样转成一份独立的 LRC。
+  /// [transLrc] / [romaLrc] 是已解密并归一成标准 LRC 的附加轨；译文按时间轴
+  /// 并入正文，罗马音单独存列。译文轨在 QQ 侧是独立加密轨，不能再走 base64。
   static ({
     String? syncedLyrics,
     String? plainLyrics,
@@ -362,8 +348,8 @@ class QqProvider {
     String? tokenLyrics,
   })? _decodeQrcBoth(
     String encrypted,
-    String trans,
-    String? romaContent,
+    String? transLrc,
+    String? romaLrc,
   ) {
     try {
       final xml = qrcDecrypt(encrypted);
@@ -371,9 +357,11 @@ class QqProvider {
       final lrc = qrcToLrc(content);
       if (lrc == null) return null;
       return (
-        syncedLyrics: trans.isEmpty ? lrc : mergeLyricTranslation(lrc, trans),
+        syncedLyrics: transLrc == null || transLrc.isEmpty
+            ? lrc
+            : mergeLyricTranslation(lrc, transLrc),
         plainLyrics: null,
-        romaLyrics: romaContent == null ? null : qrcToLrc(romaContent),
+        romaLyrics: romaLrc,
         tokenLyrics: qrcToEnhancedLrc(content),
       );
     } catch (_) {

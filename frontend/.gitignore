@@ -58,3 +58,5 @@ android/key.properties
 # 放入 test/qrc_sample.hex + test/qrc_sample.txt 即可启用对应测试。
 test/qrc_sample.hex
 test/qrc_sample.txt
+test/qq_lyric_sample.hex
+test/qq_trans_sample.hex
