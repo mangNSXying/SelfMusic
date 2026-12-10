@@ -77,22 +77,22 @@ Dio _dioOf(Map<String, Object> routes) {
 Uint8List _miniJpeg() => Uint8List.fromList(
     [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0xD9]);
 
-/// QQ 主搜索口（search_for_qq_cp）路由体。
+/// QQ 主搜索口（smartbox_new.fcg）路由体。
+///
+/// 字段形态与实际响应一致：`itemlist[]` 里是 `mid` / `docid`（数字 songid）/
+/// `name` / `singer`（字符串，非数组），没有专辑与时长。
 Map<String, Object> _qqSearchLegacy() => {
-      'c.y.qq.com/soso/fcgi-bin/search_for_qq_cp': {
+      'c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg': {
         'code': 0,
         'data': {
           'song': {
-            'list': [
+            'itemlist': [
               {
-                'songname': '海阔天空',
-                'songmid': '001p7ZZ83R1M9z',
-                'albumname': '海阔天空',
-                'albummid': '002qvqEU1EU9CJ',
-                'interval': 326,
-                'singer': [
-                  {'name': 'Beyond'}
-                ],
+                'docid': '97773',
+                'id': '97773',
+                'mid': '001p7ZZ83R1M9z',
+                'name': '海阔天空',
+                'singer': 'Beyond',
               }
             ],
           }
@@ -264,7 +264,7 @@ Song _song() => Song.direct(
     );
 
 void main() {
-  test('QQ 搜索：主口 search_for_qq_cp 解析', () async {
+  test('QQ 搜索：主口 smartbox 解析', () async {
     final qq = QqProvider(dio: _dioOf(_qqSearchLegacy()));
     final list = await qq.searchTracks(title: '海阔天空', artist: 'Beyond');
     expect(list.length, 1);
@@ -272,8 +272,10 @@ void main() {
     expect(c.onlineId, '001p7ZZ83R1M9z');
     expect(c.trackName, '海阔天空');
     expect(c.artistName, 'Beyond');
-    expect(c.albumName, '海阔天空');
-    expect(c.durationSec, 326);
+    // smartbox 不回专辑/时长，取词只靠 mid + 数字 songid。
+    expect(c.numericId, 97773);
+    expect(c.albumName, isEmpty);
+    expect(c.durationSec, isNull);
     // 搜索不带正文（懒取）。
     expect(c.hasContent, isFalse);
   });
@@ -288,12 +290,9 @@ void main() {
   });
 
   test('QQ 搜索：非 JSON Content-Type（x-javascript）手解一次', () async {
-    final raw = jsonEncode(
-        _qqSearchLegacy()['c.y.qq.com/soso/fcgi-bin/search_for_qq_cp']);
-    final qq = QqProvider(
-        dio: _dioOf({
-      'c.y.qq.com/soso/fcgi-bin/search_for_qq_cp': raw,
-    }));
+    const path = 'c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg';
+    final raw = jsonEncode(_qqSearchLegacy()[path]);
+    final qq = QqProvider(dio: _dioOf({path: raw}));
     final list = await qq.searchTracks(title: '海阔天空', artist: 'Beyond');
     expect(list.length, 1);
     expect(list.first.onlineId, '001p7ZZ83R1M9z');
@@ -466,11 +465,12 @@ void main() {
     expect(r.syncedLyrics, contains('[00:01.00]hello'));
   });
 
-  test('QQ 封面：搜索缓存 albumMid 直连（免详情请求）', () async {
-    // 只挂搜索口 + 图片口；若误走详情（2 步）会 404 抛错。
+  test('QQ 封面：搜索口不带专辑 mid 时回落详情两步', () async {
+    // smartbox 不返回 albummid，所以搜索后仍要走详情拿 album.mid。
     final qq = QqProvider(
         dio: _dioOf({
       ..._qqSearchLegacy(),
+      ..._qqCoverDetail(),
       ..._qqCoverImage(),
     }));
     await qq.searchTracks(title: '海阔天空', artist: 'Beyond');
@@ -562,6 +562,7 @@ void main() {
           dio: _dioOf({
         ..._qqSearchLegacy(),
         ..._qqSongDetail(),
+        ..._qqCoverDetail(),
         ..._qqLyricMusicu(
             lyric: base64.encode(utf8.encode('[00:18.46]今天我\n')),
             trans: '[00:18.46]translation\n'),

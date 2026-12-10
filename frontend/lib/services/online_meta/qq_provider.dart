@@ -9,20 +9,17 @@ import 'online_meta_models.dart';
 import 'qq_lyric_track.dart';
 import 'qrc_decoder.dart';
 
-/// QQ音乐源（免费无登录：双端点互备，免 Cookie / 免签名）。
+/// QQ音乐源（免费无登录：多端点互备，免 Cookie / 免签名）。
 ///
-/// 背景：MusicPlayer2 用的旧搜索口 `soso/fcgi-bin/client_search_cp` 已死
-/// （实测恒 HTTP 500），搜不到 songmid 整条链路即废——这与其 QQ 功能长期
-/// 不可用一致。本实现改走下列端点（均已实测可用）：
-///
-/// - 搜索主：`GET c.y.qq.com/soso/fcgi-bin/search_for_qq_cp?w=&n=&p=&format=json`
-///   （字段与旧口同形：songmid/songname/singer[]/albummid/albumname/interval）
+/// 端点现状（2026-12 实测）：
+/// - 搜索主：`GET c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=&format=json`
+///   （联想口，仍免登录；返回 mid + 数字 songid + 歌名 + 歌手，无专辑/时长）
 /// - 搜索备：`POST u.y.qq.com/cgi-bin/musicu.fcg` `music.search.SearchCgiService`
-///   `DoSearchForQQMusicDesktop`（匿名高频后可能回 `req.code 2001` 要求登录，
-///   故仅作兜底，不对空结果触发）
-/// - 歌词主：同上 musicu `music.musichallSong.PlayLyricInfo.GetPlayLyricInfo`
-///   （只需 songMID，加 `trans:1` 取译文；`lyric`/`trans` 均为明文 base64
-///   LRC，`crypt=0`——无需洛雪那套 QRC 解密）
+///   `DoSearchForQQMusicDesktop`（匿名恒回 `req.code 2001` 要登录，仅作万一）
+/// - 已下线：`soso/fcgi-bin/client_search_cp` 与 `search_for_qq_cp` 均 HTTP 500
+/// - 歌词主：musicu `music.musichallSong.PlayLyricInfo.GetPlayLyricInfo`
+///   （数字 songID 为主键，**匿名可取**；`crypt=1&qrc=1` 回加密 QRC，
+///   `roma=1` 回加密罗马音轨，解一次同时得到 LRC / ELRC / 罗马音）
 /// - 歌词备：`GET c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?...&nobase64=1`
 /// - 封面：搜索顺手缓存 songmid→albumMid，取图直拼
 ///   `y.gtimg.cn/music/photo_new/T002R800x800M000{mid}.jpg`；缓存未命中回落
@@ -53,8 +50,16 @@ class QqProvider {
 
   /// 曲目搜索（不带歌词正文，取词走 [fetchLyric]）。
   ///
-  /// 主口异常/非 0 码时自动换 musicu 备；「歌手+标题」空结果时仅标题重试
-  /// （实测个别冷门组合词会漏、单标题能中）。空结果不触发备胎（省风控额度）。
+  /// 搜索主口异常/空结果时自动换 musicu 备；「歌手+标题」空结果时仅标题重试
+  /// （实测个别冷门组合词会漏、单标题能中）。
+  ///
+  /// 端点现状（2026-12 实测）：
+  /// - `search_for_qq_cp` 已随 `client_search_cp` 一起下线，恒 HTTP 500 空响应
+  /// - musicu 的 `DoSearchForQQMusicDesktop/Lite` 匿名一律 `code 2001`（要登录）
+  /// - `smartbox_new.fcg` 仍可用，返回 mid + 数字 songid + 歌名 + 歌手
+  ///
+  /// 取词接口本身不受影响（`GetPlayLyricInfo` 匿名可解 QRC），所以搜索能拿到
+  /// mid 就够了，不需要登录。
   Future<List<OnlineLyricCandidate>> searchTracks({
     required String title,
     String? artist,
@@ -66,10 +71,11 @@ class QqProvider {
     final a = (artist ?? '').trim();
     final n = limit.clamp(1, 20);
 
+    Object? primaryError;
     try {
-      return await _searchLegacyWithRetry(t, a, n);
-    } catch (_) {
-      // 主口不可用（其姊妹口 client_search_cp 已恒 500），换备胎。
+      return await _searchSmartboxWithRetry(t, a, n);
+    } catch (e) {
+      primaryError = e;
     }
     try {
       return await _searchMusicuWithRetry(t, a, n);
@@ -78,62 +84,75 @@ class QqProvider {
         throw StateError('QQ音乐拒绝请求（HTTP 403），稍后重试或切换来源');
       }
       rethrow;
+    } catch (_) {
+      // 两个口都不可用：报主口的错，别把备胎「要登录」当成真正原因。
+      throw StateError('QQ音乐搜索不可用（$primaryError），稍后重试或切换来源');
     }
   }
 
-  // ---------- 搜索：主口 ----------
+  // ---------- 搜索：主口 smartbox ----------
 
-  Future<List<OnlineLyricCandidate>> _searchLegacyWithRetry(
+  Future<List<OnlineLyricCandidate>> _searchSmartboxWithRetry(
       String title, String artist, int limit) async {
     final kw = artist.isEmpty ? title : '$artist $title';
-    var list = await _searchLegacy(kw, limit);
+    var list = await _searchSmartbox(kw, limit);
     if (list.isEmpty && artist.isNotEmpty) {
-      list = await _searchLegacy(title, limit);
+      list = await _searchSmartbox(title, limit);
     }
     return list;
   }
 
-  Future<List<OnlineLyricCandidate>> _searchLegacy(String kw, int limit) async {
+  /// 联想搜索：免费、免登录，返回 `mid` 与数字 `songid`。
+  ///
+  /// 不返回专辑与时长，取词时 [OnlineLyricCandidate.numericId] 已足够
+  /// （`GetPlayLyricInfo` 主键就是数字 songID，缺专辑/时长实测仍能取到）；
+  /// 封面另走单曲详情兜底。
+  Future<List<OnlineLyricCandidate>> _searchSmartbox(
+      String kw, int limit) async {
     final resp = await dio.get(
-      '$apiBase/soso/fcgi-bin/search_for_qq_cp',
-      queryParameters: {'w': kw, 'p': '1', 'n': '$limit', 'format': 'json'},
+      '$apiBase/splcloud/fcgi-bin/smartbox_new.fcg',
+      queryParameters: {
+        'key': kw,
+        'format': 'json',
+        'inCharset': 'utf8',
+        'outCharset': 'utf-8',
+      },
     );
     final data = _asMap(resp.data);
-    if (data == null) {
-      throw const FormatException('QQ音乐搜索响应异常');
-    }
+    if (data == null) throw const FormatException('QQ音乐搜索响应异常');
     final code = data['code'];
     if (code is num && code != 0) {
       throw StateError('QQ音乐搜索失败（code $code）');
     }
     final song = data['data'] is Map ? (data['data'] as Map)['song'] : null;
-    final list = song is Map ? song['list'] : null;
+    final list = song is Map ? song['itemlist'] : null;
     if (list is! List) throw const FormatException('QQ音乐搜索响应异常');
-    return _parseLegacyList(list, limit);
-  }
 
-  List<OnlineLyricCandidate> _parseLegacyList(List raw, int limit) {
     final out = <OnlineLyricCandidate>[];
-    for (final e in raw) {
-      if (e is! Map<String, dynamic>) continue;
-      final mid = _str(e['songmid']);
-      final name = _str(e['songname']);
+    for (final e in list) {
+      if (e is! Map) continue;
+      final mid = _str(e['mid']);
+      final name = _str(e['name']);
       if (mid.isEmpty || name.isEmpty) continue;
-      _cacheAlbumMid(mid, _str(e['albummid']));
-      final interval = (e['interval'] as num?)?.toDouble();
       out.add(OnlineLyricCandidate(
         onlineId: mid,
         source: OnlineMetaSource.qq,
         trackName: name,
-        artistName: _namesOf(e['singer']),
-        albumName: _str(e['albumname']),
-        durationSec: interval == null || interval <= 0 ? null : interval,
-        // 搜索口直接回了数字 `songid`——取词用它，省掉一次详情查询。
-        numericId: (e['songid'] as num?)?.toInt(),
+        // smartbox 的 singer 是字符串（可能 "A/B"），不是数组。
+        artistName: _str(e['singer']),
+        albumName: '',
+        durationSec: null,
+        numericId: _intOf(e['docid']) ?? _intOf(e['id']),
       ));
       if (out.length >= limit) break;
     }
     return out;
+  }
+
+  static int? _intOf(Object? v) {
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v.trim());
+    return null;
   }
 
   // ---------- 搜索：musicu 备 ----------
