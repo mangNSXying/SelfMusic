@@ -416,4 +416,81 @@ void main() {
       expect(lyricIndexAt(const [], const Duration(seconds: 1)), -1);
     });
   });
+
+  group('按行微调', () {
+    const lrc = '[00:10.00]第一行\n[00:20.00]第二行\n[00:30.00]第三行';
+
+    test('光标所在行的行时间', () {
+      // 光标在第 2 行中间。
+      final off = lrc.indexOf('第二行') + 1;
+      expect(lyricLineTimeAt(lrc, off), 20000);
+      // 光标在第 1 行开头。
+      expect(lyricLineTimeAt(lrc, 0), 10000);
+      // 空行 / 无时间标签行。
+      expect(lyricLineTimeAt('[ti:x]\n', 1), isNull);
+      expect(lyricLineTimeAt('', 0), isNull);
+    });
+
+    test('单行平移只动目标行', () {
+      final out = shiftLyricLine(lrc, 20000, 250);
+      expect(out, contains('[00:10.00]第一行'));
+      expect(out, contains('[00:20.25]第二行'));
+      expect(out, contains('[00:30.00]第三行'));
+    });
+
+    test('逐字行连同行内 <> 一起平移', () {
+      const enh = '[00:10.00]<00:10.00>甲<00:10.50>乙\n'
+          '[00:20.00]<00:20.00>丙';
+      final out = shiftLyricLine(enh, 10000, 500, enhanced: true);
+      expect(out, '[00:10.50]<00:10.50>甲<00:11.00>乙\n[00:20.00]<00:20.00>丙');
+    });
+
+    test('平移边界受相邻行与 0 限制', () {
+      // 第一行最早可以退到 0（-10000），最晚不能碰到 20000。
+      final b1 = lyricLineShiftBounds(lrc, 10000);
+      expect(b1.min, -10000);
+      expect(b1.max, 9999);
+      // 最后一行可以往后走，但退不过 20000（30000-9999=20001）。
+      final b3 = lyricLineShiftBounds(lrc, 30000);
+      expect(b3.min, -9999);
+    });
+
+    test('逐字边界还要保证行内 <> 不越过下一行', () {
+      const enh = '[00:10.00]<00:10.00>甲<00:19.00>乙\n[00:20.00]<00:20.00>丙';
+      final b = lyricLineShiftBounds(enh, 10000, enhanced: true);
+      // 行内最后一个 <> 在 19000，推到 20000 之前最多 +999。
+      expect(b.max, 999);
+    });
+
+    test('行文本比较忽略时间标签', () {
+      expect(sameLyricTextIgnoringTiming(lrc, shiftLyricTimeline(lrc, const Duration(milliseconds: 300))),
+          isTrue);
+      expect(sameLyricTextIgnoringTiming(lrc, lrc.replaceFirst('第二行', '第二句')),
+          isFalse);
+      expect(sameLyricTextIgnoringTiming(lrc, '$lrc\n[00:40.00]第四行'), isFalse);
+    });
+  });
+
+  group('正文改动后保住逐字', () {
+    const enh = '[00:10.00]<00:10.00>甲<00:10.50>乙\n'
+        '[00:20.00]<00:20.00>丙<00:20.50>丁';
+
+    test('文字没变时整份保留', () {
+      const body = '[00:10.00]甲乙\n[00:20.00]丙丁';
+      expect(pruneEnhancedLrc(enh, body), enh);
+    });
+
+    test('只丢了改文字的那一行', () {
+      const body = '[00:10.00]甲乙\n[00:20.00]丙戊';
+      final out = pruneEnhancedLrc(enh, body);
+      expect(out, isNotNull);
+      expect(out, contains('<00:10.00>甲'));
+      expect(out, isNot(contains('丙')));
+    });
+
+    test('全对不上时返回 null', () {
+      const body = '[00:10.00]完全不同的\n[00:20.00]也不一样';
+      expect(pruneEnhancedLrc(enh, body), isNull);
+    });
+  });
 }

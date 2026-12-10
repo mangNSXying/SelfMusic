@@ -232,6 +232,11 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
   String _initialRomaji = '';
   String _initialTokens = '';
 
+  /// 光标当前所在行的行时间（null = 不在带时间的歌词行上）。
+  ///
+  /// 只为控制「按行微调」按钮的可用状态；选区一变就可能变，故单独缓存。
+  int? _cursorLineMs;
+
   @override
   void initState() {
     super.initState();
@@ -286,7 +291,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
   /// 页签变化：文本框与撤回/平移按钮都跟随当前分组。
   void _onTabChanged() {
     if (!mounted || _tabs.indexIsChanging) return;
-    setState(() {});
+    setState(() => _cursorLineMs = _lineAtCursor());
   }
 
   /// 当前编辑的分组。
@@ -302,22 +307,48 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
 
   void _onChanged() {
     if (_applying) return;
+    // 纯光标/选区移动也会触发通知：不算改动，只刷新「当前行」按钮状态。
+    if (_controller.text == _lastText) {
+      _refreshCursorLine();
+      return;
+    }
     _redo.clear();
     _undo.add(_lastText);
     if (_undo.length > 50) _undo.removeAt(0);
     _lastText = _controller.text;
     if (!_dirty) setState(() => _dirty = true);
+    _refreshCursorLine();
+  }
+
+  /// 光标所在行的行时间（null = 不在带时间的行上）。
+  int? _lineAtCursor() {
+    final c = _currentController;
+    if (c == null) return null;
+    final sel = c.selection;
+    if (!sel.isValid || sel.baseOffset < 0) return null;
+    return lyricLineTimeAt(c.text, sel.baseOffset);
+  }
+
+  void _refreshCursorLine() {
+    final ms = _lineAtCursor();
+    if (ms == _cursorLineMs) return;
+    setState(() => _cursorLineMs = ms);
   }
 
   /// 罗马音文本框的变更监听（独立撤回栈）。
   void _onRomajiChanged() {
     final c = _romajiController;
     if (c == null) return;
+    if (c.text == _lastRomaji) {
+      _refreshCursorLine();
+      return;
+    }
     _romajiRedo.clear();
     _romajiUndo.add(_lastRomaji);
     if (_romajiUndo.length > 50) _romajiUndo.removeAt(0);
     _lastRomaji = c.text;
     if (!_romajiDirty) setState(() => _romajiDirty = true);
+    _refreshCursorLine();
   }
 
   void _romajiUndoOnce() {
@@ -338,11 +369,16 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
   void _onTokensChanged() {
     final c = _tokensController;
     if (c == null) return;
+    if (c.text == _lastTokens) {
+      _refreshCursorLine();
+      return;
+    }
     _tokensRedo.clear();
     _tokensUndo.add(_lastTokens);
     if (_tokensUndo.length > 50) _tokensUndo.removeAt(0);
     _lastTokens = c.text;
     if (!_tokensDirty) setState(() => _tokensDirty = true);
+    _refreshCursorLine();
   }
 
   void _tokensUndoOnce() {
@@ -397,7 +433,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
     // 正文：标准 LRC 标签（`[mm:ss.xx]`）。
     final next = shiftLyricTimeline(_controller.text, delta);
     if (next != _controller.text) {
-      _controller.text = next;
+      _replacePreservingCursor(_controller, next);
       shiftedAny = true;
     }
 
@@ -406,7 +442,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
     if (rc != null) {
       final nextRomaji = shiftLyricTimeline(rc.text, delta);
       if (nextRomaji != rc.text) {
-        rc.text = nextRomaji;
+        _replacePreservingCursor(rc, nextRomaji);
         shiftedAny = true;
       }
     }
@@ -416,7 +452,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
     if (tc != null) {
       final nextTokens = shiftEnhancedLrcTimeline(tc.text, delta);
       if (nextTokens != tc.text) {
-        tc.text = nextTokens;
+        _replacePreservingCursor(tc, nextTokens);
         shiftedAny = true;
       }
     }
@@ -424,6 +460,65 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
     if (!shiftedAny) {
       AppToast.show('没有可调整的歌词时间轴', isError: false);
     }
+  }
+
+  /// 按行微调：把**光标所在行**整体平移 [deltaMs]，三份数据一起动。
+  ///
+  /// 与 `_shiftLyrics`（整首平移）互补：个别行对不上时只修那一行。
+  /// 平移量取三份数据里最紧的边界，且不越过相邻行——否则行序乱了，
+  /// `lyricIndexAt` 的二分查找会失真。
+  void _nudgeLine(int deltaMs) {
+    final lineMs = _cursorLineMs ?? _lineAtCursor();
+    if (lineMs == null) {
+      AppToast.show('请把光标停在一行带时间的歌词上', isError: false);
+      return;
+    }
+    final tc = _tokensController;
+    var min = -(1 << 30);
+    var max = 1 << 30;
+    void bound(String? raw, {required bool enhanced}) {
+      if (raw == null || raw.isEmpty) return;
+      // 该份没有这一行时不参与限制（如罗马音本就稀疏）。
+      if (!lyricHasLineAt(raw, lineMs)) return;
+      final b = lyricLineShiftBounds(raw, lineMs, enhanced: enhanced);
+      if (b.min > min) min = b.min;
+      if (b.max < max) max = b.max;
+    }
+
+    bound(_controller.text, enhanced: false);
+    bound(_romajiController?.text, enhanced: false);
+    bound(tc?.text, enhanced: true);
+
+    final delta = deltaMs.clamp(min, max).toInt();
+    if (delta == 0) {
+      AppToast.show('该行已贴着相邻行，无法继续调整', isError: false);
+      return;
+    }
+
+    _replacePreservingCursor(
+        _controller, shiftLyricLine(_controller.text, lineMs, delta));
+    final rc = _romajiController;
+    if (rc != null) {
+      _replacePreservingCursor(rc, shiftLyricLine(rc.text, lineMs, delta));
+    }
+    if (tc != null) {
+      _replacePreservingCursor(
+          tc, shiftLyricLine(tc.text, lineMs, delta, enhanced: true));
+    }
+    // 行时间变了，缓存跟着走，连续点击才不会失焦。
+    setState(() => _cursorLineMs = lineMs + delta);
+  }
+
+  /// 写文本但**保留光标**——连续点微调时不能把光标弹到末尾。
+  void _replacePreservingCursor(TextEditingController c, String next) {
+    if (next == c.text) return;
+    final off = c.selection.baseOffset;
+    c.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(
+          offset: off < 0 ? next.length : off.clamp(0, next.length)),
+      composing: TextRange.empty,
+    );
   }
 
   Future<void> _pickFile() async {
@@ -565,9 +660,13 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
           OnlineMetaService(index: direct.index, settings: direct.settings);
 
       final bodyEdited = text != _initialText;
+      // 只动了时间轴（行文本没变）时逐字仍然有效：逐字时间已随行一起平移。
+      final bodyTextChanged =
+          bodyEdited && !sameLyricTextIgnoringTiming(_initialText, text);
 
       // 逐字（tokens）：只在库里本来就有该份数据时才动这一列。
-      // - 正文改了 → 字符索引全部失效，必须清空（否则逐字错位到不相干的字）
+      // - 正文只动了时间轴 → 整份保留（时间已同步平移）
+      // - 正文改了文字 → 能对上的行保留、对不上的丢弃（逐字错位比没有更糟）
       // - 正文没改、只改了逐字 → 用编辑后的值
       // - 本来就没有 → 完全不碰
       final tc = _tokensController;
@@ -577,11 +676,19 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
       String? tokens;
       var replaceTokens = false;
       if (hadTokens) {
-        if (bodyEdited) {
-          tokens = null;
-          replaceTokens = true;
-        } else if (tokensEdited) {
-          tokens = tc.text;
+        if (!bodyTextChanged) {
+          // 文字没动（含只平移时间轴）：逐字整份有效。
+          if (tokensEdited) {
+            tokens = tc.text;
+            replaceTokens = true;
+          } else if (bodyEdited) {
+            // 时间轴平移过，逐字也跟着平移了，需要落库。
+            tokens = tc.text;
+            replaceTokens = true;
+          }
+        } else {
+          // 文字变了：只保留行时间与行文本都对得上的行。
+          tokens = pruneEnhancedLrc(tc.text, text);
           replaceTokens = true;
         }
       }
@@ -687,6 +794,28 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
                   onPressed: _busy ? null : () => _shiftLyrics(_shiftStepMs),
                   icon: const Icon(Icons.fast_forward_rounded),
                   tooltip: '整体推迟 $_shiftStepLabel（同时作用于所有分组）',
+                  visualDensity: VisualDensity.compact,
+                ),
+                const SizedBox(width: kSpace8),
+                // 按行微调：只动光标所在那一行，三份数据同步。
+                IconButton(
+                  onPressed: (_busy || _cursorLineMs == null)
+                      ? null
+                      : () => _nudgeLine(-_shiftStepMs),
+                  icon: const Icon(Icons.remove_circle_outline),
+                  tooltip: _cursorLineMs == null
+                      ? '当前行提前（把光标停在某一行上）'
+                      : '当前行提前 $_shiftStepLabel',
+                  visualDensity: VisualDensity.compact,
+                ),
+                IconButton(
+                  onPressed: (_busy || _cursorLineMs == null)
+                      ? null
+                      : () => _nudgeLine(_shiftStepMs),
+                  icon: const Icon(Icons.add_circle_outline),
+                  tooltip: _cursorLineMs == null
+                      ? '当前行推迟（把光标停在某一行上）'
+                      : '当前行推迟 $_shiftStepLabel',
                   visualDensity: VisualDensity.compact,
                 ),
                 IconButton(

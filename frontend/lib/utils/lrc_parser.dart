@@ -134,6 +134,147 @@ String shiftLyricTimeline(String raw, Duration delta) {
   }).join('\n');
 }
 
+/// 光标所在行的行时间（毫秒）；该行没有 `[mm:ss.xx]` 时返回 null。
+///
+/// 供编辑窗口「按行微调」定位当前行：光标停在哪一行就调哪一行。
+int? lyricLineTimeAt(String raw, int charOffset) {
+  if (raw.isEmpty) return null;
+  final off = charOffset.clamp(0, raw.length);
+  final start = off == 0 ? 0 : raw.lastIndexOf('\n', off - 1) + 1;
+  final nl = raw.indexOf('\n', off);
+  final end = nl < 0 ? raw.length : nl;
+  if (start >= end) return null;
+  final m = _timeTag.firstMatch(raw.substring(start, end));
+  return m == null ? null : _timeMsOf(m);
+}
+
+/// 文本里是否存在行时间恰好为 [lineMs] 的行。
+bool lyricHasLineAt(String raw, int lineMs) =>
+    _timeTag.allMatches(raw).any((m) => _timeMsOf(m) == lineMs);
+
+/// 把「行时间 == [lineMs]」的那一行整体平移 [deltaMs]（负 = 提前）。
+///
+/// [enhanced] 为 true 时同时平移行内 `<mm:ss.xx>`，让逐字时间跟着行一起动。
+/// 找不到该行时原样返回。
+String shiftLyricLine(String raw, int lineMs, int deltaMs,
+    {bool enhanced = false}) {
+  if (deltaMs == 0 || raw.isEmpty) return raw;
+  final lines = raw.split('\n');
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    final head = _timeTag.firstMatch(line);
+    if (head == null || _timeMsOf(head) != lineMs) continue;
+    var out = line.replaceAllMapped(_timeTag, (m) {
+      final match = m as RegExpMatch;
+      return _formatTimeTag(_addMs(_timeMsOf(match), deltaMs),
+          match.group(3)?.length ?? 0, _sepOfTag(match));
+    });
+    if (enhanced) {
+      out = out.replaceAllMapped(_enhTag, (m) {
+        final body =
+            _formatTimeTag(_addMs(_enhMsOf(m as RegExpMatch), deltaMs), 2, '.');
+        return '<${body.substring(1, body.length - 1)}>';
+      });
+    }
+    lines[i] = out;
+    return lines.join('\n');
+  }
+  return raw;
+}
+
+int _addMs(int ms, int delta) => ms + delta < 0 ? 0 : ms + delta;
+
+/// 行时间标签里毫秒与秒之间的分隔符（`.` 或 `:`）。
+String _sepOfTag(RegExpMatch m) {
+  final frac = m.group(3);
+  if (frac == null) return '.';
+  final tag = m.group(0)!;
+  final idx = tag.lastIndexOf(frac);
+  return idx > 0 ? tag[idx - 1] : '.';
+}
+
+/// 单行最多能平移多少毫秒（受 0 与相邻行限制，返回闭区间）。
+///
+/// [enhanced] 为 true 时还要保证行内最后一个逐字标签不越过下一行。
+({int min, int max}) lyricLineShiftBounds(String raw, int lineMs,
+    {bool enhanced = false}) {
+  var prev = -1;
+  var next = 1 << 62;
+  for (final m in _timeTag.allMatches(raw)) {
+    final ms = _timeMsOf(m);
+    if (ms < lineMs && ms > prev) prev = ms;
+    if (ms > lineMs && ms < next) next = ms;
+  }
+  var lo = -lineMs;
+  if (prev >= 0 && prev + 1 - lineMs > lo) lo = prev + 1 - lineMs;
+  var hi = next == 1 << 62 ? 1 << 40 : next - 1 - lineMs;
+  if (enhanced) {
+    for (final line in raw.split('\n')) {
+      final head = _timeTag.firstMatch(line);
+      if (head == null || _timeMsOf(head) != lineMs) continue;
+      for (final e in _enhTag.allMatches(line)) {
+        final v = next == 1 << 62 ? 1 << 40 : next - 1 - _enhMsOf(e);
+        if (v < hi) hi = v;
+      }
+      break;
+    }
+  }
+  if (hi < lo) hi = lo;
+  return (min: lo, max: hi);
+}
+
+/// 两份 LRC 的歌词行文本是否一致（忽略时间标签与元信息）。
+///
+/// 用于判断正文改动是否真的动了文字：只平移时间轴时行文本不变，逐字仍然
+/// 有效，不该被整份清空。
+bool sameLyricTextIgnoringTiming(String a, String b) {
+  List<String> texts(String raw) => raw
+      .split(RegExp(r'\r?\n'))
+      .map((l) => l.trim())
+      .where((l) => l.isNotEmpty && !_anyMetaTag.hasMatch(l))
+      .map((l) {
+        final m = _timeTag.firstMatch(l);
+        return m == null ? l : l.substring(m.end);
+      })
+      .toList();
+  final x = texts(a);
+  final y = texts(b);
+  if (x.length != y.length) return false;
+  for (var i = 0; i < x.length; i++) {
+    if (x[i] != y[i]) return false;
+  }
+  return true;
+}
+
+/// 正文改动后尽量保住逐字：只保留行时间与行文本都能对上的逐字行。
+///
+/// 整体平移时间轴时全部保留；只改了某几行文字就只丢那几行（其余行仍可用）。
+/// 一行都保不住时返回 null（调用方据此清空该列）。
+String? pruneEnhancedLrc(String enhanced, String content) {
+  final byTime = <int, String>{};
+  for (final line in parseLyrics(content).lines) {
+    byTime[line.time.inMilliseconds] = line.text;
+  }
+  if (byTime.isEmpty) return null;
+
+  final out = <String>[];
+  for (final raw in enhanced.split(RegExp(r'\r?\n'))) {
+    final line = raw.trim();
+    if (line.isEmpty || _anyMetaTag.hasMatch(line)) continue;
+    final heads = _timeTag.allMatches(line).toList();
+    final segs = _enhTag.allMatches(line).toList();
+    if (heads.isEmpty || segs.isEmpty) continue;
+    // 行的正文本 = 各逐字段拼接（与 mergeEnhancedLrc 同口径）。
+    final buf = StringBuffer();
+    for (var i = 0; i < segs.length; i++) {
+      final end = i + 1 < segs.length ? segs[i + 1].start : line.length;
+      buf.write(line.substring(segs[i].end, end));
+    }
+    if (byTime[_timeMsOf(heads.last)] == buf.toString()) out.add(line);
+  }
+  return out.isEmpty ? null : out.join('\n');
+}
+
 String _formatTimeTag(int ms, int digits, String sep) {
   final totalSec = ms ~/ 1000;
   final fracMs = ms % 1000;

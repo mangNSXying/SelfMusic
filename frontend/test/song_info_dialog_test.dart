@@ -545,6 +545,82 @@ void main() {
         contains('Hello'), reason: '正文不应被罗马音页的编辑影响');
   });
 
+  testWidgets('歌词子窗：整体平移时间轴不清空逐字', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]Hello\n[00:05.00]World\n');
+      await direct.index.setTokens('local:info', '/music/a.flac',
+          '[00:01.00]<00:01.00>He<00:01.30>llo\n[00:05.00]<00:05.00>Wo<00:05.30>rld');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    await tester.tap(find.textContaining('点击查看/编辑'));
+    await tester.pumpAndSettle();
+
+    // 默认步长 500ms，点一次「整体推迟」。
+    await tester.tap(find.byIcon(Icons.fast_forward_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pumpAndSettle();
+
+    final lyrics = direct.index.lyricsOf('local:info', '/music/a.flac') ?? '';
+    final tokens = direct.index.tokensOf('local:info', '/music/a.flac') ?? '';
+    expect(lyrics, contains('[00:01.50]Hello'), reason: '正文应整体推迟 0.5s');
+    expect(tokens, isNotEmpty, reason: '平移时间轴不应清空逐字');
+    expect(tokens, contains('[00:01.50]<00:01.50>He<00:01.80>llo'),
+        reason: '逐字行时间与内联时间要同步推迟');
+  });
+
+  testWidgets('歌词子窗：按行微调只动当前行，三份一起走', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]Hello\n[00:05.00]World\n');
+      await direct.index.setTokens('local:info', '/music/a.flac',
+          '[00:01.00]<00:01.00>He<00:01.30>llo\n[00:05.00]<00:05.00>Wo<00:05.30>rld');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    await tester.tap(find.textContaining('点击查看/编辑'));
+    await tester.pumpAndSettle();
+
+    // 光标放到第 1 行。
+    final field = tester.widget<TextField>(find.byType(TextField).first);
+    field.controller!.selection = const TextSelection.collapsed(offset: 1);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.add_circle_outline));
+    await tester.pumpAndSettle();
+
+    final body = field.controller!.text;
+    expect(body, contains('[00:01.50]Hello'), reason: '第 1 行推迟 0.5s');
+    expect(body, contains('[00:05.00]World'), reason: '第 2 行不动');
+
+    await tester.tap(find.text('保存'));
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pumpAndSettle();
+
+    final tokens = direct.index.tokensOf('local:info', '/music/a.flac') ?? '';
+    expect(tokens, contains('[00:01.50]<00:01.50>He<00:01.80>llo'),
+        reason: '第 1 行逐字同样推迟');
+    expect(tokens, contains('[00:05.00]<00:05.00>Wo'),
+        reason: '第 2 行逐字不动');
+  });
+
   testWidgets('歌词子窗：库里新增逐字后重新打开可见（对应在线获取回填）', (tester) async {
     late final DirectSourceManager direct;
     await tester.runAsync(() async {
