@@ -1,4 +1,5 @@
 import '../data/local/artist_names.dart';
+import 'collection_stats.dart';
 import 'song.dart';
 
 class Album {
@@ -23,6 +24,9 @@ class Album {
   /// 客户端聚合专辑时取首张有封面的歌（直连源封面缓存路径）。
   final String? coverPath;
 
+  /// 组内歌曲统计中位数（专辑页排序用；无统计源时为 null）。
+  final CollectionStats? stats;
+
   Album({
     required this.id,
     required this.artist,
@@ -34,6 +38,7 @@ class Album {
     required this.trackCount,
     required this.totalDuration,
     this.coverPath,
+    this.stats,
   }) : artists = artists == null || artists.isEmpty ? [artist] : artists;
 
   factory Album.fromJson(Map<String, dynamic> j) {
@@ -76,7 +81,11 @@ class Album {
   /// 歌手拆分只用于展示（见 [_orderedArtists]），不参与分组。
   /// 无专辑标签（空/null/纯空白 → 'Unknown Album'）保持按专辑歌手原串分组，
   /// 避免杂烩文件被强行并成一张。
-  static List<Album> fromSongs(List<Song> songs) {
+  ///
+  /// [factorOf]/[playSecOf] 提供组内歌曲的权重与累计播放秒数，用于聚合
+  /// 排序用的统计中位数；不传时 [stats] 为 null（统计排序恒排最后）。
+  static List<Album> fromSongs(List<Song> songs,
+      {double Function(Song)? factorOf, int Function(Song)? playSecOf}) {
     final map = <String, List<Song>>{};
     final displayOf = <String, String>{};
     for (final s in songs) {
@@ -102,6 +111,8 @@ class Album {
         totalDuration:
             group.fold(0, (sum, s) => sum + (s.duration ?? 0)),
         coverPath: coverSong?.coverPath,
+        stats: CollectionStats.ofSongs(group,
+            factorOf: factorOf, playSecOf: playSecOf),
       );
     }).toList();
     list.sort((a, b) => a.album.compareTo(b.album));

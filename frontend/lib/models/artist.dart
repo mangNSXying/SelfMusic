@@ -1,3 +1,4 @@
+import 'collection_stats.dart';
 import 'song.dart';
 
 /// 歌手身份解析态：决定歌手页点击行为（未解析一律不进歌曲列表）。
@@ -34,6 +35,9 @@ class Artist {
   final String status;
   final String? mbid;
 
+  /// 名下歌曲统计中位数（歌手页排序用；无统计源时为 null）。
+  final CollectionStats? stats;
+
   const Artist({
     required this.name,
     required this.songCount,
@@ -43,6 +47,7 @@ class Artist {
     this.canonicalKey,
     this.status = '',
     this.mbid,
+    this.stats,
   });
 
   /// 歌手页点击分流三态；未解析（retry/confirm）一律不进歌曲列表。
@@ -79,7 +84,11 @@ class Artist {
       );
 
   /// 从歌曲列表按歌手名分组聚合（非 identity 模式）。
-  static List<Artist> fromSongs(List<Song> songs) {
+  ///
+  /// [factorOf]/[playSecOf] 提供歌曲权重与累计播放秒数，用于聚合排序用的
+  /// 统计中位数；不传时 [stats] 为 null（统计排序恒排最后）。
+  static List<Artist> fromSongs(List<Song> songs,
+      {double Function(Song)? factorOf, int Function(Song)? playSecOf}) {
     final map = <String, List<Song>>{};
     for (final s in songs) {
       final artist = (s.artist == null || s.artist!.isEmpty)
@@ -88,14 +97,16 @@ class Artist {
       map.putIfAbsent(artist, () => []).add(s);
     }
     final list = map.entries.map((e) {
-      final songs = e.value;
-      final albumNames = songs.map((s) => s.albumName ?? 'Unknown').toSet();
-      final coverSong = songs.where((s) => s.coverPath != null).firstOrNull;
+      final group = e.value;
+      final albumNames = group.map((s) => s.albumName ?? 'Unknown').toSet();
+      final coverSong = group.where((s) => s.coverPath != null).firstOrNull;
       return Artist(
         name: e.key,
-        songCount: songs.length,
+        songCount: group.length,
         albumCount: albumNames.length,
         coverPath: coverSong?.coverPath,
+        stats: CollectionStats.ofSongs(group,
+            factorOf: factorOf, playSecOf: playSecOf),
       );
     }).toList();
     list.sort((a, b) => a.name.compareTo(b.name));

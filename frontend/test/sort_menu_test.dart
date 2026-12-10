@@ -34,7 +34,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('弹层贴着按钮右边缘（两种字段范围都不再偏左）', (tester) async {
+  testWidgets('弹层贴着按钮右边缘（各字段范围都不再偏左）', (tester) async {
     for (final scope in SortScope.values) {
       await openMenu(tester,
           value: CollectionSort.defaultOrder, scope: scope, onChanged: (_) {});
@@ -66,6 +66,17 @@ void main() {
     expect(find.text('曲数'), findsOneWidget);
     expect(find.text('权重'), findsNothing);
     expect(find.text('播放时长'), findsNothing);
+  });
+
+  testWidgets('专辑/歌手弹窗列出字符/曲数与歌曲统计中位数', (tester) async {
+    await openMenu(tester,
+        value: CollectionSort.defaultOrder,
+        scope: SortScope.collectionsWithStats,
+        onChanged: (_) {});
+    for (final label in ['默认排序', '字符', '曲数', '权重', '播放时长', '播放次数', '时长']) {
+      expect(find.text(label), findsOneWidget, reason: '缺字段 $label');
+    }
+    expect(find.byIcon(Icons.arrow_upward), findsNWidgets(6));
   });
 
   testWidgets('默认状态点方向按钮 → 该字段升序', (tester) async {

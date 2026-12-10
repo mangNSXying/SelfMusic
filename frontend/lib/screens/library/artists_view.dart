@@ -82,7 +82,7 @@ class _ArtistsViewState extends State<ArtistsView>
     _sortedKey = key;
     return _sorted = sortByCollection(
         _filter(artists, search), pref, (a) => a.name,
-        countOf: (a) => a.songCount);
+        countOf: (a) => a.songCount, statsOf: (a) => a.stats);
   }
 
   @override
@@ -131,7 +131,7 @@ class _ArtistsViewState extends State<ArtistsView>
               viewModeToggle(),
               SortMenuButton(
                 value: direct.settings.sortArtists,
-                scope: SortScope.collections,
+                scope: SortScope.collectionsWithStats,
                 onChanged: (v) =>
                     setState(() => direct.settings.sortArtists = v),
               ),

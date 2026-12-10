@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:selfmusic/models/collection_stats.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/utils/collection_sort.dart';
 
@@ -30,7 +31,7 @@ void main() {
     expect(items, ['banana', 'Apple', 'cherry']);
   });
 
-  test('sortByCollection：默认不排序，权重项被忽略（非歌曲页无权重）', () {
+  test('sortByCollection：默认不排序，缺统计源时统计项保持原序', () {
     final items = ['b', 'a'];
     expect(sortByCollection(items, CollectionSort.defaultOrder, (s) => s),
         items);
@@ -163,22 +164,119 @@ void main() {
       expect(sortByCollection(items, CollectionSort.countDesc, name), items);
     });
 
-    test('scope：曲数只在集合页，歌手/专辑/权重/播放统计只在歌曲页', () {
+    test('专辑/歌手按歌曲统计中位数升降序（空值恒排最后，同值按名称）', () {
+      const a = (
+        name: 'a',
+        stats: CollectionStats(
+            weight: 1.0, playSec: 100, playCount: 1.0, duration: 200),
+      );
+      const b = (
+        name: 'b',
+        stats: CollectionStats(
+            weight: 1.4, playSec: 300, playCount: 2.5, duration: 180),
+      );
+      const c = (
+        name: 'c',
+        stats: CollectionStats(
+            weight: 0.8, playSec: 50, playCount: 0.5, duration: 220),
+      );
+      const noStats = (name: 'n', stats: null);
+      final items = <({String name, CollectionStats? stats})>[b, c, noStats, a];
+      String name(({String name, CollectionStats? stats}) e) => e.name;
+      CollectionStats? stats(({String name, CollectionStats? stats}) e) =>
+          e.stats;
+      List<String> order(CollectionSort sort) => [
+            for (final e in sortByCollection(items, sort, name, statsOf: stats))
+              e.name
+          ];
+
+      expect(order(CollectionSort.weightAsc), ['c', 'a', 'b', 'n']);
+      expect(order(CollectionSort.weightDesc), ['b', 'a', 'c', 'n']);
+      expect(order(CollectionSort.playTimeAsc), ['c', 'a', 'b', 'n']);
+      expect(order(CollectionSort.playTimeDesc), ['b', 'a', 'c', 'n']);
+      expect(order(CollectionSort.playCountAsc), ['c', 'a', 'b', 'n']);
+      expect(order(CollectionSort.playCountDesc), ['b', 'a', 'c', 'n']);
+      expect(order(CollectionSort.durationAsc), ['b', 'a', 'c', 'n']);
+      expect(order(CollectionSort.durationDesc), ['c', 'a', 'b', 'n']);
+
+      // 同值按名称升序
+      const same1 = (
+        name: 'same-b',
+        stats: CollectionStats(playSec: 10),
+      );
+      const same2 = (
+        name: 'same-a',
+        stats: CollectionStats(playSec: 10),
+      );
+      expect(
+        [
+          for (final e in sortByCollection(
+              [same1, same2], CollectionSort.playTimeDesc, name,
+              statsOf: stats))
+            e.name
+        ],
+        ['same-a', 'same-b'],
+      );
+    });
+
+    test('CollectionStats.ofSongs：奇偶中位数、时长未知剔除、缺回调为 null', () {
+      final songs = [
+        _song('a', sourceRef: 'a', duration: 100),
+        _song('b', sourceRef: 'b', duration: 200),
+        _song('c', sourceRef: 'c'),
+        _song('d', sourceRef: 'd', duration: 300),
+      ];
+      final sec = {'a': 10, 'b': 20, 'c': 40, 'd': 90};
+      final factor = {'a': 1.0, 'b': 1.2, 'c': 1.4, 'd': 1.6};
+      final stats = CollectionStats.ofSongs(songs,
+          factorOf: (s) => factor[s.sourceRef]!,
+          playSecOf: (s) => sec[s.sourceRef]!);
+      expect(stats, isNotNull);
+      // 偶数个权重/播放秒取中间两个的平均；播放次数逐曲按 playSec÷duration 派生。
+      expect(stats!.weight, closeTo(1.3, 1e-9));
+      expect(stats.playSec, closeTo(30, 1e-9));
+      expect(stats.playCount, closeTo(0.1, 1e-9));
+      // 时长未知（c）不参与中位数：100/200/300 → 200。
+      expect(stats.duration, closeTo(200, 1e-9));
+
+      final noSource = CollectionStats.ofSongs(songs);
+      expect(noSource!.weight, isNull);
+      expect(noSource.playSec, isNull);
+      expect(noSource.playCount, isNull);
+      expect(noSource.duration, closeTo(200, 1e-9));
+
+      expect(CollectionStats.ofSongs(const []), isNull);
+      // 有统计源但时长全未知 → duration 为 null（其余项照常）；全无数据源 → null。
+      final onlyWeight = CollectionStats.ofSongs(
+          [_song('x', sourceRef: 'x')],
+          factorOf: (_) => 1.0);
+      expect(onlyWeight!.duration, isNull);
+      expect(onlyWeight.weight, 1.0);
+      expect(CollectionStats.ofSongs([_song('x', sourceRef: 'x')]), isNull);
+    });
+
+    test('scope：曲数只在集合页，歌手/专辑只在歌曲页，统计项歌曲页与带统计集合页可用',
+        () {
       for (final s in CollectionSort.values) {
         if (s.isCount) {
           expect(s.availableIn(SortScope.collections), isTrue);
+          expect(s.availableIn(SortScope.collectionsWithStats), isTrue);
           expect(s.availableIn(SortScope.songs), isFalse);
-        } else if (s.isWeight ||
-            s.isPlayStat ||
-            s == CollectionSort.artistAsc ||
+        } else if (s == CollectionSort.artistAsc ||
             s == CollectionSort.artistDesc ||
             s == CollectionSort.albumAsc ||
             s == CollectionSort.albumDesc) {
           expect(s.availableIn(SortScope.songs), isTrue);
           expect(s.availableIn(SortScope.collections), isFalse);
+          expect(s.availableIn(SortScope.collectionsWithStats), isFalse);
+        } else if (s.isWeight || s.isPlayStat) {
+          expect(s.availableIn(SortScope.songs), isTrue);
+          expect(s.availableIn(SortScope.collections), isFalse);
+          expect(s.availableIn(SortScope.collectionsWithStats), isTrue);
         } else {
           expect(s.availableIn(SortScope.songs), isTrue);
           expect(s.availableIn(SortScope.collections), isTrue);
+          expect(s.availableIn(SortScope.collectionsWithStats), isTrue);
         }
       }
     });

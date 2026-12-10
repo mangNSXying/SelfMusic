@@ -95,6 +95,10 @@ void main() {
           'relation': 'voice actor',
         },
       ]);
+      // 播放统计：专辑一（a=300s / b=60s，时长均 100s）→ 中位数 180s、1.8 次。
+      await index.addPlaySec('local:test', 'a', 300);
+      await index.addPlaySec('local:test', 'b', 60);
+      await index.addPlaySec('local:test', 'c', 500);
 
       final snap = await index.librarySnapshotInBackground(
           sourceKeys: ['local:test']);
@@ -105,11 +109,29 @@ void main() {
       expect(snap.albums.map((a) => '${a.artist}\u0000${a.album}'),
           Album.fromSongs(syncSongs).map((a) => '${a.artist}\u0000${a.album}'));
 
+      // 专辑统计中位数：组内歌曲 a/b 的播放秒数 [300,60] 与次数 [3.0,0.6]。
+      final albumOne = snap.albums.firstWhere((a) => a.album == '专辑一');
+      expect(albumOne.stats, isNotNull);
+      expect(albumOne.stats!.weight, 1.0);
+      expect(albumOne.stats!.playSec, 180);
+      expect(albumOne.stats!.playCount, closeTo(1.8, 1e-9));
+      expect(albumOne.stats!.duration, 100);
+
+      // 歌手统计中位数：声优X 沿成员边继承组合X 的 a/b/c 三首。
+      final voice = snap.artists.firstWhere((a) => a.name == '声优X');
+      expect(voice.stats?.weight, 1.0);
+      expect(voice.stats?.playSec, 300);
+      expect(voice.stats?.playCount, closeTo(3.0, 1e-9));
+      expect(voice.stats?.duration, 100);
+
       final syncArtists = [
         ...index.identityArtistGroups(),
         ...index.identityFallbackGroups(),
       ];
-      String label(Artist a) => '${a.name}/${a.songCount}/${a.albumCount}';
+      String label(Artist a) =>
+          '${a.name}/${a.songCount}/${a.albumCount}/'
+          '${a.stats?.weight}/${a.stats?.playSec}/${a.stats?.playCount}/'
+          '${a.stats?.duration}';
       expect(snap.artists.map(label), syncArtists.map(label));
 
       // 只刷歌手的后台路径也同口径。

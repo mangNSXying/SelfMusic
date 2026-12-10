@@ -65,7 +65,7 @@ class _AlbumsViewState extends State<AlbumsView>
     _sortedKey = key;
     return _sorted = sortByCollection(
         _filter(albums, search), pref, (a) => a.album,
-        countOf: (a) => a.trackCount);
+        countOf: (a) => a.trackCount, statsOf: (a) => a.stats);
   }
 
   @override
@@ -114,7 +114,7 @@ class _AlbumsViewState extends State<AlbumsView>
               viewModeToggle(),
               SortMenuButton(
                 value: direct.settings.sortAlbums,
-                scope: SortScope.collections,
+                scope: SortScope.collectionsWithStats,
                 onChanged: (v) =>
                     setState(() => direct.settings.sortAlbums = v),
               ),

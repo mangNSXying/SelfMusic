@@ -11,6 +11,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../../models/song.dart';
 import '../../models/album.dart';
 import '../../models/artist.dart';
+import '../../models/collection_stats.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/cover_thumb.dart';
 import '../../utils/chunked_scheduler.dart' show ChunkYield, yieldToEventLoop;
@@ -18,6 +19,7 @@ import '../../utils/off_thread.dart';
 import '../../utils/main_thread_probe.dart';
 import '../../utils/perf_log.dart';
 import '../../utils/play_progress.dart';
+import '../../utils/play_stats.dart';
 import '../../utils/song_key.dart';
 import '../../utils/zh_variant.dart';
 import '../sources/music_source.dart';
@@ -3018,8 +3020,25 @@ class LocalIndex {
             query: query,
             minDurationSec: minDurationSec,
             minSizeBytes: minSizeBytes);
+        perfPhase('index.snapshot.playStats'); // TEMP-PROBE
+        // 专辑按组内歌曲的统计中位数排序：一次批量取本批歌曲的
+        // 权重与累计播放秒数（未记录按 1.0 / 0，与歌曲排序同口径）。
+        final refsBySource = <String, List<String>>{};
+        for (final s in songs) {
+          (refsBySource[s.sourceKey] ??= <String>[]).add(s.sourceRef);
+        }
+        final playStates = <String,
+            Map<String, ({double factor, bool frozen, int playSec})>>{
+          for (final e in refsBySource.entries)
+            e.key: playWeightStateRowsOfDb(db, e.key, e.value),
+        };
+        double factorOf(Song s) =>
+            playStates[s.sourceKey]?[s.sourceRef]?.factor ?? 1.0;
+        int playSecOf(Song s) =>
+            playStates[s.sourceKey]?[s.sourceRef]?.playSec ?? 0;
         perfPhase('index.snapshot.albumGroups'); // TEMP-PROBE
-        final albums = Album.fromSongs(songs);
+        final albums =
+            Album.fromSongs(songs, factorOf: factorOf, playSecOf: playSecOf);
         perfPhase('index.snapshot.artistGroups'); // TEMP-PROBE
         return (
           songs: songs,
@@ -4176,6 +4195,55 @@ Map<String, ({int songs, int albums})> identityDisplayStatsOf(
   return out;
 }
 
+/// 各身份名下歌曲的统计中位数（歌手页排序用）。
+///
+/// 与 [identityDisplayStatsOf] 同一递归口径：沿成员边向上递归到「自己 + 全部
+/// 祖先」，同一首歌按 `(source_key, ref)` 去重只算一票。权重/播放时长/播放次数/
+/// 时长四项分别取中位数（偶数个取中间两个的平均），口径见 [CollectionStats]。
+Map<String, CollectionStats> identityDisplayMediansOf(
+    Database db,
+    {int minDurationSec = 0,
+    int minSizeBytes = 0}) {
+  final ignore = ignoreFilterSql(minDurationSec, minSizeBytes);
+  final weights = <String, List<num>>{};
+  final playSecs = <String, List<num>>{};
+  final playCounts = <String, List<num>>{};
+  final durations = <String, List<num>>{};
+  for (final r in db.select('''
+      WITH RECURSIVE up(k, owner) AS (
+        SELECT artist_key, artist_key FROM artists
+        UNION
+        SELECT u.k, am.parent_key FROM up u JOIN artist_member am ON am.member_key=u.owner
+      )
+      SELECT DISTINCT u.k AS k, m.source_key AS sk, m.ref AS ref,
+             i.duration AS duration,
+             COALESCE(p.play_sec, 0) AS play_sec,
+             COALESCE(p.factor, 1.0) AS factor
+      FROM up u
+      JOIN artist_song_map m ON m.artist_key=u.owner AND m.role='main'
+      JOIN idx_songs i ON i.source_key=m.source_key AND i.ref=m.ref AND i.missing=0
+        ${ignore.sql}
+      LEFT JOIN play_meta p ON p.source_key=i.source_key AND p.song_ref=i.ref
+    ''', ignore.args)) {
+    final k = r['k'] as String;
+    final sec = (r['play_sec'] as num).toInt();
+    final dur = (r['duration'] as num?)?.toInt();
+    (weights[k] ??= <num>[]).add((r['factor'] as num).toDouble());
+    (playSecs[k] ??= <num>[]).add(sec);
+    (playCounts[k] ??= <num>[]).add(playCountOf(sec, dur));
+    if (dur != null) (durations[k] ??= <num>[]).add(dur);
+  }
+  return {
+    for (final k in weights.keys)
+      k: CollectionStats.fromValues(
+        weights: weights[k],
+        playSecs: playSecs[k],
+        playCounts: playCounts[k],
+        durations: durations[k],
+      )!,
+  };
+}
+
 /// 歌手页主数据源（identity 模式）：显示集合不是「有歌的身份」而是「**歌手**」：
 /// 组合/角色沿 [LocalIndex.artistSetMembers] 建的边递归展开，只显示
 /// type='person' 的末端；整条链一个 Person 都没有时才回落显示该身份本身。
@@ -4225,6 +4293,8 @@ List<Artist> identityArtistGroupsOf(
   // 近似口径，重解析/合流后两处可能漂移（列表旧数、详情新数）。
   final stats = identityDisplayStatsOf(db,
       minDurationSec: minDurationSec, minSizeBytes: minSizeBytes);
+  final medians = identityDisplayMediansOf(db,
+      minDurationSec: minDurationSec, minSizeBytes: minSizeBytes);
 
   // 展示集合：pairs 里的 display 身份去重后按名字 LIKE 过滤；无歌（或全被忽略
   // 规则过滤）的身份不展示。
@@ -4273,11 +4343,12 @@ List<Artist> identityArtistGroupsOf(
         canonicalKey: e.value.canonicalKey,
         status: e.value.status,
         mbid: e.value.mbid,
+        stats: medians[e.key],
       ),
   ];
   final pref = sort ?? CollectionSort.charAsc;
   return sortByCollection(list, pref, (a) => a.name,
-      countOf: (a) => a.songCount);
+      countOf: (a) => a.songCount, statsOf: (a) => a.stats);
 }
 
 /// identity 模式无映射（本地聚合键未命中的残留）按原字符串分组；正常应为空，
@@ -4309,6 +4380,30 @@ List<Artist> identityFallbackGroupsOf(
         $fallback
       GROUP BY s.artist
     ''', [...ignore.args, ...ignore.args]);
+  // 兜底组同样带排序用的统计中位数：与上面分组 SQL 同一批歌曲（逐曲取原始值）。
+  final weights = <String, List<num>>{};
+  final playSecs = <String, List<num>>{};
+  final playCounts = <String, List<num>>{};
+  final durations = <String, List<num>>{};
+  for (final r in db.select('''
+      SELECT s.artist raw, s.duration duration,
+             COALESCE(p.play_sec, 0) play_sec,
+             COALESCE(p.factor, 1.0) factor
+      FROM idx_songs s
+      LEFT JOIN play_meta p ON p.source_key=s.source_key AND p.song_ref=s.ref
+      WHERE s.missing=0 AND s.artist IS NOT NULL AND s.artist<>''
+        AND NOT EXISTS (SELECT 1 FROM artist_song_map m
+                         WHERE m.source_key=s.source_key AND m.ref=s.ref AND m.role='main')
+        $fallback
+    ''', ignore.args)) {
+    final raw = r['raw'] as String;
+    final sec = (r['play_sec'] as num).toInt();
+    final dur = (r['duration'] as num?)?.toInt();
+    (weights[raw] ??= <num>[]).add((r['factor'] as num).toDouble());
+    (playSecs[raw] ??= <num>[]).add(sec);
+    (playCounts[raw] ??= <num>[]).add(playCountOf(sec, dur));
+    if (dur != null) (durations[raw] ??= <num>[]).add(dur);
+  }
   return [
     for (final r in rs)
       Artist(
@@ -4316,6 +4411,12 @@ List<Artist> identityFallbackGroupsOf(
         songCount: r['n'] as int,
         albumCount: r['al'] as int,
         coverPath: r['c'] as String?,
+        stats: CollectionStats.fromValues(
+          weights: weights[r['raw']],
+          playSecs: playSecs[r['raw']],
+          playCounts: playCounts[r['raw']],
+          durations: durations[r['raw']],
+        ),
       ),
   ];
 }

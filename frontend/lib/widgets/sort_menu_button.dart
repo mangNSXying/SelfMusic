@@ -15,7 +15,7 @@ import '../theme/app_spacing.dart';
 /// 不再手写 Overlay 坐标。
 ///
 /// [scope] 决定可选字段：歌曲类内容页给权重/播放时长/播放次数/时长，
-/// 集合类内容页给曲数。
+/// 集合类内容页给曲数，专辑/歌手额外给歌曲统计中位数。
 class SortMenuButton extends StatelessWidget {
   final CollectionSort value;
   final SortScope scope;
@@ -29,20 +29,33 @@ class SortMenuButton extends StatelessWidget {
   });
 
   /// 弹窗展示的字段（取升序代表项，方向由图标表达）。
-  List<CollectionSort> get _fields => [
-        CollectionSort.defaultOrder,
-        CollectionSort.charAsc,
-        if (scope == SortScope.songs) ...[
+  List<CollectionSort> get _fields {
+    final extra = switch (scope) {
+      SortScope.songs => [
           CollectionSort.artistAsc,
           CollectionSort.albumAsc,
           CollectionSort.weightAsc,
           CollectionSort.playTimeAsc,
           CollectionSort.playCountAsc,
           CollectionSort.durationAsc,
-        ] else ...[
+        ],
+      SortScope.collections => [
           CollectionSort.countAsc,
         ],
-      ];
+      SortScope.collectionsWithStats => [
+          CollectionSort.countAsc,
+          CollectionSort.weightAsc,
+          CollectionSort.playTimeAsc,
+          CollectionSort.playCountAsc,
+          CollectionSort.durationAsc,
+        ],
+    };
+    return [
+      CollectionSort.defaultOrder,
+      CollectionSort.charAsc,
+      ...extra,
+    ];
+  }
 
   /// 当前值归到「字段 + 方向」（默认排序没有字段概念，单独处理）。
   (CollectionSort?, bool) get _selected {

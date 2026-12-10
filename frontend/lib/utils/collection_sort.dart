@@ -1,3 +1,4 @@
+import '../models/collection_stats.dart';
 import '../models/song.dart';
 import 'enum_parse.dart';
 import 'play_stats.dart';
@@ -9,6 +10,9 @@ import 'zh_variant.dart';
 /// 改进.txt：新增「播放时长 / 播放次数 / 歌曲时长」（歌曲类内容页）与「曲数」
 /// （歌单/播放源/专辑/歌手）。播放次数不落库，由累计播放秒数派生
 /// （见 [play_stats.playCountOf]），所以排序口径与展示口径永远一致。
+///
+/// 专辑/歌手页另支持按成员歌曲的统计中位数排序（权重/播放时长/播放次数/时长），
+/// 口径见 [CollectionStats]。
 enum CollectionSort {
   defaultOrder,
   charAsc,
@@ -35,8 +39,12 @@ enum SortScope {
   /// 播放时长、播放次数、时长。
   songs,
 
-  /// 集合类内容页（歌单 / 播放源 / 专辑 / 歌手）：字符、曲数。
+  /// 无歌曲统计的集合页（歌单 / 播放源）：字符、曲数。
   collections,
+
+  /// 有歌曲统计的集合页（专辑 / 歌手）：字符、曲数，以及成员歌曲的
+  /// 权重/播放时长/播放次数/时长中位数。
+  collectionsWithStats,
 }
 
 extension CollectionSortX on CollectionSort {
@@ -113,11 +121,12 @@ extension CollectionSortX on CollectionSort {
         CollectionSort.defaultOrder => CollectionSort.defaultOrder,
       };
 
-  /// 是否权重排序（仅歌曲类内容页可用）。
+  /// 是否权重排序（歌曲页按单曲权重，专辑/歌手页按组内中位数）。
   bool get isWeight =>
       this == CollectionSort.weightAsc || this == CollectionSort.weightDesc;
 
-  /// 是否播放统计类排序（播放时长/播放次数/时长；仅歌曲类内容页）。
+  /// 是否播放统计类排序（播放时长/播放次数/时长；歌曲页按单曲，
+  /// 专辑/歌手页按组内中位数）。
   bool get isPlayStat => switch (this) {
         CollectionSort.playTimeAsc ||
         CollectionSort.playTimeDesc ||
@@ -140,6 +149,13 @@ extension CollectionSortX on CollectionSort {
           this == CollectionSort.defaultOrder ||
               this == CollectionSort.charAsc ||
               this == CollectionSort.charDesc ||
+              isCount,
+        SortScope.collectionsWithStats =>
+          this == CollectionSort.defaultOrder ||
+              this == CollectionSort.charAsc ||
+              this == CollectionSort.charDesc ||
+              isWeight ||
+              isPlayStat ||
               isCount,
       };
 
@@ -185,14 +201,19 @@ List<T> sortByChars<T>(List<T> items, String Function(T) nameOf, bool desc,
   return list;
 }
 
-/// 非歌曲列表的排序入口（歌单/播放源/专辑/歌手：字符或曲数；默认排序保持原序）。
+/// 非歌曲列表的排序入口（歌单/播放源/专辑/歌手：字符、曲数、
+/// 专辑/歌手的歌曲统计中位数；默认排序保持原序）。
 ///
-/// [countOf] 提供曲数（界面显示的曲数口径）；未提供时曲数排序退化为原序。
+/// [countOf] 提供曲数（界面显示的曲数口径）；[statsOf] 提供组内歌曲统计的
+/// 中位数（[CollectionStats]）。未提供对应回调时该排序退化为原序。
+/// 统计项空值恒排最后（与歌曲排序同口径），同值按名称；
 /// [zhAware] 同 [sortByChars]：元数据集合（专辑/歌手）按显示字形排序，
 /// 用户内容（歌单/播放源）保持原文。
 List<T> sortByCollection<T>(List<T> items, CollectionSort sort,
     String Function(T) nameOf,
-    {int Function(T)? countOf, bool zhAware = true}) {
+    {int Function(T)? countOf,
+    CollectionStats? Function(T)? statsOf,
+    bool zhAware = true}) {
   switch (sort) {
     case CollectionSort.charAsc:
       return sortByChars(items, nameOf, false, zhAware: zhAware);
@@ -212,6 +233,44 @@ List<T> sortByCollection<T>(List<T> items, CollectionSort sort,
         final c = desc
             ? countOf(b).compareTo(countOf(a))
             : countOf(a).compareTo(countOf(b));
+        if (c != 0) return c;
+        return keyOf(a).compareTo(keyOf(b));
+      });
+      return list;
+    case CollectionSort.weightAsc:
+    case CollectionSort.weightDesc:
+    case CollectionSort.playTimeAsc:
+    case CollectionSort.playTimeDesc:
+    case CollectionSort.playCountAsc:
+    case CollectionSort.playCountDesc:
+    case CollectionSort.durationAsc:
+    case CollectionSort.durationDesc:
+      if (statsOf == null) return items;
+      final list = List<T>.of(items);
+      String keyOf(T e) {
+        final raw = nameOf(e);
+        return (zhAware ? zhDisplay(raw) : raw).toLowerCase();
+      }
+
+      num? valueOf(T e) {
+        final s = statsOf(e);
+        if (s == null) return null;
+        return switch (sort) {
+          CollectionSort.weightAsc ||
+          CollectionSort.weightDesc =>
+            s.weight,
+          CollectionSort.playTimeAsc ||
+          CollectionSort.playTimeDesc =>
+            s.playSec,
+          CollectionSort.playCountAsc ||
+          CollectionSort.playCountDesc =>
+            s.playCount,
+          _ => s.duration,
+        };
+      }
+
+      list.sort((a, b) {
+        final c = _cmpNum(valueOf(a), valueOf(b), sort.isDesc);
         if (c != 0) return c;
         return keyOf(a).compareTo(keyOf(b));
       });
