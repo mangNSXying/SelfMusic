@@ -172,7 +172,7 @@ class _SettingsListState extends State<_SettingsList> {
         Expanded(
           child: _query.isEmpty
               ? ListView(
-                  padding: const EdgeInsets.symmetric(vertical: kSpace4),
+                  padding: kSidebarRowInset.add(const EdgeInsets.symmetric(vertical: kSpace4)),
                   children: [
                     for (final item in SettingsItem.values)
                       ListTile(
@@ -197,8 +197,9 @@ class _SettingsListState extends State<_SettingsList> {
   Widget _buildResults(
       BuildContext context, List<SettingsSearchEntry> results) {
     if (results.isEmpty) {
+      // 与行签同一条左缘：行签内缩 8 + 行内边距 16 = 24。
       return Padding(
-        padding: const EdgeInsets.fromLTRB(kSpace16, kSpace16, kSpace16, 0),
+        padding: const EdgeInsets.fromLTRB(kSpace24, kSpace16, kSpace24, 0),
         child: Text(
           '没有匹配设置',
           style: TextStyle(
@@ -210,7 +211,7 @@ class _SettingsListState extends State<_SettingsList> {
       );
     }
     return ListView(
-      padding: const EdgeInsets.symmetric(vertical: kSpace4),
+      padding: kSidebarRowInset.add(const EdgeInsets.symmetric(vertical: kSpace4)),
       children: [
         for (final entry in results)
           ListTile(
@@ -241,6 +242,17 @@ class _SettingsListState extends State<_SettingsList> {
   }
 }
 
+/// 侧栏行的左右内缩。
+///
+/// 与内容页列表同一思路：行的高亮/选中是圆角块，贴到面板边缘会被裁掉、也读
+/// 不出"这是一块"。侧栏固定 [kSidebarWidth] 宽（宽窄窗口都是 260），所以不像
+/// 内容页那样按窗口宽窄切换，用固定值。
+///
+/// 取 8 是为了让行签和上方搜索框的图标对齐：搜索框外边距 12 + 图标内边距 12
+/// = 24；行签 8 + `ListTile` 的 16 = 24。
+const EdgeInsets kSidebarRowInset =
+    EdgeInsets.symmetric(horizontal: kSpace8);
+
 class _BottomBar extends StatelessWidget {
   final ThemeProvider theme;
   const _BottomBar({required this.theme});
@@ -248,51 +260,55 @@ class _BottomBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = theme.isDark;
-    return Column(
-      children: [
-        ListTile(
-          dense: true,
-          leading: const Icon(Icons.bar_chart_outlined),
-          title: const Text('歌曲信息'),
-          subtitle: const Text('歌曲信息统计与分布', style: TextStyle(fontSize: 11)),
-          onTap: () {
-            Haptics.fire(HapticStrength.selection);
-            // 移动端先收起抽屉，再打开内容区工具页。
-            if (!isWideWindow(MediaQuery.sizeOf(context))) {
-              Scaffold.of(context).closeDrawer();
-            }
-            context
-                .read<NavigationProvider>()
-                .openLibraryInfo(LibraryInfoPage.overview);
-          },
-        ),
-        ListTile(
-          dense: true,
-          leading: const Icon(Icons.info_outline),
-          title: const Text('关于软件'),
-          subtitle: const Text('版本与反馈', style: TextStyle(fontSize: 11)),
-          onTap: () {
-            Haptics.fire(HapticStrength.selection);
-            // 移动端先收起抽屉，再打开内容区工具页。
-            if (!isWideWindow(MediaQuery.sizeOf(context))) {
-              Scaffold.of(context).closeDrawer();
-            }
-            context.read<NavigationProvider>().openAbout();
-          },
-        ),
-        ListTile(
-          dense: true,
-          leading: Icon(_iconFor(theme.mode)),
-          title: Text(_labelFor(theme.mode, isDark)),
-          onTap: theme.cycleMode,
-        ),
-        ListTile(
-          dense: true,
-          leading: const Icon(Icons.logout),
-          title: const Text('退出'),
-          onTap: () => confirmExitApp(context),
-        ),
-      ],
+    return Padding(
+      // 与上方设置列表同一条内缩：同一面板里不能有两种左缘。
+      padding: kSidebarRowInset,
+      child: Column(
+        children: [
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.bar_chart_outlined),
+            title: const Text('歌曲信息'),
+            subtitle: const Text('歌曲信息统计与分布', style: TextStyle(fontSize: 11)),
+            onTap: () {
+              Haptics.fire(HapticStrength.selection);
+              // 移动端先收起抽屉，再打开内容区工具页。
+              if (!isWideWindow(MediaQuery.sizeOf(context))) {
+                Scaffold.of(context).closeDrawer();
+              }
+              context
+                  .read<NavigationProvider>()
+                  .openLibraryInfo(LibraryInfoPage.overview);
+            },
+          ),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.info_outline),
+            title: const Text('关于软件'),
+            subtitle: const Text('版本与反馈', style: TextStyle(fontSize: 11)),
+            onTap: () {
+              Haptics.fire(HapticStrength.selection);
+              // 移动端先收起抽屉，再打开内容区工具页。
+              if (!isWideWindow(MediaQuery.sizeOf(context))) {
+                Scaffold.of(context).closeDrawer();
+              }
+              context.read<NavigationProvider>().openAbout();
+            },
+          ),
+          ListTile(
+            dense: true,
+            leading: Icon(_iconFor(theme.mode)),
+            title: Text(_labelFor(theme.mode, isDark)),
+            onTap: theme.cycleMode,
+          ),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.logout),
+            title: const Text('退出'),
+            onTap: () => confirmExitApp(context),
+          ),
+        ],
+      ),
     );
   }
 }

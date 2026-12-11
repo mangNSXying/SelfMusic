@@ -73,6 +73,26 @@ double rowListInsetOf(BuildContext context) =>
 EdgeInsets rowListPaddingOf(BuildContext context) =>
     EdgeInsets.symmetric(horizontal: rowListInsetOf(context));
 
+/// 列表行的排版密度：固定行高必须按 `ListTile` 的**标准**口径排。
+///
+/// `ListTile` 的内部排版吃 `visualDensity`，而主题不设值时取平台默认——桌面端
+/// 是 `VisualDensity.compact`（垂直 -2，`baseSizeAdjustment.dy` 为 -4）。它会
+/// 把两行行的基线按 68 布局、副标题再单独上移 4px。我们的行高却是固定的
+/// [kRowHeight] = 72，于是内容整体被顶到偏上（实测图标 -4px、文本块 -1.5px），
+/// 选中/当前行的圆角底色看上去上下不居中（见 `screenshot`/图标中心）。
+///
+/// 行高既然是 72，就按 72 排：压成 [VisualDensity.standard]，并用
+/// `minTileHeight` 把目标高度也钉在行高上——否则单行行（只有 title）会按标准
+/// 的 56 排，在 72 的行里反而偏上 8px。
+///
+/// 只作用于这三个列表外壳：侧栏/弹窗里的紧凑行仍走平台默认密度。
+Widget _rowLayout({required double? minHeight, required Widget child}) =>
+    ListTileTheme.merge(
+      visualDensity: VisualDensity.standard,
+      minTileHeight: minHeight,
+      child: child,
+    );
+
 /// 固定行高列表外壳：统一 `itemExtent`、末行不带分隔线、可选下拉刷新。
 ///
 /// [itemBuilder] 只负责行本体，分隔线与行高由外壳统一提供。
@@ -130,8 +150,9 @@ class RowList extends StatelessWidget {
         ],
       ),
     );
-    if (onRefresh == null) return list;
-    return RefreshIndicator(onRefresh: onRefresh!, child: list);
+    final themed = _rowLayout(minHeight: rowHeight, child: list);
+    if (onRefresh == null) return themed;
+    return RefreshIndicator(onRefresh: onRefresh!, child: themed);
   }
 }
 
@@ -196,8 +217,9 @@ class VariableRowList extends StatelessWidget {
         ],
       ),
     );
-    if (onRefresh == null) return list;
-    return RefreshIndicator(onRefresh: onRefresh!, child: list);
+    final themed = _rowLayout(minHeight: null, child: list);
+    if (onRefresh == null) return themed;
+    return RefreshIndicator(onRefresh: onRefresh!, child: themed);
   }
 }
 
@@ -238,19 +260,22 @@ class SliverRowList extends StatelessWidget {
     final last = count - 1;
     final inset = this.inset ?? rowListPaddingOf(context);
     final pad = inset.horizontal / 2;
-    return SliverFixedExtentList(
-      itemExtent: rowHeight + kRowSeparatorHeight,
-      delegate: SliverChildBuilderDelegate(
-        (c, i) => Column(
-          children: [
-            SizedBox(
-              height: rowHeight,
-              child: Padding(padding: inset, child: itemBuilder(c, i)),
-            ),
-            if (i != last) rowSeparator(c, indent: dividerIndent - pad),
-          ],
+    return _rowLayout(
+      minHeight: rowHeight,
+      child: SliverFixedExtentList(
+        itemExtent: rowHeight + kRowSeparatorHeight,
+        delegate: SliverChildBuilderDelegate(
+          (c, i) => Column(
+            children: [
+              SizedBox(
+                height: rowHeight,
+                child: Padding(padding: inset, child: itemBuilder(c, i)),
+              ),
+              if (i != last) rowSeparator(c, indent: dividerIndent - pad),
+            ],
+          ),
+          childCount: count,
         ),
-        childCount: count,
       ),
     );
   }

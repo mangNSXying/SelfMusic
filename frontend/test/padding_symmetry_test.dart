@@ -104,6 +104,39 @@ void main() {
             '侧栏不应单独覆盖 verticalPadding');
   });
 
+  testWidgets('侧栏行左右内缩对称，且与底栏同一条左缘', (tester) async {
+    final nav = NavigationProvider();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<NavigationProvider>.value(value: nav),
+          ChangeNotifierProvider<ThemeProvider>.value(
+              value: ThemeProvider(autoLoad: false)),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.build().themeData,
+          home: const Scaffold(body: Sidebar()),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // 设置列表的第一行（侧栏底部还有 4 行常驻动作）。
+    final rows = tester.widgetList<ListTile>(find.byType(ListTile)).length;
+    final first = tester.getRect(find.byType(ListTile).first);
+    final bottom = tester.getRect(find.byType(ListTile).last);
+    final panel = tester.getRect(find.byType(Sidebar));
+
+    expect(first.left - panel.left, kSidebarRowInset.left,
+        reason: '行签距面板左缘应为 ${kSidebarRowInset.left}');
+    expect(panel.right - first.right, kSidebarRowInset.right,
+        reason: '行签距面板右缘应与左侧对称');
+    expect(bottom.left, first.left,
+        reason: '底部动作行与设置行必须同一条左缘（同一面板两种左缘很难看）');
+    expect(rows, greaterThan(1));
+  });
+
   test('列表行的水平内边距左右对称', () {
     final padding = AppTheme.build().themeData.listTileTheme.contentPadding;
     expect(padding, isNotNull,
