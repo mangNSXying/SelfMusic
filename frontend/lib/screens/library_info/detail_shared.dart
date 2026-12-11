@@ -424,34 +424,6 @@ class CoverageGrid extends StatelessWidget {
 String infoCountLabel(int got, int total, String unit) =>
     '$got $unit · ${infoPercent(got, total)}';
 
-/// 统一搜索框。
-class LibrarySearchField extends StatelessWidget {
-  final TextEditingController controller;
-  final String hint;
-  final ValueChanged<String> onChanged;
-
-  const LibrarySearchField({
-    super.key,
-    required this.controller,
-    required this.hint,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return TextField(
-      controller: controller,
-      decoration: InputDecoration(
-        prefixIcon: const Icon(Icons.search),
-        hintText: hint,
-        isDense: true,
-        border: const OutlineInputBorder(),
-      ),
-      onChanged: onChanged,
-    );
-  }
-}
-
 class _InfoPill extends StatelessWidget {
   final IconData icon;
   final String text;

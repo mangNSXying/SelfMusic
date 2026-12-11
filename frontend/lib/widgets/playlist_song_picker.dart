@@ -15,7 +15,7 @@ import 'corner_add_button.dart';
 import 'draggable_sheet.dart';
 import 'list_selection.dart';
 import 'row_list.dart';
-import 'search_field.dart';
+import 'search_input.dart';
 import 'section_title.dart' show secondaryTextStyle;
 import 'song_row_view.dart';
 import 'song_tile.dart';
@@ -228,11 +228,14 @@ class _PlaylistSongPickerState extends State<_PlaylistSongPicker> {
             scrollCtrl: widget.scrollCtrl,
           ),
           if (lib.loading) const LinearProgressIndicator(minHeight: 2),
-          SearchField(
-            controller: _searchCtrl,
-            hintText: '搜索曲库添加歌曲',
-            query: _query,
-            onChanged: (v) => setState(() => _query = v),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(kSpace12, 0, kSpace12, kSpace8),
+            child: SearchInput(
+              controller: _searchCtrl,
+              hintText: '搜索曲库添加歌曲',
+              radius: kRadiusPill,
+              onChanged: (v) => setState(() => _query = v),
+            ),
           ),
           Expanded(child: _body(lib, display, format)),
           SafeArea(

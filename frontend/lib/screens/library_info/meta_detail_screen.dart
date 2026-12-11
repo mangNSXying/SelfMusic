@@ -5,6 +5,7 @@ import '../../data/local/local_index.dart';
 import '../../layout/screen_metrics.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../utils/zh_variant.dart';
+import '../../widgets/search_input.dart';
 import '../../widgets/resizable_paginated_table.dart';
 import '../../widgets/table_columns.dart';
 import '../../widgets/table_mode_toggle.dart';
@@ -244,9 +245,9 @@ class _MetaDetailScreenState extends State<MetaDetailScreen>
       // 表格态铺满内容区（14 列需要横向空间）；卡片态仍按 1080 居中。
       maxWidth: showTable ? null : kInfoContentMaxWidth,
       toolbar: LibraryDetailToolbar(
-        search: LibrarySearchField(
+        search: SearchInput(
           controller: _searchCtrl,
-          hint: '按歌曲名 / 歌手 / 专辑过滤',
+          hintText: '按歌曲名 / 歌手 / 专辑过滤',
           onChanged: (v) => setState(() => _query = v),
         ),
         actions: [

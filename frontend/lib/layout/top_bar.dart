@@ -7,18 +7,13 @@ import '../theme/app_theme.dart';
 import '../utils/motion.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_surfaces.dart';
-import '../widgets/section_title.dart' show secondaryTextStyle;
-
-/// 顶栏搜索框的最大宽度。
-///
-/// 不封顶时它是 `Expanded`，窗口越宽拉得越长：超宽窗口上输入框横跨半屏，
-/// 提示语和光标离得老远，读起来别扭。封顶后保持一个可读的行长并居中。
-const double kTopSearchMaxWidth = 560;
+import '../widgets/search_input.dart';
 
 /// 顶栏搜索框右侧的镜像占位宽（左侧汉堡按钮为 IconButton 默认 48 命中区）。
 ///
 /// 居中靠「两侧等宽」实现：只封顶不补占位时，输入框会在按钮右侧的剩余
-/// 空间里居中，视觉上整体偏右半个按钮宽。
+/// 空间里居中，视觉上整体偏右半个按钮宽。封顶宽度本身由 [SearchInput]
+/// 统一提供（[kSearchInputMaxWidth]）。
 const double kTopSearchSideSlot = 48;
 
 /// 顶栏：上层 = 汉堡 + 搜索框（提示语随当前区域变化）；下层 = 导航（歌单/喜欢/播放源/歌曲/专辑/歌手）。
@@ -190,7 +185,7 @@ class _UpperRowState extends State<_UpperRow> {
         // 看起来整体偏右半个按钮宽。窄屏补上会白占宽度，所以只在
         // 输入框已达上限（窗口够宽）时才补。
         final capSearch = constraints.maxWidth >=
-            kTopSearchMaxWidth + 2 * (kTopSearchSideSlot + kSpace4);
+            kSearchInputMaxWidth + 2 * (kTopSearchSideSlot + kSpace4);
         return Row(
           children: [
             IconButton(
@@ -199,67 +194,22 @@ class _UpperRowState extends State<_UpperRow> {
                 onPressed: widget.onSidebarToggle),
             const SizedBox(width: kSpace4),
             Expanded(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints:
-                      const BoxConstraints(maxWidth: kTopSearchMaxWidth),
-                  child: TextField(
-                    controller: _searchCtrl,
-                    focusNode: _searchFocus,
-                    onChanged: (v) => nav.setSearch(v),
-                    onSubmitted: (v) {
-                      nav.setSearch(v);
-                      // 键盘「搜索/完成」视为手动收起输入框 → 失焦（焦点保持仅限搜索期）。
-                      _searchFocus.unfocus();
-                    },
-                    onTapOutside: (_) => _searchFocus.unfocus(),
-                    textAlignVertical: TextAlignVertical.center,
-                    textInputAction: TextInputAction.search,
-                    // 输入文字保持默认字号（不覆盖）；提示语 13 比它小一档。
-                    //
-                    // 这里必须显式给 `style` 一个**非空**的样式：Material 用输入
-                    // 文字的 font metrics 定位提示语，`style` 为 null 时它回退到
-                    // 主题的 `bodyLarge`（其 fontSize 为 null，实际落到引擎默认 14），
-                    // 提示语字号一变，两者行高就不再一致。
-                    //
-                    // 已知限制：提示语比输入文字小，就会有约 (字号差 × 1px) 的竖直
-                    // 偏移。实测 14/13 差 1px、14/13.5 才完全抵消；要彻底归零就得
-                    // 让两者同字号。这里选择保留 1px 差以换取「提示语更小」的层次。
-                    style: const TextStyle(fontSize: 14),
-                    decoration: InputDecoration(
-                      hintText: hint,
-                      // 提示语比输入文字小一档，层次更清楚。
-                      hintStyle: secondaryTextStyle(context, fontSize: 13),
-                      // 图标自带左右内边距：这是唯一能同时撑开「字段→图标」与
-                      // 「图标→文字」的办法。`prefixIcon` 存在时 `contentPadding`
-                      // 的横向值会被忽略（实测 h12 与 h0 的图标→文字都是 4px），
-                      // 而放大 `prefixIconConstraints` 只会把图标整体右移、间隙不变。
-                      prefixIcon: const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: kSpace12),
-                        child: Icon(Icons.search),
-                      ),
-                      prefixIconConstraints:
-                          const BoxConstraints(minHeight: kSpace24),
-                      isDense: true,
-                      // 横向保留 12：它管的是**无图标一侧**（右侧清除按钮/文字右缘），
-                      // 与上面的图标内边距配合，使输入框左右两端都有留白。
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: kSpace12, vertical: kSpace8),
-                      suffixIcon: _searchCtrl.text.isEmpty
-                          ? null
-                          : IconButton(
-                              icon: const Icon(Icons.clear, size: 18),
-                              tooltip: '清空搜索',
-                              onPressed: () {
-                                // 仅清空并保持焦点（手动去焦用键盘收起/点击别处）。
-                                _searchCtrl.clear();
-                                nav.clearSearch();
-                                _searchFocus.requestFocus();
-                              },
-                            ),
-                    ),
-                  ),
-                ),
+              child: SearchInput(
+                controller: _searchCtrl,
+                focusNode: _searchFocus,
+                hintText: hint,
+                // 顶栏是全局搜索入口，字号比列表内的搜索框大一档。
+                fontSize: 14,
+                onChanged: nav.setSearch,
+                onSubmitted: (v) {
+                  nav.setSearch(v);
+                  // 键盘「搜索/完成」视为手动收起输入框 → 失焦（焦点保持仅限搜索期）。
+                  _searchFocus.unfocus();
+                },
+                onTapOutside: (_) => _searchFocus.unfocus(),
+                // 清空后保持焦点，接着输入（手动去焦用键盘收起/点击别处）。
+                keepFocusOnClear: true,
+                onClear: nav.clearSearch,
               ),
             ),
             if (capSearch) ...[

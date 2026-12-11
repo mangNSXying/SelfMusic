@@ -9,6 +9,7 @@ import '../theme/app_surfaces.dart';
 import '../theme/theme_provider.dart';
 import '../utils/app_exit.dart';
 import 'screen_metrics.dart';
+import '../widgets/search_input.dart';
 import '../theme/app_spacing.dart';
 
 /// 侧边导航栏：主要承载设置分区 + 底部明暗切换/退出。
@@ -160,34 +161,11 @@ class _SettingsListState extends State<_SettingsList> {
         Padding(
           padding:
               const EdgeInsets.fromLTRB(kSpace12, kSpace8, kSpace12, kSpace4),
-          child: TextField(
+          child: SearchInput(
             controller: _searchCtrl,
+            hintText: '搜索设置',
             onChanged: _onQueryChanged,
-            // 与提示语同字号：两者行高一致才能精确居中。
-            style: const TextStyle(fontSize: 13),
-            decoration: InputDecoration(
-              hintText: '搜索设置',
-              // 图标自带左右内边距：`prefixIcon` 存在时 contentPadding 的
-              // 横向值会被忽略，只能靠图标自身的 padding 撑开间隙。
-              prefixIcon: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: kSpace8),
-                child: Icon(Icons.search, size: 18),
-              ),
-              prefixIconConstraints: const BoxConstraints(minHeight: 24),
-              suffixIcon: _query.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: '清除',
-                      icon: const Icon(Icons.close, size: 18),
-                      onPressed: _clearSearch,
-                    ),
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                  horizontal: kSpace12, vertical: kSpace12),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(kRadius8),
-              ),
-            ),
+            onClear: _clearSearch,
           ),
         ),
         const SizedBox(height: kSpace4),

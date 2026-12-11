@@ -7,6 +7,7 @@ import '../../providers/direct_source_manager.dart';
 import '../../utils/play_progress.dart';
 import '../../utils/play_stats.dart';
 import '../../utils/zh_variant.dart';
+import '../../widgets/search_input.dart';
 import '../../widgets/resizable_paginated_table.dart';
 import '../../widgets/table_columns.dart';
 import '../../widgets/table_mode_toggle.dart';
@@ -263,9 +264,9 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
         summary: '共 ${all.length} 首 · '
             '累计 ${totalCount.toStringAsFixed(1)} 次 · '
             '${playSecLabel(totalSec)}',
-        search: LibrarySearchField(
+        search: SearchInput(
           controller: _searchCtrl,
-          hint: '按歌曲名 / 歌手过滤',
+          hintText: '按歌曲名 / 歌手过滤',
           onChanged: (v) => setState(() => _query = v),
         ),
         actions: [

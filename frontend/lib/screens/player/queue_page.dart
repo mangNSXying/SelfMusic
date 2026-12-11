@@ -20,7 +20,7 @@ import '../../widgets/list_selection.dart';
 import '../../widgets/locate_current_button.dart';
 import '../../widgets/row_list.dart';
 import '../../widgets/selection_bar.dart';
-import '../../widgets/search_field.dart';
+import '../../widgets/search_input.dart';
 import '../../widgets/song_list.dart';
 import '../../widgets/song_list_locator.dart';
 import '../../widgets/queue_song_tile.dart';
@@ -338,11 +338,14 @@ class _QueuePageState extends State<QueuePage> {
         ],
       );
     }
-    return SearchField(
-      controller: _search,
-      hintText: '搜索当前队列',
-      query: _query,
-      onChanged: (v) => setState(() => _query = v),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(kSpace12, 0, kSpace12, kSpace8),
+      child: SearchInput(
+        controller: _search,
+        hintText: '搜索当前队列',
+        radius: kRadiusPill,
+        onChanged: (v) => setState(() => _query = v),
+      ),
     );
   }
 

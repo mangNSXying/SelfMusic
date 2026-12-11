@@ -8,6 +8,7 @@ import '../../data/local/local_index.dart';
 import '../../layout/screen_metrics.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../utils/zh_variant.dart';
+import '../../widgets/search_input.dart';
 import '../../widgets/resizable_paginated_table.dart';
 import '../../widgets/table_columns.dart';
 import '../../widgets/table_mode_toggle.dart';
@@ -223,9 +224,9 @@ class _ArtistDetailScreenState extends State<ArtistDetailScreen>
     return LibraryInfoPane(
       maxWidth: showTable ? null : kInfoContentMaxWidth,
       toolbar: LibraryDetailToolbar(
-        search: LibrarySearchField(
+        search: SearchInput(
           controller: _searchCtrl,
-          hint: '按歌手名过滤',
+          hintText: '按歌手名过滤',
           onChanged: (v) => setState(() => _query = v),
         ),
         actions: [

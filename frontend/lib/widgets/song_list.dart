@@ -18,7 +18,7 @@ import '../utils/song_search.dart';
 import 'app_dialog_actions.dart';
 import 'header_action_button.dart';
 import 'list_selection.dart';
-import 'search_field.dart';
+import 'search_input.dart';
 import 'selection_bar.dart';
 import 'song_collection_view.dart';
 import 'song_selection_actions.dart';
@@ -361,11 +361,14 @@ class _SongListState extends State<SongList> {
         ),
         // 歌单页自带搜索框（内容区详情跟随全局搜索框，不重复渲染）。
         if (!widget.globalSearch)
-          SearchField(
-            controller: _searchCtrl,
-            hintText: '搜索当前歌单',
-            query: _localQuery,
-            onChanged: (v) => setState(() => _localQuery = v),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(kSpace12, 0, kSpace12, kSpace8),
+            child: SearchInput(
+              controller: _searchCtrl,
+              hintText: '搜索当前歌单',
+              radius: kRadiusPill,
+              onChanged: (v) => setState(() => _localQuery = v),
+            ),
           ),
         Expanded(
           child: SongCollectionView(
