@@ -505,9 +505,22 @@ class _WheelPickerDialogState<T> extends State<_WheelPickerDialog<T>> {
   Widget _buildInlineInput(int column) {
     final input = widget.columns[column].input!;
     final cs = Theme.of(context).colorScheme;
+    final unitStyle = TextStyle(fontSize: 11, color: cs.onSurfaceVariant);
+    final hasUnit = input.unit.isNotEmpty;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (hasUnit) ...[
+          // 单位是右侧后缀，不能把数字挤偏：左侧放一个等宽不可见占位，
+          // 让中间输入框本身对齐列中心（数字才是视觉主体）。
+          ExcludeSemantics(
+            child: Opacity(
+              opacity: 0,
+              child: Text(input.unit, style: unitStyle),
+            ),
+          ),
+          const SizedBox(width: kSpace4),
+        ],
         SizedBox(
           width: 92,
           height: 40,
@@ -548,14 +561,10 @@ class _WheelPickerDialogState<T> extends State<_WheelPickerDialog<T>> {
             },
           ),
         ),
-        if (input.unit.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(left: kSpace4),
-            child: Text(
-              input.unit,
-              style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
-            ),
-          ),
+        if (hasUnit) ...[
+          const SizedBox(width: kSpace4),
+          Text(input.unit, style: unitStyle),
+        ],
       ],
     );
   }

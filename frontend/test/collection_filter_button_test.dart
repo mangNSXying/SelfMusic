@@ -41,6 +41,32 @@ void main() {
     expect(changed, isNull);
   });
 
+  testWidgets('内联输入带单位时数字仍对齐列中心', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => Center(
+            child: ElevatedButton(
+              onPressed: () => showCollectionFilterRangeDialog(
+                context,
+                metric: CollectionFilterMetric.playCount,
+              ),
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+
+    // 单位「次」只作右侧后缀，不能把数字挤偏：输入框中心应与列标题中心一致。
+    final header = tester.getCenter(find.text('最小'));
+    final input = tester.getCenter(find.byType(TextField).first);
+    expect(input.dx, closeTo(header.dx, 0.5));
+    expect(find.text('次'), findsNWidgets(4)); // 两个单位 ×（可见 + 布局占位）
+  });
+
   testWidgets('点指标打开双列内联输入的范围弹窗', (tester) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
