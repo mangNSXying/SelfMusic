@@ -269,6 +269,7 @@ class AppSheetTitleBar extends StatelessWidget {
     required this.title,
     required this.count,
     this.unit = '首',
+    this.countLabel,
     this.leading,
     this.showClose = true,
     this.trailing,
@@ -278,6 +279,10 @@ class AppSheetTitleBar extends StatelessWidget {
   final String title;
   final int count;
   final String unit;
+
+  /// 计数行文案覆盖（如队列窗口的「第 500 / 1000 首」）；为空时按
+  /// [count]/[unit] 显示「共 N 首歌曲」。
+  final String? countLabel;
 
   /// 计数行行尾控件（如「定位当前曲」）；为空时右侧留常规内边距。
   final Widget? trailing;
@@ -392,6 +397,7 @@ class AppSheetTitleBar extends StatelessWidget {
             CountHeader(
               count: count,
               unit: unit,
+              label: countLabel,
               trailing: trailing,
               scrollCtrl: scrollCtrl,
             ),

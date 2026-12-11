@@ -111,8 +111,8 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(QueuePanel), findsOneWidget);
     expect(find.text('播放队列'), findsOneWidget);
-    // 计数栏：与窄屏窗口一致，显示队列真实长度。
-    expect(find.text('共 3 首歌曲'), findsOneWidget);
+    // 计数栏：与窄屏窗口一致，显示 1 基播放位置（当前第 1 / 共 3 首）。
+    expect(find.text('第 1 / 3 首'), findsOneWidget);
     expect(tester.getSize(find.byType(QueuePanel)).width, kQueuePanelWidth);
     // 三列条总高 = 内容条高 + 悬浮卡片留白（左右各 kMiniCardMargin，
     // 上 kMiniCardMarginTop、下 kMiniCardMargin）。卡片必须与边缘脱开，

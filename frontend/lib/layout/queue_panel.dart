@@ -13,6 +13,7 @@ import 'screen_metrics.dart';
 import '../widgets/draggable_sheet.dart';
 import '../widgets/row_list.dart';
 import '../widgets/song_list.dart';
+import '../widgets/queue_position.dart';
 import '../widgets/queue_song_tile.dart';
 import '../widgets/song_row_view.dart';
 import '../theme/app_spacing.dart';
@@ -180,6 +181,7 @@ class _QueueSheetContentState extends State<_QueueSheetContent> {
             child: AppSheetTitleBar(
               title: '播放队列',
               count: queue.length,
+              countLabel: queuePositionLabel(currentIndex, queue.length),
               scrollCtrl: widget.scrollCtrl,
               trailing: LocateCurrentButton(
                 onPressed: queue.isEmpty ? null : _jumpToCurrent,
@@ -339,6 +341,7 @@ class _QueuePanelState extends State<QueuePanel> {
               // 计数栏：与窄屏窗口标题栏同一组件（[CountHeader]）。
               CountHeader(
                 count: queue.length,
+                label: queuePositionLabel(player.currentIndex, queue.length),
                 scrollCtrl: _scroll,
                 trailing: LocateCurrentButton(
                   onPressed: queue.isEmpty ? null : _jumpToCurrent,
