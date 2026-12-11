@@ -11,6 +11,13 @@ import '../theme/app_spacing.dart';
 class AppColorPalette {
   final Color background;
   final Color surface;
+
+  /// 输入框/搜索框底色：在 [surface] 上再淡一档。
+  ///
+  /// [surface] 带约 5% 强调色，小面积看着清爽，但输入框面积大、又是浅底上的
+  /// 一整块，那个色相会明显偏绿/偏主题色。这里把强调色降到约 2%（深色约一半），
+  /// 保留一点整体感又不抢眼。
+  final Color fieldSurface;
   final Color accent;
   final Color onAccent;
   final Color textPrimary;
@@ -23,6 +30,7 @@ class AppColorPalette {
   const AppColorPalette({
     required this.background,
     required this.surface,
+    required this.fieldSurface,
     required this.accent,
     required this.onAccent,
     required this.textPrimary,
@@ -51,6 +59,11 @@ class AppColorPalette {
             Color.alphaBlend(accent.withValues(alpha: 0.05), Colors.white), bg)
         : Color.alphaBlend(accent.withValues(alpha: 0.08), bg);
 
+    // 输入框比面板再淡一档：强调色 5% → 2%（深色 8% → 4%）。
+    final fieldSurface = isLight
+        ? Color.alphaBlend(accent.withValues(alpha: 0.02), Colors.white)
+        : Color.alphaBlend(accent.withValues(alpha: 0.04), bg);
+
     final onAccent = isLight ? Colors.white : const Color(0xFF00190F);
 
     final textPrimary =
@@ -64,6 +77,7 @@ class AppColorPalette {
     return AppColorPalette(
       background: bg,
       surface: surface,
+      fieldSurface: fieldSurface,
       accent: accent,
       onAccent: onAccent,
       textPrimary: textPrimary,
@@ -271,7 +285,8 @@ class AppTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: pal.surface,
+        // 输入框底色比面板再淡一档（见 AppColorPalette.fieldSurface）。
+        fillColor: pal.fieldSurface,
         // 全站输入框提示语统一为次要文字：比输入内容更小更浅。
         //
         // 注意：提示语比输入文字小时，**该输入框必须显式给 `TextField.style`**。
