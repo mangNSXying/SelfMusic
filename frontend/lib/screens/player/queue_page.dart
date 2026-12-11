@@ -23,6 +23,7 @@ import '../../widgets/selection_bar.dart';
 import '../../widgets/search_field.dart';
 import '../../widgets/song_list.dart';
 import '../../widgets/song_list_locator.dart';
+import '../../widgets/queue_position.dart';
 import '../../widgets/queue_song_tile.dart';
 import '../../widgets/song_row_view.dart';
 import '../../widgets/sort_menu_button.dart';
@@ -275,7 +276,8 @@ class _QueuePageState extends State<QueuePage> {
     if (widget.embedded) return _embeddedBody(context, player, direct, queue);
     return Scaffold(
       appBar: AppBar(
-        title: Text('播放队列（${queue.length}）'),
+        title: Text(
+            '播放队列（${queuePositionShort(player.currentIndex, queue.length)}）'),
         actions: [
           if (queue.isNotEmpty) ...[
             IconButton(
@@ -359,7 +361,7 @@ class _QueuePageState extends State<QueuePage> {
             children: [
               Expanded(
                 child: Text(
-                  '播放队列（${queue.length}）',
+                  '播放队列（${queuePositionShort(player.currentIndex, queue.length)}）',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context)

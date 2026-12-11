@@ -348,6 +348,23 @@ void main() {
     expect(h.nav.queueOpen, isFalse, reason: '关闭应镜像回写 nav.queueOpen');
   });
 
+  testWidgets('队列窗口：统计栏显示播放位置并随切歌更新', (tester) async {
+    final h = await _pumpHost(tester, count: 3, playIndex: 1);
+
+    await tester.tap(h.entry);
+    await tester.pumpAndSettle();
+    expect(find.text('第 2 / 3 首'), findsOneWidget,
+        reason: '统计栏显示 1 基播放位置，合并原「共 N 首」');
+
+    await tester.runAsync(() => h.player.playAt(2));
+    await tester.pumpAndSettle();
+    expect(find.text('第 3 / 3 首'), findsOneWidget, reason: '切歌后位置跟随');
+
+    await tester.runAsync(() => h.player.playAt(0));
+    await tester.pumpAndSettle();
+    expect(find.text('第 1 / 3 首'), findsOneWidget);
+  });
+
   testWidgets('队列窗口：列表下拉到最小直接关闭', (tester) async {
     // 当前曲在首位 → 列表在顶部：下拉先缩窗口，触底即关闭（路由版语义）。
     final h = await _pumpHost(tester, count: 30);
