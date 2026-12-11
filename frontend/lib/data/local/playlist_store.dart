@@ -1,4 +1,5 @@
 import '../../models/song.dart';
+import '../sources/music_source.dart' show isSyncableKind;
 import 'local_index.dart';
 import 'sync_event_types.dart';
 
@@ -293,6 +294,8 @@ class PlaylistStore {
   bool _syncable(Song s) =>
       s.source.isNotEmpty &&
       s.source != 'server' &&
+      // 本地源各机独立：条目只留在本机，别机无法表示，不能进 playlist.item_add。
+      isSyncableKind(s.source) &&
       s.sourceRef.isNotEmpty &&
       (s.sourceKey == 'server' || (serverAvailable?.call() ?? false));
 

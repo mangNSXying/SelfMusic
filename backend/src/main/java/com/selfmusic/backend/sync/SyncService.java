@@ -1034,7 +1034,13 @@ public class SyncService {
         int incomingPos = p == null ? 0 : p.path("position_ms").asInt(0);
         String ref = refOf(p);
         if (ref == null || ref.isBlank()) throw new BizException(40001, "source_ref required");
-        int capacity = playlistCapacity(pl);
+        // 容量取各设备上报锚定歌单长度（含本机 local）的单调最大值；旧客户端
+        // 不上报时回退到服务端同步歌单条目数。服务端不能再拿自己的镜像条数
+        // 去裁客户端含 local 的历史（会把 deepLen 钉在同步条目数上）。
+        int reportedCapacity = p == null ? 0 : Math.max(0, p.path("deep_capacity").asInt(0));
+        int capacity = deepCapacity(st.getDeepCapacity(), reportedCapacity,
+                playlistCapacity(pl));
+        st.setDeepCapacity(capacity);
 
         boolean hasBase = p != null && p.has("base_deep_list")
                 && p.path("base_deep_list").isArray();
@@ -1380,6 +1386,19 @@ public class SyncService {
     }
 
     /**
+     * 深层列表容量 = max(已存上限, 本次设备上报锚定歌单长度, 服务端同步条目数)。
+     *
+     * <p>设备上报长度含该设备的 local 条目（别机不可表示），服务端只把它当
+     * 容量上界，不要求条目本身同步；服务端同步条目数是旧客户端的兜底下限。
+     * 单调不降：歌单缩短后容量不回收，宁可多留历史也不要把 deepLen 裁短。</p>
+     */
+    static int deepCapacity(int stored, int reported, int playlistCount) {
+        int cap = Math.max(Math.max(Math.max(0, stored), Math.max(0, reported)),
+                Math.max(0, playlistCount));
+        return cap;
+    }
+
+    /**
      * 合并时钟取不小于两分支的服务端时间，且严格大于两边，避免对端镜像
      * 时钟用 `<=` 拒收（设备墙钟跑到未来时 now 也可能不够新）。
      */
@@ -1634,6 +1653,7 @@ public class SyncService {
         m.put("last_event_at",
                 st.getLastEventAt() == null ? null : st.getLastEventAt().toString());
         m.put("updated_at", st.getUpdatedAt() == null ? null : st.getUpdatedAt().toString());
+        m.put("deep_capacity", st.getDeepCapacity());
         m.put("deep_list", st.getDeepListJson() == null ? null
                 : parseDeepList(st.getDeepListJson()));
         return m;

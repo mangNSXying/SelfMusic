@@ -42,6 +42,13 @@ public class PlayState {
     @Column(name = "deep_list_json", columnDefinition = "MEDIUMTEXT")
     private String deepListJson;
 
+    /**
+     * 深层列表容量：各设备上报锚定歌单长度（含本地条目）的单调最大值。
+     * 旧客户端不上报时回退到服务端同步歌单条目数。
+     */
+    @Column(name = "deep_capacity")
+    private Integer deepCapacity = 0;
+
     // ------------------------------------------------------------------
     // 协议 v2：播放头（head）与历史版本（history_rev）
     // ------------------------------------------------------------------
@@ -112,6 +119,9 @@ public class PlayState {
 
     public String getDeepListJson() { return deepListJson; }
     public void setDeepListJson(String deepListJson) { this.deepListJson = deepListJson; }
+
+    public Integer getDeepCapacity() { return deepCapacity == null ? 0 : deepCapacity; }
+    public void setDeepCapacity(Integer deepCapacity) { this.deepCapacity = deepCapacity; }
 
     public Long getHeadRev() { return headRev == null ? 0L : headRev; }
     public void setHeadRev(Long headRev) { this.headRev = headRev; }

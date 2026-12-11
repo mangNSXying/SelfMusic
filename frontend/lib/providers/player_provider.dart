@@ -3025,9 +3025,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> playAt(int index, {MusicSource? source}) async {
     if (index < 0 || index >= _queue.length) return;
-    _leaveFor(_queue[index]);
+    final target = _queue[index];
+    if (isForeignLocalSong(target)) {
+      AppToast.show('非本设备的本地歌曲', isError: false);
+      return;
+    }
+    _leaveFor(target);
     _idx = index;
-    await _play(_queue[_idx], source: source, fromPlaylist: false, manual: true);
+    await _play(target, source: source, fromPlaylist: false, manual: true);
   }
 
   /// 「下一首播放」：把 [s] 排到当前曲之后（尚未播放任何内容时直接起播）。
@@ -3307,6 +3312,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       bool preloadOnly = false,
       bool fromRecovery = false,
       Duration? startAt}) async {
+    // 别机 local 占位条不可装载：显式操作给提示；自动/恢复路径静默放弃，
+    // 由 _advance/prev 先跳过占位。
+    if (isForeignLocalSong(s)) {
+      if (manual) AppToast.show('非本设备的本地歌曲', isError: false);
+      return false;
+    }
     // 连按切歌 guard：每次 _play 领一个单调令牌，后续 await 间隙若令牌过期
     //（更新的切歌已接管），静默丢弃，不报错、不覆盖、不触发副作用。
     // 解决了快速 next/prev 时旧 setUrl 的 connection abort / source error  toast 刷屏。
@@ -4392,6 +4403,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_mode == PlayMode.loopOne) return _current;
     // 「下一首播放」优先：预热/系统媒体「下一首」都要与 [_advance] 的口径一致。
     if (_nextUp != null) {
+      if (isForeignLocalSong(_nextUp!)) {
+        _peekedNext = null;
+        return null;
+      }
       _peekedNext = _nextUp;
       return _peekedNext;
     }
@@ -4405,6 +4420,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
                 anchored: _fusedBase != null && _deepList != null) %
             _queue.length;
       }
+      landed = _skipForeignLocalForward(landed, wrap: true);
+      if (landed < 0) {
+        _peekedNext = null;
+        return null;
+      }
       _peekedNext = _queue[landed];
       return _peekedNext;
     }
@@ -4412,7 +4432,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _peekedNext = _pickRandom();
       return _peekedNext;
     }
-    // 预取口径与 [_advance] 一致：落到接缝复本上则越过一位，越过队尾即无下一首。
+    // 预取口径与 [_advance] 一致：落到接缝复本上则越过一位，别机 local 占位
+    // 也跳过；越过队尾即无下一首。
     var landed = _idx + 1;
     final curSeq = _current;
     if (curSeq != null) {
@@ -4420,14 +4441,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           curSeq, _same,
           anchored: _fusedBase != null && _deepList != null);
     }
-    if (landed < _queue.length) {
+    landed = _skipForeignLocalForward(landed, wrap: false);
+    if (landed >= 0) {
       _peekedNext = _queue[landed];
       return _peekedNext;
     }
     // 队尾：顺序模式会清零深层从头播放（与 [_advance] 同口径）→ 预取基座首曲；
     // 非锚定则无下一首（收尾停止口径）。
     final base = _fusedBase;
-    if (base != null && _deepList != null && base.isNotEmpty) {
+    if (base != null &&
+        _deepList != null &&
+        base.isNotEmpty &&
+        !isForeignLocalSong(base[0])) {
       _peekedNext = base[0];
       return _peekedNext;
     }
@@ -4494,6 +4519,41 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         return _advance();
       });
 
+  /// 从 [start] 起找下一个可播放行（跳过别机 local 占位）；
+  /// [wrap] 为 true 时环形回绕。全不可播返回 -1。
+  int _skipForeignLocalForward(int start, {required bool wrap}) {
+    final n = _queue.length;
+    if (n == 0) return -1;
+    var i = start;
+    for (var k = 0; k < n; k++) {
+      if (i < 0 || i >= n) {
+        if (!wrap) return -1;
+        i %= n;
+        if (i < 0) i += n;
+      }
+      if (!isForeignLocalSong(_queue[i])) return i;
+      i++;
+    }
+    return -1;
+  }
+
+  /// 从 [start] 往前找上一个可播放行（跳过别机 local 占位）。
+  int _skipForeignLocalBackward(int start, {required bool wrap}) {
+    final n = _queue.length;
+    if (n == 0) return -1;
+    var i = start;
+    for (var k = 0; k < n; k++) {
+      if (i < 0 || i >= n) {
+        if (!wrap) return -1;
+        i %= n;
+        if (i < 0) i += n;
+      }
+      if (!isForeignLocalSong(_queue[i])) return i;
+      i--;
+    }
+    return -1;
+  }
+
   /// 推进到下一首。[autoAdvanceOnFailure] 为 true 表示这是自动续播链路
   /// （自然播完、失败跳歌、播放错误恢复），装载失败时继续跳下一首而非停住。
   /// [play] 为 false 时只装载下一首并暂停（睡眠定时曲末预切），不发声。
@@ -4509,21 +4569,25 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 用户显式排入的下一首按「点播」口径起播（自然完播时同样 complete_manual +0.1）。
     if (_nextUp != null) {
       final queued = _nextUp!;
-      // 锚定队列里预载项位于深层尾之后（[_nextUpOffset]）；非锚定队列直接占
-      // 「当前曲之后那一格」。按身份定位，兼容两种队列形态。
-      final located = _queue.indexWhere((s) => _same(s, queued));
-      _idx = (located >= 0 ? located : _nextUpOffset)
-          .clamp(0, _queue.length - 1);
-      final target = located >= 0 ? _queue[located] : queued;
-      // 先出队再播：装载失败时 [_autoSkipAfterFailure] 会重入 [_advance]，
-      // 槽位若还在就会一直重播同一首。播成后由 [_rebuildFusedQueue] 让基座补位。
+      if (!isForeignLocalSong(queued)) {
+        // 锚定队列里预载项位于深层尾之后（[_nextUpOffset]）；非锚定队列直接占
+        // 「当前曲之后那一格」。按身份定位，兼容两种队列形态。
+        final located = _queue.indexWhere((s) => _same(s, queued));
+        _idx = (located >= 0 ? located : _nextUpOffset)
+            .clamp(0, _queue.length - 1);
+        final target = located >= 0 ? _queue[located] : queued;
+        // 先出队再播：装载失败时 [_autoSkipAfterFailure] 会重入 [_advance]，
+        // 槽位若还在就会一直重播同一首。播成后由 [_rebuildFusedQueue] 让基座补位。
+        _nextUp = null;
+        await _play(target,
+            source: _curSource,
+            autoAdvanceOnFailure: autoAdvanceOnFailure,
+            play: play,
+            manual: true);
+        return;
+      }
+      // 显式排入又不可播的条目：丢掉，继续走正常推进。
       _nextUp = null;
-      await _play(target,
-          source: _curSource,
-          autoAdvanceOnFailure: autoAdvanceOnFailure,
-          play: play,
-          manual: true);
-      return;
     }
     if (_mode == PlayMode.weighted) {
       await _playRandom(
@@ -4532,7 +4596,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_mode == PlayMode.loopList) {
       // 接缝复本（深层尾在续播段首位的复本）不是真正的下一首，越过它；
-      // 越过队尾则回绕到深层头部（既有列表循环口径）。
+      // 越过队尾则回绕到深层头部（既有列表循环口径）。别机 local 占位同样跳过。
       final prev = _current;
       var landed = (_idx + 1) % _queue.length;
       if (prev != null) {
@@ -4541,6 +4605,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
                 anchored: _fusedBase != null && _deepList != null) %
             _queue.length;
       }
+      landed = _skipForeignLocalForward(landed, wrap: true);
+      if (landed < 0) {
+        await _finishQueue();
+        return;
+      }
       _idx = landed;
       await _play(_queue[_idx],
           source: _curSource,
@@ -4548,7 +4617,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           play: play);
       return;
     }
-    // 顺序推进：落到接缝复本上则越过一位；越过队尾（>= 队长）即播完收尾。
+    // 顺序推进：落到接缝复本上则越过一位；别机 local 占位也跳过；
+    // 越过队尾（>= 队长）即播完收尾。
     var landed = _idx + 1;
     final prevSeq = _current;
     if (prevSeq != null) {
@@ -4556,7 +4626,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           prevSeq, _same,
           anchored: _fusedBase != null && _deepList != null);
     }
-    if (landed < _queue.length) {
+    landed = _skipForeignLocalForward(landed, wrap: false);
+    if (landed >= 0) {
       _idx = landed;
       _logDeepState('advance.seq',
           detail: 'from=${_refTail(prevSeq?.sourceRef)} landed=$landed');
@@ -4648,24 +4719,38 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (dl != null && dl.length >= 2) {
       if (_mode == PlayMode.loopOne) return _replay();
       dl.popTail();
+      // 上一首若连续落在别机 local 占位：一并弹出，直到可播或只剩当前位。
+      while (dl.length >= 2 && isForeignLocalSong(dl.tail!)) {
+        dl.popTail();
+      }
       _persistDeepList();
       _logDeepState('prev.pop');
       final target = dl.tail;
       if (target != null) {
+        if (isForeignLocalSong(target)) return;
         if (_fusedBase != null) _rebuildFusedQueue(target: target);
         await _play(target, source: _curSource, fromPlaylist: false);
         return;
       }
     }
-    // 无深层列表/仅一首：沿用队列上一首逻辑。
+    // 无深层列表/仅一首：沿用队列上一首逻辑（跳过别机 local 占位）。
     if (_mode == PlayMode.loopOne) return _replay();
     if (_mode == PlayMode.loopList) {
-      _idx = (_idx - 1 + _queue.length) % _queue.length;
+      final landed = _skipForeignLocalBackward(
+          (_idx - 1 + _queue.length) % _queue.length,
+          wrap: true);
+      if (landed < 0) return;
+      _idx = landed;
       await _play(_queue[_idx], source: _curSource);
       return;
     }
-    if (_idx > 0) {
-      _idx--;
+    var back = _idx - 1;
+    for (var k = 0; k < _queue.length && back >= 0; k++) {
+      if (!isForeignLocalSong(_queue[back])) break;
+      back--;
+    }
+    if (back >= 0) {
+      _idx = back;
       await _play(_queue[_idx], source: _curSource);
       return;
     }
@@ -5077,6 +5162,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// - 淡出收尾窗口（实际已暂停、完成回调仍在途）点「播放」→ 正常恢复，
   ///   归零淡入（此刻音量≈0，无跳变）。
   Future<void> toggle() async {
+    final cur = _current;
+    if (cur != null && isForeignLocalSong(cur) && !player.playing) {
+      AppToast.show('非本设备的本地歌曲', isError: false);
+      return;
+    }
     _userTookOver = true;
     // 用户主动点按钮（含“系统暂停后点恢复”）：取消焦点恢复意图。
     _audioFocusPaused = false;
@@ -5321,6 +5411,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 通知栏「播放」回调（settings.md §3.6）。
   Future<void> resumeFromNotifier() async {
+    final cur = _current;
+    if (cur != null && isForeignLocalSong(cur)) {
+      AppToast.show('非本设备的本地歌曲', isError: false);
+      return;
+    }
     // 无播放现场且没有在途恢复（队列为空/已被清空）：播控卡点播放不应白建
     // 播放器、把本地 playing 置真。恢复中即使当前曲还没落位也要继续，
     // 交给 [_resumeOrReplay] 等恢复收尾后再判断。
@@ -5700,12 +5795,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final deepList = <DeepEntry>[
         for (final s in (dl?.entries ?? const <Song>[]))
           if (s.source.isNotEmpty && s.sourceRef.isNotEmpty)
-            <String, dynamic>{
-              'source': s.source,
-              'source_ref': s.sourceRef,
-              if (s.source == kDeepLocalKind && localDevice != null)
-                'device': localDevice,
-            },
+            _deepEntryOfSong(s, localDevice: localDevice),
       ];
       // base = 上次与服务端确认的深层列表。本地若只是在其后追加，合并只消费
       // deep_added 后缀，服务端保留另一设备并发的分支；pop/replace/clear 等
@@ -5729,6 +5819,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (sourceId != null) 'source_id': sourceId,
         'position_ms': pos.inMilliseconds,
         'round_played_sec': _roundPlayedSec,
+        // 本机锚定歌单长度（含 local）：服务端取各设备最大值作为深层容量。
+        'deep_capacity': _deepList?.capacity ?? _fusedBase?.length ?? 0,
         'deep_list': deepList,
         if (appendMode) 'deep_added': deepList.sublist(base.length),
         if (hasBase && !appendMode) 'base_deep_list': base,
@@ -6031,8 +6123,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final server = parseDeepEntries(snapshot['deep_list']);
     final local = <DeepEntry>[
       for (final s in dl.entries)
-        if (s.source.isNotEmpty && s.sourceRef.isNotEmpty)
-          <String, dynamic>{'source': s.source, 'source_ref': s.sourceRef},
+        if (s.source.isNotEmpty && s.sourceRef.isNotEmpty) _deepEntryOfSong(s),
     ];
     final merged = mergeDeepLists(
       base: sent,
@@ -6698,19 +6789,29 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         final ref = e['source_ref'];
         if (ref is! String || ref.isEmpty) continue;
         final kind = e['source'];
-        // local 条目按设备隔离：别机的本地歌永远播不了，旧数据（无 device）
-        // 也无身份。两者都在这里丢弃，不能让它们拉低本地历史长度。
+        // local 条目按设备隔离：旧数据（无 device）丢弃；别机 local 保留占位
+        // （长度/位置与同步端一致，但不可解析、不可播放）；本机 local 无源时
+        // 丢弃，避免不可表示条目钉住本地历史长度。
         if (kind == kDeepLocalKind) {
-          final reason = e['device'] is! String || (e['device'] as String).isEmpty
-              ? '无 device（旧数据）'
-              : (e['device'] as String) != myDevice
-                  ? '别机的 local（device=${e['device']}）'
-                  : !hasLocal
-                      ? '本机无 local 源'
-                      : null;
-          if (reason != null) {
+          final device = e['device'];
+          if (device is! String || device.isEmpty) {
             dropped++;
-            perfLog('deep.dropDev', 'kind=local ref=$ref reason=$reason');
+            perfLog('deep.dropDev', 'kind=local ref=$ref reason=无 device（旧数据）');
+            continue;
+          }
+          if (myDevice == null) {
+            dropped++;
+            perfLog('deep.dropDev', 'kind=local ref=$ref reason=本机设备号未就绪');
+            continue;
+          }
+          if (device != myDevice) {
+            // 别机 local：保留占位，长度/位置与同步端一致；不解析、不可播放。
+            out.add(foreignLocalPlaceholder(device: device, ref: ref));
+            continue;
+          }
+          if (!hasLocal) {
+            dropped++;
+            perfLog('deep.dropDev', 'kind=local ref=$ref reason=本机无 local 源');
             continue;
           }
         }
@@ -6746,6 +6847,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             'raw=${raw.length} entries=${out.length} dropped=$dropped');
         _noteUnresolvedDeepRefs(
             droppedRefs, sources ?? (_index?.listSources() ?? const []));
+      }
+      // 本机锚定歌单长度是本地轮次的容量；服务端取各设备最大值，可能更长，
+      // 本机只保留最近 N 条（占位条也计入，保证队列位置与服务端接缝一致）。
+      if (songs.isNotEmpty && out.length > songs.length) {
+        return out.sublist(out.length - songs.length);
       }
       return out;
     } catch (_) {
@@ -6805,7 +6911,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (kind == kDeepLocalKind) {
           final device = e['device'];
           if (device is! String || device.isEmpty) continue;
-          if (device != myDevice || !hasLocal) continue;
+          if (myDevice == null) continue;
+          if (device != myDevice) {
+            // 别机 local：base 保留原始条目（运行时是占位 Song，顺序一致）。
+            out.add(<String, dynamic>{
+              'source': kind,
+              'source_ref': ref,
+              'device': device,
+            });
+            continue;
+          }
+          if (!hasLocal) continue;
         }
         final entry = <String, dynamic>{
           if (kind is String) 'source': kind,
@@ -6821,6 +6937,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         sources ??= _index?.listSources() ?? const [];
         final ext = _resolveDeepRef(kind is String ? kind : null, ref, sources);
         if (ext != null) out.add(entry);
+      }
+      // base 与本机实际采用的深层列表对齐（同 [_deepListFromMirror] 的容量裁剪）。
+      if (songs.isNotEmpty && out.length > songs.length) {
+        return out.sublist(out.length - songs.length);
       }
       return out;
     } catch (_) {
@@ -7117,6 +7237,22 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         else
           e,
     ];
+  }
+
+  /// Song → 断点深层身份条目。
+  ///
+  /// local 必须带设备维度：本机 local 用 [localDevice]（或缓存的 clientId），
+  /// 别机 local 占位从合成 sourceKey `local@<device>` 解出。三向合并的
+  /// device 分支与推送 deep_list 共用这一口径，避免 base/server/device 身份错位。
+  Map<String, dynamic> _deepEntryOfSong(Song s, {String? localDevice}) {
+    final device = s.source == kDeepLocalKind
+        ? (foreignLocalDeviceOf(s) ?? localDevice ?? _cachedClientId)
+        : null;
+    return <String, dynamic>{
+      'source': s.source,
+      'source_ref': s.sourceRef,
+      if (device != null) 'device': device,
+    };
   }
 
   /// 本机是否有 local 源（深层里 local 条目能否被表示的前提）。

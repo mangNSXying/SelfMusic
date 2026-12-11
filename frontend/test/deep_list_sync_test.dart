@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:selfmusic/data/deep_list_sync.dart';
+import 'package:selfmusic/models/song.dart';
 
 List<DeepEntry> entries(List<String> refs) => [
       for (final ref in refs)
@@ -117,6 +118,33 @@ void main() {
       );
       expect(refsOf(merged), ['/a', '/m/a.flac']);
       expect(merged.last['device'], 'dev-a');
+    });
+  });
+
+  group('别机 local 占位', () {
+    test('合成 key/标题/身份可识别', () {
+      final s = foreignLocalPlaceholder(
+          device: 'dev-b', ref: '/storage/Music/a.flac');
+      expect(s.source, 'local');
+      expect(s.sourceKey, 'local@dev-b');
+      expect(s.sourceRef, '/storage/Music/a.flac');
+      expect(s.title, 'a.flac');
+      expect(s.artist, '非本设备的本地歌曲');
+      expect(isForeignLocalSong(s), isTrue);
+      expect(foreignLocalDeviceOf(s), 'dev-b');
+    });
+
+    test('本机普通 local Song 不误判为占位', () {
+      final s = Song(
+        id: 1,
+        sourceKey: 'local:本机',
+        title: 'a.flac',
+        source: 'local',
+        sourceRef: '/storage/Music/a.flac',
+        fileSize: 0,
+      );
+      expect(isForeignLocalSong(s), isFalse);
+      expect(foreignLocalDeviceOf(s), isNull);
     });
   });
 }

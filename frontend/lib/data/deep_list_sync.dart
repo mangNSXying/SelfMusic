@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../models/song.dart';
+
 /// 断点深层列表同步的纯函数（客户端侧，与服务端 `SyncService` 合并口径镜像）。
 ///
 /// 深层列表元素为身份 `{source, source_ref}`；`source == 'local'` 时额外带
@@ -9,6 +11,41 @@ typedef DeepEntry = Map<String, dynamic>;
 
 /// local 条目的协议标记（与服务端 `SyncService.LOCAL_KIND` 同值）。
 const String kDeepLocalKind = 'local';
+
+/// 别机 local 占位条的 sourceKey 前缀；`local@<device>`。
+///
+/// 正常 local 源的 key 是 `local:<源名>`，不会与之冲突。占位条只用于让深层
+/// 历史长度/队列位置与同步端一致，不可解析、不可播放。
+const String kForeignLocalKeyPrefix = 'local@';
+
+/// 别机 local 占位 Song 的合成 sourceKey。
+String foreignLocalSongKey(String device) => '$kForeignLocalKeyPrefix$device';
+
+/// 占位条对应的设备号；不是别机 local 返回 null。
+String? foreignLocalDeviceOf(Song s) {
+  if (s.source != kDeepLocalKind) return null;
+  if (!s.sourceKey.startsWith(kForeignLocalKeyPrefix)) return null;
+  final device = s.sourceKey.substring(kForeignLocalKeyPrefix.length);
+  return device.isEmpty ? null : device;
+}
+
+/// 是否为别机 local 占位条（不可解析/不可播放）。
+bool isForeignLocalSong(Song s) => foreignLocalDeviceOf(s) != null;
+
+/// 构造别机 local 占位条：标题取路径文件名，副标题由队列行统一提示。
+Song foreignLocalPlaceholder({required String device, required String ref}) {
+  final parts = ref.split(RegExp(r'[\\/]'));
+  final name = parts.isEmpty ? ref : parts.last;
+  return Song(
+    id: 0,
+    sourceKey: foreignLocalSongKey(device),
+    title: name.isEmpty ? ref : name,
+    artist: '非本设备的本地歌曲',
+    source: kDeepLocalKind,
+    sourceRef: ref,
+    fileSize: 0,
+  );
+}
 
 /// 深层条目身份键。
 ///

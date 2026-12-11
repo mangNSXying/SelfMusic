@@ -669,6 +669,21 @@ class SyncServiceTest {
                 nodes("a", "b", "c"), nodes("d"), 3)));
     }
 
+    @Test
+    void deepCapacityTakesMaxDeviceLengthAndStaysSticky() {
+        // A/B/C 三设备 1000/1001/999：取 1001；上报值含 local，服务端镜子 999
+        // 只是旧客户端的兜底下限。
+        assertEquals(1001, SyncService.deepCapacity(0, 1001, 999));
+        assertEquals(1001, SyncService.deepCapacity(1000, 1001, 999));
+        // 单调不降：最长设备缩短后容量不回收。
+        assertEquals(1001, SyncService.deepCapacity(1001, 999, 999));
+        // 旧客户端无 deep_capacity：回退服务端同步条目数。
+        assertEquals(1281, SyncService.deepCapacity(0, 0, 1281));
+        // 设备上报含 11 条 local：1281 → 1292。
+        assertEquals(1292, SyncService.deepCapacity(1281, 1292, 1281));
+        assertEquals(0, SyncService.deepCapacity(0, 0, 0));
+    }
+
     private List<JsonNode> nodes(String... refs) throws Exception {
         var arr = mapper.createArrayNode();
         for (String ref : refs) {

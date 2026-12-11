@@ -1,0 +1,1 @@
+ALTER TABLE play_states ADD COLUMN deep_capacity INT NOT NULL DEFAULT 0;

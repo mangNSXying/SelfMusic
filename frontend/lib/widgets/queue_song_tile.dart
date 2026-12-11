@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../data/deep_list_sync.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import 'song_row_view.dart';
@@ -48,6 +49,21 @@ class QueueSongTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 别机 local 占位：只展示、不解析；点击由 PlayerProvider.playAt 统一 toast。
+    if (isForeignLocalSong(song)) {
+      return ListTile(
+        selected: playing,
+        leading: const CoverThumb(fallbackIcon: Icons.folder_off_outlined),
+        title: Text(
+          song.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        subtitle: const Text('非本设备的本地歌曲'),
+        onTap: onPlay,
+      );
+    }
     return SongTile(
       song: song,
       source: null,

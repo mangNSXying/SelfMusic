@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:selfmusic/data/deep_list_sync.dart';
 import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/data/local/song_weight_store.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
@@ -36,6 +37,10 @@ class _FakePathProvider extends PathProviderPlatform {
   Future<String> getApplicationSupportPath() async => dir;
   @override
   Future<String> getApplicationCachePath() async => dir;
+}
+
+class _FakeClientIdApi {
+  Future<String?> getClientId() async => 'me-device';
 }
 
 class _FakeSource extends MusicSource {
@@ -246,6 +251,7 @@ void main() {
     final first = bps.last.payload;
     expect(first['protocol'], 2);
     expect(first['intent'], 'play_track');
+    expect(first['deep_capacity'], 2, reason: '本机锚定歌单长度随断点上报');
     expect(first['op_clock'], matches(RegExp(r'^\d+-\d+$')));
     final session = (first['head'] as Map)['session_id'] as String;
     expect(session, isNotEmpty);
@@ -407,6 +413,47 @@ void main() {
     await player.onBreakpointAckedOps({uuid: pendingOp!});
     expect(player.current?.sourceRef, '/x/b.flac');
     expect(index.breakpointSyncStateOf(uuid)?.appliedHeadRev, 10);
+  });
+
+  test('别机 local 深层条目保留占位，点击不改变当前曲', () async {
+    final (index, player, uuid) = await setup(['/x/a.flac', '/x/b.flac']);
+    addTearDown(index.close);
+    addTearDown(player.dispose);
+    player.setBreakpointProtocolV2(true, serverEpoch: 'epoch-1');
+    // 设备号必须在镜像恢复前预热，别机 local 才能与“本机 local”区分。
+    player.attachApi(_FakeClientIdApi());
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    await index.upsertBreakpointMirror(
+      playlistUuid: uuid,
+      sourceRef: '/x/a.flac',
+      source: 'webdav',
+      positionMs: 5000,
+      deepListJson: '[{"source":"webdav","source_ref":"/x/a.flac"},'
+          '{"source":"local","source_ref":"/other/foreign.flac",'
+          '"device":"dev-other"}]',
+      updatedAt: DateTime.now().toIso8601String(),
+      lastEventAt: DateTime.now().toIso8601String(),
+      headRev: 2,
+      historyRev: 2,
+      headClock: '9000-0',
+      headOpId: 'op-remote',
+      headSession: 's-remote',
+      headPlaying: false,
+      headUpdatedAt: DateTime.now().toIso8601String(),
+    );
+
+    await player.restorePreferRemote();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    final placeholder = player.queue.where(isForeignLocalSong).toList();
+    expect(placeholder, hasLength(1), reason: '别机 local 不能从深层列表消失');
+    expect(placeholder.single.title, 'foreign.flac');
+    expect(placeholder.single.artist, '非本设备的本地歌曲');
+
+    final before = player.current;
+    await player.playAt(player.queue.indexOf(placeholder.single));
+    expect(player.current, before, reason: '点击占位只 toast，不切当前曲/不动队列');
   });
 
   test('server_epoch 变化清空本地已应用 revision（镜像/断点内容保留）', () async {
