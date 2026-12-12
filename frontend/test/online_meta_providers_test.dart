@@ -73,9 +73,63 @@ Dio _dioOf(Map<String, Object> routes) {
   return dio;
 }
 
+/// 按 smartbox 的 `key` 查询参数返回不同集合的假网络层。
+class _KeyedAdapter implements HttpClientAdapter {
+  final Map<String, Object> byKey;
+  _KeyedAdapter(this.byKey);
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    final body = byKey[options.uri.queryParameters['key'] ?? ''];
+    if (body == null) {
+      return ResponseBody.fromString('{"code":404}', 404, headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      });
+    }
+    return ResponseBody.fromString(jsonEncode(body), 200, headers: {
+      Headers.contentTypeHeader: [Headers.jsonContentType],
+    });
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+Dio _dioOfAdapter(HttpClientAdapter adapter) {
+  final dio = Dio();
+  dio.httpClientAdapter = adapter;
+  return dio;
+}
+
 /// 最小 JPEG（SOI + JFIF 头 + EOI，12 字节，刚好过轻量头尾校验）。
 Uint8List _miniJpeg() => Uint8List.fromList(
     [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0xD9]);
+
+/// QQ 主搜索口（search_cp）路由体：字段完整（含专辑/时长/数字 songID）。
+Map<String, Object> _qqSearchCp() => {
+      'c.y.qq.com/soso/fcgi-bin/search_cp': {
+        'code': 0,
+        'data': {
+          'song': {
+            'totalnum': 600,
+            'list': [
+              {
+                'songname': '海阔天空',
+                'songmid': '001p7ZZ83R1M9z',
+                'songid': 97773,
+                'albumname': '乐与怒',
+                'albummid': '002qvqEU1EU9CJ',
+                'interval': 326,
+                'singer': [
+                  {'name': 'Beyond'}
+                ],
+              }
+            ],
+          }
+        },
+      },
+    };
 
 /// QQ 主搜索口（smartbox_new.fcg）路由体。
 ///
@@ -264,7 +318,20 @@ Song _song() => Song.direct(
     );
 
 void main() {
-  test('QQ 搜索：主口 smartbox 解析', () async {
+  test('QQ 搜索：主口 search_cp 解析（专辑/时长/songid 齐全）', () async {
+    final qq = QqProvider(dio: _dioOf(_qqSearchCp()));
+    final list = await qq.searchTracks(title: '海阔天空', artist: 'Beyond');
+    expect(list.length, 1);
+    final c = list.first;
+    expect(c.onlineId, '001p7ZZ83R1M9z');
+    expect(c.trackName, '海阔天空');
+    expect(c.artistName, 'Beyond');
+    expect(c.albumName, '乐与怒');
+    expect(c.durationSec, 326);
+    expect(c.numericId, 97773);
+  });
+
+  test('QQ 搜索：search_cp 不可用时回落 smartbox', () async {
     final qq = QqProvider(dio: _dioOf(_qqSearchLegacy()));
     final list = await qq.searchTracks(title: '海阔天空', artist: 'Beyond');
     expect(list.length, 1);
@@ -278,6 +345,38 @@ void main() {
     expect(c.durationSec, isNull);
     // 搜索不带正文（懒取）。
     expect(c.hasContent, isFalse);
+  });
+
+  test('QQ 搜索：回退 smartbox 时仍合并多组关键词', () async {
+    // search_cp 未挂路由 → 404 → 回退联想口。联想口按 key 返回不同集合，
+    // 「歌手+标题」往往更少，必须合并纯标题的结果。
+    final adapter = _KeyedAdapter({
+      'Beyond 海阔天空': {
+        'code': 0,
+        'data': {
+          'song': {
+            'itemlist': [
+              {'docid': '1', 'mid': 'midA', 'name': '海阔天空', 'singer': 'Beyond'},
+            ],
+          }
+        },
+      },
+      '海阔天空': {
+        'code': 0,
+        'data': {
+          'song': {
+            'itemlist': [
+              {'docid': '1', 'mid': 'midA', 'name': '海阔天空', 'singer': 'Beyond'},
+              {'docid': '2', 'mid': 'midB', 'name': '海阔天空 (Live)', 'singer': 'Beyond'},
+            ],
+          }
+        },
+      },
+    });
+    final qq = QqProvider(dio: _dioOfAdapter(adapter));
+    final list = await qq.searchTracks(title: '海阔天空', artist: 'Beyond');
+    expect(list.map((c) => c.onlineId).toList(), ['midA', 'midB'],
+        reason: '两组结果合并、按 mid 去重、歌手+标题的命中排在前面');
   });
 
   test('QQ 搜索：主口不可用自动换 musicu 备', () async {
