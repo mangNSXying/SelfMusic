@@ -39,7 +39,7 @@ void main() {
     expect(nav.search, 'abcd');
     expect(editable.focusNode.hasFocus, isTrue);
 
-    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.tap(find.byTooltip('清空'));
     await tester.pump();
     expect(nav.search, '');
     expect(editable.focusNode.hasFocus, isTrue);
