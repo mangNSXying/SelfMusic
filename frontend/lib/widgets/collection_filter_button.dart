@@ -134,16 +134,15 @@ Future<({CollectionFilter? filter})?> showCollectionFilterRangeDialog(
   CollectionFilter? initial,
 }) async {
   final spec = CollectionFilterSpec.of(metric);
-  final labels = [for (final v in spec.values) spec.format(v)];
+  final labels = [for (final v in spec.values) spec.display(v)];
   final current = initial?.metric == metric ? initial : null;
   final minIdx = current == null ? 0 : spec.nearestIndex(current.min);
   final maxIdx =
       current == null ? spec.values.length - 1 : spec.nearestIndex(current.max);
   WheelColumnInput input() => WheelColumnInput(
         values: spec.values,
-        format: spec.format,
+        format: spec.display,
         decimals: spec.decimals,
-        unit: spec.unit,
       );
 
   final picked = await showWheelPickerDialog<(num, num)>(

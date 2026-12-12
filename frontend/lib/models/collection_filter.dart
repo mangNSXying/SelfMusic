@@ -186,6 +186,10 @@ class CollectionFilterSpec {
   String rangeLabel(num min, num max) =>
       '${format(min)}–${format(max)}${unit.isEmpty ? '' : ' $unit'}';
 
+  /// 档位/输入框显示文本（含单位）：与睡眠定时滚轮的「0 小时 / 5 分」同形。
+  String display(num value) =>
+      unit.isEmpty ? format(value) : '${format(value)} $unit';
+
   /// 单曲口径：权重取单曲 factor、播放统计按单曲 play_sec 派生、时长取歌曲自身。
   /// 缺失 [Song.duration] 的时长筛选返回 null（不命中）。
   num? songValueOf(

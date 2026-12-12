@@ -21,25 +21,24 @@ class WheelColumn {
 }
 
 /// 滚轮内联输入配置：中央选中项可直接键入数字，失焦/回车时吸附到最近档位。
+///
+/// [format] 同时用于输入框与档位文案，**单位可包含在文案里**（如「0.6 次」
+/// 「10 分钟」），与睡眠定时滚轮的「0 小时 / 5 分」同形；解析时取其中的数字。
 class WheelColumnInput {
   const WheelColumnInput({
     required this.values,
     required this.format,
     this.decimals = 0,
-    this.unit = '',
   });
 
   /// 与所属 [WheelColumn.labels] 一一对应的档位值。
   final List<num> values;
 
-  /// 输入框/档位的显示文本。
+  /// 输入框/档位的显示文本（可含单位）。
   final String Function(num value) format;
 
   /// 输入允许的小数位（0–2）。
   final int decimals;
-
-  /// 输入框右侧单位（空串不显示）。
-  final String unit;
 }
 
 /// 通用滚轮选择弹窗：支持多列、校验、键盘操作与可选的内联数字输入。
@@ -330,7 +329,10 @@ class _WheelPickerDialogState<T> extends State<_WheelPickerDialog<T>> {
     final input = widget.columns[column].input;
     final controller = _inputControllers[column];
     if (input == null || controller == null) return;
-    final parsed = double.tryParse(controller.text.trim().replaceAll(',', '.'));
+    // 文案可能带单位（「0.6 次」/「10 分钟」），只取其中的数字。
+    final raw = controller.text.trim().replaceAll(',', '.');
+    final match = RegExp(r'[-+]?\d+(?:\.\d+)?').firstMatch(raw);
+    final parsed = match == null ? null : double.tryParse(match.group(0)!);
     if (parsed == null) {
       _syncInputText(column);
       return;
@@ -505,67 +507,51 @@ class _WheelPickerDialogState<T> extends State<_WheelPickerDialog<T>> {
   Widget _buildInlineInput(int column) {
     final input = widget.columns[column].input!;
     final cs = Theme.of(context).colorScheme;
-    final unitStyle = TextStyle(fontSize: 11, color: cs.onSurfaceVariant);
-    final hasUnit = input.unit.isNotEmpty;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (hasUnit) ...[
-          // 单位是右侧后缀，不能把数字挤偏：左侧放一个等宽不可见占位，
-          // 让中间输入框本身对齐列中心（数字才是视觉主体）。
-          ExcludeSemantics(
-            child: Opacity(
-              opacity: 0,
-              child: Text(input.unit, style: unitStyle),
+    // 档位文案已含单位，输入框只显示这一整段文本；不再额外挂右侧单位，
+    // 避免单位宽度把数字挤偏（各平台文本度量不一致）。
+    return SizedBox(
+      width: 108,
+      height: 40,
+      // TextField 的 EditableText 只有一行高；直接撑满 40px 会贴顶。
+      // 用 Center 让它按自身高度在行内垂直居中，与滚轮选中行对齐。
+      child: Center(
+        child: TextField(
+          controller: _inputControllers[column],
+          focusNode: _inputFocus[column],
+          textAlign: TextAlign.center,
+          textAlignVertical: TextAlignVertical.center,
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+            color: cs.onSurface,
+          ),
+          keyboardType:
+              TextInputType.numberWithOptions(decimal: input.decimals > 0),
+          textInputAction: TextInputAction.done,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+          ],
+          decoration: InputDecoration(
+            isDense: true,
+            // 全站输入框默认 filled（surface 白底）；内联滚轮输入要透出
+            // 选中档位的底色，这里显式关掉填充。
+            filled: false,
+            fillColor: Colors.transparent,
+            contentPadding: EdgeInsets.zero,
+            border: InputBorder.none,
+            enabledBorder: const UnderlineInputBorder(
+              borderSide: BorderSide(color: Colors.transparent, width: 2),
+            ),
+            focusedBorder: UnderlineInputBorder(
+              borderSide: BorderSide(color: cs.primary, width: 2),
             ),
           ),
-          const SizedBox(width: kSpace4),
-        ],
-        SizedBox(
-          width: 92,
-          height: 40,
-          child: TextField(
-            controller: _inputControllers[column],
-            focusNode: _inputFocus[column],
-            textAlign: TextAlign.center,
-            textAlignVertical: TextAlignVertical.center,
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
-              color: cs.onSurface,
-            ),
-            keyboardType: TextInputType.numberWithOptions(
-                decimal: input.decimals > 0),
-            textInputAction: TextInputAction.done,
-            inputFormatters: [
-              FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-            ],
-            decoration: InputDecoration(
-              isDense: true,
-              // 全站输入框默认 filled（surface 白底）；内联滚轮输入要透出
-              // 选中档位的底色，这里显式关掉填充。
-              filled: false,
-              fillColor: Colors.transparent,
-              contentPadding: EdgeInsets.zero,
-              border: InputBorder.none,
-              enabledBorder: const UnderlineInputBorder(
-                borderSide: BorderSide(color: Colors.transparent, width: 2),
-              ),
-              focusedBorder: UnderlineInputBorder(
-                borderSide: BorderSide(color: cs.primary, width: 2),
-              ),
-            ),
-            onSubmitted: (_) {
-              _commitInput(column);
-              _confirm();
-            },
-          ),
+          onSubmitted: (_) {
+            _commitInput(column);
+            _confirm();
+          },
         ),
-        if (hasUnit) ...[
-          const SizedBox(width: kSpace4),
-          Text(input.unit, style: unitStyle),
-        ],
-      ],
+      ),
     );
   }
 }

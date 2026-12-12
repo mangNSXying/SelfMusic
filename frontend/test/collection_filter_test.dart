@@ -72,6 +72,15 @@ void main() {
     expect(spec.format(1.15), '1.15');
     expect(spec.format(1.1), '1.1');
     expect(spec.rangeLabel(1.0, 1.2), '1.0–1.2');
+    expect(spec.display(1.15), '1.15'); // 权重无单位
+    expect(
+      CollectionFilterSpec.of(CollectionFilterMetric.playTime).display(10),
+      '10 分钟',
+    );
+    expect(
+      CollectionFilterSpec.of(CollectionFilterMetric.playCount).display(2),
+      '2.0 次',
+    );
 
     for (final metric in CollectionFilterMetric.values) {
       final s = CollectionFilterSpec.of(metric);

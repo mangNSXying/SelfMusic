@@ -41,7 +41,7 @@ void main() {
     expect(changed, isNull);
   });
 
-  testWidgets('内联输入带单位时数字仍对齐列中心', (tester) async {
+  testWidgets('内联输入带单位时整体居中', (tester) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: Builder(
@@ -60,11 +60,57 @@ void main() {
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
 
-    // 单位「次」只作右侧后缀，不能把数字挤偏：输入框中心应与列标题中心一致。
+    // 单位并入文案（「0.0 次」），输入框整体与列标题中心一致。
     final header = tester.getCenter(find.text('最小'));
     final input = tester.getCenter(find.byType(TextField).first);
     expect(input.dx, closeTo(header.dx, 0.5));
-    expect(find.text('次'), findsNWidgets(4)); // 两个单位 ×（可见 + 布局占位）
+    final field = tester.widget<TextField>(find.byType(TextField).first);
+    expect(field.controller!.text, endsWith('次'));
+
+    // 文本本身也要在 40px 行内垂直居中。
+    final fieldRect = tester.getRect(find.byType(TextField).first);
+    final textRect = tester.getRect(find.byType(EditableText).first);
+    expect(textRect.center.dy, closeTo(fieldRect.center.dy, 0.5));
+  });
+
+  testWidgets('带单位的输入文案可解析并在确认后保持', (tester) async {
+    ({CollectionFilter? filter})? picked;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => Center(
+            child: ElevatedButton(
+              onPressed: () async {
+                picked = await showCollectionFilterRangeDialog(
+                  context,
+                  metric: CollectionFilterMetric.playCount,
+                  initial: const CollectionFilter(
+                    metric: CollectionFilterMetric.playCount,
+                    min: 2.0,
+                    max: 10.0,
+                  ),
+                );
+              },
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+
+    final fields = tester
+        .widgetList<TextField>(find.byType(TextField))
+        .toList();
+    expect(fields[0].controller!.text, '2.0 次');
+    expect(fields[1].controller!.text, '10.0 次');
+
+    await tester.tap(find.widgetWithText(FilledButton, '确定'));
+    await tester.pumpAndSettle();
+    expect(picked?.filter?.metric, CollectionFilterMetric.playCount);
+    expect(picked?.filter?.min, 2.0);
+    expect(picked?.filter?.max, 10.0);
   });
 
   testWidgets('点指标打开双列内联输入的范围弹窗', (tester) async {
