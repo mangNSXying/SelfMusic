@@ -94,30 +94,32 @@ int _timeMsOf(RegExpMatch m) {
   return minutes * 60000 + seconds * 1000 + fracMs;
 }
 
-/// 整体平移歌词时间轴：[delta] 为正表示推迟（所有时间标签后移），为负表示提前。
+/// 整体平移歌词时间轴：[delta] 为正让歌词延后（快退），为负让它提前（快进）。
 ///
 /// - 只改 `[mm:ss.xx]` 时间标签，其余文本（含 `[offset:]` 等元信息）原样保留；
 /// - 保留每个标签原有小数位数（`.0` / `.00` / `.000`）；原本没有小数位、
 ///   平移后出现毫秒时补两位（`[00:03]` → `[00:03.50]`）；
-/// - 提前量以最早时间标签为界：不会把前面的行压到 0 而改变行间相对间距；
+/// - **逐行钳制在 0**：某一行已经在 0 点就停住，但不因此让其它行原地不动
+///   （整首平移时首行常在 0，若按最早行整体放弃，快进就永远没反应）；
 /// - 没有任何时间标签时原样返回（纯文本歌词无可调时间轴）。
 String shiftLyricTimeline(String raw, Duration delta) {
-  int? earliestMs;
-  for (final m in _timeTag.allMatches(raw)) {
-    final ms = _timeMsOf(m);
-    if (earliestMs == null || ms < earliestMs) earliestMs = ms;
-  }
-  if (earliestMs == null) return raw;
+  final deltaMs = delta.inMilliseconds;
+  if (deltaMs == 0 || raw.isEmpty) return raw;
 
-  var deltaMs = delta.inMilliseconds;
-  if (deltaMs == 0) return raw;
-  if (deltaMs < 0 && earliestMs + deltaMs < 0) {
-    deltaMs = -earliestMs;
-  }
-  if (deltaMs == 0) return raw;
-
-  return raw.split('\n').map((line) {
+  var changed = false;
+  final out = raw.split('\n').map((line) {
     if (line.isEmpty) return line;
+    final tags = _timeTag.allMatches(line).toList();
+    if (tags.isEmpty) return line;
+    var lineStart = _timeMsOf(tags.first);
+    for (final t in tags) {
+      final ms = _timeMsOf(t);
+      if (ms < lineStart) lineStart = ms;
+    }
+    // 这一行最多能提前到 0；其它行仍按原步长前进。
+    final d = deltaMs < 0 && lineStart + deltaMs < 0 ? -lineStart : deltaMs;
+    if (d == 0) return line;
+    changed = true;
     return line.replaceAllMapped(_timeTag, (match) {
       final m = match as RegExpMatch;
       final fracRaw = m.group(3);
@@ -127,11 +129,12 @@ String shiftLyricTimeline(String raw, Duration delta) {
       final sep = fracRaw == null
           ? '.'
           : tag[tag.lastIndexOf(fracRaw) - 1];
-      var ms = _timeMsOf(m) + deltaMs;
+      var ms = _timeMsOf(m) + d;
       if (ms < 0) ms = 0;
       return _formatTimeTag(ms, digits, sep);
     });
   }).join('\n');
+  return changed ? out : raw;
 }
 
 /// 光标所在行的行时间（毫秒）；该行没有 `[mm:ss.xx]` 时返回 null。
@@ -642,28 +645,15 @@ bool lyricTextsEqualIgnoringTimeline(String a, String b) =>
 
 /// 把 Enhanced LRC 的时间轴整体平移 [delta]（同时改 `[...]` 与 `<...>`）。
 ///
-/// 供「用户只调时间轴」时保住逐字数据。提前量以最早标签为界，与
-/// [shiftLyricTimeline] 同口径。无任何时间标签时原样返回。
+/// 供「用户只调时间轴」时保住逐字数据。与 [shiftLyricTimeline] 同口径：
+/// **逐行**钳制在 0——某一行已到 0 就停住，但不让其它的行原地不动；
+/// 行内 `<...>` 与该行行头用同一个增量，保留行内相对节奏。
 String shiftEnhancedLrcTimeline(String raw, Duration delta) {
   final deltaMs = delta.inMilliseconds;
   if (deltaMs == 0 || raw.isEmpty) return raw;
 
-  // 最早标签：行头与本文件可能混排，取两者最小值作为提前边界。
-  var earliest = 1 << 62;
-  for (final m in _timeTag.allMatches(raw)) {
-    final ms = _timeMsOf(m);
-    if (ms < earliest) earliest = ms;
-  }
-  for (final m in _enhTag.allMatches(raw)) {
-    final ms = _enhMsOf(m);
-    if (ms < earliest) earliest = ms;
-  }
-  if (earliest == 1 << 62) return raw;
-  final shift = (deltaMs < 0 && earliest + deltaMs < 0) ? -earliest : deltaMs;
-  if (shift == 0) return raw;
-
-  /// 把 `mm:ss.frac` 平移后按原精度输出（保持原分隔符）。
-  String shiftedBody(RegExpMatch m) {
+  /// 把 `mm:ss.frac` 平移 [shift] 毫秒后按原精度输出（保持原分隔符）。
+  String shiftedBody(RegExpMatch m, int shift) {
     final minutes = int.parse(m.group(1)!);
     final seconds = int.parse(m.group(2)!);
     final fracRaw = m.group(3);
@@ -687,15 +677,35 @@ String shiftEnhancedLrcTimeline(String raw, Duration delta) {
     return '$mm:$ss$frac';
   }
 
-  // 内联标签 `<...>`：只换数值，保留尖括号。
-  var out = raw.replaceAllMapped(_enhTag, (m) {
-    return '<${shiftedBody(m as RegExpMatch)}>';
-  });
-  // 行头标签 `[...]`。
-  out = out.replaceAllMapped(_timeTag, (m) {
-    return '[${shiftedBody(m as RegExpMatch)}]';
-  });
-  return out;
+  var changed = false;
+  final out = raw.split('\n').map((line) {
+    if (line.isEmpty) return line;
+    var lineStart = 1 << 62;
+    for (final m in _timeTag.allMatches(line)) {
+      final ms = _timeMsOf(m);
+      if (ms < lineStart) lineStart = ms;
+    }
+    for (final m in _enhTag.allMatches(line)) {
+      final ms = _enhMsOf(m);
+      if (ms < lineStart) lineStart = ms;
+    }
+    if (lineStart == 1 << 62) return line;
+    // 这一行最多能提前到 0；其它行仍按原步长前进。
+    final shift =
+        (deltaMs < 0 && lineStart + deltaMs < 0) ? -lineStart : deltaMs;
+    if (shift == 0) return line;
+    changed = true;
+    // 内联标签 `<...>`：只换数值，保留尖括号。
+    var body = line.replaceAllMapped(_enhTag, (m) {
+      return '<${shiftedBody(m as RegExpMatch, shift)}>';
+    });
+    // 行头标签 `[...]`。
+    body = body.replaceAllMapped(_timeTag, (m) {
+      return '[${shiftedBody(m as RegExpMatch, shift)}]';
+    });
+    return body;
+  }).join('\n');
+  return changed ? out : raw;
 }
 
 /// 解析歌词原文（LRC 或纯文本）。
