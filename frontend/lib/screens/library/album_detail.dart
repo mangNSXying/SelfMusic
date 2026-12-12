@@ -92,7 +92,12 @@ class AlbumListTile extends StatelessWidget {
 
 class AlbumCard extends StatelessWidget {
   final Album album;
-  const AlbumCard({required this.album});
+
+  /// 点按行为；为空时打开整张专辑。歌手页用它只打开「该歌手在这张专辑里的
+  /// 曲目」（合辑不会带进同专辑的其他歌手）。
+  final VoidCallback? onTap;
+
+  const AlbumCard({required this.album, this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -103,7 +108,7 @@ class AlbumCard extends StatelessWidget {
       subtitleSpan: albumSubtitleSpan(context, album),
       coverPath: album.coverPath,
       fallbackIcon: Icons.album,
-      onTap: () => openAlbum(context, album),
+      onTap: onTap ?? () => openAlbum(context, album),
     );
   }
 }

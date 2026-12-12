@@ -22,6 +22,7 @@ import 'package:selfmusic/screens/content/section_pager.dart';
 import 'package:selfmusic/services/artist_resolver.dart';
 import 'package:selfmusic/theme/app_theme.dart';
 import 'package:selfmusic/widgets/content_stack.dart';
+import 'package:selfmusic/widgets/draggable_sheet.dart';
 import 'package:selfmusic/widgets/song_list.dart';
 import 'package:sqlite3/open.dart';
 
@@ -250,12 +251,25 @@ void main() {
 
       expect(h.nav.details, hasLength(1));
       expect(find.byType(DraggableScrollableSheet), findsNothing);
-      // 右栏详情：返回箭头（无把手/关闭）+ 计数 + 专辑条 + 详情块 + 重新解析。
+      // 右栏详情：返回箭头（无把手/关闭）+ 计数 + 专辑区 + 详情块 + 重新解析。
       expect(find.byTooltip('返回'), findsOneWidget);
       expect(find.byIcon(Icons.close), findsNothing);
+      // 表头底色必须与整页外壳一致：用 surface（≈5% 强调色）会在宽屏上留下
+      // 一条横贯全宽的色带。
+      final titleBar = tester.element(find.byType(AppSheetTitleBar));
+      final headerMaterial = tester.widget<Material>(find
+          .ancestor(
+              of: find.byType(AppSheetTitleBar),
+              matching: find.byType(Material))
+          .first);
+      expect(headerMaterial.color, Theme.of(titleBar).scaffoldBackgroundColor);
       expect(find.text('共 24 首歌曲'), findsOneWidget);
-      expect(find.text('专辑 (3)'), findsOneWidget);
-      expect(find.text('详情'), findsOneWidget);
+      expect(find.text('专辑'), findsWidgets);
+      expect(find.text('(3)'), findsOneWidget);
+      // 关联身份是三个平级折叠分区（没有「详情」总开关）。
+      expect(find.text('成员'), findsOneWidget);
+      expect(find.text('(12)'), findsOneWidget);
+      expect(find.text('详情'), findsNothing);
       expect(find.text('重新解析'), findsOneWidget);
       // 左栏没有被盖住：行位置逐像素不变，列表计数头仍在。
       expect(tester.getTopLeft(find.text('成员1')).dx, rowX);
@@ -263,8 +277,11 @@ void main() {
       // 左栏当前行 + 右栏标题：歌手名出现两处。
       expect(find.text('A测试歌手'), findsNWidgets(2));
 
-      // 嵌套：点专辑横条 → 右栏换成第二层（只含该歌手的 8 首）。
-      // 表格模式下歌曲行的「专辑」列也会出现同名文本，取第一个（横条）。
+      // 嵌套：专辑区默认收起，先展开分区标题，再点专辑卡片 → 右栏换成第二层
+      //（只含该歌手的 8 首）。
+      await tester.tap(find.text('专辑').first);
+      await tester.pumpAndSettle();
+      // 表格模式下歌曲行的「专辑」列也会出现同名文本，取第一个（卡片）。
       await tester.tap(find.text('专辑 0').first);
       await tester.pumpAndSettle();
       expect(h.nav.details, hasLength(2));
@@ -280,8 +297,7 @@ void main() {
       expect(h.nav.details, hasLength(1));
       expect(find.text('共 24 首歌曲'), findsOneWidget);
       expect(find.text('共 8 首歌曲'), findsNothing);
-      // 专辑横条与表格行内专辑列都会出现同名文本。
-      expect(find.text('专辑 (3)'), findsOneWidget);
+      expect(find.text('(3)'), findsOneWidget);
       expect(find.text('专辑 0'), findsWidgets);
 
       // 再返回：右栏清空 → 空态；左栏列表始终在。

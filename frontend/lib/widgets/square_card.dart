@@ -251,6 +251,35 @@ class SquareCardGrid extends StatefulWidget {
   /// 不引入 300ms 滞后）。
   static const double motionTriggerDelta = 64;
 
+  /// 目标宽下「恰好铺满」的卡宽（静态口径，与网格里的稳态逐像素一致）。
+  ///
+  /// [side] 为左右留白（[contentInsetLeft]，宽屏 32 / 窄屏 16），使卡片与
+  /// 列表行共用同一个左缘。给非滚动场景用（如歌手页的专辑区：只有几张卡，
+  /// 套一层可滚动网格没有意义，但要与专辑页同一个卡宽）。
+  static double itemWidthFor(double width, double side) {
+    final avail = math.max(0.0, width - side * 2);
+    final cols = math.max(1,
+        ((avail + gap) / (maxItemWidth + gap)).ceil());
+    return (avail - (cols - 1) * gap) / cols;
+  }
+
+  /// 卡片底部文本区高度（间距 + 标题 + 副标题），带少量余量防溢出。
+  ///
+  /// 给非滚动场景用：横滑一行卡片时要给 ListView 一个确定的高度。
+  static double textHeightOf(BuildContext context, {int titleMaxLines = 1}) {
+    final theme = Theme.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    double line(TextStyle? s) {
+      final size = s?.fontSize ?? 14;
+      return scaler.scale(size) * (s?.height ?? 1.3);
+    }
+
+    return 8 +
+        line(theme.textTheme.bodyMedium) * titleMaxLines +
+        line(theme.textTheme.bodySmall) +
+        6;
+  }
+
   final int itemCount;
   final Widget Function(BuildContext, int) itemBuilder;
 
@@ -354,36 +383,18 @@ class _SquareCardGridState extends State<SquareCardGrid>
   /// 目标宽下「恰好铺满」的卡宽（静止态口径，与旧实现逐像素一致）。
   ///
   /// [side] 由调用方按宽窄屏传入（见 [contentInsetLeft]），使卡片与列表行
-  /// 共用同一个左缘。
-  static double _itemWidthFor(double width, double side) {
-    final avail = math.max(0.0, width - side * 2);
-    final cols = math.max(
-        1,
-        ((avail + SquareCardGrid.gap) /
-                (SquareCardGrid.maxItemWidth + SquareCardGrid.gap))
-            .ceil());
-    return (avail - (cols - 1) * SquareCardGrid.gap) / cols;
-  }
+  /// 共用同一个左缘。口径见 [SquareCardGrid.itemWidthFor]。
+  static double _itemWidthFor(double width, double side) =>
+      SquareCardGrid.itemWidthFor(width, side);
+
+  /// 卡片底部文本区高度（间距 + 标题 + 副标题），带少量余量防溢出。
+  double _textHeight(BuildContext context) =>
+      SquareCardGrid.textHeightOf(context, titleMaxLines: widget.titleMaxLines);
 
   /// 补间中的卡宽（曲线与槽的 `AnimatedContainer` 一致）。
   double get _animatedItemW =>
       _fromItemW +
       (_toItemW - _fromItemW) * kPageMotionCurve.transform(_ctrl.value);
-
-  /// 卡片底部文本区高度（间距 + 标题 + 副标题），带少量余量防溢出。
-  double _textHeight(BuildContext context) {
-    final theme = Theme.of(context);
-    final scaler = MediaQuery.textScalerOf(context);
-    double line(TextStyle? s) {
-      final size = s?.fontSize ?? 14;
-      return scaler.scale(size) * (s?.height ?? 1.3);
-    }
-
-    return 8 +
-        line(theme.textTheme.bodyMedium) * widget.titleMaxLines +
-        line(theme.textTheme.bodySmall) +
-        6;
-  }
 
   @override
   Widget build(BuildContext context) {

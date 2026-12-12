@@ -171,14 +171,14 @@ void main() {
     await tester.runAsync(() => _dispose(direct, dir));
   });
 
-  testWidgets('歌手弹层：展开「详情」后仍可拖拽、滑动（回归）', (tester) async {
+  testWidgets('歌手弹层：展开「成员」后仍可拖拽、滑动（回归）', (tester) async {
     final (dir, direct, sheetTitle) = await _pumpArtistSheet(tester);
 
-    // 展开「详情」：内容变长但不挤压列表，仍是同一个可滚动/可拖拽区。
-    await tester.tap(find.text('详情'));
+    // 展开一组关联身份：内容变长但不挤压列表，仍是同一个可滚动/可拖拽区。
+    await tester.tap(find.text('成员'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull,
-        reason: '详情展开不能把固定头部挤出弹层（旧布局 RenderFlex overflow / 列表被挤没）');
+        reason: '展开不能把固定头部挤出弹层（旧布局 RenderFlex overflow / 列表被挤没）');
 
     // 从头部（标题）向下拖：弹层应能被拖小；旧布局头部不在 Scrollable 里，纹丝不动。
     final before = tester.getTopLeft(sheetTitle).dy;
@@ -214,7 +214,9 @@ void main() {
   testWidgets('专辑弹层：滚动列表后标题栏仍置顶（sticky header）', (tester) async {
     final (dir, direct, _) = await _pumpArtistSheet(tester);
 
-    // 从歌手弹层的专辑横滑条打开某张专辑（专辑名精确匹配条目标签）。
+    // 专辑区默认收起：先展开分区标题，再从卡片里打开某张专辑。
+    await tester.tap(find.text('专辑'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('专辑 0'));
     await tester.pumpAndSettle();
 

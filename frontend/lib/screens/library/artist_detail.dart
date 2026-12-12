@@ -13,10 +13,13 @@ import '../../services/artist_resolver.dart';
 import '../../utils/zh_variant.dart';
 import '../../widgets/app_dialog_actions.dart';
 import '../../widgets/app_toast.dart';
+import '../../widgets/column_grid.dart';
 import '../../widgets/corner_add_button.dart';
 import '../../widgets/detail_presentation.dart';
 import '../../widgets/draggable_sheet.dart';
-import 'artist_albums_strip.dart';
+import '../../widgets/row_list.dart' show contentInsetLeft;
+import '../../widgets/section_title.dart';
+import 'artist_albums_section.dart';
 import 'artist_entries.dart';
 import 'entry_songs_view.dart';
 import 'shared.dart';
@@ -80,8 +83,8 @@ class ArtistSongsView extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (albums.isNotEmpty)
-                ArtistAlbumsStrip(albums: albums, artistSongs: songs),
-              if (detail != null) _ArtistDetailBlock(detail: detail!),
+                ArtistAlbumsSection(albums: albums, artistSongs: songs),
+              if (detail != null) ArtistDetailBlock(detail: detail!),
             ],
           );
     return CornerFabLayer(
@@ -201,129 +204,98 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
   }
 }
 
-/// 歌手弹页里的「详情」区：只在人物身份下有内容，默认收起，展开后是
-/// 组合 / 角色 / 成员三栏。带本地身份键的行可以点进去。
-class _ArtistDetailBlock extends StatefulWidget {
+/// 歌手详情页的关联身份：组合 / 角色 / 成员，**每组各自是一个折叠分区**。
+///
+/// 不再套一层「详情」总开关：那一层让 `详情` 和 `专辑` 同为分区标题、里面又
+/// 缩进一组同名标题，层级只能靠缩进猜。现在 `专辑 / 组合 / 角色 / 成员` 是
+/// 平级分区，标题行本身就是折叠开关，数量直接写在标题后面（`成员 (7)`），
+/// 收起时也知道里面有多少。
+///
+/// 公开仅为布局测试能单独 pump（构建期不依赖 Provider：点进关联身份才用
+/// [ArtistResolver]）。
+class ArtistDetailBlock extends StatelessWidget {
   final ArtistDetail detail;
-  const _ArtistDetailBlock({required this.detail});
+  const ArtistDetailBlock({required this.detail});
 
   @override
-  State<_ArtistDetailBlock> createState() => _ArtistDetailBlockState();
+  Widget build(BuildContext context) {
+    if (detail.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (detail.bands.isNotEmpty)
+          _RefGroup(title: '组合', refs: detail.bands, icon: Icons.groups),
+        if (detail.roles.isNotEmpty)
+          _RefGroup(
+              title: '角色', refs: detail.roles, icon: Icons.theater_comedy),
+        if (detail.members.isNotEmpty)
+          _RefGroup(title: '成员', refs: detail.members, icon: Icons.person),
+      ],
+    );
+  }
 }
 
-class _ArtistDetailBlockState extends State<_ArtistDetailBlock> {
+/// 一组关联身份：标题行即折叠开关（默认收起），展开后是多列卡片网格。
+class _RefGroup extends StatefulWidget {
+  final String title;
+  final List<ArtistRef> refs;
+  final IconData icon;
+
+  const _RefGroup({
+    required this.title,
+    required this.refs,
+    required this.icon,
+  });
+
+  /// 关联卡片的列宽口径：一项只有「名称 + 作品名」，所以比设置页窄，
+  /// 240 起、360 封顶，1160 宽的内容区正好排 3–4 列。
+  static const double cardMinWidth = 240;
+  static const double cardMaxWidth = 360;
+
+  @override
+  State<_RefGroup> createState() => _RefGroupState();
+}
+
+class _RefGroupState extends State<_RefGroup> {
   bool _open = false;
 
   @override
   Widget build(BuildContext context) {
-    final d = widget.detail;
-    if (d.isEmpty) return const SizedBox.shrink();
-    final n = d.bands.length + d.roles.length + d.members.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        InkWell(
+        DetailSectionHeader(
+          widget.title,
+          count: widget.refs.length,
+          expanded: _open,
           onTap: () => setState(() => _open = !_open),
-          child: Padding(
-            padding:
-                const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, kSpace8),
-            child: Row(
-              children: [
-                Icon(_open ? Icons.expand_less : Icons.expand_more,
-                    size: 20, color: Theme.of(context).colorScheme.primary),
-                const SizedBox(width: kSpace4),
-                const Text('详情', style: TextStyle(fontWeight: FontWeight.w600)),
-                const SizedBox(width: kSpace8),
-                Text('($n)',
-                    style: TextStyle(
-                        color: Theme.of(context).colorScheme.primary)),
-              ],
-            ),
-          ),
         ),
         if (_open)
           Padding(
-            padding: const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, kSpace8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            padding:
+                EdgeInsets.symmetric(horizontal: contentInsetLeft(context)),
+            child: ColumnGrid(
+              minColumnWidth: _RefGroup.cardMinWidth,
+              maxColumnWidth: _RefGroup.cardMaxWidth,
+              // 同页有多组：列线只由宽度决定并靠左，几组的卡片左缘因此对齐；
+              // 单项（如只有一个角色）保持列宽，不被拉成整行。
+              align: ColumnGridAlign.start,
+              capColumnsToCount: false,
+              stretchOrphan: false,
               children: [
-                _refSection(context, '组合', d.bands, Icons.groups) ??
-                    const SizedBox.shrink(),
-                _refSection(context, '角色', d.roles, Icons.theater_comedy) ??
-                    const SizedBox.shrink(),
-                _refSection(context, '成员', d.members, Icons.person) ??
-                    const SizedBox.shrink(),
+                for (final r in widget.refs)
+                  _RefCard(
+                    ref: r,
+                    icon: widget.icon,
+                    onTap: r.artistKey == null
+                        ? null
+                        : () => _openArtistByKey(context, r),
+                  ),
               ],
             ),
           ),
       ],
     );
-  }
-
-  Widget? _refSection(
-      BuildContext context, String title, List<ArtistRef> refs, IconData icon) {
-    if (refs.isEmpty) return null;
-    final cs = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: kSpace8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title,
-              style: TextStyle(
-                  fontSize: 12,
-                  color: cs.primary,
-                  fontWeight: FontWeight.w600)),
-          const SizedBox(height: kSpace4),
-          for (final r in refs) _refRow(context, r, icon),
-        ],
-      ),
-    );
-  }
-
-  Widget _refRow(BuildContext context, ArtistRef r, IconData icon) {
-    final sub = _subtitle(r);
-    return InkWell(
-      // 本地没这条身份的行只能看，不能点进去。
-      onTap: r.artistKey == null ? null : () => _openArtistByKey(context, r),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: kSpace4),
-        child: Row(
-          children: [
-            Icon(icon, size: 16, color: Theme.of(context).disabledColor),
-            const SizedBox(width: kSpace8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(zhDisplay(r.name),
-                      style: const TextStyle(fontSize: 13),
-                      overflow: TextOverflow.ellipsis),
-                  if (sub != null)
-                    Text(sub,
-                        style: TextStyle(
-                            fontSize: 11,
-                            color: Theme.of(context).disabledColor)),
-                ],
-              ),
-            ),
-            if (r.artistKey != null) const Icon(Icons.chevron_right, size: 18),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 第二行：作品名/副标题 + 曲目数。本地没身份就没有曲目数。
-  String? _subtitle(ArtistRef r) {
-    final parts = <String>[];
-    if (r.disambiguation != null) parts.add(zhDisplay(r.disambiguation!));
-    if (r.songCount != null) {
-      parts.add('${r.songCount} 首');
-    } else {
-      parts.add('未建档');
-    }
-    return parts.join(' · ');
   }
 
   void _openArtistByKey(BuildContext context, ArtistRef ref) {
@@ -343,5 +315,102 @@ class _ArtistDetailBlockState extends State<_ArtistDetailBlock> {
         context.read<ArtistResolver>(),
         // 从详情里的关联身份进入：压在上一层之上，可逐级返回。
         fromDetail: true);
+  }
+}
+
+/// 一条关联身份：浅强调色描边的卡片。
+///
+/// 本地没建档的（`artistKey == null`）不可点：去掉 chevron、文字降一档，
+/// 但仍然占位——用户能看见这里有关联，只是本地没有对应的歌。
+class _RefCard extends StatelessWidget {
+  final ArtistRef ref;
+  final IconData icon;
+  final VoidCallback? onTap;
+
+  const _RefCard({required this.ref, required this.icon, this.onTap});
+
+  /// 边框/填充都取主色，只差透明度：一眼能看出「同类卡片」，又不会抢过标题。
+  static const double _borderAlpha = 0.20;
+  static const double _fillAlpha = 0.05;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final enabled = onTap != null;
+    final sub = _subtitle();
+    return Padding(
+      // 列间距由卡片自己承担（[ColumnGrid] 不加间距）：右/下各 12，
+      // 第一列左缘因此仍与组标题、分区标题同基线。
+      padding: const EdgeInsets.only(right: kSpace12, bottom: kSpace12),
+      child: Material(
+        color: cs.primary.withValues(alpha: _fillAlpha),
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(kRadius8),
+          side: BorderSide(color: cs.primary.withValues(alpha: _borderAlpha)),
+        ),
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding:
+                const EdgeInsets.fromLTRB(kSpace12, kSpace8, kSpace8, kSpace8),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 16,
+                  color: cs.primary.withValues(alpha: enabled ? 1 : 0.4),
+                ),
+                const SizedBox(width: kSpace8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        zhDisplay(ref.name),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurface
+                              .withValues(alpha: enabled ? 1 : 0.5),
+                        ),
+                      ),
+                      if (sub != null)
+                        Text(
+                          sub,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: secondaryTextStyle(context, fontSize: 11),
+                        ),
+                    ],
+                  ),
+                ),
+                if (enabled)
+                  Icon(
+                    Icons.chevron_right,
+                    size: 18,
+                    color: cs.onSurface.withValues(alpha: 0.4),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 第二行：作品名/副标题 + 曲目数。本地没身份就没有曲目数。
+  String? _subtitle() {
+    final parts = <String>[];
+    if (ref.disambiguation != null) parts.add(zhDisplay(ref.disambiguation!));
+    if (ref.songCount != null) {
+      parts.add('${ref.songCount} 首');
+    } else {
+      parts.add('未建档');
+    }
+    return parts.join(' · ');
   }
 }

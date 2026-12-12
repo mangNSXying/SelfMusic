@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_metrics.dart';
+import '../theme/app_spacing.dart';
+import 'row_list.dart' show contentInsetLeft;
+
 /// 组标题文字样式：全站唯一实现。
 ///
 /// 主色 + `titleSmall` + w600。原先设置页组头、播放源弹窗组头、设备页
@@ -40,4 +44,100 @@ TextStyle? secondaryTextStyle(
         fontWeight: FontWeight.w400,
         fontSize: fontSize,
       );
+}
+
+/// 详情页分区标题：`专辑 (30)`、`详情 (3 组合 · 2 角色 · 12 成员)`。
+///
+/// 详情页原先有三套互不相干的「标题」：裸 12px 主色文本（专辑）、自造的折叠行
+/// （详情）、同为 12px 主色但再缩进一档的嵌套标签（组合/角色/成员）——同一层级
+/// 两种写法、不同层级同一种写法，只能靠缩进猜归属。现在统一成这一种：
+///
+/// - 分区标题：`titleMedium` + w700 + `onSurface`（本组件）；
+/// - 组标题：[groupTitleStyle]（`titleSmall` + w600 + 主色）；
+/// - 折叠语义只由行尾 chevron 表达，不再另造一种行。
+///
+/// 无底色：紧挨着 pin 住的表头再来一条色带会像表头的下半截，分级靠字号与间距。
+/// 左缘取 [contentInsetLeft]，与计数头、列表行共用同一条基线。
+class DetailSectionHeader extends StatelessWidget {
+  const DetailSectionHeader(
+    this.title, {
+    super.key,
+    this.count,
+    this.summary,
+    this.trailing,
+    this.onTap,
+    this.expanded = false,
+  });
+
+  final String title;
+
+  /// 括号里的数量（如专辑数、关联项总数）；为空时不显示。
+  final int? count;
+
+  /// 标题右侧的次级摘要（如 `3 组合 · 2 角色 · 12 成员`）。
+  final String? summary;
+
+  /// 行尾附加控件。
+  final Widget? trailing;
+
+  /// 非空时整行可点，并在行尾显示展开/收起箭头。
+  final VoidCallback? onTap;
+
+  final bool expanded;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final side = contentInsetLeft(context);
+    final row = Row(
+      children: [
+        Text(
+          title,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+            color: cs.onSurface,
+          ),
+        ),
+        if (count != null) ...[
+          const SizedBox(width: kSpace4),
+          Text(
+            '($count)',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: cs.primary,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+        if (summary != null) ...[
+          const SizedBox(width: kSpace12),
+          Expanded(
+            child: Text(
+              summary!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: secondaryTextStyle(context),
+            ),
+          ),
+        ] else
+          const Spacer(),
+        if (trailing != null) ...[
+          const SizedBox(width: kSpace8),
+          trailing!,
+        ],
+        if (onTap != null)
+          Icon(
+            expanded ? Icons.expand_less : Icons.expand_more,
+            size: kRowActionIconSize,
+            color: cs.primary,
+          ),
+      ],
+    );
+    // 上下等距：分区标题自己就是一条可点的带子，内容必须落在带子的正中
+    // （上 16 / 下 8 会让文字整体下移 4px，看着像没居中）。
+    final padding =
+        EdgeInsets.symmetric(horizontal: side, vertical: kSpace12);
+    if (onTap == null) return Padding(padding: padding, child: row);
+    return InkWell(onTap: onTap, child: Padding(padding: padding, child: row));
+  }
 }
