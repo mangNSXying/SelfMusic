@@ -206,10 +206,22 @@ class AppSheetScope extends InheritedWidget {
 /// 兼得。`height` 为固定高度：`SliverPersistentHeader` 无内在高度，需由调用方
 /// 按内容给出（内容超出会溢出）。
 class AppSheetHeader extends StatelessWidget {
-  const AppSheetHeader({super.key, required this.height, required this.child});
+  const AppSheetHeader({
+    super.key,
+    required this.height,
+    required this.child,
+    this.color,
+  });
 
   final double height;
   final Widget child;
+
+  /// 表头底色；为空时取 `colorScheme.surface`。
+  ///
+  /// 弹层形态下窗口本身就是 surface，用默认值即与窗口同色；宽屏整页的背景
+  /// 是 `scaffoldBackgroundColor`（与 surface 差约 4% 强调色），必须显式传它，
+  /// 否则整条表头会变成一块横贯全宽的强调色带。
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
@@ -217,7 +229,7 @@ class AppSheetHeader extends StatelessWidget {
       pinned: true,
       delegate: _AppSheetHeaderDelegate(
         height: height,
-        color: Theme.of(context).colorScheme.surface,
+        color: color ?? Theme.of(context).colorScheme.surface,
         child: child,
       ),
     );
@@ -368,30 +380,38 @@ class AppSheetTitleBar extends StatelessWidget {
                 ),
               ),
             // 标题行：单行省略 + 关闭按钮（整页形态：返回箭头，无关闭按钮）。
+            //
+            // 高度钉到 [heightOf] 声明的值：`SliverPersistentHeader` 的盒子被
+            // `Material` 整块涂满，若这里按子项自然高度（IconButton 受
+            // `visualDensity` 影响，Windows 上是 40 而不是 48）就会矮 8px，
+            // 表头的底色便越过自己的分隔线、多出一条压在内容上的色带。
             Padding(
               padding: EdgeInsets.fromLTRB(
                   leading == null ? 16 : 4, kSpace8, kSpace4, kSpace4),
-              child: Row(
-                children: [
-                  if (leading != null) leading!,
-                  Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: _titleStyle(context),
+              child: SizedBox(
+                height: math.max(kMinInteractiveDimension, _lineHeight(context)),
+                child: Row(
+                  children: [
+                    if (leading != null) leading!,
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: _titleStyle(context),
+                      ),
                     ),
-                  ),
-                  if (showClose)
-                    IconButton(
-                      icon: const Icon(Icons.close),
-                      tooltip: '关闭',
-                      onPressed: () {
-                        Haptics.fire(HapticStrength.light);
-                        AppSheetScope.closeOf(context);
-                      },
-                    ),
-                ],
+                    if (showClose)
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        tooltip: '关闭',
+                        onPressed: () {
+                          Haptics.fire(HapticStrength.light);
+                          AppSheetScope.closeOf(context);
+                        },
+                      ),
+                  ],
+                ),
               ),
             ),
             CountHeader(

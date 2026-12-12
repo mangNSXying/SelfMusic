@@ -98,8 +98,13 @@ class _EntrySongsViewState extends State<EntrySongsView> {
           controller: widget.scrollCtrl,
           slivers: [
             // 置顶标题行：滚动歌曲时标题/计数常驻顶部（与队列/歌手弹层同构）。
+            // 底色必须跟外壳一致：整页形态的外壳是 `scaffoldBackgroundColor`，
+            // 用默认的 `surface` 会在宽屏上留下一条横贯全宽的强调色带。
             AppSheetHeader(
               height: AppSheetTitleBar.heightOf(context),
+              color: widget.fromSheet
+                  ? null
+                  : Theme.of(context).scaffoldBackgroundColor,
               child: AppSheetTitleBar(
                 title: widget.title,
                 count: widget.songs.length,
