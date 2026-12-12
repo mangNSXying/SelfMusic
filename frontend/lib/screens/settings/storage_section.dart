@@ -9,6 +9,7 @@ import '../../utils/cover_thumb.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/inline_spinner.dart';
+import '../../widgets/settings_columns.dart';
 import '../../widgets/settings_layout.dart';
 import '../../widgets/settings_section_header.dart';
 import '../../widgets/settings_tile.dart';
@@ -41,7 +42,7 @@ class _StorageSectionState extends State<StorageSection> {
 
   @override
   Widget build(BuildContext context) {
-    return SettingsPage(
+    return SettingsSectionBody(
       children: [
         const SettingsSectionHeader('离线缓存'),
         _anchor(
@@ -64,32 +65,40 @@ class _StorageSectionState extends State<StorageSection> {
           const CacheDirTile(),
         ),
         const SettingsGroupDivider(),
+        // 封面缓存：一行多列（窄屏仍是一行一列）。
         const SettingsSectionHeader('封面缓存'),
-        _anchor(
-          '压缩画质',
-          SettingsTile.toggle(
-            title: '压缩画质',
-            description: _settings.compressCoverImage ? '省空间，可能发热' : '原图（推荐）',
-            value: _settings.compressCoverImage,
-            onChanged: (v) async {
-              setState(() => _settings.compressCoverImage = v);
-              await context
-                  .read<DirectSourceManager>()
-                  .applyCoverThumbSetting();
-              if (mounted) setState(() {});
-            },
-          ),
-        ),
-        _anchor(
-          '清理缩略图',
-          SettingsTile(
-            title: '清理缩略图',
-            description: '删除已生成的封面缩略图',
-            trailing: _clearingThumbs
-                ? const InlineSpinner(size: 24)
-                : const SettingsActionText('清理'),
-            onTap: _clearingThumbs ? null : () => _clearCoverThumbs(context),
-          ),
+        SettingsColumns(
+          children: [
+            _anchor(
+              '压缩画质',
+              SettingsTile.toggle(
+                title: '压缩画质',
+                description:
+                    _settings.compressCoverImage ? '省空间，可能发热' : '原图（推荐）',
+                value: _settings.compressCoverImage,
+                onChanged: (v) async {
+                  setState(() => _settings.compressCoverImage = v);
+                  await context
+                      .read<DirectSourceManager>()
+                      .applyCoverThumbSetting();
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            _anchor(
+              '清理缩略图',
+              SettingsTile(
+                title: '清理缩略图',
+                description: '删除已生成的封面缩略图',
+                trailing: _clearingThumbs
+                    ? const InlineSpinner(size: 24)
+                    : const SettingsActionText('清理'),
+                onTap: _clearingThumbs
+                    ? null
+                    : () => _clearCoverThumbs(context),
+              ),
+            ),
+          ],
         ),
         const SettingsGroupDivider(),
         _anchor('备份与迁移', const BackupMigrationTile()),

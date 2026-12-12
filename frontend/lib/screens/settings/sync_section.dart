@@ -9,6 +9,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/app_dialog_actions.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/inline_spinner.dart';
+import '../../widgets/settings_columns.dart';
 import '../../widgets/settings_tile.dart';
 import 'devices_screen.dart';
 import 'settings_focus.dart';
@@ -122,52 +123,57 @@ class _SyncSectionState extends State<SyncSection> {
     final settings = context.read<DirectSourceManager>().settings;
     return Column(
       children: [
-        _anchor(
-          '同步开关',
-          SettingsTile.toggle(
-            title: '同步开关',
-            description: '收藏、权重、歌单和播放进度',
-            value: settings.syncEnabled,
-            onChanged: (v) {
-              settings.syncEnabled = v;
-              setState(() {});
-              if (v && settings.syncSettingsEnabled) {
-                // 先配置好设置同步、后开总开关：同样补种服务端缺失的键。
-                context.read<SyncEngine>().requestSettingsBootstrap();
-              }
-            },
-          ),
-        ),
-        _anchor(
-          '立即同步',
-          SettingsTile(
-            title: '立即同步',
-            description: _subtitle(),
-            trailing: _syncing
-                ? const InlineSpinner(size: 20)
-                : const SettingsActionText('同步'),
-            onTap: _syncing ? null : _syncNow,
-          ),
-        ),
-        _anchor(
-          '同步设置',
-          SettingsTile.action(
-            title: '同步设置',
-            description: _settingsSyncSubtitle(settings),
-            label: '选择',
-            onTap: _openSettingsSync,
-          ),
-        ),
-        _anchor(
-          '设备管理',
-          SettingsTile.action(
-            title: '设备管理',
-            description: '查看与吊销已配对设备',
-            label: '查看',
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const DevicesScreen()),
+        // 四行同质（开关 / 转圈 / 文字按钮 / 文字按钮），宽屏并成一行多列。
+        SettingsColumns(
+          children: [
+            _anchor(
+              '同步开关',
+              SettingsTile.toggle(
+                title: '同步开关',
+                description: '收藏、权重、歌单和播放进度',
+                value: settings.syncEnabled,
+                onChanged: (v) {
+                  settings.syncEnabled = v;
+                  setState(() {});
+                  if (v && settings.syncSettingsEnabled) {
+                    // 先配置好设置同步、后开总开关：同样补种服务端缺失的键。
+                    context.read<SyncEngine>().requestSettingsBootstrap();
+                  }
+                },
+              ),
             ),
-          ),
+            _anchor(
+              '立即同步',
+              SettingsTile(
+                title: '立即同步',
+                description: _subtitle(),
+                trailing: _syncing
+                    ? const InlineSpinner(size: 20)
+                    : const SettingsActionText('同步'),
+                onTap: _syncing ? null : _syncNow,
+              ),
+            ),
+            _anchor(
+              '同步设置',
+              SettingsTile.action(
+                title: '同步设置',
+                description: _settingsSyncSubtitle(settings),
+                label: '选择',
+                onTap: _openSettingsSync,
+              ),
+            ),
+            _anchor(
+              '设备管理',
+              SettingsTile.action(
+                title: '设备管理',
+                description: '查看与吊销已配对设备',
+                label: '查看',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const DevicesScreen()),
+                ),
+              ),
+            ),
+          ],
         ),
       ],
     );

@@ -68,6 +68,14 @@ const double kRowActionIconSize = 20;
 /// 列表行/设置行右侧文字按钮高度。
 const double kRowActionTextButtonHeight = 28;
 
+/// 设置组内多列：每列的最小/最大宽度。
+///
+/// 列数不写死：由可用宽度算出「每列不超过 [kSettingsColumnMaxWidth]」所需
+/// 的列数，再用 [kSettingsColumnMinWidth] 兜住下限（列太窄就减一列）。
+/// 觉得某处列过密，只调这两个值即可，调用点不用动。
+const double kSettingsColumnMinWidth = 500;
+const double kSettingsColumnMaxWidth = 660;
+
 /// 页面级导航图标（返回、关闭、AppBar 动作）尺寸。
 const double kPageIconSize = 24;
 

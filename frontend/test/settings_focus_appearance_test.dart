@@ -10,7 +10,7 @@ import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/screens/settings/settings_focus.dart';
-import 'package:selfmusic/screens/settings/settings_screen.dart';
+import 'package:selfmusic/screens/settings/appearance_section.dart';
 import 'package:selfmusic/theme/app_theme.dart';
 import 'package:selfmusic/theme/theme_provider.dart';
 import 'package:selfmusic/widgets/settings_tile.dart';
@@ -77,7 +77,7 @@ void main() {
           ],
           child: const MaterialApp(
             home: Scaffold(
-              body: SettingsScreen(item: SettingsItem.appearance),
+              body: SingleChildScrollView(child: AppearanceSection()),
             ),
           ),
         ),

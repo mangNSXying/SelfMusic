@@ -12,7 +12,7 @@ import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
-import 'package:selfmusic/screens/settings/settings_screen.dart';
+import 'package:selfmusic/screens/settings/playback_section.dart';
 import 'package:selfmusic/theme/app_theme.dart';
 import 'package:selfmusic/widgets/settings_tile.dart';
 import 'package:sqlite3/open.dart';
@@ -224,7 +224,7 @@ void main() {
             ChangeNotifierProvider<NavigationProvider>.value(value: nav),
             ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
             ChangeNotifierProvider<PlayerProvider>.value(value: player),
-          ], child: const SettingsScreen(item: SettingsItem.playback)),
+          ], child: const SingleChildScrollView(child: PlaybackSection())),
         ),
       ));
       await tester.pumpAndSettle();

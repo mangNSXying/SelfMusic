@@ -143,9 +143,10 @@ class _SettingsListState extends State<_SettingsList> {
   }
 
   void _openResult(SettingsSearchEntry entry) {
-    // 先挂定位请求，再切分区：新分区首帧即可消费并滚动/高亮。
+    // 先挂行级定位请求，再切分区：目标行首帧即可消费并滚动/高亮。
+    // 分区定位要关掉——否则「先滚分区、再滚到行」是两次动画在抢。
     SettingsFocusScope.read(context)?.request(entry.id);
-    widget.nav.openSettings(entry.section);
+    widget.nav.openSettings(entry.section, scrollToSection: false);
     _clearSearch();
     if (!isWideWindow(MediaQuery.sizeOf(context))) {
       Scaffold.of(context).closeDrawer();
@@ -171,22 +172,30 @@ class _SettingsListState extends State<_SettingsList> {
         const SizedBox(height: kSpace4),
         Expanded(
           child: _query.isEmpty
-              ? ListView(
-                  padding: kSidebarRowInset.add(const EdgeInsets.symmetric(vertical: kSpace4)),
-                  children: [
-                    for (final item in SettingsItem.values)
-                      ListTile(
-                        dense: true,
-                        leading: Icon(item.icon),
-                        title: Text(item.label),
-                        // 选中底色与 hover 形状都来自 `listTileTheme`，几何同源。
-                        selected: widget.selected == item,
-                        onTap: () {
-                          Haptics.fire(HapticStrength.selection);
-                          _openSection(item);
-                        },
-                      ),
-                  ],
+              ? ValueListenableBuilder<SettingsItem?>(
+                  valueListenable: widget.nav.settingsInView,
+                  builder: (context, inView, _) {
+                    // 高亮跟随「当前看到的分区」；首次同步前用路由里请求的那个。
+                    final selected = inView ?? widget.selected;
+                    return ListView(
+                      padding: kSidebarRowInset.add(
+                          const EdgeInsets.symmetric(vertical: kSpace4)),
+                      children: [
+                        for (final item in SettingsItem.values)
+                          ListTile(
+                            dense: true,
+                            leading: Icon(item.icon),
+                            title: Text(item.label),
+                            // 选中底色与 hover 形状都来自 `listTileTheme`，几何同源。
+                            selected: selected == item,
+                            onTap: () {
+                              Haptics.fire(HapticStrength.selection);
+                              _openSection(item);
+                            },
+                          ),
+                      ],
+                    );
+                  },
                 )
               : _buildResults(context, results),
         ),

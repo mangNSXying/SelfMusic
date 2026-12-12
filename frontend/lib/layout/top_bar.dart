@@ -5,6 +5,7 @@ import '../providers/navigation_provider.dart';
 import '../services/haptics.dart';
 import '../theme/app_theme.dart';
 import '../utils/motion.dart';
+import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_surfaces.dart';
 import '../widgets/search_input.dart';
@@ -417,8 +418,30 @@ class _SettingsTopBar extends StatelessWidget {
                   tooltip: '返回',
                   onPressed: nav.closeSettings),
               const SizedBox(width: kSpace8),
-              Text(nav.settings?.label ?? '设置',
-                  style: Theme.of(context).textTheme.titleMedium),
+              // 标题跟随「当前看到的分区」：设置是一张连续滚动的页面，
+              // `nav.settings` 只是最后点过的分区，滚动时不更新。
+              // 同时带上分区图标——滚动跨段时，顶栏这一块也会跟着变，比只有
+              // 两三个字的中文标题更容易感知。
+              ValueListenableBuilder<SettingsItem?>(
+                valueListenable: nav.settingsInView,
+                builder: (context, inView, _) {
+                  final item = inView ?? nav.settings;
+                  final theme = Theme.of(context);
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (item != null) ...[
+                        Icon(item.icon,
+                            size: kToolbarIconSize,
+                            color: theme.colorScheme.primary),
+                        const SizedBox(width: kSpace8),
+                      ],
+                      Text(item?.label ?? '设置',
+                          style: theme.textTheme.titleMedium),
+                    ],
+                  );
+                },
+              ),
             ],
           ),
         ),

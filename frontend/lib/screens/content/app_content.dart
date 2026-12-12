@@ -1,16 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
 import '../../providers/navigation_provider.dart';
 import '../../providers/direct_source_manager.dart';
-import '../../data/local/app_settings.dart';
 import '../../layout/screen_metrics.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/perf_log.dart';
-import '../../utils/motion.dart';
 import '../../widgets/collapsible_scroll.dart';
 import '../../widgets/content_stack.dart';
-import '../../widgets/page_transition.dart';
 import '../about_screen.dart';
 import '../library_info/library_info_content.dart';
 import '../settings/settings_screen.dart';
@@ -69,7 +65,9 @@ bool _isInlineRoute(ContentRoute route) =>
 
 Widget contentPageOf(BuildContext context, ContentRoute route) {
   return switch (route) {
-    SettingsRoute(:final item) => _SettingsContentHost(item: item),
+    // 设置是**一张连续滚动的页面**：分区切换靠滚动定位，不再换页，
+    // 所以这里不带 keyed 子页、也不套切换动画。
+    SettingsRoute(:final item) => SettingsScreen(item: item),
     LibraryInfoRoute(:final page) => LibraryInfoContent(page: page),
     AboutRoute() => const AboutScreen(),
     // 以下整页层走可折叠顶栏，套收起作用域（设置/歌曲信息/关于不套）。
@@ -84,39 +82,3 @@ Widget contentPageOf(BuildContext context, ContentRoute route) {
   };
 }
 
-class _SettingsContentHost extends StatelessWidget {
-  const _SettingsContentHost({required this.item});
-
-  final SettingsItem item;
-
-  @override
-  Widget build(BuildContext context) {
-    final transition =
-        context.watch<DirectSourceManager>().settings.playerTransition;
-    final child = KeyedSubtree(
-      key: ValueKey(item),
-      child: SettingsScreen(item: item),
-    );
-    if (transition == PlayerTransition.none) return child;
-    return AnimatedSwitcher(
-      duration: kPageMotion,
-      switchInCurve: kPageMotionCurve,
-      switchOutCurve: Curves.easeInCubic,
-      layoutBuilder: (current, previous) => Stack(
-        fit: StackFit.expand,
-        children: [
-          for (final page in previous) IgnorePointer(child: page),
-          if (current != null) current,
-        ],
-      ),
-      transitionBuilder: (child, anim) => pageTransition(
-        transition,
-        child,
-        anim,
-        slideOffset: const Offset(1, 0),
-        backdrop: Theme.of(context).scaffoldBackgroundColor,
-      ),
-      child: child,
-    );
-  }
-}

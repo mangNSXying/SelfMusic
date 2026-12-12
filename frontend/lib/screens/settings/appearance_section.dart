@@ -19,6 +19,7 @@ import '../../utils/zh_variant.dart';
 import '../../widgets/app_dialog_actions.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/inline_spinner.dart';
+import '../../widgets/settings_columns.dart';
 import '../../widgets/settings_layout.dart';
 import '../../widgets/settings_section_header.dart';
 import '../../widgets/settings_tile.dart';
@@ -71,7 +72,7 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
     final hasCustomFont = _settings.customFontFamily.isNotEmpty;
     final customFontLabel = _settings.customFontLabel;
 
-    return SettingsPage(
+    return SettingsSectionBody(
       children: [
         const SettingsSectionHeader('主题'),
         const SettingsSubgroupHeader('明暗模式'),
@@ -225,110 +226,115 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
         ),
         const SettingsGroupDivider(),
 
-        // 显示：标题格式 / 简繁 / 播放页权重与控件隐藏
+        // 显示：一行多列（窄屏仍是一行一列）。
         const SettingsSectionHeader('显示'),
-        _anchor(
-          '标题格式',
-          SettingsTile.value(
-            title: '标题格式',
-            description: '列表与播放页的歌曲标题拼法',
-            value: _settings.songTitleFormat.label,
-            onTap: () => _pickTitleFormat(context),
-          ),
-        ),
-        _anchor(
-          '简繁转换',
-          SettingsTile(
-            title: '简繁转换',
-            description: '只影响显示，不改动文件与库内文本',
-            trailing: _zhBusy
-                ? const InlineSpinner(size: 24)
-                : SettingsValueText(_settings.zhVariant.label),
-            onTap: _zhBusy ? null : () => _pickZhVariant(context),
-          ),
-        ),
-        _anchor(
-          '播放页显示权重',
-          SettingsTile.toggle(
-            title: '播放页显示权重',
-            description: '在播放页展示当前歌曲的权重',
-            value: _settings.playerShowWeight,
-            onChanged: (v) => setState(() => _settings.playerShowWeight = v),
-          ),
-        ),
-        _anchor(
-          '歌词页显示封面',
-          SettingsTile.toggle(
-            title: '歌词页显示封面',
-            description: '竖屏歌词页顶部显示专辑封面',
-            value: _settings.lyricsShowCover,
-            onChanged: (v) {
-              setState(() => _settings.lyricsShowCover = v);
-              // AppSettings 非 ChangeNotifier：通知已挂载的歌词页即时重建。
-              context.read<DirectSourceManager>().refresh();
-            },
-          ),
-        ),
-        _anchor(
-          '歌词页显示译文',
-          SettingsTile.toggle(
-            title: '歌词页显示译文',
-            description: '在当前句下方显示译文行（歌词页右下角按钮可快速切换）',
-            value: _settings.lyricShowTranslation,
-            onChanged: (v) {
-              setState(() => _settings.lyricShowTranslation = v);
-              context.read<DirectSourceManager>().refresh();
-            },
-          ),
-        ),
-        _anchor(
-          '歌词页显示罗马音',
-          SettingsTile.toggle(
-            title: '歌词页显示罗马音',
-            description: '在译文下方显示罗马音行；仅网易源获取的日语歌有此数据',
-            value: _settings.lyricShowRomaji,
-            onChanged: (v) {
-              setState(() => _settings.lyricShowRomaji = v);
-              context.read<DirectSourceManager>().refresh();
-            },
-          ),
-        ),
-        _anchor(
-          '歌词切换按钮',
-          SettingsTile.toggle(
-            title: '歌词切换按钮',
-            description: _settings.lyricShowSwitchButton
-                ? '歌词页右下方适时显示 歌词/译文/罗马音 切换按钮'
-                : '歌词页右下方不显示 歌词/译文/罗马音 切换按钮',
-            value: _settings.lyricShowSwitchButton,
-            onChanged: (v) {
-              setState(() => _settings.lyricShowSwitchButton = v);
-              context.read<DirectSourceManager>().refresh();
-            },
-          ),
-        ),
-        _anchor(
-          '歌词逐字高亮',
-          SettingsTile.toggle(
-            title: '歌词逐字高亮',
-            description: '按字逐个点亮（需要歌词带逐字时间轴，仅部分在线歌词源提供）',
-            value: _settings.lyricShowPerChar,
-            onChanged: (v) {
-              setState(() => _settings.lyricShowPerChar = v);
-              context.read<DirectSourceManager>().refresh();
-            },
-          ),
-        ),
-        _anchor(
-          '播放页控件隐藏',
-          SettingsTile.value(
-            title: '播放页控件隐藏',
-            description: '静止无触摸后隐藏返回与更多按钮',
-            value: _settings.playerAutoHideIdleSec > 0
-                ? '${_settings.playerAutoHideIdleSec} 秒'
-                : '关闭',
-            onTap: () => _pickPlayerAutoHide(context),
-          ),
+        SettingsColumns(
+          children: [
+            _anchor(
+              '标题格式',
+              SettingsTile.value(
+                title: '标题格式',
+                description: '列表与播放页的歌曲标题拼法',
+                value: _settings.songTitleFormat.label,
+                onTap: () => _pickTitleFormat(context),
+              ),
+            ),
+            _anchor(
+              '简繁转换',
+              SettingsTile(
+                title: '简繁转换',
+                description: '只影响显示，不改动文件与库内文本',
+                trailing: _zhBusy
+                    ? const InlineSpinner(size: 24)
+                    : SettingsValueText(_settings.zhVariant.label),
+                onTap: _zhBusy ? null : () => _pickZhVariant(context),
+              ),
+            ),
+            _anchor(
+              '播放页显示权重',
+              SettingsTile.toggle(
+                title: '播放页显示权重',
+                description: '在播放页展示当前歌曲的权重',
+                value: _settings.playerShowWeight,
+                onChanged: (v) =>
+                    setState(() => _settings.playerShowWeight = v),
+              ),
+            ),
+            _anchor(
+              '歌词页显示封面',
+              SettingsTile.toggle(
+                title: '歌词页显示封面',
+                description: '竖屏歌词页顶部显示专辑封面',
+                value: _settings.lyricsShowCover,
+                onChanged: (v) {
+                  setState(() => _settings.lyricsShowCover = v);
+                  // AppSettings 非 ChangeNotifier：通知已挂载的歌词页即时重建。
+                  context.read<DirectSourceManager>().refresh();
+                },
+              ),
+            ),
+            _anchor(
+              '歌词页显示译文',
+              SettingsTile.toggle(
+                title: '歌词页显示译文',
+                description: '在当前句下方显示译文行（歌词页右下角按钮可快速切换）',
+                value: _settings.lyricShowTranslation,
+                onChanged: (v) {
+                  setState(() => _settings.lyricShowTranslation = v);
+                  context.read<DirectSourceManager>().refresh();
+                },
+              ),
+            ),
+            _anchor(
+              '歌词页显示罗马音',
+              SettingsTile.toggle(
+                title: '歌词页显示罗马音',
+                description: '在译文下方显示罗马音行；仅网易源获取的日语歌有此数据',
+                value: _settings.lyricShowRomaji,
+                onChanged: (v) {
+                  setState(() => _settings.lyricShowRomaji = v);
+                  context.read<DirectSourceManager>().refresh();
+                },
+              ),
+            ),
+            _anchor(
+              '歌词切换按钮',
+              SettingsTile.toggle(
+                title: '歌词切换按钮',
+                description: _settings.lyricShowSwitchButton
+                    ? '歌词页右下方适时显示 歌词/译文/罗马音 切换按钮'
+                    : '歌词页右下方不显示 歌词/译文/罗马音 切换按钮',
+                value: _settings.lyricShowSwitchButton,
+                onChanged: (v) {
+                  setState(() => _settings.lyricShowSwitchButton = v);
+                  context.read<DirectSourceManager>().refresh();
+                },
+              ),
+            ),
+            _anchor(
+              '歌词逐字高亮',
+              SettingsTile.toggle(
+                title: '歌词逐字高亮',
+                description: '按字逐个点亮（需要歌词带逐字时间轴，仅部分在线歌词源提供）',
+                value: _settings.lyricShowPerChar,
+                onChanged: (v) {
+                  setState(() => _settings.lyricShowPerChar = v);
+                  context.read<DirectSourceManager>().refresh();
+                },
+              ),
+            ),
+            _anchor(
+              '播放页控件隐藏',
+              SettingsTile.value(
+                title: '播放页控件隐藏',
+                description: '静止无触摸后隐藏返回与更多按钮',
+                value: _settings.playerAutoHideIdleSec > 0
+                    ? '${_settings.playerAutoHideIdleSec} 秒'
+                    : '关闭',
+                onTap: () => _pickPlayerAutoHide(context),
+              ),
+            ),
+          ],
         ),
         // 桌面歌词样式已独立成一级分区（见下方「桌面歌词」），此处不再内嵌。
         const SettingsGroupDivider(),
@@ -350,40 +356,44 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
         DesktopLyricsStyleGroup(anchor: _anchor),
         const SettingsGroupDivider(),
 
-        // 交互
+        // 交互：一行多列。
         const SettingsSectionHeader('交互'),
-        _anchor(
-          '长按组头',
-          SettingsTile.toggle(
-            title: '长按组头',
-            description: _settings.longPressCollapseGroups
-                ? '长按展开/折叠；多选用工具条'
-                : '长按多选整组；展开/折叠用工具条',
-            value: _settings.longPressCollapseGroups,
-            onChanged: (v) {
-              setState(() => _settings.longPressCollapseGroups = v);
-              // AppSettings 非 ChangeNotifier：通知已打开的列表页按新行为重建。
-              context.read<DirectSourceManager>().refresh();
-            },
-          ),
-        ),
-        if (Haptics.capable)
-          _anchor(
-            '震动反馈',
-            SettingsTile.toggle(
-              title: '震动反馈',
-              value: _settings.hapticFeedback,
-              // 无马达设备置灰（探测完成前先按可用处理）。
-              onChanged: Haptics.hasVibrator
-                  ? (v) {
-                      setState(() => _settings.hapticFeedback = v);
-                      Haptics.enabled = v;
-                      // 开启时立即给一次示例触感。
-                      if (v) Haptics.fire(HapticStrength.press);
-                    }
-                  : null,
+        SettingsColumns(
+          children: [
+            _anchor(
+              '长按组头',
+              SettingsTile.toggle(
+                title: '长按组头',
+                description: _settings.longPressCollapseGroups
+                    ? '长按展开/折叠；多选用工具条'
+                    : '长按多选整组；展开/折叠用工具条',
+                value: _settings.longPressCollapseGroups,
+                onChanged: (v) {
+                  setState(() => _settings.longPressCollapseGroups = v);
+                  // AppSettings 非 ChangeNotifier：通知已打开的列表页按新行为重建。
+                  context.read<DirectSourceManager>().refresh();
+                },
+              ),
             ),
-          ),
+            if (Haptics.capable)
+              _anchor(
+                '震动反馈',
+                SettingsTile.toggle(
+                  title: '震动反馈',
+                  value: _settings.hapticFeedback,
+                  // 无马达设备置灰（探测完成前先按可用处理）。
+                  onChanged: Haptics.hasVibrator
+                      ? (v) {
+                          setState(() => _settings.hapticFeedback = v);
+                          Haptics.enabled = v;
+                          // 开启时立即给一次示例触感。
+                          if (v) Haptics.fire(HapticStrength.press);
+                        }
+                      : null,
+                ),
+              ),
+          ],
+        ),
       ],
     );
   }

@@ -15,6 +15,7 @@ import '../../utils/weight_curve.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/app_volume_control.dart';
 import '../../widgets/eq_curve_editor.dart';
+import '../../widgets/settings_columns.dart';
 import '../../widgets/settings_layout.dart';
 import '../../widgets/settings_section_header.dart';
 import '../../widgets/settings_tile.dart';
@@ -53,127 +54,138 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
     final eqBands = _settings.eqBands;
     final eqPreampDb = _settings.eqPreampDb;
 
-    return SettingsPage(
+    return SettingsSectionBody(
       children: [
+        // 播放行为：一行多列（窄屏仍是一行一列）。
         const SettingsSectionHeader('播放行为'),
-        _anchor(
-          '默认模式',
-          SettingsTile.value(
-            title: '默认模式',
-            description: '启动后进入的播放模式',
-            value: _modeSubtitle(current),
-            onTap: () => _pickMode(context, current),
-          ),
+        SettingsColumns(
+          children: [
+            _anchor(
+              '默认模式',
+              SettingsTile.value(
+                title: '默认模式',
+                description: '启动后进入的播放模式',
+                value: _modeSubtitle(current),
+                onTap: () => _pickMode(context, current),
+              ),
+            ),
+            _anchor(
+              '断点续播',
+              SettingsTile.toggle(
+                title: '断点续播',
+                description: '启动时恢复上次位置，保持暂停',
+                value: _settings.resumeOnStartup,
+                onChanged: (v) => setState(() => _settings.resumeOnStartup = v),
+              ),
+            ),
+            _anchor(
+              '预载下一首',
+              SettingsTile.toggle(
+                title: '预载下一首',
+                description: '提前缓存下一首，切歌更快',
+                value: _settings.preloadNext,
+                onChanged: (v) => setState(() => _settings.preloadNext = v),
+              ),
+            ),
+            _anchor(
+              '定时行为',
+              SettingsTile.toggle(
+                title: '定时行为',
+                description: '睡眠定时默认播完当前曲再暂停',
+                value: _settings.sleepPlayThroughDefault,
+                onChanged: (v) =>
+                    setState(() => _settings.sleepPlayThroughDefault = v),
+              ),
+            ),
+            _anchor(
+              '歌词追焦',
+              SettingsTile.value(
+                title: '歌词追焦',
+                description: '拖动后多久回到当前行',
+                value: '${_settings.lyricFocusIdleSec} 秒',
+                onTap: () => _pickLyricIdle(context),
+              ),
+            ),
+            _anchor(
+              '屏幕常亮',
+              SettingsTile.toggle(
+                title: '屏幕常亮',
+                description: '打开播放页期间不熄屏',
+                value: _settings.playerKeepScreenOn,
+                onChanged: (v) =>
+                    setState(() => _settings.playerKeepScreenOn = v),
+              ),
+            ),
+            if (_settings.playerKeepScreenOn)
+              SettingsTile.value(
+                title: '限定蓝牙',
+                description: '仅在指定设备连接时保持常亮',
+                value: _keepAwakeDeviceLabel(),
+                onTap: _pickKeepAwakeDevice,
+              ),
+          ],
         ),
-        _anchor(
-          '断点续播',
-          SettingsTile.toggle(
-            title: '断点续播',
-            description: '启动时恢复上次位置，保持暂停',
-            value: _settings.resumeOnStartup,
-            onChanged: (v) => setState(() => _settings.resumeOnStartup = v),
-          ),
-        ),
-        _anchor(
-          '预载下一首',
-          SettingsTile.toggle(
-            title: '预载下一首',
-            description: '提前缓存下一首，切歌更快',
-            value: _settings.preloadNext,
-            onChanged: (v) => setState(() => _settings.preloadNext = v),
-          ),
-        ),
-        _anchor(
-          '定时行为',
-          SettingsTile.toggle(
-            title: '定时行为',
-            description: '睡眠定时默认播完当前曲再暂停',
-            value: _settings.sleepPlayThroughDefault,
-            onChanged: (v) =>
-                setState(() => _settings.sleepPlayThroughDefault = v),
-          ),
-        ),
-        _anchor(
-          '歌词追焦',
-          SettingsTile.value(
-            title: '歌词追焦',
-            description: '拖动后多久回到当前行',
-            value: '${_settings.lyricFocusIdleSec} 秒',
-            onTap: () => _pickLyricIdle(context),
-          ),
-        ),
-        _anchor(
-          '屏幕常亮',
-          SettingsTile.toggle(
-            title: '屏幕常亮',
-            description: '打开播放页期间不熄屏',
-            value: _settings.playerKeepScreenOn,
-            onChanged: (v) => setState(() => _settings.playerKeepScreenOn = v),
-          ),
-        ),
-        if (_settings.playerKeepScreenOn)
-          SettingsTile.value(
-            title: '限定蓝牙',
-            description: '仅在指定设备连接时保持常亮',
-            value: _keepAwakeDeviceLabel(),
-            onTap: _pickKeepAwakeDevice,
-          ),
         const SettingsGroupDivider(),
+        // 随机权重：一行多列。
         const SettingsSectionHeader('随机权重'),
-        _anchor(
-          '加权随机',
-          SettingsTile.toggle(
-            title: '加权随机',
-            description: '按权重抽歌；关闭为普通随机',
-            value: _settings.weightedRandomEnabled,
-            onChanged: (v) {
-              setState(() => _settings.weightedRandomEnabled = v);
-              context.read<PlayerProvider>().onRandomAlgorithmChanged();
-            },
-          ),
-        ),
-        _anchor(
-          '次数冷却',
-          SettingsTile.value(
-            title: '次数冷却',
-            description: '刚播过的歌连续抽中时先跳过',
-            value: _drawCooldownValue(_settings.weightedDrawCooldown),
-            enabled: _settings.weightedRandomEnabled,
-            onTap: _settings.weightedRandomEnabled ? _pickDrawCooldown : null,
-          ),
-        ),
-        _anchor(
-          '曲数冷却',
-          SettingsTile.value(
-            title: '曲数冷却',
-            description: '最近播过的一段不进候选池',
-            value: _countCooldownValue(_settings.weightedCountCooldownRatio),
-            enabled: _settings.weightedRandomEnabled,
-            onTap: _settings.weightedRandomEnabled ? _editCountCooldown : null,
-          ),
-        ),
-        _anchor(
-          '时长增益',
-          SettingsTile.value(
-            title: '时长增益',
-            description: '按歌曲时长调整抽样权重',
-            value: _weightCurveValue(),
-            enabled: _settings.weightedRandomEnabled,
-            onTap: _settings.weightedRandomEnabled
-                ? () => _editWeightCurve(context)
-                : null,
-          ),
-        ),
-        _anchor(
-          '未播增益',
-          SettingsTile.value(
-            title: '未播增益',
-            description: '从未播放过的歌曲抽样权重加成',
-            value: _unplayedBoostValue(_settings.unplayedWeightBoost),
-            enabled: _settings.weightedRandomEnabled,
-            onTap:
-                _settings.weightedRandomEnabled ? _pickUnplayedBoost : null,
-          ),
+        SettingsColumns(
+          children: [
+            _anchor(
+              '加权随机',
+              SettingsTile.toggle(
+                title: '加权随机',
+                description: '按权重抽歌；关闭为普通随机',
+                value: _settings.weightedRandomEnabled,
+                onChanged: (v) {
+                  setState(() => _settings.weightedRandomEnabled = v);
+                  context.read<PlayerProvider>().onRandomAlgorithmChanged();
+                },
+              ),
+            ),
+            _anchor(
+              '次数冷却',
+              SettingsTile.value(
+                title: '次数冷却',
+                description: '刚播过的歌连续抽中时先跳过',
+                value: _drawCooldownValue(_settings.weightedDrawCooldown),
+                enabled: _settings.weightedRandomEnabled,
+                onTap: _settings.weightedRandomEnabled ? _pickDrawCooldown : null,
+              ),
+            ),
+            _anchor(
+              '曲数冷却',
+              SettingsTile.value(
+                title: '曲数冷却',
+                description: '最近播过的一段不进候选池',
+                value: _countCooldownValue(_settings.weightedCountCooldownRatio),
+                enabled: _settings.weightedRandomEnabled,
+                onTap: _settings.weightedRandomEnabled ? _editCountCooldown : null,
+              ),
+            ),
+            _anchor(
+              '时长增益',
+              SettingsTile.value(
+                title: '时长增益',
+                description: '按歌曲时长调整抽样权重',
+                value: _weightCurveValue(),
+                enabled: _settings.weightedRandomEnabled,
+                onTap: _settings.weightedRandomEnabled
+                    ? () => _editWeightCurve(context)
+                    : null,
+              ),
+            ),
+            _anchor(
+              '未播增益',
+              SettingsTile.value(
+                title: '未播增益',
+                description: '从未播放过的歌曲抽样权重加成',
+                value: _unplayedBoostValue(_settings.unplayedWeightBoost),
+                enabled: _settings.weightedRandomEnabled,
+                onTap:
+                    _settings.weightedRandomEnabled ? _pickUnplayedBoost : null,
+              ),
+            ),
+          ],
         ),
         const SettingsGroupDivider(),
         const SettingsSectionHeader('音效'),
@@ -260,41 +272,46 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
         const SettingsGroupDivider(),
         const SettingsSectionHeader('播放保护'),
         const SettingsGroupNote('以下功能仅安卓 / 鸿蒙生效'),
-        _anchor(
-          '焦点自动暂停',
-          SettingsTile.toggle(
-            title: '焦点自动暂停',
-            description: '来电或其他应用抢占时自动暂停与恢复',
-            value: _settings.audioFocusEnabled,
-            onChanged: (v) {
-              setState(() => _settings.audioFocusEnabled = v);
-              context.read<PlayerProvider>().applyAudioConfig();
-            },
-          ),
-        ),
-        _anchor(
-          '静音暂停',
-          SettingsTile.toggle(
-            title: '静音暂停',
-            description: '系统音量归零时自动暂停',
-            value: _settings.pauseOnZeroVolume,
-            onChanged: (v) {
-              setState(() => _settings.pauseOnZeroVolume = v);
-              context.read<PlayerProvider>().refreshPlaybackGuard();
-            },
-          ),
-        ),
-        _anchor(
-          '断连暂停',
-          SettingsTile.toggle(
-            title: '断连暂停',
-            description: '输出设备断开时自动暂停',
-            value: _settings.pauseOnDeviceDisconnect,
-            onChanged: (v) {
-              setState(() => _settings.pauseOnDeviceDisconnect = v);
-              context.read<PlayerProvider>().refreshPlaybackGuard();
-            },
-          ),
+        // 三个开关同质，宽屏并成一行多列。
+        SettingsColumns(
+          children: [
+            _anchor(
+              '焦点自动暂停',
+              SettingsTile.toggle(
+                title: '焦点自动暂停',
+                description: '来电或其他应用抢占时自动暂停与恢复',
+                value: _settings.audioFocusEnabled,
+                onChanged: (v) {
+                  setState(() => _settings.audioFocusEnabled = v);
+                  context.read<PlayerProvider>().applyAudioConfig();
+                },
+              ),
+            ),
+            _anchor(
+              '静音暂停',
+              SettingsTile.toggle(
+                title: '静音暂停',
+                description: '系统音量归零时自动暂停',
+                value: _settings.pauseOnZeroVolume,
+                onChanged: (v) {
+                  setState(() => _settings.pauseOnZeroVolume = v);
+                  context.read<PlayerProvider>().refreshPlaybackGuard();
+                },
+              ),
+            ),
+            _anchor(
+              '断连暂停',
+              SettingsTile.toggle(
+                title: '断连暂停',
+                description: '输出设备断开时自动暂停',
+                value: _settings.pauseOnDeviceDisconnect,
+                onChanged: (v) {
+                  setState(() => _settings.pauseOnDeviceDisconnect = v);
+                  context.read<PlayerProvider>().refreshPlaybackGuard();
+                },
+              ),
+            ),
+          ],
         ),
       ],
     );

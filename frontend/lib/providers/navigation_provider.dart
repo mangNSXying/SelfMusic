@@ -185,6 +185,23 @@ class NavigationProvider extends ChangeNotifier {
   /// 播放页悬浮层进度（0=完全展示，1=完全隐藏）。
   final ValueNotifier<double> playerProgress = ValueNotifier(0);
 
+  /// 设置页当前「看到」的分区：由滚动驱动，只给顶栏标题与侧栏高亮用。
+  ///
+  /// 不进 `notifyListeners`：滚动手势里每次变化都通知整棵监听树会很贵，这里
+  /// 沿用 [pageOffset] 的做法，只让两个 `ValueListenableBuilder` 重建。
+  /// 滚动也不改路由——`settings` 仍是「最后点过的分区」，返回键与会话恢复
+  /// 都不受滚动影响。
+  final ValueNotifier<SettingsItem?> settingsInView = ValueNotifier(null);
+
+  /// 「定位到某分区」请求：(tick, item)。
+  ///
+  /// 带单调递增的 tick 是因为 `ValueNotifier` 只在值变化时通知——重复点同一
+  /// 个侧栏入口也要能滚回去。
+  final ValueNotifier<(int, SettingsItem)> settingsScrollRequest =
+      ValueNotifier((0, SettingsItem.appearance));
+
+  int _settingsScrollTick = 0;
+
   static const int homePlayerBand = 1;
 
   void setPlayerProgress(double p) {
@@ -484,6 +501,7 @@ class NavigationProvider extends ChangeNotifier {
       return;
     }
     _content.removeLast();
+    if (top is SettingsRoute) settingsInView.value = null;
     if (!keepSearch && top.clearsSearchOnPop) _clearSearchForDetail();
     _notifyContent();
   }
@@ -499,6 +517,7 @@ class NavigationProvider extends ChangeNotifier {
     _content.clear();
     _section = s;
     _playerView = false;
+    settingsInView.value = null;
     if (!changed) return;
     _notifyContent();
   }
@@ -657,8 +676,18 @@ class NavigationProvider extends ChangeNotifier {
   }
 
   /// 打开设置分区：同分区替换，其他情况压在内容栈顶。
-  void openSettings(SettingsItem item) {
+  ///
+  /// 设置页是**一张连续滚动的页面**，`item` 不再决定「渲染哪一页」，而是
+  /// 「定位到哪一段」。所以每次调用都会发出一次定位请求——即使路由没变
+  /// （重复点同一个侧栏入口）也要滚回去。
+  ///
+  /// [scrollToSection] 给搜索跳转用：那里由行级锚点负责滚动，再发分区定位
+  /// 会和锚点的 `ensureVisible` 抢动画。
+  void openSettings(SettingsItem item, {bool scrollToSection = true}) {
     _playerView = false;
+    if (scrollToSection) {
+      settingsScrollRequest.value = (++_settingsScrollTick, item);
+    }
     final top = contentTop;
     if (top is SettingsRoute) {
       if (top.item == item) return;
@@ -675,6 +704,7 @@ class NavigationProvider extends ChangeNotifier {
     final top = contentTop;
     if (top is! SettingsRoute) return;
     _content.removeLast();
+    settingsInView.value = null;
     _notifyContent();
   }
 
@@ -737,6 +767,8 @@ class NavigationProvider extends ChangeNotifier {
   @override
   void dispose() {
     homeBandRequests.dispose();
+    settingsInView.dispose();
+    settingsScrollRequest.dispose();
     super.dispose();
   }
 }

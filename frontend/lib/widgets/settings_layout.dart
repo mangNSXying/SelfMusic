@@ -1,17 +1,26 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_spacing.dart';
-import 'section_title.dart';
+import '../theme/app_theme.dart';
+import 'settings_section_header.dart';
 
-/// 设置分区页容器：统一纵向节奏，横向留给组头/行/控件各自处理。
+/// 设置页容器：六个分区共用同一张滚动页，纵向节奏只在这里定。
+///
+/// 单个分区不再自己滚动（见 [SettingsSectionBody]）：连续滚动的设置页需要
+/// 只有一个 `Scrollable`，否则跨分区的滚动同步、`ensureVisible` 定位都会各说
+/// 各话。
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key, required this.children});
+  const SettingsPage({super.key, required this.children, this.controller});
 
   final List<Widget> children;
+
+  /// 由页面本体（`SettingsScreen`）持有，用于分区定位与「当前看到哪一段」。
+  final ScrollController? controller;
 
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
+      controller: controller,
       // 上下不对称是有意的：页面顶部紧接标题栏，底部需要与滚动区留白。
       // `settings_layout_test` 断言了这个组合。
       padding: const EdgeInsets.only(top: kSpace12, bottom: kSpace16),
@@ -19,6 +28,59 @@ class SettingsPage extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: children,
       ),
+    );
+  }
+}
+
+/// 分区内容：只提供纵向排列，滚动由 [SettingsPage] 统一负责。
+class SettingsSectionBody extends StatelessWidget {
+  const SettingsSectionBody({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: children,
+    );
+  }
+}
+
+/// 整页里的一个分区：分区页头 + 内容。
+///
+/// [headerKey] 挂在页头上，供 [SettingsPage] 的持有者量出「这一段现在在哪」，
+/// 从而同步顶栏标题与侧栏高亮、以及响应侧栏的定位点击。
+class SettingsSectionBlock extends StatelessWidget {
+  const SettingsSectionBlock({
+    super.key,
+    required this.item,
+    required this.child,
+    this.headerKey,
+    this.showGap = true,
+  });
+
+  final SettingsItem item;
+  final Widget child;
+  final Key? headerKey;
+
+  /// 分区之间留一段空白（第一个分区不留：页顶已有 12 的内边距）。
+  ///
+  /// 这里**不再画分隔线**：组内分组用的是 24 高的 `SettingsGroupDivider`，
+  /// 分区之间若也用同一条线，"跨段"和"换组"就同形了。分区边界交给页头的
+  /// 满宽底色带（见 [SettingsSectionTitle]）来读。
+  final bool showGap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      // 满宽：页头底色带要横向铺满，不能被 Column 按内容宽度收窄。
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showGap) const SizedBox(height: kSectionGap),
+        KeyedSubtree(key: headerKey, child: SettingsSectionTitle(item)),
+        child,
+      ],
     );
   }
 }

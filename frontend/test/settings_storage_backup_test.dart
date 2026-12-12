@@ -9,7 +9,8 @@ import 'package:provider/provider.dart';
 import 'package:selfmusic/data/local/app_settings.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
-import 'package:selfmusic/screens/settings/settings_screen.dart';
+import 'package:selfmusic/screens/settings/system_section.dart';
+import 'package:selfmusic/screens/settings/storage_section.dart';
 import 'package:selfmusic/services/api_client.dart';
 import 'package:selfmusic/services/server_settings.dart';
 import 'package:selfmusic/shortcuts/shortcut_settings.dart';
@@ -71,7 +72,7 @@ void main() {
             value: ShortcutSettings(settings)),
       ],
       child: const MaterialApp(
-        home: Scaffold(body: SettingsScreen(item: SettingsItem.system)),
+        home: Scaffold(body: SingleChildScrollView(child: SystemSection())),
       ),
     ));
     await tester.pump();
@@ -120,7 +121,7 @@ void main() {
         Provider<ApiClient>.value(value: ApiClient()),
       ],
       child: const MaterialApp(
-        home: Scaffold(body: SettingsScreen(item: SettingsItem.storage)),
+        home: Scaffold(body: SingleChildScrollView(child: StorageSection())),
       ),
     ));
     await tester.pump();

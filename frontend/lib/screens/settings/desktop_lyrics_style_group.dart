@@ -6,6 +6,7 @@ import '../../data/local/app_settings.dart';
 import '../../platform/desktop_lyrics/lyrics_controller.dart';
 import '../../platform/desktop_lyrics/lyrics_style.dart';
 import '../../providers/direct_source_manager.dart';
+import '../../widgets/settings_columns.dart';
 import '../../widgets/settings_layout.dart';
 import '../../widgets/settings_section_header.dart';
 import '../../widgets/settings_tile.dart';
@@ -80,169 +81,176 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
     // 否则用户看到的色点与悬浮层不符。
     final accent = Theme.of(context).colorScheme.primary;
     final resolved = style.resolveColors(accent);
+    // 整组都是同一种「行」，宽屏并成一行多列（窄屏仍是一行一列）。
+    // 顺序即阅读顺序：字号 → 字重 → 高亮 → 颜色 → 版面 → 开关 → 描边 → 工具栏；
+    // 网格按行优先排，左右读下来仍是原来的先后。
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        widget.anchor(
-          '桌面歌词字号',
-          SettingsTile.value(
-            title: '字号',
-            description: '主句字号，译文与下一句按比例缩小',
-            value: '${style.fontSize.round()}',
-            onTap: _pickFontSize,
-          ),
-        ),
-        widget.anchor(
-          '桌面歌词字重',
-          SettingsTile.value(
-            title: '字重',
-            description: '主句粗细；译文与下一句保持常规',
-            value: _fontWeightLabel(style.fontWeight),
-            onTap: _pickFontWeight,
-          ),
-        ),
-        // 高亮方式归入本分区（原本在「动效」下，与其它悬浮层设置分散）。
-        //
-        // 用 `available` 而不是 `supportsHighlightSetting`：鸿蒙时整组是
-        // 置灰展示的，这里若单独跳过会让分区少一项、看起来像漏了。
-        if (available)
-          widget.anchor(
-            '桌面歌词高亮',
-            SettingsTile.value(
-              title: '高亮方式',
-              description:
-                  _settings.desktopLyricHighlight == DesktopLyricHighlight.karaoke
-                      ? '已唱的字逐个点亮；歌曲没有逐字时间轴时按整行进度推进'
-                      : '当前句整行点亮',
-              value: _settings.desktopLyricHighlight.label,
-              onTap: _pickHighlight,
+        SettingsColumns(
+          children: [
+            widget.anchor(
+              '桌面歌词字号',
+              SettingsTile.value(
+                title: '字号',
+                description: '主句字号，译文与下一句按比例缩小',
+                value: '${style.fontSize.round()}',
+                onTap: _pickFontSize,
+              ),
             ),
-          ),
-        widget.anchor(
-          '桌面歌词颜色',
-          _colorTile(
-            title: '主句颜色',
-            description: style.textColorCustom
-                ? '当前句已唱部分的颜色'
-                : '当前句已唱部分的颜色（默认跟随强调色）',
-            color: Color(resolved.textColor),
-            onPick: _pickTextColor,
-          ),
-        ),
-        widget.anchor(
-          '桌面歌词未唱颜色',
-          _colorTile(
-            title: '未唱颜色',
-            description: style.inactiveColorCustom
-                ? '逐字高亮时未唱的字，也是译文的基色'
-                : '逐字高亮时未唱的字（默认跟随强调色）',
-            color: Color(resolved.inactiveColor),
-            onPick: _pickInactiveColor,
-          ),
-        ),
-        widget.anchor(
-          '桌面歌词背景色',
-          _colorTile(
-            title: '背景色',
-            description: '歌词面板底色',
-            color: Color(style.backgroundColor),
-            onPick: _pickBackgroundColor,
-          ),
-        ),
-        widget.anchor(
-          '桌面歌词背景透明度',
-          SettingsTile.value(
-            title: '背景透明度',
-            description: '0% 为完全透明（只剩文字）',
-            value: '${(style.opacity * 100).round()}%',
-            onTap: _pickOpacity,
-          ),
-        ),
-        widget.anchor(
-          '桌面歌词宽度',
-          SettingsTile.value(
-            title: '宽度',
-            description: '占屏幕宽度的比例，按分辨率自适应',
-            value: '${(style.widthPercent * 100).round()}%',
-            onTap: _pickWidth,
-          ),
-        ),
-        // 单栏平台（Android）固定单句：这两项置灰，避免用户调了却没效果。
-        // 用 `enabled` 而非隐藏——让用户知道该能力存在，只是本平台不适用。
-        widget.anchor(
-          '桌面歌词当前句位置',
-          SettingsTile.value(
-            title: '当前句位置',
-            description: multiColumn
-                ? (style.currentSide == LyricsCurrentSide.auto
-                    ? '每换一句左右互换'
-                    : '左右双栏中当前句固定在一侧')
-                : '本平台固定单句显示，无左右分栏',
-            value: multiColumn ? style.currentSide.label : '单句',
-            onTap: multiColumn ? _pickCurrentSide : null,
-            enabled: multiColumn,
-          ),
-        ),
-        widget.anchor(
-          '桌面歌词显示译文',
-          SettingsTile.toggle(
-            title: '显示译文',
-            description: '在当前句下方显示译文行',
-            value: style.showTranslation,
-            onChanged: (v) => _apply(style.copyWith(showTranslation: v)),
-          ),
-        ),
-        widget.anchor(
-          '桌面歌词显示下一句',
-          SettingsTile.toggle(
-            title: '显示下一句',
-            description: multiColumn
-                ? '在当前句下方淡化显示下一句'
-                : '本平台固定单句显示',
-            value: multiColumn && style.showNextLine,
-            onChanged:
-                multiColumn ? (v) => _apply(style.copyWith(showNextLine: v)) : null,
-          ),
-        ),
-        widget.anchor(
-          '桌面歌词暂停时隐藏',
-          SettingsTile.toggle(
-            title: '暂停时隐藏',
-            description: '暂停播放时收起悬浮歌词，继续播放后自动恢复',
-            value: _settings.desktopLyricsHideWhenPaused,
-            onChanged: _setHideWhenPaused,
-          ),
-        ),
-        widget.anchor(
-          '桌面歌词描边',
-          SettingsTile.value(
-            title: '描边',
-            description: '文字描边能让浅色壁纸下更清晰',
-            value: style.strokeWidth <= 0
-                ? '关闭'
-                : style.strokeWidth.toStringAsFixed(1),
-            onTap: _pickStroke,
-          ),
-        ),
+            widget.anchor(
+              '桌面歌词字重',
+              SettingsTile.value(
+                title: '字重',
+                description: '主句粗细；译文与下一句保持常规',
+                value: _fontWeightLabel(style.fontWeight),
+                onTap: _pickFontWeight,
+              ),
+            ),
+            // 高亮方式归入本分区（原本在「动效」下，与其它悬浮层设置分散）。
+            //
+            // 用 `available` 而不是 `supportsHighlightSetting`：鸿蒙时整组是
+            // 置灰展示的，这里若单独跳过会让分区少一项、看起来像漏了。
+            if (available)
+              widget.anchor(
+                '桌面歌词高亮',
+                SettingsTile.value(
+                  title: '高亮方式',
+                  description:
+                      _settings.desktopLyricHighlight == DesktopLyricHighlight.karaoke
+                          ? '已唱的字逐个点亮；歌曲没有逐字时间轴时按整行进度推进'
+                          : '当前句整行点亮',
+                  value: _settings.desktopLyricHighlight.label,
+                  onTap: _pickHighlight,
+                ),
+              ),
+            widget.anchor(
+              '桌面歌词颜色',
+              _colorTile(
+                title: '主句颜色',
+                description: style.textColorCustom
+                    ? '当前句已唱部分的颜色'
+                    : '当前句已唱部分的颜色（默认跟随强调色）',
+                color: Color(resolved.textColor),
+                onPick: _pickTextColor,
+              ),
+            ),
+            widget.anchor(
+              '桌面歌词未唱颜色',
+              _colorTile(
+                title: '未唱颜色',
+                description: style.inactiveColorCustom
+                    ? '逐字高亮时未唱的字，也是译文的基色'
+                    : '逐字高亮时未唱的字（默认跟随强调色）',
+                color: Color(resolved.inactiveColor),
+                onPick: _pickInactiveColor,
+              ),
+            ),
+            widget.anchor(
+              '桌面歌词背景色',
+              _colorTile(
+                title: '背景色',
+                description: '歌词面板底色',
+                color: Color(style.backgroundColor),
+                onPick: _pickBackgroundColor,
+              ),
+            ),
+            widget.anchor(
+              '桌面歌词背景透明度',
+              SettingsTile.value(
+                title: '背景透明度',
+                description: '0% 为完全透明（只剩文字）',
+                value: '${(style.opacity * 100).round()}%',
+                onTap: _pickOpacity,
+              ),
+            ),
+            widget.anchor(
+              '桌面歌词宽度',
+              SettingsTile.value(
+                title: '宽度',
+                description: '占屏幕宽度的比例，按分辨率自适应',
+                value: '${(style.widthPercent * 100).round()}%',
+                onTap: _pickWidth,
+              ),
+            ),
+            // 单栏平台（Android）固定单句：这两项置灰，避免用户调了却没效果。
+            // 用 `enabled` 而非隐藏——让用户知道该能力存在，只是本平台不适用。
+            widget.anchor(
+              '桌面歌词当前句位置',
+              SettingsTile.value(
+                title: '当前句位置',
+                description: multiColumn
+                    ? (style.currentSide == LyricsCurrentSide.auto
+                        ? '每换一句左右互换'
+                        : '左右双栏中当前句固定在一侧')
+                    : '本平台固定单句显示，无左右分栏',
+                value: multiColumn ? style.currentSide.label : '单句',
+                onTap: multiColumn ? _pickCurrentSide : null,
+                enabled: multiColumn,
+              ),
+            ),
+            widget.anchor(
+              '桌面歌词显示译文',
+              SettingsTile.toggle(
+                title: '显示译文',
+                description: '在当前句下方显示译文行',
+                value: style.showTranslation,
+                onChanged: (v) => _apply(style.copyWith(showTranslation: v)),
+              ),
+            ),
+            widget.anchor(
+              '桌面歌词显示下一句',
+              SettingsTile.toggle(
+                title: '显示下一句',
+                description: multiColumn
+                    ? '在当前句下方淡化显示下一句'
+                    : '本平台固定单句显示',
+                value: multiColumn && style.showNextLine,
+                onChanged:
+                    multiColumn ? (v) => _apply(style.copyWith(showNextLine: v)) : null,
+              ),
+            ),
+            widget.anchor(
+              '桌面歌词暂停时隐藏',
+              SettingsTile.toggle(
+                title: '暂停时隐藏',
+                description: '暂停播放时收起悬浮歌词，继续播放后自动恢复',
+                value: _settings.desktopLyricsHideWhenPaused,
+                onChanged: _setHideWhenPaused,
+              ),
+            ),
+            widget.anchor(
+              '桌面歌词描边',
+              SettingsTile.value(
+                title: '描边',
+                description: '文字描边能让浅色壁纸下更清晰',
+                value: style.strokeWidth <= 0
+                    ? '关闭'
+                    : style.strokeWidth.toStringAsFixed(1),
+                onTap: _pickStroke,
+              ),
+            ),
 
-        // ---- 工具栏 ----
-        widget.anchor(
-          '桌面歌词工具栏按钮',
-          SettingsTile.value(
-            title: '工具栏按钮',
-            description: '选择悬浮层工具栏显示哪些按钮',
-            value: _toolbarSummary(),
-            onTap: _pickToolbarActions,
-          ),
-        ),
-        widget.anchor(
-          '桌面歌词工具栏隐藏',
-          SettingsTile.value(
-            title: '工具栏隐藏',
-            description: '停止操作后多久自动收起',
-            value: _toolbarAutoHideLabel(),
-            onTap: _pickToolbarAutoHide,
-          ),
+            // ---- 工具栏 ----
+            widget.anchor(
+              '桌面歌词工具栏按钮',
+              SettingsTile.value(
+                title: '工具栏按钮',
+                description: '选择悬浮层工具栏显示哪些按钮',
+                value: _toolbarSummary(),
+                onTap: _pickToolbarActions,
+              ),
+            ),
+            widget.anchor(
+              '桌面歌词工具栏隐藏',
+              SettingsTile.value(
+                title: '工具栏隐藏',
+                description: '停止操作后多久自动收起',
+                value: _toolbarAutoHideLabel(),
+                onTap: _pickToolbarAutoHide,
+              ),
+            ),
+          ],
         ),
 
         SettingsControlBlock(

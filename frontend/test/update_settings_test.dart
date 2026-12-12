@@ -10,7 +10,7 @@ import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/screens/about_screen.dart';
-import 'package:selfmusic/screens/settings/settings_screen.dart';
+import 'package:selfmusic/screens/settings/system_section.dart';
 import 'package:selfmusic/screens/settings/settings_search_index.dart';
 import 'package:selfmusic/services/update_service.dart';
 import 'package:selfmusic/shortcuts/shortcut_settings.dart';
@@ -286,7 +286,7 @@ void main() {
             value: ShortcutSettings(settings)),
       ],
       child: const MaterialApp(
-        home: Scaffold(body: SettingsScreen(item: SettingsItem.system)),
+        home: Scaffold(body: SingleChildScrollView(child: SystemSection())),
       ),
     ));
     await tester.pumpAndSettle();

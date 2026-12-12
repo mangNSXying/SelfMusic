@@ -13,6 +13,7 @@ import '../../utils/format_bytes.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/row_action_button.dart';
+import '../../widgets/settings_columns.dart';
 import '../../widgets/settings_layout.dart';
 import '../../widgets/settings_section_header.dart';
 import '../../widgets/settings_tile.dart';
@@ -47,73 +48,83 @@ class _SongsSettingsState extends State<SongsSection> {
 
   @override
   Widget build(BuildContext context) {
-    return SettingsPage(
+    return SettingsSectionBody(
       children: [
+        // 扫描过滤：一行多列（窄屏仍是一行一列）。
         const SettingsSectionHeader('扫描过滤'),
-        _anchor(
-          '时长过滤',
-          SettingsTile.value(
-            title: '时长过滤',
-            description: '短于该时长的文件不参与扫描',
-            value: _settings.scanIgnoreMinDurationSec > 0
-                ? '${_settings.scanIgnoreMinDurationSec} 秒'
-                : '关闭',
-            onTap: () => _editIgnoreDuration(context),
-          ),
-        ),
-        _anchor(
-          '大小过滤',
-          SettingsTile.value(
-            title: '大小过滤',
-            description: '小于该大小的文件不参与扫描',
-            value: _settings.scanIgnoreMinSizeBytes > 0
-                ? _labelBytes(_settings.scanIgnoreMinSizeBytes)
-                : '关闭',
-            onTap: () => _editIgnoreBytes(context),
-          ),
-        ),
-        _anchor(
-          '仅 Wi-Fi',
-          SettingsTile.toggle(
-            title: '仅 Wi-Fi',
-            description: '手机只在 Wi-Fi 下扫描',
-            value: _settings.scanWifiOnly,
-            onChanged: (v) {
-              setState(() => _settings.scanWifiOnly = v);
-            },
-          ),
-        ),
-        _anchor(
-          '扫描间隔',
-          SettingsTile.value(
-            title: '扫描间隔',
-            description: '按固定周期增量扫描全部直连源',
-            value: _settings.scanAutoIntervalMin > 0
-                ? '每 ${_settings.scanAutoIntervalMin} 分钟'
-                : '关闭',
-            onTap: () => _editScanInterval(context),
-          ),
+        SettingsColumns(
+          children: [
+            _anchor(
+              '时长过滤',
+              SettingsTile.value(
+                title: '时长过滤',
+                description: '短于该时长的文件不参与扫描',
+                value: _settings.scanIgnoreMinDurationSec > 0
+                    ? '${_settings.scanIgnoreMinDurationSec} 秒'
+                    : '关闭',
+                onTap: () => _editIgnoreDuration(context),
+              ),
+            ),
+            _anchor(
+              '大小过滤',
+              SettingsTile.value(
+                title: '大小过滤',
+                description: '小于该大小的文件不参与扫描',
+                value: _settings.scanIgnoreMinSizeBytes > 0
+                    ? _labelBytes(_settings.scanIgnoreMinSizeBytes)
+                    : '关闭',
+                onTap: () => _editIgnoreBytes(context),
+              ),
+            ),
+            _anchor(
+              '仅 Wi-Fi',
+              SettingsTile.toggle(
+                title: '仅 Wi-Fi',
+                description: '手机只在 Wi-Fi 下扫描',
+                value: _settings.scanWifiOnly,
+                onChanged: (v) {
+                  setState(() => _settings.scanWifiOnly = v);
+                },
+              ),
+            ),
+            _anchor(
+              '扫描间隔',
+              SettingsTile.value(
+                title: '扫描间隔',
+                description: '按固定周期增量扫描全部直连源',
+                value: _settings.scanAutoIntervalMin > 0
+                    ? '每 ${_settings.scanAutoIntervalMin} 分钟'
+                    : '关闭',
+                onTap: () => _editScanInterval(context),
+              ),
+            ),
+          ],
         ),
         const SettingsGroupDivider(),
         const SettingsSectionHeader('元数据'),
         const SettingsSubgroupHeader('在线来源'),
-        _anchor(
-          '歌词来源',
-          SettingsTile.value(
-            title: '歌词来源',
-            description: '在线歌词的检索接口',
-            value: _settings.onlineMetaLyricSource.label,
-            onTap: () => _pickLyricSource(context),
-          ),
-        ),
-        _anchor(
-          '封面来源',
-          SettingsTile.value(
-            title: '封面来源',
-            description: '在线封面的检索接口',
-            value: _settings.onlineMetaCoverSource.label,
-            onTap: () => _pickCoverSource(context),
-          ),
+        // 两个来源同质，宽屏并成一行两列。
+        SettingsColumns(
+          children: [
+            _anchor(
+              '歌词来源',
+              SettingsTile.value(
+                title: '歌词来源',
+                description: '在线歌词的检索接口',
+                value: _settings.onlineMetaLyricSource.label,
+                onTap: () => _pickLyricSource(context),
+              ),
+            ),
+            _anchor(
+              '封面来源',
+              SettingsTile.value(
+                title: '封面来源',
+                description: '在线封面的检索接口',
+                value: _settings.onlineMetaCoverSource.label,
+                onTap: () => _pickCoverSource(context),
+              ),
+            ),
+          ],
         ),
         const SettingsSubgroupHeader('保存方式'),
         _anchor(
@@ -183,55 +194,60 @@ class _SongsSettingsState extends State<SongsSection> {
           ),
         ),
         const SettingsSubgroupHeader('歌手解析'),
-        _anchor(
-          '自动解析',
-          SettingsTile.toggle(
-            title: '自动解析',
-            description: '自动补全歌手信息',
-            value: _settings.artistResolveAuto,
-            onChanged: (v) {
-              setState(() => _settings.artistResolveAuto = v);
-              if (v) {
-                context.read<ArtistResolver>().wake();
-              }
-            },
-          ),
-        ),
-        _anchor(
-          '重试解析',
-          SettingsTile.action(
-            title: '重试解析',
-            description: '重新尝试此前解析失败的歌手',
-            label: '开始',
-            onTap: () async {
-              await context.read<ArtistResolver>().retryAll();
-              if (context.mounted) {
-                AppToast.show('已开始重试解析歌手', isError: false);
-              }
-            },
-          ),
-        ),
-        _anchor(
-          '强制解析',
-          SettingsTile.action(
-            title: '强制解析',
-            description: '忽略已有结果，全部重新拉取',
-            label: '开始',
-            onTap: () async {
-              final ok = await showConfirmDialog(
-                context,
-                title: '确认强制解析全部歌手？',
-                content:
-                    '会把所有歌手（含已解析成功的）重新拉取一遍，并重新展开组合成员。请求受 MusicBrainz 限流，需要一定时间。',
-                confirmLabel: '开始',
-              );
-              if (!ok || !context.mounted) return;
-              await context.read<ArtistResolver>().forceRetryAll();
-              if (context.mounted) {
-                AppToast.show('已开始强制解析歌手', isError: false);
-              }
-            },
-          ),
+        // 三行同质（一开关 + 两个动作），宽屏并成一行多列。
+        SettingsColumns(
+          children: [
+            _anchor(
+              '自动解析',
+              SettingsTile.toggle(
+                title: '自动解析',
+                description: '自动补全歌手信息',
+                value: _settings.artistResolveAuto,
+                onChanged: (v) {
+                  setState(() => _settings.artistResolveAuto = v);
+                  if (v) {
+                    context.read<ArtistResolver>().wake();
+                  }
+                },
+              ),
+            ),
+            _anchor(
+              '重试解析',
+              SettingsTile.action(
+                title: '重试解析',
+                description: '重新尝试此前解析失败的歌手',
+                label: '开始',
+                onTap: () async {
+                  await context.read<ArtistResolver>().retryAll();
+                  if (context.mounted) {
+                    AppToast.show('已开始重试解析歌手', isError: false);
+                  }
+                },
+              ),
+            ),
+            _anchor(
+              '强制解析',
+              SettingsTile.action(
+                title: '强制解析',
+                description: '忽略已有结果，全部重新拉取',
+                label: '开始',
+                onTap: () async {
+                  final ok = await showConfirmDialog(
+                    context,
+                    title: '确认强制解析全部歌手？',
+                    content:
+                        '会把所有歌手（含已解析成功的）重新拉取一遍，并重新展开组合成员。请求受 MusicBrainz 限流，需要一定时间。',
+                    confirmLabel: '开始',
+                  );
+                  if (!ok || !context.mounted) return;
+                  await context.read<ArtistResolver>().forceRetryAll();
+                  if (context.mounted) {
+                    AppToast.show('已开始强制解析歌手', isError: false);
+                  }
+                },
+              ),
+            ),
+          ],
         ),
         const SettingsGroupDivider(),
         const SettingsSectionHeader('播放源'),

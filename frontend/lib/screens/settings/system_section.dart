@@ -12,6 +12,7 @@ import '../../platform/desktop_tray.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_toast.dart';
+import '../../widgets/settings_columns.dart';
 import '../../widgets/settings_layout.dart';
 import '../../widgets/settings_section_header.dart';
 import '../../widgets/settings_tile.dart';
@@ -88,38 +89,44 @@ class _DesktopAndBackgroundSectionState
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSectionHeader('桌面和后台'),
-        if (tray != null)
-          _systemAnchor(
-            '驻留托盘',
-            SettingsTile.toggle(
-              title: '驻留托盘',
-              description: !trayAvailable
-                  ? '当前桌面不支持托盘，关闭窗口会退出'
-                  : settings.closeToTray
-                      ? '关闭窗口后继续播放，可从托盘恢复'
-                      : '关闭窗口即退出',
-              value: settings.closeToTray,
-              onChanged: trayAvailable
-                  ? (v) {
-                      setState(() => settings.closeToTray = v);
-                      tray.setCloseToTray(v);
-                    }
-                  : null,
-            ),
-          ),
-        _systemAnchor(
-          '通知栏控制',
-          SettingsTile.toggle(
-            title: '通知栏控制',
-            description: '通知栏提供播放控制，重启后生效',
-            value: settings.notificationControls,
-            onChanged: (v) {
-              setState(() => settings.notificationControls = v);
-              AppToast.show('通知栏控制将在重启应用后生效', isError: false);
-            },
-          ),
-        ),
+        // 组说明紧跟组标题：放到组末尾会被读成"上一行"的注脚。
         const SettingsGroupNote('仅安卓；关闭不影响后台播放'),
+        // 两个开关同质；没有托盘行的平台上只剩一项，容器自动退回整行宽。
+        SettingsColumns(
+          children: [
+            if (tray != null)
+              _systemAnchor(
+                '驻留托盘',
+                SettingsTile.toggle(
+                  title: '驻留托盘',
+                  description: !trayAvailable
+                      ? '当前桌面不支持托盘，关闭窗口会退出'
+                      : settings.closeToTray
+                          ? '关闭窗口后继续播放，可从托盘恢复'
+                          : '关闭窗口即退出',
+                  value: settings.closeToTray,
+                  onChanged: trayAvailable
+                      ? (v) {
+                          setState(() => settings.closeToTray = v);
+                          tray.setCloseToTray(v);
+                        }
+                      : null,
+                ),
+              ),
+            _systemAnchor(
+              '通知栏控制',
+              SettingsTile.toggle(
+                title: '通知栏控制',
+                description: '通知栏提供播放控制，重启后生效',
+                value: settings.notificationControls,
+                onChanged: (v) {
+                  setState(() => settings.notificationControls = v);
+                  AppToast.show('通知栏控制将在重启应用后生效', isError: false);
+                },
+              ),
+            ),
+          ],
+        ),
         if (_notificationDenied == true)
           _systemAnchor(
             '通知权限',
@@ -166,31 +173,37 @@ class _DesktopLyricsGroupState extends State<_DesktopLyricsGroup> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSectionHeader('桌面歌词'),
-        _systemAnchor(
-          '桌面歌词',
-          SettingsTile.toggle(
-            title: '桌面歌词',
-            description: lyrics.enabled
-                ? '在桌面上显示当前歌词，切到其它应用时仍可见'
-                : '关闭后不显示桌面歌词',
-            value: lyrics.enabled,
-            onChanged: _busy ? null : _toggle,
-          ),
-        ),
-        if (showLock)
-          _systemAnchor(
-            '锁定桌面歌词',
-            SettingsTile.toggle(
-              title: '锁定桌面歌词',
-              description: lyrics.locked
-                  ? '已锁定：不可拖动，点击穿透'
-                  : '可拖动调整位置',
-              value: lyrics.locked,
-              onChanged: (v) => lyrics.setLocked(v),
-            ),
-          ),
+        // 组说明紧跟组标题（放到组末尾会被读成"上一行"的注脚）。
         SettingsGroupNote(
           Platform.isAndroid ? '首次开启需在系统设置中允许显示在其他应用上层' : '可在托盘菜单或快捷键快速开关',
+        ),
+        // 两个开关同质；没有锁定项的平台（系统接管）只剩一项，容器自动退整行宽。
+        SettingsColumns(
+          children: [
+            _systemAnchor(
+              '桌面歌词',
+              SettingsTile.toggle(
+                title: '桌面歌词',
+                description: lyrics.enabled
+                    ? '在桌面上显示当前歌词，切到其它应用时仍可见'
+                    : '关闭后不显示桌面歌词',
+                value: lyrics.enabled,
+                onChanged: _busy ? null : _toggle,
+              ),
+            ),
+            if (showLock)
+              _systemAnchor(
+                '锁定桌面歌词',
+                SettingsTile.toggle(
+                  title: '锁定桌面歌词',
+                  description: lyrics.locked
+                      ? '已锁定：不可拖动，点击穿透'
+                      : '可拖动调整位置',
+                  value: lyrics.locked,
+                  onChanged: (v) => lyrics.setLocked(v),
+                ),
+              ),
+          ],
         ),
       ],
     );
@@ -293,23 +306,28 @@ class _UpdateSectionState extends State<UpdateSection> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSectionHeader('更新'),
-        _systemAnchor(
-          '更新源',
-          SettingsTile.value(
-            title: '更新源',
-            description: '检查新版本时使用的发布站点',
-            value: settings.updateSource.label,
-            onTap: _pickSource,
-          ),
-        ),
-        _systemAnchor(
-          '自动检查',
-          SettingsTile.toggle(
-            title: '自动检查',
-            description: '开启软件时自动检查更新并弹窗提醒',
-            value: settings.updateAutoCheck,
-            onChanged: (v) => setState(() => settings.updateAutoCheck = v),
-          ),
+        // 两行同质，宽屏并成一行两列。
+        SettingsColumns(
+          children: [
+            _systemAnchor(
+              '更新源',
+              SettingsTile.value(
+                title: '更新源',
+                description: '检查新版本时使用的发布站点',
+                value: settings.updateSource.label,
+                onTap: _pickSource,
+              ),
+            ),
+            _systemAnchor(
+              '自动检查',
+              SettingsTile.toggle(
+                title: '自动检查',
+                description: '开启软件时自动检查更新并弹窗提醒',
+                value: settings.updateAutoCheck,
+                onChanged: (v) => setState(() => settings.updateAutoCheck = v),
+              ),
+            ),
+          ],
         ),
       ],
     );

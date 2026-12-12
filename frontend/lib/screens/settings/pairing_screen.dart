@@ -239,6 +239,10 @@ class _PairingScreenState extends State<PairingScreen> {
                     if (showOtherDevices) ...[
                       const SettingsGroupDivider(),
                       const SettingsSectionHeader('其它设备'),
+                      // 组说明紧跟组标题（放到组末尾会被读成"上一行"的注脚）。
+                      const SettingsGroupNote(
+                        '该密钥用于在其它设备上完成配对，请勿分享给不可信的设备。',
+                      ),
                       SettingsTile(
                         leading: Icon(Icons.key, color: statusColor, size: 22),
                         title: '配对密钥',
@@ -290,9 +294,6 @@ class _PairingScreenState extends State<PairingScreen> {
                             ),
                           ),
                         ),
-                      const SettingsGroupNote(
-                        '该密钥用于在其它设备上完成配对，请勿分享给不可信的设备。',
-                      ),
                     ],
                   ],
                 ),
