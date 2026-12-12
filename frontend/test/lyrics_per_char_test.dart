@@ -226,6 +226,54 @@ void main() {
     expect(unsungColor.a, greaterThan(0.38), reason: '比原先的下一句档更亮');
   });
 
+  testWidgets('重载歌词：列表换新且保留播放位置（暂停也能重算）', (tester) async {
+    late final DirectSourceManager direct;
+    late final PlayerProvider player;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics(
+          'webdav:perchar', 'a.mp3', '[00:01.00]Hello\n[00:09.00]World');
+      await direct.index.setTokens('webdav:perchar', 'a.mp3',
+          '[00:01.00]<00:01.00>He<00:03.00>llo\n[00:09.00]<00:09.00>Wo<00:09.60>rld');
+      player = PlayerProvider();
+      player.attachPersistence(index: direct.index, weight: direct.weight);
+      player.loadOverride = (s, src) async {};
+      await player.playQueue([_song()], source: _FakeSource());
+    });
+    final pos = StreamController<Duration>.broadcast();
+    player.lyricsPositionOverride = pos.stream;
+    final sub = player.lyricPositionStream.listen((_) {});
+    addTearDown(() {
+      sub.cancel();
+      pos.close();
+      player.dispose();
+      direct.dispose();
+    });
+
+    pos.add(const Duration(milliseconds: 2000));
+    await tester.pump();
+    expect(player.lastLyricPosition, const Duration(milliseconds: 2000),
+        reason: '歌词口径的位置要留住，重载后重算才能用');
+
+    final beforeLines = player.lyricLines;
+    await tester.runAsync(() async {
+      await direct.index.setLyrics(
+          'webdav:perchar', 'a.mp3', '[00:01.50]Hello\n[00:09.50]World');
+      await direct.index.setTokens('webdav:perchar', 'a.mp3',
+          '[00:01.50]<00:01.50>He<00:03.50>llo\n[00:09.50]<00:09.50>Wo<00:10.10>rld');
+      player.reloadLyricsIfCurrent(_song());
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pump();
+
+    expect(identical(player.lyricLines, beforeLines), isFalse,
+        reason: '列表必须换新对象，视图据此按当前位置重算（暂停无位置事件）');
+    expect(player.lyricLines.first.time, const Duration(milliseconds: 1500));
+    expect(player.lyricLines.first.hasTokens, isTrue);
+    expect(player.lastLyricPosition, const Duration(milliseconds: 2000),
+        reason: '位置不因重载而丢失');
+  });
+
   group('逐字填充区域', () {
     // 回归：曾把 getBoxesForSelection 的盒子下标当字素下标用，而它按**行**
     // 返回盒子（单行只有 1 个整行盒子），导致整行在第一个字的时长内就填满。

@@ -109,10 +109,34 @@ class _LyricsViewState extends State<LyricsView> {
   /// （每秒数十次）都触发整表 ListView 重建（R-1/T017）。
   StreamSubscription<Duration>? _posSub;
 
+  /// 最近一次已同步的歌词列表（对象身份变化即视为歌词变了）。
+  List<LyricLine>? _syncedLines;
+
+  /// 按「最近一次歌词位置」重算高亮行与逐字进度。
+  ///
+  /// 重新加载歌词会临时把歌词页换成加载态，[LyricsView] 因此被销毁重建；
+  /// 新实例若只等位置事件，暂停状态下会一直停在「无高亮行」（表现为
+  /// 「时间轴改了但进度没变」）。这里直接写字段、不 setState，可在
+  /// initState 与 build 中安全调用。
+  void _syncToLastPosition() {
+    final lines = widget.player.lyricLines;
+    _syncedLines = lines;
+    if (lines.isEmpty) return;
+    final pos = widget.player.lastLyricPosition;
+    final idx = lyricIndexAt(lines, pos);
+    _current = idx;
+    if (idx >= 0 && lines[idx].hasTokens) {
+      final end = idx + 1 < lines.length ? lines[idx + 1].time : null;
+      _sungProgress = sungCharProgress(lines[idx].tokens, pos, lineEnd: end);
+    }
+    _scheduleFollow();
+  }
+
   @override
   void initState() {
     super.initState();
     _posSub = widget.player.lyricPositionStream.listen(_onPosition);
+    _syncToLastPosition();
   }
 
   /// 位置事件：仅在「当前高亮行号」或「字内进度」变化时重建；无论是否变化
@@ -159,6 +183,11 @@ class _LyricsViewState extends State<LyricsView> {
   @override
   Widget build(BuildContext context) {
     final p = widget.player;
+    // 歌词列表换了对象（重新加载/平移后重新解析）就按当前位置重算：
+    // 重建出的新实例也能在首帧对齐，不依赖位置事件（暂停时不会再有事件）。
+    if (!identical(p.lyricLines, _syncedLines)) {
+      _syncToLastPosition();
+    }
     final cs = Theme.of(context).colorScheme;
     final baseScale = widget.scale;
     final direct = context.watch<DirectSourceManager>();
@@ -166,7 +195,9 @@ class _LyricsViewState extends State<LyricsView> {
     _idleSec = direct.settings.lyricFocusIdleSec;
     final maxLines = direct.settings.lyricMaxLines;
 
-    if (p.lyricsLoading) {
+    // 只在「还没有任何歌词可显示」时转圈：同曲重载（调时间轴）保留旧列表
+    // 顶着，避免整表拆掉重建导致闪烁与滚动丢失。
+    if (p.lyricsLoading && p.lyricLines.isEmpty) {
       return Center(
         child: SizedBox(
           width: 26 * baseScale,

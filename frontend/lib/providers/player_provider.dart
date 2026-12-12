@@ -4106,21 +4106,35 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _hasRomaji = r;
   }
 
+  /// 歌词位置流最近一次的值。
+  ///
+  /// 重绘信号要复用「歌词口径」的位置（含直播转码偏移、测试注入），
+  /// 不能直接读底层播放器。
+  Duration _lastLyricPos = Duration.zero;
+
   /// 歌词页位置流（生产走 [player]，懒构造不额外建播放器）。
   /// 直播转码态叠加服务端偏移（歌词按绝对时间轴对齐）。
   Stream<Duration> get lyricPositionStream {
     final base = lyricsPositionOverride ?? player.positionStream;
     return base.map((p) {
       final s = _transcodeStartSec;
-      return (_liveTranscode && s > 0)
+      final out = (_liveTranscode && s > 0)
           ? p + Duration(milliseconds: _transcodeOffsetMs)
           : p;
+      _lastLyricPos = out;
+      return out;
     });
   }
 
   /// 歌词页位置流覆盖（仅测试：避免 widget 测试构造真实 AudioPlayer）。
   @visibleForTesting
   Stream<Duration>? lyricsPositionOverride;
+
+  /// 歌词口径的当前位置（含直播转码偏移）。
+  ///
+  /// 位置流在**暂停期间不产生事件**，而歌词页/桌面歌词只在事件里重算行号
+  /// 与逐字进度。视图重建时用这个值补算一次，暂停中调完时间轴也能对齐。
+  Duration get lastLyricPosition => _lastLyricPos;
 
   /// 测试注入歌词内容（生产走 [song_lyrics] / 同目录 `.lrc`）。
   @visibleForTesting
@@ -4169,12 +4183,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _loadLyrics(Song s, MusicSource? src) async {
     final idx = _index;
     final key = _songKey(s);
+    // 同一首曲的「重载」（如调完时间轴）保留旧列表：清空会让歌词页整表销毁
+    // 重建（滚动与高亮全部丢失，播放中表现为闪一下又回原样）。切歌才清。
+    final sameSong = _lyricsKey == key;
     _lyricsKey = key;
-    _lyricLines = const [];
-    _plainLyrics = null;
-    _lyricHeader = const [];
+    if (!sameSong) {
+      _lyricLines = const [];
+      _plainLyrics = null;
+      _lyricHeader = const [];
+      _rescanLyricContentFlags();
+    }
     _lyricsLoading = true;
-    _rescanLyricContentFlags();
     notifyListeners();
 
     String? content = idx?.lyricsOf(s.sourceKey, s.sourceRef);

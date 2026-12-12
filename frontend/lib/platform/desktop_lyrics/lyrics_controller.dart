@@ -52,10 +52,15 @@ class DesktopLyricsController extends ChangeNotifier {
 
   PlayerProvider? _player;
   StreamSubscription<Duration>? _posSub;
+
+
   StreamSubscription<LyricsPlatformEvent>? _eventSub;
 
   /// 已下发的最后一帧（去重基准）。
   LyricsFrame? _lastFrame;
+
+  /// 最近一次见过的歌词列表（对象身份变化即视为歌词变了）。
+  List<LyricLine>? _lastLines;
 
   /// 当前高亮行号（-1 = 首句之前，-2 = 无时间轴/空态）。
   int _lastIndex = -2;
@@ -151,6 +156,13 @@ class DesktopLyricsController extends ChangeNotifier {
     if (_disposed) return;
     final player = _player;
     if (player == null) return;
+    // 歌词数据换了（重新加载/平移）：即使暂停也要按当前位置重推一帧。
+    final lines = player.lyricLines;
+    if (!identical(lines, _lastLines)) {
+      _lastLines = lines;
+      _lastFrame = null;
+      unawaited(_push(pos: player.lastLyricPosition));
+    }
     final playing = player.playing;
     if (playing == _lastPlaying) return;
     _lastPlaying = playing;
