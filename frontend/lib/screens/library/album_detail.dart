@@ -41,18 +41,17 @@ InlineSpan albumSubtitleSpan(BuildContext context, Album album) {
 /// 打开专辑歌曲详情：宽屏=内容区整页（叠层，底层列表保活），窄屏=统一拖拽弹层。
 ///
 /// 大横屏分栏时详情进右栏（同一份 [detailPageOf]），左栏列表原地保活。
+/// 歌曲由详情视图自行后台解析（入口不再同步扫描整库，见
+/// [LibraryProvider.albumSongsAsync]），点开即出页面。
 Future<void> openAlbum(BuildContext context, Album album) async {
-  final lib = context.read<LibraryProvider>();
-  final songs = lib.albumSongs(album);
-  if (!context.mounted) return;
   if (AppShell.isWide(context)) {
-    openDetail(context, AlbumTarget(album, songs));
+    openDetail(context, AlbumTarget(album, const []));
     return;
   }
   await showAppDraggableSheet<void>(
     context,
     builder: (c, scrollCtrl) =>
-        AlbumSongsSheet(album: album, songs: songs, scrollCtrl: scrollCtrl),
+        AlbumSongsSheet(album: album, scrollCtrl: scrollCtrl),
   );
 }
 
@@ -115,12 +114,18 @@ class AlbumCard extends StatelessWidget {
 
 class AlbumSongsSheet extends StatelessWidget {
   final Album album;
+
+  /// 打开时的歌曲快照（歌手页的专辑只带该歌手的曲目）；为空时按专辑解析。
   final List<Song> songs;
 
   /// 统一拖拽式窗口下发的共享滚动轴（头部与列表共轴，见 [showAppDraggableSheet]）。
   final ScrollController scrollCtrl;
-  const AlbumSongsSheet(
-      {required this.album, required this.songs, required this.scrollCtrl});
+  const AlbumSongsSheet({
+    super.key,
+    required this.album,
+    required this.scrollCtrl,
+    this.songs = const [],
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -137,8 +142,10 @@ class AlbumSongsSheet extends StatelessWidget {
 ///
 /// 只差外壳：弹层带把手/关闭按钮、点歌先关窗；整页带返回箭头、点歌不关页
 ///（播放页盖在上方，关掉播放页回到详情）。列表与计数口径完全一致。
-class AlbumSongsView extends StatelessWidget {
+class AlbumSongsView extends StatefulWidget {
   final Album album;
+
+  /// 打开时的歌曲快照；为空表示由本视图自行后台解析（入口不再整库扫描）。
   final List<Song> songs;
   final ScrollController scrollCtrl;
 
@@ -146,22 +153,82 @@ class AlbumSongsView extends StatelessWidget {
   final bool fromSheet;
 
   const AlbumSongsView({
+    super.key,
     required this.album,
-    required this.songs,
     required this.scrollCtrl,
     required this.fromSheet,
+    this.songs = const [],
   });
 
   @override
+  State<AlbumSongsView> createState() => _AlbumSongsViewState();
+}
+
+class _AlbumSongsViewState extends State<AlbumSongsView> {
+  List<Song>? _songs;
+
+  /// 无快照时为 true：标题栏与返回键先出，列表位置给进度。
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _apply(widget.songs);
+  }
+
+  @override
+  void didUpdateWidget(covariant AlbumSongsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.songs, oldWidget.songs) ||
+        widget.album.groupKey != oldWidget.album.groupKey) {
+      _apply(widget.songs);
+    }
+  }
+
+  void _apply(List<Song> songs) {
+    if (songs.isNotEmpty) {
+      _songs = songs;
+      _loading = false;
+      return;
+    }
+    _songs = null;
+    _loading = true;
+    _load(widget.album);
+  }
+
+  Future<void> _load(Album album) async {
+    final lib = context.read<LibraryProvider>();
+    final songs = await lib.albumSongsAsync(album);
+    if (!mounted || album.groupKey != widget.album.groupKey) return;
+    if (songs.isEmpty && !lib.loadedOnce) {
+      // 冷启动恢复：曲库首份快照还没发布，保持加载态，等通知后由 build 再补。
+      return;
+    }
+    setState(() {
+      _songs = songs;
+      _loading = false;
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    // 订阅收窄：只看「首份快照是否已发布」，库内其它通知不重建本页。
+    final libReady = context.select<LibraryProvider, bool>((l) => l.loadedOnce);
+    // 快照发布后补一次（曲库为空时也补，避免一直停在加载态）。
+    if (_loading && libReady) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _loading) _load(widget.album);
+      });
+    }
     return EntrySongsView(
-      songs: songs,
-      scrollCtrl: scrollCtrl,
-      title: zhDisplay(album.album),
-      headerLeading: fromSheet ? null : const DetailBackButton(),
-      showClose: fromSheet,
-      fromSheet: fromSheet,
-      contextKey: PlayerProvider.anchorForAlbum(album.id),
+      songs: _songs ?? const <Song>[],
+      scrollCtrl: widget.scrollCtrl,
+      title: zhDisplay(widget.album.album),
+      headerLeading: widget.fromSheet ? null : const DetailBackButton(),
+      showClose: widget.fromSheet,
+      fromSheet: widget.fromSheet,
+      contextKey: PlayerProvider.anchorForAlbum(widget.album.id),
+      loading: _loading,
     );
   }
 }
@@ -186,16 +253,13 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    // 冷启动恢复的详情路由只带专辑元信息（不持久化歌曲快照）：曲库加载
-    // 完成后按 groupKey 从这里补出歌曲；正常进入仍用打开时的快照。
-    final lib = context.watch<LibraryProvider>();
-    final songs =
-        widget.songs.isEmpty ? lib.albumSongs(widget.album) : widget.songs;
+    // 歌曲由视图自行解析：正常进入用打开时的快照，冷启动恢复的路由只带专辑
+    // 元信息（不持久化歌曲快照），视图按 groupKey 在后台补出。
     return DetailPresentationShell(
       presentation: DetailPresentation.overlay,
       child: AlbumSongsView(
         album: widget.album,
-        songs: songs,
+        songs: widget.songs,
         scrollCtrl: _scroll,
         fromSheet: false,
       ),

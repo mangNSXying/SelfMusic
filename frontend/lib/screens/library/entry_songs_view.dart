@@ -34,6 +34,9 @@ class EntrySongsView extends StatefulWidget {
   /// 歌曲表之前的附加内容（歌手页的专辑横条 + 详情块）。
   final Widget? leading;
 
+  /// 数据仍在后台解析：保留标题栏/返回键，列表位置显示进度，避免先闪「0 首」。
+  final bool loading;
+
   const EntrySongsView({
     super.key,
     required this.songs,
@@ -44,6 +47,7 @@ class EntrySongsView extends StatefulWidget {
     this.headerLeading,
     this.showClose = true,
     this.leading,
+    this.loading = false,
   });
 
   @override
@@ -108,6 +112,7 @@ class _EntrySongsViewState extends State<EntrySongsView> {
               child: AppSheetTitleBar(
                 title: widget.title,
                 count: widget.songs.length,
+                countLabel: widget.loading ? '载入中…' : null,
                 scrollCtrl: widget.scrollCtrl,
                 leading: widget.headerLeading,
                 showClose: widget.showClose,
@@ -121,18 +126,24 @@ class _EntrySongsViewState extends State<EntrySongsView> {
               ),
             ),
             if (leading != null) SliverToBoxAdapter(child: leading),
-            SongTableSliverList(
-              key: _listKey,
-              songs: widget.songs,
-              table: table,
-              sourceOf: (s) => lib.sourceFor(s.sourceKey),
-              onPlay: (i) {
-                if (widget.fromSheet) Navigator.of(context).pop();
-                player.playQueue(widget.songs,
-                    index: i, contextKey: widget.contextKey);
-                nav.openPlayer();
-              },
-            ),
+            if (widget.loading)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else
+              SongTableSliverList(
+                key: _listKey,
+                songs: widget.songs,
+                table: table,
+                sourceOf: (s) => lib.sourceFor(s.sourceKey),
+                onPlay: (i) {
+                  if (widget.fromSheet) Navigator.of(context).pop();
+                  player.playQueue(widget.songs,
+                      index: i, contextKey: widget.contextKey);
+                  nav.openPlayer();
+                },
+              ),
           ],
         ),
       );

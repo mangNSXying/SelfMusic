@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
-import '../../providers/library_provider.dart';
 import '../../layout/app_shell.dart';
 import '../../navigation/detail_target.dart';
 import '../../models/artist.dart';
@@ -39,11 +38,9 @@ void openArtist(BuildContext context, Artist artist, ArtistResolver resolver,
     case ArtistResolveState.normal:
       break;
   }
-  final lib = context.read<LibraryProvider>();
-  final songs = lib.artistSongs(artist);
-  if (!context.mounted) return;
+  // 歌曲与详情由详情视图在后台解析（入口不再同步跑身份递归查询）。
   if (AppShell.isWide(context)) {
-    openDetail(context, ArtistTarget(artist, songs, fromDetail: fromDetail));
+    openDetail(context, ArtistTarget(artist, const [], fromDetail: fromDetail));
     return;
   }
   showAppDraggableSheet<void>(
@@ -51,7 +48,7 @@ void openArtist(BuildContext context, Artist artist, ArtistResolver resolver,
     // 弹层可上拉到全高：顶部安全区由统一窗口的路由外层 SafeArea 消费
     // （否则盖住时间/电量，见 artist_sheet_gesture_test 回归）。
     builder: (c, scrollCtrl) =>
-        ArtistSongsSheet(artist: artist, songs: songs, scrollCtrl: scrollCtrl),
+        ArtistSongsSheet(artist: artist, scrollCtrl: scrollCtrl),
   );
 }
 

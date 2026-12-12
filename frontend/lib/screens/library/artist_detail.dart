@@ -27,27 +27,15 @@ import '../../theme/app_spacing.dart';
 
 class ArtistSongsSheet extends StatelessWidget {
   final Artist artist;
-  final List<Song> songs;
 
   /// 统一拖拽式窗口下发的共享滚动轴（头部与列表共轴，见 [showAppDraggableSheet]）。
   final ScrollController scrollCtrl;
-  const ArtistSongsSheet(
-      {required this.artist, required this.songs, required this.scrollCtrl});
+  const ArtistSongsSheet({required this.artist, required this.scrollCtrl});
 
   @override
   Widget build(BuildContext context) {
-    final lib = context.read<LibraryProvider>();
-    // 详情只在人物身份下有内容（组合/角色的关系挂在成员树上，不在这里展开）。
-    // 只查一次：artistDetail 会跑展示曲目数统计，别在 build 里查两遍。
-    final detail = lib.artistDetail(artist);
-    // 本歌手的专辑：与列表行「N 张专辑」同一分组口径（Album.fromSongs），
-    // 所以这里的专辑个数应与 artist.albumCount 一致。
-    final albums = Album.fromSongs(songs);
     return ArtistSongsView(
       artist: artist,
-      songs: songs,
-      detail: detail,
-      albums: albums,
       scrollCtrl: scrollCtrl,
       fromSheet: true,
     );
@@ -56,53 +44,142 @@ class ArtistSongsSheet extends StatelessWidget {
 
 /// 歌手歌曲视图（窄屏弹层 / 宽屏整页共用）：
 /// 标题栏 + 专辑横条 + 详情块 + 歌曲列表 + 右下「重新解析」。
-class ArtistSongsView extends StatelessWidget {
+///
+/// 歌曲（身份映射递归查询）与人物详情（全库递归聚合）都在后台 isolate 解析：
+/// 入口只带身份模型，页面首帧即刻出现，数据回来再补。
+class ArtistSongsView extends StatefulWidget {
   final Artist artist;
+
+  /// 打开时的歌曲快照；为空表示由本视图自行后台解析（入口不再同步查库）。
   final List<Song> songs;
-  final ArtistDetail? detail;
-  final List<Album> albums;
   final ScrollController scrollCtrl;
 
   /// true=窄屏弹层（点歌/重新解析先关窗）；false=宽屏整页（保持页面）。
   final bool fromSheet;
 
   const ArtistSongsView({
+    super.key,
     required this.artist,
-    required this.songs,
-    required this.detail,
-    required this.albums,
     required this.scrollCtrl,
     required this.fromSheet,
+    this.songs = const [],
   });
 
   @override
+  State<ArtistSongsView> createState() => _ArtistSongsViewState();
+}
+
+class _ArtistSongsViewState extends State<ArtistSongsView> {
+  List<Song>? _songs;
+
+  /// 本歌手的专辑：与列表行「N 张专辑」同一分组口径（Album.fromSongs）。
+  List<Album> _albums = const [];
+
+  /// 详情只在人物身份下有内容（组合/角色的关系挂在成员树上，不在这里展开）；
+  /// 非人物身份解析结果为 null（与「尚未解析完」区分：靠 _songs 是否就绪）。
+  ArtistDetail? _detail;
+
+  /// 无歌曲快照时为 true：标题栏与返回键先出，列表位置给进度。
+  bool _loading = false;
+
+  String get _key => widget.artist.identityKey ?? widget.artist.name;
+
+  @override
+  void initState() {
+    super.initState();
+    _apply(widget.songs);
+  }
+
+  @override
+  void didUpdateWidget(covariant ArtistSongsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.songs, oldWidget.songs) ||
+        _key != (oldWidget.artist.identityKey ?? oldWidget.artist.name)) {
+      _apply(widget.songs);
+    }
+  }
+
+  void _apply(List<Song> songs) {
+    final artist = widget.artist;
+    _detail = null;
+    if (songs.isNotEmpty) {
+      _songs = songs;
+      _albums = Album.fromSongs(songs);
+      _loading = false;
+    } else {
+      _songs = null;
+      _albums = const [];
+      _loading = true;
+      _loadSongs(artist);
+    }
+    _loadDetail(artist);
+  }
+
+  Future<void> _loadSongs(Artist artist) async {
+    final lib = context.read<LibraryProvider>();
+    final songs = await lib.artistSongsAsync(artist);
+    if (!mounted || (artist.identityKey ?? artist.name) != _key) return;
+    if (songs.isEmpty && artist.identityKey == null && !lib.loadedOnce) {
+      // 冷启动恢复（无身份键，退回曲库内存匹配）：等首份快照再补。
+      return;
+    }
+    setState(() {
+      _songs = songs;
+      _albums = Album.fromSongs(songs);
+      _loading = false;
+    });
+  }
+
+  Future<void> _loadDetail(Artist artist) async {
+    final detail =
+        await context.read<LibraryProvider>().artistDetailAsync(artist);
+    if (!mounted ||
+        detail == null ||
+        (artist.identityKey ?? artist.name) != _key) {
+      return;
+    }
+    setState(() => _detail = detail);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final leading = (albums.isEmpty && detail == null)
+    // 订阅收窄：只看「首份快照是否已发布」，库内其它通知不重建本页。
+    final libReady = context.select<LibraryProvider, bool>((l) => l.loadedOnce);
+    // 冷启动恢复（无快照、无身份键）：曲库首份快照发布后补一次。
+    if (_loading && widget.artist.identityKey == null && libReady) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _loading) _loadSongs(widget.artist);
+      });
+    }
+    final songs = _songs ?? const <Song>[];
+    final detail = _detail;
+    final leading = (_albums.isEmpty && detail == null)
         ? null
         : Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (albums.isNotEmpty)
-                ArtistAlbumsSection(albums: albums, artistSongs: songs),
-              if (detail != null) ArtistDetailBlock(detail: detail!),
+              if (_albums.isNotEmpty)
+                ArtistAlbumsSection(albums: _albums, artistSongs: songs),
+              if (detail != null) ArtistDetailBlock(detail: detail),
             ],
           );
     return CornerFabLayer(
       content: EntrySongsView(
         songs: songs,
-        scrollCtrl: scrollCtrl,
-        title: zhDisplay(artist.name),
-        headerLeading: fromSheet ? null : const DetailBackButton(),
-        showClose: fromSheet,
-        fromSheet: fromSheet,
-        contextKey: PlayerProvider.anchorForArtist(artist.name),
+        scrollCtrl: widget.scrollCtrl,
+        title: zhDisplay(widget.artist.name),
+        headerLeading: widget.fromSheet ? null : const DetailBackButton(),
+        showClose: widget.fromSheet,
+        fromSheet: widget.fromSheet,
+        contextKey: PlayerProvider.anchorForArtist(widget.artist.name),
         leading: leading,
+        loading: _loading,
       ),
       // 「重新解析」放歌手详情页右下角：只重拉这一位（含成员展开）。
       fab: CornerAddButton(
         icon: Icons.sync_alt,
         label: '重新解析',
-        tooltip: '重新解析 ${zhDisplay(artist.name)}',
+        tooltip: '重新解析 ${zhDisplay(widget.artist.name)}',
         onPressed: () => _forceReParse(context),
       ),
     );
@@ -110,6 +187,7 @@ class ArtistSongsView extends StatelessWidget {
 
   /// 把这一位歌手打回 pending 并直跑一轮（含已解析成功的），受 MB 1 req/s 限流。
   Future<void> _forceReParse(BuildContext context) async {
+    final artist = widget.artist;
     final resolver = context.read<ArtistResolver>();
     final nav = context.read<NavigationProvider>();
     final ok = await showDialog<bool>(
@@ -131,7 +209,7 @@ class ArtistSongsView extends StatelessWidget {
     // 真人），留着旧数据容易误读：先退出详情（弹层关窗/整页出栈），列表会就
     // 地刷新。
     if (!context.mounted) return;
-    if (fromSheet) {
+    if (widget.fromSheet) {
       Navigator.of(context).pop();
     } else {
       nav.exitDetail(keepSearch: splitDetailActive(context));
@@ -155,48 +233,21 @@ class ArtistDetailPage extends StatefulWidget {
 class _ArtistDetailPageState extends State<ArtistDetailPage> {
   final ScrollController _scroll = ScrollController();
 
-  /// 正常进入时的打开时刻快照（与弹层一致）：只取一次，不随播放/后台通知重算。
-  /// 冷启动恢复的路由没有歌曲快照，此时为 null / 空，改由曲库解析。
-  ArtistDetail? _detail;
-  List<Album> _albums = const [];
-  List<Song>? _albumsBase;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.songs.isNotEmpty) {
-      _detail = context.read<LibraryProvider>().artistDetail(widget.artist);
-      _albums = Album.fromSongs(widget.songs);
-      _albumsBase = widget.songs;
-    }
-  }
-
   @override
   void dispose() {
     _scroll.dispose();
     super.dispose();
   }
 
-  List<Album> _albumsFor(List<Song> songs) {
-    if (identical(songs, _albumsBase)) return _albums;
-    _albumsBase = songs;
-    return _albums = Album.fromSongs(songs);
-  }
-
   @override
   Widget build(BuildContext context) {
-    // 同专辑详情：冷启动恢复时 songs 为空，等曲库就绪后按身份键补出歌曲，
-    // 让页面在加载完成的通知里自然重建。
-    final lib = context.watch<LibraryProvider>();
-    final songs =
-        widget.songs.isEmpty ? lib.artistSongs(widget.artist) : widget.songs;
+    // 歌曲/详情由视图自行解析：正常进入用打开时的快照，冷启动恢复的路由
+    // 没有快照，视图按身份键在后台补出。
     return DetailPresentationShell(
       presentation: DetailPresentation.overlay,
       child: ArtistSongsView(
         artist: widget.artist,
-        songs: songs,
-        detail: _detail ?? lib.artistDetail(widget.artist),
-        albums: _albumsFor(songs),
+        songs: widget.songs,
         scrollCtrl: _scroll,
         fromSheet: false,
       ),

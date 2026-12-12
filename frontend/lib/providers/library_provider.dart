@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -12,6 +13,7 @@ import '../models/song.dart';
 import '../models/album.dart';
 import '../models/artist.dart';
 import '../services/artist_resolver.dart';
+import '../utils/chunked_scheduler.dart' show yieldToEventLoop;
 import '../utils/off_thread.dart';
 import '../utils/perf_log.dart';
 import '../utils/single_flight.dart';
@@ -33,6 +35,9 @@ class LibraryProvider extends ChangeNotifier {
   List<Artist> artists = [];
   bool loading = false;
   String? error;
+
+  /// 首份曲库快照是否已发布（冷启动恢复的详情页据此决定要不要等曲库再补数据）。
+  bool get loadedOnce => _loadedOnce;
 
   /// 关联直连源管理器，使「歌曲/专辑/歌手」能合并直连扫描结果。
   /// 同时监听其元数据版本号：扫描/后台补读/编辑元数据后就地重建列表。
@@ -250,33 +255,70 @@ class LibraryProvider extends ChangeNotifier {
     await loadSongs(query: query);
   }
 
+  /// 专辑歌曲缓存（键 = 专辑分组键）：歌曲快照整体替换即作废。
+  final Map<String, List<Song>> _albumSongsCache = {};
+  List<Song>? _albumSongsBase;
+
+  /// 整库内存扫描的分片大小：单块同步时间有界，块间让出事件循环。
+  static const int _songScanChunk = 2000;
+
   /// 客户端专辑查询对应歌曲（与 [Album.fromSongs]/[Album.containsSong]
   /// 同一分组键：有名专辑只看专辑名，未知专辑再看歌手）。
-  List<Song> albumSongs(Album album) =>
-      songs.where(album.containsSong).toList();
+  ///
+  /// 异步 + 分片：详情页首帧不再被整库扫描占住；结果按当前歌曲快照缓存，
+  /// 同一专辑重进 0 成本。
+  Future<List<Song>> albumSongsAsync(Album album) async {
+    final snapshot = songs;
+    if (!identical(snapshot, _albumSongsBase)) {
+      _albumSongsBase = snapshot;
+      _albumSongsCache.clear();
+    }
+    final cached = _albumSongsCache[album.groupKey];
+    if (cached != null) return cached;
+    final hits = <Song>[];
+    for (var start = 0; start < snapshot.length; start += _songScanChunk) {
+      final end = math.min(start + _songScanChunk, snapshot.length);
+      for (var i = start; i < end; i++) {
+        if (album.containsSong(snapshot[i])) hits.add(snapshot[i]);
+      }
+      if (end < snapshot.length) await yieldToEventLoop();
+    }
+    return _albumSongsCache[album.groupKey] = List.unmodifiable(hits);
+  }
 
   /// 歌手对应的歌曲列表。
   ///
   /// 带 identityKey 的歌手走 artist_song_map 映射（别名/角色/归一化并组自动
-  /// 合并）；否则退回原字符串匹配。
-  List<Song> artistSongs(Artist artist) {
-    if (artist.identityKey != null) {
-      return _directManager?.index.identitySongs(artist.identityKey!,
-              minDurationSec: _directManager!.settings.scanIgnoreMinDurationSec,
-              minSizeBytes: _directManager!.settings.scanIgnoreMinSizeBytes) ??
-          const <Song>[];
+  /// 合并）——递归展开与排序放到后台 isolate；否则退回原字符串匹配（分片扫描）。
+  Future<List<Song>> artistSongsAsync(Artist artist) async {
+    final m = _directManager;
+    final key = artist.identityKey;
+    if (m != null && key != null) {
+      return m.index.identitySongsInBackground(key,
+          minDurationSec: m.settings.scanIgnoreMinDurationSec,
+          minSizeBytes: m.settings.scanIgnoreMinSizeBytes);
     }
-    return songs
-        .where((s) => _blank(s.artist, 'Unknown') == artist.name)
-        .toList();
+    final snapshot = songs;
+    final hits = <Song>[];
+    for (var start = 0; start < snapshot.length; start += _songScanChunk) {
+      final end = math.min(start + _songScanChunk, snapshot.length);
+      for (var i = start; i < end; i++) {
+        final s = snapshot[i];
+        if (_blank(s.artist, 'Unknown') == artist.name) hits.add(s);
+      }
+      if (end < snapshot.length) await yieldToEventLoop();
+    }
+    return List.unmodifiable(hits);
   }
 
   /// 人物身份的详情（组合/角色/成员），非人物身份返回 null。
-  ArtistDetail? artistDetail(Artist artist) {
+  ///
+  /// 全库递归聚合（各身份展示曲目数）放到后台 isolate，详情页首帧即可出现。
+  Future<ArtistDetail?> artistDetailAsync(Artist artist) {
     final m = _directManager;
     final key = artist.identityKey;
-    if (m == null || key == null) return null;
-    return m.index.artistDetail(key,
+    if (m == null || key == null) return Future.value();
+    return m.index.artistDetailInBackground(key,
         minDurationSec: m.settings.scanIgnoreMinDurationSec,
         minSizeBytes: m.settings.scanIgnoreMinSizeBytes);
   }

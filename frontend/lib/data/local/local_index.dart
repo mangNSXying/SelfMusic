@@ -2755,20 +2755,6 @@ class LocalIndex {
               minDurationSec: minDurationSec,
               minSizeBytes: minSizeBytes);
 
-  /// 空串当 null：MB 里「有字段但为空串」和「没这个字段」意思一样。
-  static String? _emptyToNull(String? v) {
-    if (v == null) return null;
-    final t = v.trim();
-    return t.isEmpty ? null : t;
-  }
-
-  /// 从 [root] 沿成员边广度展开出所有 type='person' 的身份（含 root 自身若是 Person）。
-  /// visited 按 artist_key 防环；成员表很小，深度不设限也不会失控。
-  /// 实现见顶层 [personsUnder]（后台 isolate 快照共用）。
-  List<String> _personsUnder(String root, Map<String, List<String>> children,
-          Map<String, String> types) =>
-      personsUnder(root, children, types);
-
   /// 各身份的展示口径统计（歌曲数 + 专辑数）：与 [identitySongs] 完全同源——
   /// 沿成员边向上递归到「自己 + 全部祖先」，统计祖先名下 role='main' 的歌曲。
   /// 成员身份自己没有映射（歌曲只标了组合/角色名），所以它显示的是所属上级那批歌；
@@ -2811,136 +2797,27 @@ class LocalIndex {
   /// 每一行都尽量带上本地身份键与展示曲目数；带不上的说明本地没这条身份，
   /// 只能展示不能点进去。
   ArtistDetail? artistDetail(String artistKey,
+          {int minDurationSec = 0, int minSizeBytes = 0}) =>
+      _db == null
+          ? null
+          : artistDetailOf(_db!, artistKey,
+              minDurationSec: minDurationSec, minSizeBytes: minSizeBytes);
+
+  /// [artistDetail] 的后台 isolate 读：全库递归聚合（组合/角色/成员 + 各身份
+  /// 曲目数）不再占着 UI 线程，歌手详情页首帧即可出现。
+  Future<ArtistDetail?> artistDetailInBackground(String artistKey,
       {int minDurationSec = 0, int minSizeBytes = 0}) {
-    final db = _db;
-    if (db == null) return null;
-    final row = artistRowByKey(artistKey);
-    if (row == null || !row.isResolved || row.type != 'person') return null;
-
-    final counts = identityDisplayCounts(
-        minDurationSec: minDurationSec, minSizeBytes: minSizeBytes);
-    final children = <String, List<String>>{};
-    final parents = <String, List<String>>{};
-    for (final r
-        in db.select('SELECT parent_key, member_key FROM artist_member')) {
-      final p = r['parent_key'] as String;
-      final m = r['member_key'] as String;
-      (children[p] ??= <String>[]).add(m);
-      (parents[m] ??= <String>[]).add(p);
-    }
-    final types = <String, String>{};
-    final rows = <String, ArtistRow>{};
-    final byMbid = <String, ArtistRow>{};
-    for (final r in db.select('SELECT * FROM artists')) {
-      final a = _rowToArtist(r);
-      rows[a.artistKey] = a;
-      types[a.artistKey] = a.type;
-      if (a.mbid != null && a.mbid!.isNotEmpty) byMbid[a.mbid!] = a;
-    }
-
-    ArtistRef refOf(ArtistRow r, {List<String> rels = const []}) => ArtistRef(
-          name: r.displayName,
-          mbid: r.mbid,
-          type: r.type,
-          disambiguation: _emptyToNull(r.disambiguation),
-          artistKey: r.artistKey,
-          songCount: counts[r.artistKey] ?? 0,
-          relations: rels,
-        );
-
-    // ---- 组合 / 角色：MB 原始关系 ----
-    const bandTypes = {'group', 'orchestra', 'choir'};
-    const bandRelTypes = {
-      'member of band',
-      'former member of band',
-      'subgroup',
-      'performing orchestra',
-      'conductor of',
-      'collaboration',
-    };
-    final bands = <String, ArtistRef>{};
-    final roles = <String, ArtistRef>{};
-    for (final g in row.groups) {
-      final name = (g['name'] as String?)?.trim() ?? '';
-      if (name.isEmpty) continue;
-      final relType = (g['type'] as String?) ?? '';
-      final targetType = ((g['target_type'] as String?) ?? '').toLowerCase();
-      final mbid = _emptyToNull((g['mbid'] as String?)?.trim());
-      final local = mbid == null ? null : byMbid[mbid];
-      final ref = local != null
-          ? refOf(local, rels: [relType])
-          : ArtistRef(
-              name: name,
-              mbid: mbid,
-              type: targetType.isEmpty ? 'group' : targetType,
-              disambiguation: _emptyToNull(g['disambiguation'] as String?),
-            );
-      if (relType == 'voice actor' && targetType == 'character') {
-        roles.putIfAbsent(ref.mbid ?? ref.name, () => ref);
-      } else if (bandTypes.contains(targetType) &&
-          bandRelTypes.contains(relType)) {
-        bands.putIfAbsent(ref.mbid ?? ref.name, () => ref);
+    final path = _dbPath;
+    if (path == null) return Future.value();
+    return runOffThread(() {
+      final db = openIsolateDatabase(path);
+      try {
+        return artistDetailOf(db, artistKey,
+            minDurationSec: minDurationSec, minSizeBytes: minSizeBytes);
+      } finally {
+        db.dispose();
       }
-    }
-
-    // ---- 组合：并入本地成员树里的祖先组合，并递归到根 ----
-    // 成员树是「组合 → 角色 → 人物」三层，所以往上走会先撞到角色节点：角色不算组合，
-    // 但**不能因此停下**，得继续往上把真正的组合、以及组合的上级组合一并捞出来。
-    final bandKeys = <String>{};
-    final walked = <String>{};
-    void walkUp(String key, String relLabel) {
-      if (!walked.add(key)) return;
-      final r = rows[key];
-      final isBand = r != null && bandTypes.contains(r.type);
-      if (isBand) {
-        bands.putIfAbsent(
-            r.mbid ?? r.artistKey, () => refOf(r, rels: [relLabel]));
-        bandKeys.add(key);
-      }
-      for (final up in parents[key] ?? const <String>[]) {
-        // 穿过角色节点时标签不变（那还是本人的「所属组合」）；已到组合再往上是「上级组合」。
-        walkUp(up, isBand ? '上级组合' : relLabel);
-      }
-    }
-
-    for (final p in parents[artistKey] ?? const <String>[]) {
-      walkUp(p, '所属组合');
-    }
-    for (final b in bands.values.toList()) {
-      final k = b.artistKey;
-      if (k != null) walkUp(k, '上级组合');
-    }
-
-    // ---- 成员：同组合的其他人物（排除自己）----
-    final members = <String, ArtistRef>{};
-    for (final k in bandKeys) {
-      for (final p in _personsUnder(k, children, types)) {
-        if (p == artistKey) continue;
-        final r = rows[p];
-        if (r != null) members.putIfAbsent(p, () => refOf(r));
-      }
-    }
-
-    List<ArtistRef> ordered(Map<String, ArtistRef> m) {
-      final list = m.values.toList()
-        ..sort((a, b) {
-          // 本地有身份行的排前面（能点进去），再按曲目数、名字排。
-          final l = a.artistKey == null ? 1 : 0;
-          final r = b.artistKey == null ? 1 : 0;
-          if (l != r) return l - r;
-          final c = (b.songCount ?? -1).compareTo(a.songCount ?? -1);
-          if (c != 0) return c;
-          return a.name.compareTo(b.name);
-        });
-      return list;
-    }
-
-    final out = ArtistDetail(
-      bands: ordered(bands),
-      roles: ordered(roles),
-      members: ordered(members),
-    );
-    return out.isEmpty ? null : out;
+    });
   }
 
   /// 某身份对应的歌曲（走映射，天然含别名/角色合并）。
@@ -2949,22 +2826,25 @@ class LocalIndex {
   /// 反向递归到所有祖先身份，把它们的歌一并算作该身份的歌——歌手页点开声优/成员
   /// 时看到的正是社团名下那批歌。非成员身份退化为原来的单身份查询。
   List<Song> identitySongs(String artistKey,
+          {int minDurationSec = 0, int minSizeBytes = 0}) =>
+      identitySongsOf(_db!, artistKey,
+          minDurationSec: minDurationSec, minSizeBytes: minSizeBytes);
+
+  /// [identitySongs] 的后台 isolate 读：歌手详情入场不再在主线程跑递归查询
+  /// （口径同 [artistDetailRowsInBackground]）。
+  Future<List<Song>> identitySongsInBackground(String artistKey,
       {int minDurationSec = 0, int minSizeBytes = 0}) {
-    final ignore = _ignoreFilterSql(minDurationSec, minSizeBytes);
-    final rows = _db!.select('''
-      WITH RECURSIVE up(key) AS (
-        SELECT ?
-        UNION
-        SELECT am.parent_key FROM up u JOIN artist_member am ON am.member_key=u.key
-      )
-      SELECT DISTINCT $kSongSelectColumns
-      FROM up
-      JOIN artist_song_map m ON m.artist_key=up.key AND m.role='main'
-      JOIN idx_songs i ON i.source_key=m.source_key AND i.ref=m.ref AND i.missing=0 ${ignore.sql}
-      LEFT JOIN play_meta p ON p.source_key=i.source_key AND p.song_ref=i.ref
-      ORDER BY i.artist, i.album, i.track_no, i.title
-    ''', [artistKey, ...ignore.args]);
-    return rows.map(_rowToSong).toList();
+    final path = _dbPath;
+    if (path == null) return Future.value(const <Song>[]);
+    return runOffThread(() {
+      final db = openIsolateDatabase(path);
+      try {
+        return identitySongsOf(db, artistKey,
+            minDurationSec: minDurationSec, minSizeBytes: minSizeBytes);
+      } finally {
+        db.dispose();
+      }
+    });
   }
 
   /// identity 模式无映射（本地聚合键未命中的残留）按原字符串分组；正常应为空，
@@ -4159,6 +4039,175 @@ List<String> personsUnder(String root, Map<String, List<String>> children,
     queue.addAll(children[cur] ?? const <String>[]);
   }
   return out;
+}
+
+/// 某身份对应的歌曲（顶层实现，主连接与后台 isolate 共用）。
+///
+/// 沿 [artist_member] 反向递归到「自己 + 全部祖先」，取祖先名下 role='main'
+/// 的歌（成员身份自己没有映射）。口径见 [LocalIndex.identitySongs]。
+List<Song> identitySongsOf(Database db, String artistKey,
+    {int minDurationSec = 0, int minSizeBytes = 0}) {
+  final ignore = ignoreFilterSql(minDurationSec, minSizeBytes);
+  final rows = db.select('''
+    WITH RECURSIVE up(key) AS (
+      SELECT ?
+      UNION
+      SELECT am.parent_key FROM up u JOIN artist_member am ON am.member_key=u.key
+    )
+    SELECT DISTINCT $kSongSelectColumns
+    FROM up
+    JOIN artist_song_map m ON m.artist_key=up.key AND m.role='main'
+    JOIN idx_songs i ON i.source_key=m.source_key AND i.ref=m.ref AND i.missing=0 ${ignore.sql}
+    LEFT JOIN play_meta p ON p.source_key=i.source_key AND p.song_ref=i.ref
+    ORDER BY i.artist, i.album, i.track_no, i.title
+  ''', [artistKey, ...ignore.args]);
+  return rows.map(songFromRow).toList();
+}
+
+/// 已解析人物身份的详情（顶层实现，主连接与后台 isolate 共用）。
+/// 语义与字段来源见 [LocalIndex.artistDetail]。
+ArtistDetail? artistDetailOf(Database db, String artistKey,
+    {int minDurationSec = 0, int minSizeBytes = 0}) {
+  final rs = db.select('SELECT * FROM artists WHERE artist_key=?', [artistKey]);
+  if (rs.isEmpty) return null;
+  final row = artistRowFrom(rs.first);
+  if (!row.isResolved || row.type != 'person') return null;
+
+  final counts = {
+    for (final e in identityDisplayStatsOf(db,
+            minDurationSec: minDurationSec, minSizeBytes: minSizeBytes)
+        .entries)
+      e.key: e.value.songs,
+  };
+  final children = <String, List<String>>{};
+  final parents = <String, List<String>>{};
+  for (final r
+      in db.select('SELECT parent_key, member_key FROM artist_member')) {
+    final p = r['parent_key'] as String;
+    final m = r['member_key'] as String;
+    (children[p] ??= <String>[]).add(m);
+    (parents[m] ??= <String>[]).add(p);
+  }
+  final types = <String, String>{};
+  final rows = <String, ArtistRow>{};
+  final byMbid = <String, ArtistRow>{};
+  for (final r in db.select('SELECT * FROM artists')) {
+    final a = artistRowFrom(r);
+    rows[a.artistKey] = a;
+    types[a.artistKey] = a.type;
+    if (a.mbid != null && a.mbid!.isNotEmpty) byMbid[a.mbid!] = a;
+  }
+
+  ArtistRef refOf(ArtistRow r, {List<String> rels = const []}) => ArtistRef(
+        name: r.displayName,
+        mbid: r.mbid,
+        type: r.type,
+        disambiguation: emptyToNull(r.disambiguation),
+        artistKey: r.artistKey,
+        songCount: counts[r.artistKey] ?? 0,
+        relations: rels,
+      );
+
+  // ---- 组合 / 角色：MB 原始关系 ----
+  const bandTypes = {'group', 'orchestra', 'choir'};
+  const bandRelTypes = {
+    'member of band',
+    'former member of band',
+    'subgroup',
+    'performing orchestra',
+    'conductor of',
+    'collaboration',
+  };
+  final bands = <String, ArtistRef>{};
+  final roles = <String, ArtistRef>{};
+  for (final g in row.groups) {
+    final name = (g['name'] as String?)?.trim() ?? '';
+    if (name.isEmpty) continue;
+    final relType = (g['type'] as String?) ?? '';
+    final targetType = ((g['target_type'] as String?) ?? '').toLowerCase();
+    final mbid = emptyToNull((g['mbid'] as String?)?.trim());
+    final local = mbid == null ? null : byMbid[mbid];
+    final ref = local != null
+        ? refOf(local, rels: [relType])
+        : ArtistRef(
+            name: name,
+            mbid: mbid,
+            type: targetType.isEmpty ? 'group' : targetType,
+            disambiguation: emptyToNull(g['disambiguation'] as String?),
+          );
+    if (relType == 'voice actor' && targetType == 'character') {
+      roles.putIfAbsent(ref.mbid ?? ref.name, () => ref);
+    } else if (bandTypes.contains(targetType) &&
+        bandRelTypes.contains(relType)) {
+      bands.putIfAbsent(ref.mbid ?? ref.name, () => ref);
+    }
+  }
+
+  // ---- 组合：并入本地成员树里的祖先组合，并递归到根 ----
+  // 成员树是「组合 → 角色 → 人物」三层，所以往上走会先撞到角色节点：角色不算组合，
+  // 但**不能因此停下**，得继续往上把真正的组合、以及组合的上级组合一并捞出来。
+  final bandKeys = <String>{};
+  final walked = <String>{};
+  void walkUp(String key, String relLabel) {
+    if (!walked.add(key)) return;
+    final r = rows[key];
+    final isBand = r != null && bandTypes.contains(r.type);
+    if (isBand) {
+      bands.putIfAbsent(
+          r.mbid ?? r.artistKey, () => refOf(r, rels: [relLabel]));
+      bandKeys.add(key);
+    }
+    for (final up in parents[key] ?? const <String>[]) {
+      // 穿过角色节点时标签不变（那还是本人的「所属组合」）；已到组合再往上是「上级组合」。
+      walkUp(up, isBand ? '上级组合' : relLabel);
+    }
+  }
+
+  for (final p in parents[artistKey] ?? const <String>[]) {
+    walkUp(p, '所属组合');
+  }
+  for (final b in bands.values.toList()) {
+    final k = b.artistKey;
+    if (k != null) walkUp(k, '上级组合');
+  }
+
+  // ---- 成员：同组合的其他人物（排除自己）----
+  final members = <String, ArtistRef>{};
+  for (final k in bandKeys) {
+    for (final p in personsUnder(k, children, types)) {
+      if (p == artistKey) continue;
+      final r = rows[p];
+      if (r != null) members.putIfAbsent(p, () => refOf(r));
+    }
+  }
+
+  List<ArtistRef> ordered(Map<String, ArtistRef> m) {
+    final list = m.values.toList()
+      ..sort((a, b) {
+        // 本地有身份行的排前面（能点进去），再按曲目数、名字排。
+        final l = a.artistKey == null ? 1 : 0;
+        final r = b.artistKey == null ? 1 : 0;
+        if (l != r) return l - r;
+        final c = (b.songCount ?? -1).compareTo(a.songCount ?? -1);
+        if (c != 0) return c;
+        return a.name.compareTo(b.name);
+      });
+    return list;
+  }
+
+  final out = ArtistDetail(
+    bands: ordered(bands),
+    roles: ordered(roles),
+    members: ordered(members),
+  );
+  return out.isEmpty ? null : out;
+}
+
+/// trim 后空串视为缺省（身份关系字段的展示口径）。
+String? emptyToNull(String? v) {
+  if (v == null) return null;
+  final t = v.trim();
+  return t.isEmpty ? null : t;
 }
 
 /// 各身份的展示口径统计（歌曲数 + 专辑数）：沿成员边向上递归到「自己 + 全部
