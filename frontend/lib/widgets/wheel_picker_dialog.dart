@@ -55,6 +55,7 @@ Future<T?> showWheelPickerDialog<T>({
   required List<int> initialIndices,
   required T Function(List<int> indices) resultOf,
   List<int> Function(int column, List<int> indices)? normalizeIndices,
+  List<Widget> leadingActions = const [],
   bool Function(T value)? valid,
   String? hint,
 }) {
@@ -74,6 +75,7 @@ Future<T?> showWheelPickerDialog<T>({
       initialIndices: initialIndices,
       resultOf: resultOf,
       normalizeIndices: normalizeIndices,
+      leadingActions: leadingActions,
       valid: valid,
       hint: hint,
     ),
@@ -119,6 +121,7 @@ class _WheelPickerDialog<T> extends StatefulWidget {
     required this.initialIndices,
     required this.resultOf,
     required this.normalizeIndices,
+    required this.leadingActions,
     required this.valid,
     required this.hint,
   });
@@ -128,6 +131,7 @@ class _WheelPickerDialog<T> extends StatefulWidget {
   final List<int> initialIndices;
   final T Function(List<int> indices) resultOf;
   final List<int> Function(int column, List<int> indices)? normalizeIndices;
+  final List<Widget> leadingActions;
   final bool Function(T value)? valid;
   final String? hint;
 
@@ -496,6 +500,7 @@ class _WheelPickerDialogState<T> extends State<_WheelPickerDialog<T>> {
       ),
       actions: appDialogActions(
         context,
+        leading: widget.leadingActions,
         confirmLabel: '确定',
         confirmEnabled: _valid,
         onCancel: () => Navigator.of(context).pop(),

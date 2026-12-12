@@ -74,7 +74,7 @@ void main() {
   });
 
   testWidgets('带单位的输入文案可解析并在确认后保持', (tester) async {
-    ({CollectionFilter? filter})? picked;
+    ({CollectionFilterRange? range})? picked;
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: Builder(
@@ -84,7 +84,7 @@ void main() {
                 picked = await showCollectionFilterRangeDialog(
                   context,
                   metric: CollectionFilterMetric.playCount,
-                  initial: const CollectionFilter(
+                  initial: const CollectionFilterRange(
                     metric: CollectionFilterMetric.playCount,
                     min: 2.0,
                     max: 10.0,
@@ -108,9 +108,51 @@ void main() {
 
     await tester.tap(find.widgetWithText(FilledButton, '确定'));
     await tester.pumpAndSettle();
-    expect(picked?.filter?.metric, CollectionFilterMetric.playCount);
-    expect(picked?.filter?.min, 2.0);
-    expect(picked?.filter?.max, 10.0);
+    expect(picked?.range?.metric, CollectionFilterMetric.playCount);
+    expect(picked?.range?.min, 2.0);
+    expect(picked?.range?.max, 10.0);
+  });
+
+  testWidgets('多指标菜单与「清除此项」', (tester) async {
+    CollectionFilter? changed;
+    final value = CollectionFilter.fromRanges(const [
+      CollectionFilterRange(
+        metric: CollectionFilterMetric.weight,
+        min: 1.0,
+        max: 1.2,
+      ),
+      CollectionFilterRange(
+        metric: CollectionFilterMetric.playCount,
+        min: 2.0,
+        max: 10.0,
+      ),
+    ]);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.topRight,
+          child: CollectionFilterButton(
+            value: value,
+            onChanged: (v) => changed = v,
+          ),
+        ),
+      ),
+    ));
+
+    await tester.tap(find.byIcon(Icons.filter_alt_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('1.0–1.2'), findsOneWidget);
+    expect(find.text('2.0–10.0 次'), findsOneWidget);
+
+    // 编辑权重条件 → 清除此项：只移除权重，播放次数保留。
+    await tester.tap(find.text('权重'));
+    await tester.pumpAndSettle();
+    expect(find.text('清除此项'), findsOneWidget);
+    await tester.tap(find.text('清除此项'));
+    await tester.pumpAndSettle();
+    expect(changed?.ranges.length, 1);
+    expect(changed?.rangeFor(CollectionFilterMetric.weight), isNull);
+    expect(changed?.rangeFor(CollectionFilterMetric.playCount)?.min, 2.0);
   });
 
   testWidgets('点指标打开双列内联输入的范围弹窗', (tester) async {

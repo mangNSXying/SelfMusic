@@ -7,8 +7,8 @@ import 'wheel_picker_dialog.dart';
 
 /// 专辑/歌手页的筛选入口（计数栏右侧，样式与排序按钮一致）。
 ///
-/// 弹窗按指标列出「中位权重 / 播放时长 / 播放次数 / 时长」；点指标打开
-/// 双列滚轮，中央选中值可直接输入（见 [showCollectionFilterRangeDialog]）。
+/// 菜单每个指标最多保留一个区间，多个指标 **同时满足**；点已激活的指标可
+/// 编辑区间或「清除此项」，底部「清除筛选」清空全部条件。
 class CollectionFilterButton extends StatelessWidget {
   final CollectionFilter? value;
   final ValueChanged<CollectionFilter?> onChanged;
@@ -25,13 +25,21 @@ class CollectionFilterButton extends StatelessWidget {
       onChanged(null);
       return;
     }
+    final current = value?.rangeFor(metric);
     final picked = await showCollectionFilterRangeDialog(
       context,
       metric: metric,
-      initial: value?.metric == metric ? value : null,
+      initial: current,
     );
     if (picked == null) return; // 取消
-    onChanged(picked.filter);
+    final range = picked.range;
+    if (range == null || range.isFullDomain) {
+      onChanged(value?.without(metric));
+      return;
+    }
+    onChanged(value == null
+        ? CollectionFilter.fromRanges([range])
+        : value!.withRange(range));
   }
 
   @override
@@ -40,7 +48,7 @@ class CollectionFilterButton extends StatelessWidget {
     final active = value != null;
     return ToolbarPopupMenuButton<_FilterAction>(
       icon: Icons.filter_alt_outlined,
-      tooltip: active ? '筛选：${value!.spec.label} ${value!.rangeLabel}' : '筛选',
+      tooltip: active ? '筛选：${value!.summaryLabel}' : '筛选',
       color: active ? cs.primary : null,
       menuColor: cs.surfaceContainerHigh,
       menuShape: const RoundedRectangleBorder(
@@ -55,7 +63,7 @@ class CollectionFilterButton extends StatelessWidget {
             height: 46,
             child: _FilterMetricTile(
               label: CollectionFilterSpec.of(metric).label,
-              range: active && value!.metric == metric ? value!.rangeLabel : null,
+              range: value?.rangeFor(metric)?.rangeLabel,
             ),
           ),
         if (active) const PopupMenuDivider(),
@@ -125,13 +133,14 @@ class _FilterMetricTile extends StatelessWidget {
   }
 }
 
-/// 指标范围弹窗：两列滚轮，中央选中值即输入框；返回 null 表示取消。
+/// 指标范围弹窗：两列滚轮，中央选中值即输入框。
 ///
-/// 记录里的 `filter == null` 表示选满整个区间（等价于清除筛选）。
-Future<({CollectionFilter? filter})?> showCollectionFilterRangeDialog(
+/// 返回 null 表示取消；记录里的 `range == null` 表示「清除此项」（或选满
+/// 整个区间，等价于移除该条件）。
+Future<({CollectionFilterRange? range})?> showCollectionFilterRangeDialog(
   BuildContext context, {
   required CollectionFilterMetric metric,
-  CollectionFilter? initial,
+  CollectionFilterRange? initial,
 }) async {
   final spec = CollectionFilterSpec.of(metric);
   final labels = [for (final v in spec.values) spec.display(v)];
@@ -145,7 +154,7 @@ Future<({CollectionFilter? filter})?> showCollectionFilterRangeDialog(
         decimals: spec.decimals,
       );
 
-  final picked = await showWheelPickerDialog<(num, num)>(
+  final picked = await showWheelPickerDialog<({CollectionFilterRange? range})>(
     context: context,
     title: spec.title,
     hint: '中间数字可直接输入',
@@ -160,15 +169,24 @@ Future<({CollectionFilter? filter})?> showCollectionFilterRangeDialog(
       if (column == 1 && next[1] < next[0]) next[0] = next[1];
       return next;
     },
-    resultOf: (indices) =>
-        (spec.values[indices[0]], spec.values[indices[1]]),
+    leadingActions: current == null
+        ? const []
+        : [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop((range: null)),
+              child: const Text('清除此项'),
+            ),
+          ],
+    resultOf: (indices) => (
+      range: CollectionFilterRange(
+        metric: metric,
+        min: spec.values[indices[0]],
+        max: spec.values[indices[1]],
+      ),
+    ),
   );
   if (picked == null) return null;
-  final full =
-      picked.$1 == spec.values.first && picked.$2 == spec.values.last;
-  return (
-    filter: full
-        ? null
-        : CollectionFilter(metric: metric, min: picked.$1, max: picked.$2),
-  );
+  final range = picked.range;
+  if (range == null || range.isFullDomain) return (range: null);
+  return (range: range);
 }

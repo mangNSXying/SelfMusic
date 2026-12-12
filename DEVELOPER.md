@@ -842,7 +842,7 @@ abstract class MusicSource {
 - 标题常驻加粗（`w600`），播放中 / 选中只叠主色区分；封面位恒为封面，播放指示 `graphic_eq` 排在标题之后。
 - 多选勾选框叠在封面左上角；多选态隐藏单曲三点菜单；「已选 N」与批量动作口径 = 当前可见项（搜索过滤后不统计也不作用）；队列面板不参与多选。
 - 歌曲列表计数栏右侧固定为工具条图标：**多选 / 全部展开 / 全部折叠 / 分类 / 排序 / 筛选**（展开/折叠仅在平铺分组或源页有文件夹时出现，按当前状态禁用）；进入多选后顶栏换成 **全选 / 全不选** 图标 + 批量动作三点菜单；「长按展开/折叠」只影响长按组头/文件夹行行为，不再改变工具条入口。
-- **专辑/歌手/歌曲计数栏另有筛选**：`widgets/collection_filter_button.dart` 的指标菜单 + 双列滚轮（`WheelColumnInput` 内联输入）；专辑/歌手按组内歌曲统计中位数、歌曲列表按单曲实际值过滤。歌曲页的按钮由 `SongCollectionView` 统一挂载（歌曲/喜欢/歌单/源内），队列页单独接入；筛选键按页存 `filter_albums` / `filter_artists` / `filter_songs` 等；筛选无结果时空态提供「清除筛选」。
+- **专辑/歌手/歌曲计数栏另有筛选**：`widgets/collection_filter_button.dart` 的指标菜单 + 双列滚轮（`WheelColumnInput` 内联输入）；多个指标可叠加、全部满足才命中（AND），点已激活指标可编辑或「清除此项」，底部「清除筛选」清空全部。专辑/歌手按组内歌曲统计中位数、歌曲列表按单曲实际值过滤。歌曲页的按钮由 `SongCollectionView` 统一挂载（歌曲/喜欢/歌单/源内），队列页单独接入；筛选键按页存 `filter_albums` / `filter_artists` / `filter_songs` 等（JSON 兼容旧单指标格式）；筛选无结果时空态提供「清除筛选」。
 - **源页文件夹树**：`source_folders.dart` 的 `SourceFolderTree` 一次构建完整目录树（`SourceFolderTreeCache` 按路径列表身份缓存），`song_groups.dart` 的 `buildSourceTreeRows` 按展开集合先序扁平成带 `depth` 的行；文件夹行右侧只保留「展开/折叠」箭头（进入目录靠行点击/面包屑），展开状态按 collectionKey 持久化；A 模式长按选中子树，B 模式长按切换该文件夹展开；搜索态仍强制平铺。
 - **桌面鼠标右键 = 三点按钮同款菜单**（指针处展开，定位统一走 `widgets/context_menu.dart` 的 `showContextMenuAt`）；菜单项与选中回调必须三点/右键共用一份；多选态、已吊销设备等「按钮不出现」的场景右键同样不响应；触摸端无 secondary tap，行为不变。覆盖：歌曲行（含队列）、歌单行/卡片、播放源行/卡片、设备行、播放页封面。
 - 视图模式：`ViewModeState` mixin + `ViewModeSlot`（`view_mode_toggle.dart`）收口歌单 / 播放源 / 专辑 / 歌手四页切换。

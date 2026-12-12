@@ -156,6 +156,77 @@ void main() {
         isFalse); // duration 未知 → playCountOf 为 0，不命中 2.5
   });
 
+  test('多指标：AND 组合、增删、摘要与 JSON 往返', () {
+    const wRange = CollectionFilterRange(
+      metric: CollectionFilterMetric.weight,
+      min: 1.0,
+      max: 1.2,
+    );
+    const cRange = CollectionFilterRange(
+      metric: CollectionFilterMetric.playCount,
+      min: 2.0,
+      max: 10.0,
+    );
+    final f = CollectionFilter.fromRanges([wRange, cRange]);
+    expect(f.ranges.length, 2);
+    expect(f.usesWeight, isTrue);
+    expect(f.usesPlaySec, isTrue);
+    expect(f.rangeFor(CollectionFilterMetric.weight), wRange);
+    expect(f.rangeFor(CollectionFilterMetric.duration), isNull);
+    expect(f.summaryLabel, '权重 1.0–1.2；播放次数 2.0–10.0 次');
+
+    // 集合口径：任一条件不满足即不命中。
+    expect(f.matches(const CollectionStats(weight: 1.1, playCount: 5)),
+        isTrue);
+    expect(f.matches(const CollectionStats(weight: 1.3, playCount: 5)),
+        isFalse);
+    expect(f.matches(const CollectionStats(weight: 1.1, playCount: 11)),
+        isFalse);
+
+    // 单曲口径同样 AND（1200s / 240s = 5 次）。
+    final song = _song(duration: 240);
+    double factor(Song s) => 1.1;
+    int sec(Song s) => 1200;
+    expect(f.matchesSong(song, factorOf: factor, playSecOf: sec), isTrue);
+    expect(
+      CollectionFilter.fromRanges([wRange]).matchesSong(song,
+          factorOf: (_) => 1.3, playSecOf: sec),
+      isFalse,
+    );
+
+    // 替换同一指标不新增条件；删除后主条件自动切换，删空返回 null。
+    final f2 = f.withRange(const CollectionFilterRange(
+      metric: CollectionFilterMetric.playCount,
+      min: 5,
+      max: 20,
+    ));
+    expect(f2.ranges.length, 2);
+    expect(f2.rangeFor(CollectionFilterMetric.playCount)?.min, 5);
+    expect(f.without(CollectionFilterMetric.playCount)?.ranges.length, 1);
+    expect(
+      f.without(CollectionFilterMetric.weight)
+          ?.rangeFor(CollectionFilterMetric.playCount),
+      cRange,
+    );
+    expect(
+      f.without(CollectionFilterMetric.weight)?.usesWeight,
+      isFalse,
+    );
+    expect(
+      CollectionFilter.fromRanges([wRange])
+          .without(CollectionFilterMetric.weight),
+      isNull,
+    );
+
+    // 新格式往返；旧单指标 JSON 仍可读；条件顺序不影响相等。
+    expect(CollectionFilter.fromJsonString(f.toJsonString()), f);
+    expect(
+      CollectionFilter.fromJsonString('{"m":"weight","min":1.0,"max":1.2}'),
+      CollectionFilter.fromRanges([wRange]),
+    );
+    expect(CollectionFilter.fromRanges([cRange, wRange]), f);
+  });
+
   test('JSON 往返与非法值回退', () {
     const f = CollectionFilter(
       metric: CollectionFilterMetric.playCount,

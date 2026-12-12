@@ -7,13 +7,13 @@ import 'song.dart';
 /// 专辑 / 歌手页的筛选指标（按组内歌曲统计中位数过滤）。
 enum CollectionFilterMetric { weight, playTime, playCount, duration }
 
-/// 中位统计的数值范围筛选（闭区间）。
-class CollectionFilter {
+/// 单个指标的中位统计区间（闭区间）。
+class CollectionFilterRange {
   final CollectionFilterMetric metric;
   final num min;
   final num max;
 
-  const CollectionFilter({
+  const CollectionFilterRange({
     required this.metric,
     required this.min,
     required this.max,
@@ -21,14 +21,15 @@ class CollectionFilter {
 
   CollectionFilterSpec get spec => CollectionFilterSpec.of(metric);
 
-  /// 该集合（专辑/歌手）是否命中筛选；无统计值视为不命中。
+  /// 是否覆盖该指标的全部档位（等价于没筛）。
+  bool get isFullDomain =>
+      min <= spec.values.first && max >= spec.values.last;
+
   bool matches(CollectionStats? stats) {
     final v = spec.valueOf(stats);
-    if (v == null) return false;
-    return v >= min - 1e-9 && v <= max + 1e-9;
+    return v != null && v >= min - 1e-9 && v <= max + 1e-9;
   }
 
-  /// 单曲是否命中筛选（歌曲列表用：单曲权重/播放统计/时长，非中位数）。
   bool matchesSong(
     Song song, {
     required double Function(Song) factorOf,
@@ -36,53 +37,205 @@ class CollectionFilter {
   }) {
     final v = spec.songValueOf(song,
         factorOf: factorOf, playSecOf: playSecOf);
-    if (v == null) return false;
-    return v >= min - 1e-9 && v <= max + 1e-9;
+    return v != null && v >= min - 1e-9 && v <= max + 1e-9;
   }
 
-  /// 筛选是否依赖权重 / 累计播放秒数（决定排序键预取范围）。
-  bool get usesWeight => metric == CollectionFilterMetric.weight;
-  bool get usesPlaySec =>
-      metric == CollectionFilterMetric.playTime ||
-      metric == CollectionFilterMetric.playCount;
-
-  /// 菜单/提示里的范围文案（如「1.0–1.2」「30–120 分钟」）。
   String get rangeLabel => spec.rangeLabel(min, max);
 
-  String toJsonString() => jsonEncode({
+  Map<String, Object?> toJson() => {
         'm': metric.name,
         'min': min,
         'max': max,
-      });
-
-  /// 解析持久化值；空串/损坏/未知指标/反向区间一律回到「无筛选」。
-  static CollectionFilter? fromJsonString(String? raw) {
-    if (raw == null || raw.trim().isEmpty) return null;
-    try {
-      final data = jsonDecode(raw);
-      if (data is! Map) return null;
-      final rawMetric = data['m'];
-      if (rawMetric is! String) return null;
-      final metric = CollectionFilterMetric.values.asNameMap()[rawMetric];
-      final min = data['min'];
-      final max = data['max'];
-      if (metric == null || min is! num || max is! num) return null;
-      if (!min.isFinite || !max.isFinite || min > max) return null;
-      return CollectionFilter(metric: metric, min: min, max: max);
-    } catch (_) {
-      return null;
-    }
-  }
+      };
 
   @override
   bool operator ==(Object other) =>
-      other is CollectionFilter &&
+      other is CollectionFilterRange &&
       other.metric == metric &&
       other.min == min &&
       other.max == max;
 
   @override
   int get hashCode => Object.hash(metric, min, max);
+}
+
+/// 多指标区间组合：所有条件同时满足（AND）。
+///
+/// 首个条件保留在 [metric]/[min]/[max]（旧单指标构造与读取兼容），其余在
+/// [extra]；[ranges] 始终按指标固定顺序去重返回。
+class CollectionFilter {
+  final CollectionFilterMetric metric;
+  final num min;
+  final num max;
+  final List<CollectionFilterRange> extra;
+
+  const CollectionFilter({
+    required this.metric,
+    required this.min,
+    required this.max,
+    this.extra = const [],
+  });
+
+  factory CollectionFilter.fromRanges(
+      Iterable<CollectionFilterRange> ranges) {
+    final ordered = _ordered(ranges);
+    assert(ordered.isNotEmpty);
+    final first = ordered.first;
+    return CollectionFilter(
+      metric: first.metric,
+      min: first.min,
+      max: first.max,
+      extra: List.unmodifiable(ordered.skip(1)),
+    );
+  }
+
+  static List<CollectionFilterRange> _ordered(
+      Iterable<CollectionFilterRange> ranges) {
+    final map = <CollectionFilterMetric, CollectionFilterRange>{
+      for (final r in ranges) r.metric: r,
+    };
+    return [
+      for (final m in CollectionFilterMetric.values)
+        if (map[m] != null) map[m]!,
+    ];
+  }
+
+  /// 所有条件（主条件 + extra），按指标固定顺序去重。
+  List<CollectionFilterRange> get ranges => _ordered([
+        CollectionFilterRange(metric: metric, min: min, max: max),
+        ...extra,
+      ]);
+
+  CollectionFilterRange? rangeFor(CollectionFilterMetric m) {
+    for (final r in ranges) {
+      if (r.metric == m) return r;
+    }
+    return null;
+  }
+
+  CollectionFilter withRange(CollectionFilterRange range) =>
+      CollectionFilter.fromRanges([
+        for (final r in ranges)
+          if (r.metric != range.metric) r,
+        range,
+      ]);
+
+  /// 删除一个条件；删空返回 null（调用方回到「无筛选」）。
+  CollectionFilter? without(CollectionFilterMetric m) {
+    final next = [
+      for (final r in ranges)
+        if (r.metric != m) r,
+    ];
+    return next.isEmpty ? null : CollectionFilter.fromRanges(next);
+  }
+
+  CollectionFilterRange get primary =>
+      CollectionFilterRange(metric: metric, min: min, max: max);
+
+  CollectionFilterSpec get spec => CollectionFilterSpec.of(metric);
+
+  /// 该集合是否所有条件都满足；无统计值视为不命中。
+  bool matches(CollectionStats? stats) {
+    final v = CollectionFilterSpec.of(metric).valueOf(stats);
+    if (v == null || v < min - 1e-9 || v > max + 1e-9) return false;
+    for (final r in extra) {
+      if (!r.matches(stats)) return false;
+    }
+    return true;
+  }
+
+  /// 单曲是否所有条件都满足（歌曲列表用）。
+  bool matchesSong(
+    Song song, {
+    required double Function(Song) factorOf,
+    required int Function(Song) playSecOf,
+  }) {
+    final v = CollectionFilterSpec.of(metric)
+        .songValueOf(song, factorOf: factorOf, playSecOf: playSecOf);
+    if (v == null || v < min - 1e-9 || v > max + 1e-9) return false;
+    for (final r in extra) {
+      if (!r.matchesSong(song,
+          factorOf: factorOf, playSecOf: playSecOf)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 是否有任一条件依赖权重 / 累计播放秒数（决定排序键预取）。
+  bool get usesWeight =>
+      metric == CollectionFilterMetric.weight ||
+      extra.any((r) => r.metric == CollectionFilterMetric.weight);
+
+  bool get usesPlaySec =>
+      metric == CollectionFilterMetric.playTime ||
+      metric == CollectionFilterMetric.playCount ||
+      extra.any((r) =>
+          r.metric == CollectionFilterMetric.playTime ||
+          r.metric == CollectionFilterMetric.playCount);
+
+  /// 首个区间文案（兼容旧调用）。
+  String get rangeLabel => primary.rangeLabel;
+
+  /// 菜单/提示里的全部条件文案（如「权重 1.0–1.2；播放次数 2.0–10.0 次」）。
+  String get summaryLabel => ranges
+      .map((r) => '${r.spec.label} ${r.rangeLabel}')
+      .join('；');
+
+  String toJsonString() => jsonEncode({
+        'ranges': [for (final r in ranges) r.toJson()],
+      });
+
+  /// 解析持久化值；兼容旧单指标格式 `{m,min,max}`。空/损坏/反向区间丢弃。
+  static CollectionFilter? fromJsonString(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final data = jsonDecode(raw);
+      if (data is! Map) return null;
+      final rawRanges = data['ranges'];
+      final list = <CollectionFilterRange>[];
+      if (rawRanges is List) {
+        for (final item in rawRanges) {
+          final r = _rangeFromJson(item);
+          if (r != null) list.add(r);
+        }
+      } else {
+        final r = _rangeFromJson(data);
+        if (r != null) list.add(r);
+      }
+      if (list.isEmpty) return null;
+      return CollectionFilter.fromRanges(list);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static CollectionFilterRange? _rangeFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final rawMetric = raw['m'];
+    if (rawMetric is! String) return null;
+    final metric = CollectionFilterMetric.values.asNameMap()[rawMetric];
+    final min = raw['min'];
+    final max = raw['max'];
+    if (metric == null || min is! num || max is! num) return null;
+    if (!min.isFinite || !max.isFinite || min > max) return null;
+    return CollectionFilterRange(metric: metric, min: min, max: max);
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (other is! CollectionFilter) return false;
+    final a = ranges;
+    final b = other.ranges;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hashAll(ranges);
 }
 
 /// 指标口径：滚轮档位、输入精度、取值与文案。全部为纯数据，供 UI 与测试共用。
