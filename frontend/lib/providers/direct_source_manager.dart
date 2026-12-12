@@ -2601,6 +2601,12 @@ class DirectSourceManager extends ChangeNotifier {
       await index.setTokens(
           song.sourceKey, song.sourceRef, shiftEnhancedLrcTimeline(tokens, delta));
     }
+    // 罗马音同样是按行时间对齐的独立 LRC：漏掉它会让罗马音整体错位。
+    final romaji = index.romajiOf(song.sourceKey, song.sourceRef);
+    if (romaji != null) {
+      await index.setRomaji(
+          song.sourceKey, song.sourceRef, shiftLyricTimeline(romaji, delta));
+    }
     _pendingLyricWrites.add(_lyricWriteKey(song));
     notifySongMetaChanged();
     return true;
