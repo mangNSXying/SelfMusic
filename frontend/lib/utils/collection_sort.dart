@@ -29,6 +29,8 @@ enum CollectionSort {
   playCountDesc,
   durationAsc,
   durationDesc,
+  progressAsc,
+  progressDesc,
   countAsc,
   countDesc,
 }
@@ -51,30 +53,15 @@ extension CollectionSortX on CollectionSort {
   /// 字段名（不含方向；方向由 UI 的箭头表达，单行标签用 [lineLabel]）。
   String get label => switch (this) {
         CollectionSort.defaultOrder => '默认排序',
-        CollectionSort.charAsc ||
-        CollectionSort.charDesc =>
-          '字符',
-        CollectionSort.artistAsc ||
-        CollectionSort.artistDesc =>
-          '歌手',
-        CollectionSort.albumAsc ||
-        CollectionSort.albumDesc =>
-          '专辑',
-        CollectionSort.weightAsc ||
-        CollectionSort.weightDesc =>
-          '权重',
-        CollectionSort.playTimeAsc ||
-        CollectionSort.playTimeDesc =>
-          '播放时长',
-        CollectionSort.playCountAsc ||
-        CollectionSort.playCountDesc =>
-          '播放次数',
-        CollectionSort.durationAsc ||
-        CollectionSort.durationDesc =>
-          '时长',
-        CollectionSort.countAsc ||
-        CollectionSort.countDesc =>
-          '曲数',
+        CollectionSort.charAsc || CollectionSort.charDesc => '字符',
+        CollectionSort.artistAsc || CollectionSort.artistDesc => '歌手',
+        CollectionSort.albumAsc || CollectionSort.albumDesc => '专辑',
+        CollectionSort.weightAsc || CollectionSort.weightDesc => '权重',
+        CollectionSort.playTimeAsc || CollectionSort.playTimeDesc => '播放时长',
+        CollectionSort.playCountAsc || CollectionSort.playCountDesc => '播放次数',
+        CollectionSort.durationAsc || CollectionSort.durationDesc => '时长',
+        CollectionSort.progressAsc || CollectionSort.progressDesc => '中位进度',
+        CollectionSort.countAsc || CollectionSort.countDesc => '曲数',
       };
 
   /// 单行标签（自带方向箭头，供弹窗菜单等一行到底的 UI 用）。
@@ -89,6 +76,7 @@ extension CollectionSortX on CollectionSort {
         CollectionSort.playTimeDesc ||
         CollectionSort.playCountDesc ||
         CollectionSort.durationDesc ||
+        CollectionSort.progressDesc ||
         CollectionSort.countDesc =>
           true,
         _ => false,
@@ -116,6 +104,8 @@ extension CollectionSortX on CollectionSort {
         CollectionSort.playCountDesc => CollectionSort.playCountAsc,
         CollectionSort.durationAsc => CollectionSort.durationDesc,
         CollectionSort.durationDesc => CollectionSort.durationAsc,
+        CollectionSort.progressAsc => CollectionSort.progressDesc,
+        CollectionSort.progressDesc => CollectionSort.progressAsc,
         CollectionSort.countAsc => CollectionSort.countDesc,
         CollectionSort.countDesc => CollectionSort.countAsc,
         CollectionSort.defaultOrder => CollectionSort.defaultOrder,
@@ -138,6 +128,10 @@ extension CollectionSortX on CollectionSort {
         _ => false,
       };
 
+  /// 是否长期中位进度排序（歌曲页按单曲，专辑/歌手页按组内中位数）。
+  bool get isProgress =>
+      this == CollectionSort.progressAsc || this == CollectionSort.progressDesc;
+
   /// 是否曲数排序（仅集合类内容页）。
   bool get isCount =>
       this == CollectionSort.countAsc || this == CollectionSort.countDesc;
@@ -145,18 +139,17 @@ extension CollectionSortX on CollectionSort {
   /// 本排序在 [scope] 页面是否可用。
   bool availableIn(SortScope scope) => switch (scope) {
         SortScope.songs => !isCount,
-        SortScope.collections =>
-          this == CollectionSort.defaultOrder ||
-              this == CollectionSort.charAsc ||
-              this == CollectionSort.charDesc ||
-              isCount,
-        SortScope.collectionsWithStats =>
-          this == CollectionSort.defaultOrder ||
-              this == CollectionSort.charAsc ||
-              this == CollectionSort.charDesc ||
-              isWeight ||
-              isPlayStat ||
-              isCount,
+        SortScope.collections => this == CollectionSort.defaultOrder ||
+            this == CollectionSort.charAsc ||
+            this == CollectionSort.charDesc ||
+            isCount,
+        SortScope.collectionsWithStats => this == CollectionSort.defaultOrder ||
+            this == CollectionSort.charAsc ||
+            this == CollectionSort.charDesc ||
+            isWeight ||
+            isPlayStat ||
+            isProgress ||
+            isCount,
       };
 
   static CollectionSort parse(String? v) =>
@@ -209,8 +202,8 @@ List<T> sortByChars<T>(List<T> items, String Function(T) nameOf, bool desc,
 /// 统计项空值恒排最后（与歌曲排序同口径），同值按名称；
 /// [zhAware] 同 [sortByChars]：元数据集合（专辑/歌手）按显示字形排序，
 /// 用户内容（歌单/播放源）保持原文。
-List<T> sortByCollection<T>(List<T> items, CollectionSort sort,
-    String Function(T) nameOf,
+List<T> sortByCollection<T>(
+    List<T> items, CollectionSort sort, String Function(T) nameOf,
     {int Function(T)? countOf,
     CollectionStats? Function(T)? statsOf,
     bool zhAware = true}) {
@@ -245,6 +238,8 @@ List<T> sortByCollection<T>(List<T> items, CollectionSort sort,
     case CollectionSort.playCountDesc:
     case CollectionSort.durationAsc:
     case CollectionSort.durationDesc:
+    case CollectionSort.progressAsc:
+    case CollectionSort.progressDesc:
       if (statsOf == null) return items;
       final list = List<T>.of(items);
       String keyOf(T e) {
@@ -256,15 +251,16 @@ List<T> sortByCollection<T>(List<T> items, CollectionSort sort,
         final s = statsOf(e);
         if (s == null) return null;
         return switch (sort) {
-          CollectionSort.weightAsc ||
-          CollectionSort.weightDesc =>
-            s.weight,
+          CollectionSort.weightAsc || CollectionSort.weightDesc => s.weight,
           CollectionSort.playTimeAsc ||
           CollectionSort.playTimeDesc =>
             s.playSec,
           CollectionSort.playCountAsc ||
           CollectionSort.playCountDesc =>
             s.playCount,
+          CollectionSort.progressAsc ||
+          CollectionSort.progressDesc =>
+            s.progress,
           _ => s.duration,
         };
       }
@@ -282,10 +278,12 @@ List<T> sortByCollection<T>(List<T> items, CollectionSort sort,
 
 /// 歌曲排序下标序列：返回重排后的原下标列表，供平行数组（行数据 + 歌曲）同步重排。
 ///
-/// [factorOf]（权重库读 SQLite）与 [playSecOf]（累计播放秒数）都只查一次：
-/// 排序前预取成长度与歌曲数相同的数组，比较阶段零查询。
+/// [factorOf]/[playSecOf]/[progressOf] 都只查一次：排序前预取成长度与歌曲数
+/// 相同的数组，比较阶段零查询。
 List<int> songSortOrder(List<Song> songs, CollectionSort sort,
-    {double Function(Song)? factorOf, int Function(Song)? playSecOf}) {
+    {double Function(Song)? factorOf,
+    int Function(Song)? playSecOf,
+    double? Function(Song)? progressOf}) {
   final order = List<int>.generate(songs.length, (i) => i);
   if (songs.length < 2 || sort == CollectionSort.defaultOrder) return order;
   int byTitle(int a, int b) => zhDisplay(songs[a].title)
@@ -323,6 +321,12 @@ List<int> songSortOrder(List<Song> songs, CollectionSort sort,
     case CollectionSort.durationAsc:
     case CollectionSort.durationDesc:
       keys = List<int?>.generate(songs.length, (i) => songs[i].duration);
+    case CollectionSort.progressAsc:
+    case CollectionSort.progressDesc:
+      if (progressOf != null) {
+        keys =
+            List<double?>.generate(songs.length, (i) => progressOf(songs[i]));
+      }
     default:
       break;
   }
@@ -346,13 +350,17 @@ List<int> songSortOrder(List<Song> songs, CollectionSort sort,
   return order;
 }
 
-/// 歌曲列表排序入口（字符按标题；权重/播放统计排序需提供对应读取回调）。
+/// 歌曲列表排序入口（字符按标题；权重/播放统计/进度排序需提供对应回调）。
 List<Song> sortSongs(List<Song> songs, CollectionSort sort,
-        {double Function(Song)? factorOf, int Function(Song)? playSecOf}) =>
+        {double Function(Song)? factorOf,
+        int Function(Song)? playSecOf,
+        double? Function(Song)? progressOf}) =>
     sort == CollectionSort.defaultOrder
         ? songs
         : [
             for (final i in songSortOrder(songs, sort,
-                factorOf: factorOf, playSecOf: playSecOf))
+                factorOf: factorOf,
+                playSecOf: playSecOf,
+                progressOf: progressOf))
               songs[i]
           ];

@@ -81,6 +81,17 @@ void main() {
     expect(onlyFactors.factorOf(songs[0]), 1.5);
     expect(onlyFactors.playSecOf(songs[4]), 0);
 
+    // 中位进度批量键：有样本按直方图中位，无样本为 null。
+    await weight.recordProgress(songs[0], 80);
+    await weight.recordProgress(songs[2], 20);
+    await weight.recordProgress(songs[4], 60);
+    final withProgress = weight.sortKeysOf(songs, progresses: true);
+    expect(withProgress.progressOf(songs[0]), 80);
+    expect(withProgress.progressOf(songs[2]), 20);
+    expect(withProgress.progressOf(songs[4]), 60);
+    expect(withProgress.progressOf(songs[1]), isNull);
+    expect(weight.medianProgressPercentOf(songs[0]), 80);
+
     // 行缓存命中：直接改库（模拟同步引擎落库）不自动可见，显式失效后可见。
     await index.setFavorite('webdav:a', 'r0', false);
     expect(weight.metaOf(songs[0]).favorite, isTrue);

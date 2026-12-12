@@ -29,7 +29,7 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.filter_alt_outlined));
     await tester.pumpAndSettle();
-    for (final label in ['权重', '播放时长', '播放次数', '时长']) {
+    for (final label in ['权重', '播放时长', '播放次数', '时长', '中位进度']) {
       expect(find.text(label), findsOneWidget, reason: label);
     }
     expect(find.text('1.0–1.2'), findsOneWidget);
@@ -100,9 +100,8 @@ void main() {
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
 
-    final fields = tester
-        .widgetList<TextField>(find.byType(TextField))
-        .toList();
+    final fields =
+        tester.widgetList<TextField>(find.byType(TextField)).toList();
     expect(fields[0].controller!.text, '2.0 次');
     expect(fields[1].controller!.text, '10.0 次');
 

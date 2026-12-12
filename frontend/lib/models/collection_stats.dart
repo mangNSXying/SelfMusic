@@ -5,31 +5,36 @@ import 'song.dart';
 ///
 /// 口径与歌曲排序一致：权重缺失按 1.0、播放时长缺失按 0；播放次数由
 /// 逐曲 `playCountOf(play_sec, duration)` 派生；时长未知的歌不参与中位数，
-/// 整组都未知时为 null（排序时恒排最后）。
+/// 整组都未知时为 null（排序时恒排最后）。进度取每首歌长期中位进度的
+/// 中位数，无样本的歌不参与。
 class CollectionStats {
   final double? weight;
   final double? playSec;
   final double? playCount;
   final double? duration;
+  final double? progress;
 
   const CollectionStats({
     this.weight,
     this.playSec,
     this.playCount,
     this.duration,
+    this.progress,
   });
 
-  /// 一组歌曲的四项中位数；[factorOf]/[playSecOf] 为空时对应项为 null。
+  /// 一组歌曲的中位数；[factorOf]/[playSecOf]/[progressOf] 为空时对应项为 null。
   static CollectionStats? ofSongs(
     List<Song> songs, {
     double Function(Song)? factorOf,
     int Function(Song)? playSecOf,
+    double? Function(Song)? progressOf,
   }) {
     if (songs.isEmpty) return null;
     final weights = factorOf == null ? null : <num>[];
     final playSecs = playSecOf == null ? null : <num>[];
     final playCounts = playSecOf == null ? null : <num>[];
     final durations = <num>[];
+    final progresses = progressOf == null ? null : <num>[];
     for (final s in songs) {
       if (factorOf != null) weights!.add(factorOf(s));
       if (playSecOf != null) {
@@ -39,12 +44,17 @@ class CollectionStats {
       }
       final d = s.duration;
       if (d != null) durations.add(d);
+      if (progressOf != null) {
+        final p = progressOf(s);
+        if (p != null) progresses!.add(p);
+      }
     }
     return fromValues(
       weights: weights,
       playSecs: playSecs,
       playCounts: playCounts,
       durations: durations,
+      progresses: progresses,
     );
   }
 
@@ -54,13 +64,23 @@ class CollectionStats {
     Iterable<num>? playSecs,
     Iterable<num>? playCounts,
     Iterable<num>? durations,
+    Iterable<num>? progresses,
   }) {
     final w = _median(weights);
     final p = _median(playSecs);
     final c = _median(playCounts);
     final d = _median(durations);
-    if (w == null && p == null && c == null && d == null) return null;
-    return CollectionStats(weight: w, playSec: p, playCount: c, duration: d);
+    final g = _median(progresses);
+    if (w == null && p == null && c == null && d == null && g == null) {
+      return null;
+    }
+    return CollectionStats(
+      weight: w,
+      playSec: p,
+      playCount: c,
+      duration: d,
+      progress: g,
+    );
   }
 
   /// 中位数：奇数取正中，偶数取中间两个的平均；空集合返回 null。

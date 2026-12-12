@@ -37,8 +37,8 @@ void main() {
     expect(playTime.matches(const CollectionStats(playSec: 30 * 60)), isTrue);
     expect(playTime.matches(const CollectionStats(playSec: 120 * 60)), isTrue);
     // 120 分 20 秒四舍五入仍是 120 分钟。
-    expect(
-        playTime.matches(const CollectionStats(playSec: 120 * 60 + 20)), isTrue);
+    expect(playTime.matches(const CollectionStats(playSec: 120 * 60 + 20)),
+        isTrue);
     expect(playTime.matches(const CollectionStats(playSec: 121 * 60)), isFalse);
     expect(playTime.matches(const CollectionStats()), isFalse);
 
@@ -102,8 +102,8 @@ void main() {
     );
     expect(weight.usesWeight, isTrue);
     expect(weight.usesPlaySec, isFalse);
-    expect(weight.matchesSong(song, factorOf: factor, playSecOf: playSec),
-        isTrue);
+    expect(
+        weight.matchesSong(song, factorOf: factor, playSecOf: playSec), isTrue);
 
     const playTime = CollectionFilter(
       metric: CollectionFilterMetric.playTime,
@@ -112,8 +112,7 @@ void main() {
     );
     expect(playTime.usesWeight, isFalse);
     expect(playTime.usesPlaySec, isTrue);
-    expect(
-        playTime.matchesSong(song, factorOf: factor, playSecOf: playSec),
+    expect(playTime.matchesSong(song, factorOf: factor, playSecOf: playSec),
         isTrue);
 
     // 播放次数 = 600s ÷ 240s = 2.5 次（与展示同口径）。
@@ -123,9 +122,7 @@ void main() {
       max: 2.5,
     );
     expect(playCount.usesPlaySec, isTrue);
-    expect(
-        playCount.matchesSong(song,
-            factorOf: factor, playSecOf: playSec),
+    expect(playCount.matchesSong(song, factorOf: factor, playSecOf: playSec),
         isTrue);
 
     const duration = CollectionFilter(
@@ -133,27 +130,57 @@ void main() {
       min: 4,
       max: 4,
     );
-    expect(
-        duration.matchesSong(song, factorOf: factor, playSecOf: playSec),
+    expect(duration.matchesSong(song, factorOf: factor, playSecOf: playSec),
         isTrue);
     // 时长未知：时长筛选不命中；其余指标不受影响。
     final noDuration = _song();
     expect(
-        duration.matchesSong(noDuration,
-            factorOf: factor, playSecOf: playSec),
+        duration.matchesSong(noDuration, factorOf: factor, playSecOf: playSec),
         isFalse);
-    expect(
-        weight.matchesSong(noDuration,
-            factorOf: factor, playSecOf: playSec),
+    expect(weight.matchesSong(noDuration, factorOf: factor, playSecOf: playSec),
         isTrue);
     expect(
-        playTime.matchesSong(noDuration,
-            factorOf: factor, playSecOf: playSec),
+        playTime.matchesSong(noDuration, factorOf: factor, playSecOf: playSec),
         isTrue);
     expect(
-        playCount.matchesSong(noDuration,
-            factorOf: factor, playSecOf: playSec),
+        playCount.matchesSong(noDuration, factorOf: factor, playSecOf: playSec),
         isFalse); // duration 未知 → playCountOf 为 0，不命中 2.5
+  });
+
+  test('中位进度：规范档位、集合/单曲口径与单位文案', () {
+    final spec = CollectionFilterSpec.of(CollectionFilterMetric.progress);
+    expect(spec.label, '中位进度');
+    expect(spec.values.first, 0);
+    expect(spec.values.last, 100);
+    expect(spec.display(50), '50%');
+    expect(spec.rangeLabel(30, 80), '30–80%');
+
+    const f = CollectionFilter(
+      metric: CollectionFilterMetric.progress,
+      min: 50,
+      max: 90,
+    );
+    expect(f.usesProgress, isTrue);
+    expect(f.matches(const CollectionStats(progress: 60)), isTrue);
+    expect(f.matches(const CollectionStats(progress: 40)), isFalse);
+    expect(f.matches(const CollectionStats()), isFalse);
+
+    final song = _song(duration: 200);
+    expect(
+      f.matchesSong(song,
+          factorOf: (_) => 1.0, playSecOf: (_) => 0, progressOf: (_) => 70),
+      isTrue,
+    );
+    expect(
+      f.matchesSong(song,
+          factorOf: (_) => 1.0, playSecOf: (_) => 0, progressOf: (_) => 30),
+      isFalse,
+    );
+    expect(
+      f.matchesSong(song,
+          factorOf: (_) => 1.0, playSecOf: (_) => 0, progressOf: (_) => null),
+      isFalse,
+    );
   });
 
   test('多指标：AND 组合、增删、摘要与 JSON 往返', () {
@@ -176,12 +203,11 @@ void main() {
     expect(f.summaryLabel, '权重 1.0–1.2；播放次数 2.0–10.0 次');
 
     // 集合口径：任一条件不满足即不命中。
-    expect(f.matches(const CollectionStats(weight: 1.1, playCount: 5)),
-        isTrue);
-    expect(f.matches(const CollectionStats(weight: 1.3, playCount: 5)),
-        isFalse);
-    expect(f.matches(const CollectionStats(weight: 1.1, playCount: 11)),
-        isFalse);
+    expect(f.matches(const CollectionStats(weight: 1.1, playCount: 5)), isTrue);
+    expect(
+        f.matches(const CollectionStats(weight: 1.3, playCount: 5)), isFalse);
+    expect(
+        f.matches(const CollectionStats(weight: 1.1, playCount: 11)), isFalse);
 
     // 单曲口径同样 AND（1200s / 240s = 5 次）。
     final song = _song(duration: 240);
@@ -189,8 +215,8 @@ void main() {
     int sec(Song s) => 1200;
     expect(f.matchesSong(song, factorOf: factor, playSecOf: sec), isTrue);
     expect(
-      CollectionFilter.fromRanges([wRange]).matchesSong(song,
-          factorOf: (_) => 1.3, playSecOf: sec),
+      CollectionFilter.fromRanges([wRange])
+          .matchesSong(song, factorOf: (_) => 1.3, playSecOf: sec),
       isFalse,
     );
 
@@ -204,7 +230,8 @@ void main() {
     expect(f2.rangeFor(CollectionFilterMetric.playCount)?.min, 5);
     expect(f.without(CollectionFilterMetric.playCount)?.ranges.length, 1);
     expect(
-      f.without(CollectionFilterMetric.weight)
+      f
+          .without(CollectionFilterMetric.weight)
           ?.rangeFor(CollectionFilterMetric.playCount),
       cRange,
     );

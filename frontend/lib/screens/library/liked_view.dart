@@ -77,15 +77,20 @@ class _LikedViewState extends State<LikedView>
     // 权重/播放统计排序与筛选共用一次批量预取。
     final keys = direct.weight.sortKeysOf(searched,
         factors: pref.isWeight || (filter?.usesWeight ?? false),
-        playSecs: pref.isPlayStat || (filter?.usesPlaySec ?? false));
+        playSecs: pref.isPlayStat || (filter?.usesPlaySec ?? false),
+        progresses: pref.isProgress || (filter?.usesProgress ?? false));
     final filtered = filter == null
         ? searched
         : searched
             .where((s) => filter.matchesSong(s,
-                factorOf: keys.factorOf, playSecOf: keys.playSecOf))
+                factorOf: keys.factorOf,
+                playSecOf: keys.playSecOf,
+                progressOf: keys.progressOf))
             .toList();
     final songs = sortSongs(filtered, pref,
-        factorOf: keys.factorOf, playSecOf: keys.playSecOf);
+        factorOf: keys.factorOf,
+        playSecOf: keys.playSecOf,
+        progressOf: keys.progressOf);
     _sortedKey = key;
     _sorted = SortedResult(_favAll, songs);
     return _sorted;

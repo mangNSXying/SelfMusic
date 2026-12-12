@@ -99,9 +99,13 @@ void main() {
       await index.addPlaySec('local:test', 'a', 300);
       await index.addPlaySec('local:test', 'b', 60);
       await index.addPlaySec('local:test', 'c', 500);
+      // 长期中位进度：a=80% / b=20% / c=60%。
+      await index.recordProgress('local:test', 'a', 80);
+      await index.recordProgress('local:test', 'b', 20);
+      await index.recordProgress('local:test', 'c', 60);
 
-      final snap = await index.librarySnapshotInBackground(
-          sourceKeys: ['local:test']);
+      final snap =
+          await index.librarySnapshotInBackground(sourceKeys: ['local:test']);
 
       final syncSongs = index.searchSongs(sourceKey: 'local:test');
       String key(Song s) => '${s.sourceKey}:${s.sourceRef}';
@@ -116,6 +120,7 @@ void main() {
       expect(albumOne.stats!.playSec, 180);
       expect(albumOne.stats!.playCount, closeTo(1.8, 1e-9));
       expect(albumOne.stats!.duration, 100);
+      expect(albumOne.stats!.progress, 50);
 
       // 歌手统计中位数：声优X 沿成员边继承组合X 的 a/b/c 三首。
       final voice = snap.artists.firstWhere((a) => a.name == '声优X');
@@ -123,20 +128,19 @@ void main() {
       expect(voice.stats?.playSec, 300);
       expect(voice.stats?.playCount, closeTo(3.0, 1e-9));
       expect(voice.stats?.duration, 100);
+      expect(voice.stats?.progress, 60);
 
       final syncArtists = [
         ...index.identityArtistGroups(),
         ...index.identityFallbackGroups(),
       ];
-      String label(Artist a) =>
-          '${a.name}/${a.songCount}/${a.albumCount}/'
+      String label(Artist a) => '${a.name}/${a.songCount}/${a.albumCount}/'
           '${a.stats?.weight}/${a.stats?.playSec}/${a.stats?.playCount}/'
-          '${a.stats?.duration}';
+          '${a.stats?.duration}/${a.stats?.progress}';
       expect(snap.artists.map(label), syncArtists.map(label));
 
       // 只刷歌手的后台路径也同口径。
-      final artists =
-          await index.artistGroupsInBackground();
+      final artists = await index.artistGroupsInBackground();
       expect(artists.map(label), syncArtists.map(label));
     } finally {
       index.close();

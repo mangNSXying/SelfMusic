@@ -5,7 +5,7 @@ import 'collection_stats.dart';
 import 'song.dart';
 
 /// 专辑 / 歌手页的筛选指标（按组内歌曲统计中位数过滤）。
-enum CollectionFilterMetric { weight, playTime, playCount, duration }
+enum CollectionFilterMetric { weight, playTime, playCount, duration, progress }
 
 /// 单个指标的中位统计区间（闭区间）。
 class CollectionFilterRange {
@@ -22,8 +22,7 @@ class CollectionFilterRange {
   CollectionFilterSpec get spec => CollectionFilterSpec.of(metric);
 
   /// 是否覆盖该指标的全部档位（等价于没筛）。
-  bool get isFullDomain =>
-      min <= spec.values.first && max >= spec.values.last;
+  bool get isFullDomain => min <= spec.values.first && max >= spec.values.last;
 
   bool matches(CollectionStats? stats) {
     final v = spec.valueOf(stats);
@@ -34,9 +33,10 @@ class CollectionFilterRange {
     Song song, {
     required double Function(Song) factorOf,
     required int Function(Song) playSecOf,
+    double? Function(Song)? progressOf,
   }) {
     final v = spec.songValueOf(song,
-        factorOf: factorOf, playSecOf: playSecOf);
+        factorOf: factorOf, playSecOf: playSecOf, progressOf: progressOf);
     return v != null && v >= min - 1e-9 && v <= max + 1e-9;
   }
 
@@ -76,8 +76,7 @@ class CollectionFilter {
     this.extra = const [],
   });
 
-  factory CollectionFilter.fromRanges(
-      Iterable<CollectionFilterRange> ranges) {
+  factory CollectionFilter.fromRanges(Iterable<CollectionFilterRange> ranges) {
     final ordered = _ordered(ranges);
     assert(ordered.isNotEmpty);
     final first = ordered.first;
@@ -149,13 +148,14 @@ class CollectionFilter {
     Song song, {
     required double Function(Song) factorOf,
     required int Function(Song) playSecOf,
+    double? Function(Song)? progressOf,
   }) {
-    final v = CollectionFilterSpec.of(metric)
-        .songValueOf(song, factorOf: factorOf, playSecOf: playSecOf);
+    final v = CollectionFilterSpec.of(metric).songValueOf(song,
+        factorOf: factorOf, playSecOf: playSecOf, progressOf: progressOf);
     if (v == null || v < min - 1e-9 || v > max + 1e-9) return false;
     for (final r in extra) {
       if (!r.matchesSong(song,
-          factorOf: factorOf, playSecOf: playSecOf)) {
+          factorOf: factorOf, playSecOf: playSecOf, progressOf: progressOf)) {
         return false;
       }
     }
@@ -174,13 +174,17 @@ class CollectionFilter {
           r.metric == CollectionFilterMetric.playTime ||
           r.metric == CollectionFilterMetric.playCount);
 
+  /// 是否有任一条件依赖长期中位进度（决定进度键预取）。
+  bool get usesProgress =>
+      metric == CollectionFilterMetric.progress ||
+      extra.any((r) => r.metric == CollectionFilterMetric.progress);
+
   /// 首个区间文案（兼容旧调用）。
   String get rangeLabel => primary.rangeLabel;
 
   /// 菜单/提示里的全部条件文案（如「权重 1.0–1.2；播放次数 2.0–10.0 次」）。
-  String get summaryLabel => ranges
-      .map((r) => '${r.spec.label} ${r.rangeLabel}')
-      .join('；');
+  String get summaryLabel =>
+      ranges.map((r) => '${r.spec.label} ${r.rangeLabel}').join('；');
 
   String toJsonString() => jsonEncode({
         'ranges': [for (final r in ranges) r.toJson()],
@@ -314,12 +318,25 @@ class CollectionFilterSpec {
     format: (v) => '${v.round()}',
   );
 
+  /// 长期中位进度：0–100%（中位百分比）。
+  static final CollectionFilterSpec progress = CollectionFilterSpec._(
+    metric: CollectionFilterMetric.progress,
+    label: '中位进度',
+    title: '中位进度范围',
+    unit: '%',
+    decimals: 0,
+    values: [for (var p = 0; p <= 100; p++) p],
+    valueOf: (s) => s?.progress,
+    format: (v) => '${v.round()}',
+  );
+
   static CollectionFilterSpec of(CollectionFilterMetric metric) =>
       switch (metric) {
         CollectionFilterMetric.weight => weight,
         CollectionFilterMetric.playTime => playTime,
         CollectionFilterMetric.playCount => playCount,
         CollectionFilterMetric.duration => duration,
+        CollectionFilterMetric.progress => progress,
       };
 
   /// 输入值吸附到最近的滚轮档位。
@@ -336,19 +353,22 @@ class CollectionFilterSpec {
     return best;
   }
 
+  /// 单位后缀：百分比紧跟数字（`50%`），其余单位前留空格（`10 分钟`）。
+  String get _unitSuffix => unit.isEmpty ? '' : (unit == '%' ? '%' : ' $unit');
+
   String rangeLabel(num min, num max) =>
-      '${format(min)}–${format(max)}${unit.isEmpty ? '' : ' $unit'}';
+      '${format(min)}–${format(max)}$_unitSuffix';
 
   /// 档位/输入框显示文本（含单位）：与睡眠定时滚轮的「0 小时 / 5 分」同形。
-  String display(num value) =>
-      unit.isEmpty ? format(value) : '${format(value)} $unit';
+  String display(num value) => '${format(value)}$_unitSuffix';
 
-  /// 单曲口径：权重取单曲 factor、播放统计按单曲 play_sec 派生、时长取歌曲自身。
-  /// 缺失 [Song.duration] 的时长筛选返回 null（不命中）。
+  /// 单曲口径：权重取单曲 factor、播放统计按单曲 play_sec 派生、时长取歌曲自身、
+  /// 进度取单曲长期中位进度。缺失值返回 null（不命中）。
   num? songValueOf(
     Song song, {
     required double Function(Song) factorOf,
     required int Function(Song) playSecOf,
+    double? Function(Song)? progressOf,
   }) {
     return switch (metric) {
       CollectionFilterMetric.weight => factorOf(song),
@@ -357,6 +377,7 @@ class CollectionFilterSpec {
         playCountOf(playSecOf(song), song.duration),
       CollectionFilterMetric.duration =>
         song.duration == null ? null : (song.duration! / 60).round(),
+      CollectionFilterMetric.progress => progressOf?.call(song),
     };
   }
 

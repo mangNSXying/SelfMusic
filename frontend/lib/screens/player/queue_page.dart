@@ -173,12 +173,15 @@ class _QueuePageState extends State<QueuePage> {
     // 权重/播放统计排序与筛选共用一次批量预取。
     final keys = direct.weight.sortKeysOf(queue,
         factors: _sort.isWeight || (filter?.usesWeight ?? false),
-        playSecs: _sort.isPlayStat || (filter?.usesPlaySec ?? false));
+        playSecs: _sort.isPlayStat || (filter?.usesPlaySec ?? false),
+        progresses: _sort.isProgress || (filter?.usesProgress ?? false));
     final matched = <int>[
       for (final i in searched)
         if (filter == null ||
             filter.matchesSong(queue[i],
-                factorOf: keys.factorOf, playSecOf: keys.playSecOf))
+                factorOf: keys.factorOf,
+                playSecOf: keys.playSecOf,
+                progressOf: keys.progressOf))
           i,
     ];
     if (matched.length < 2 || _sort == CollectionSort.defaultOrder) {
@@ -188,7 +191,9 @@ class _QueuePageState extends State<QueuePage> {
     final songs = [for (final i in matched) queue[i]];
     _visible = [
       for (final i in songSortOrder(songs, _sort,
-          factorOf: keys.factorOf, playSecOf: keys.playSecOf))
+          factorOf: keys.factorOf,
+          playSecOf: keys.playSecOf,
+          progressOf: keys.progressOf))
         matched[i],
     ];
   }
@@ -298,8 +303,7 @@ class _QueuePageState extends State<QueuePage> {
             ),
             CollectionFilterButton(
               value: direct.settings.filterQueue,
-              onChanged: (v) =>
-                  setState(() => direct.settings.filterQueue = v),
+              onChanged: (v) => setState(() => direct.settings.filterQueue = v),
             ),
             IconButton(
               icon: Icon(Icons.delete_outline,
@@ -434,8 +438,8 @@ class _QueuePageState extends State<QueuePage> {
                       TextButton.icon(
                         icon: const Icon(Icons.filter_alt_off),
                         label: const Text('清除筛选'),
-                        onPressed: () => setState(
-                            () => direct.settings.filterQueue = null),
+                        onPressed: () =>
+                            setState(() => direct.settings.filterQueue = null),
                       ),
                     ],
                   ),

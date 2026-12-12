@@ -147,9 +147,13 @@ class _SongListState extends State<SongList> {
     }
     // 权重/播放统计排序批量预取（一次分片查询），不再逐首同步查库。
     final keys = weight.sortKeysOf(songs,
-        factors: sort.isWeight, playSecs: sort.isPlayStat);
+        factors: sort.isWeight,
+        playSecs: sort.isPlayStat,
+        progresses: sort.isProgress);
     final order = songSortOrder(songs, sort,
-        factorOf: keys.factorOf, playSecOf: keys.playSecOf);
+        factorOf: keys.factorOf,
+        playSecOf: keys.playSecOf,
+        progressOf: keys.progressOf);
     _items = [for (final i in order) items[i]];
     _songs = List.unmodifiable([for (final i in order) songs[i]]);
   }
@@ -288,14 +292,17 @@ class _SongListState extends State<SongList> {
       final keys = filter == null
           ? null
           : direct.weight.sortKeysOf(_songs,
-              factors: filter.usesWeight, playSecs: filter.usesPlaySec);
+              factors: filter.usesWeight,
+              playSecs: filter.usesPlaySec,
+              progresses: filter.usesProgress);
       _visible = <int>[
         for (var i = 0; i < _songs.length; i++)
           if (songMatchesQuery(_songs[i], query) &&
               (filter == null ||
                   filter.matchesSong(_songs[i],
                       factorOf: keys!.factorOf,
-                      playSecOf: keys.playSecOf)))
+                      playSecOf: keys.playSecOf,
+                      progressOf: keys.progressOf)))
             i,
       ];
       _displaySongs = [for (final i in _visible) _songs[i]];

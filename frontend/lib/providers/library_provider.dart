@@ -147,14 +147,13 @@ class LibraryProvider extends ChangeNotifier {
     if (w == null || songs.isEmpty) return;
     perfPhase('library.prewarm'); // TEMP-PROBE
     await Future.wait([
-      w.warmSortKeysOf(songs, factors: true, playSecs: true),
+      w.warmSortKeysOf(songs, factors: true, playSecs: true, progresses: true),
       w.warmMetaOf(songs),
     ]);
   }
 
   /// 读取全部直连源的歌曲（同步，来自本地索引）。
-  List<Song> get directSongs =>
-      _directManager?.allSongs() ?? const <Song>[];
+  List<Song> get directSongs => _directManager?.allSongs() ?? const <Song>[];
 
   /// 启动加载：先恢复上次曲库快照即时展示，再后台刷新。
   Future<void> startup({String? query}) async {
@@ -209,7 +208,8 @@ class LibraryProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('library cache restore failed: $e');
     } finally {
-      perfLog('library.restoreCache', '${sw.elapsedMilliseconds}ms'); // TEMP-PROBE
+      perfLog(
+          'library.restoreCache', '${sw.elapsedMilliseconds}ms'); // TEMP-PROBE
     }
   }
 
@@ -387,8 +387,7 @@ class LibraryProvider extends ChangeNotifier {
       await runOffThread<void>(() {
         final f = File(path);
         f.parent.createSync(recursive: true);
-        f.writeAsStringSync(
-            jsonEncode([for (final s in snapshot) s.toJson()]),
+        f.writeAsStringSync(jsonEncode([for (final s in snapshot) s.toJson()]),
             flush: true);
       });
     } catch (e) {

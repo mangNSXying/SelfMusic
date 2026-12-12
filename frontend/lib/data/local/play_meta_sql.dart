@@ -3,6 +3,7 @@ library;
 
 import 'package:sqlite3/sqlite3.dart';
 
+import '../../utils/play_progress.dart';
 import 'sql_util.dart' as sql_util;
 
 /// 列的**固定顺序**（INSERT 的值顺序与 SELECT 映射共用）。
@@ -107,8 +108,7 @@ PlayMetaRow readPlayMetaOrDefault(
 }
 
 /// 读一行；不存在返回 null（用于区分「默认行」与「没有行」）。
-PlayMetaRow? readPlayMetaOrNull(
-    Database db, String sourceKey, String songRef) {
+PlayMetaRow? readPlayMetaOrNull(Database db, String sourceKey, String songRef) {
   final rs = db.select(
       'SELECT $kPlayMetaColumns FROM play_meta WHERE source_key=? AND song_ref=?',
       [sourceKey, songRef]);
@@ -167,6 +167,29 @@ Map<String, int> playSecsOfDb(
   for (final r in rows) {
     final v = r['play_sec'];
     if (v is int) result[r['song_ref'] as String] = v;
+  }
+  return result;
+}
+
+/// 批量读长期中位进度（百分比）：解析 `progress_hist` 直方图。
+///
+/// 只返回有样本的歌曲；无行/空直方图的歌不出现在结果里（调用方按 null 处理）。
+Map<String, double> playProgressPercentsOfDb(
+    Database db, String sourceKey, Iterable<String> refs) {
+  final refsList = refs.toSet().toList();
+  if (refsList.isEmpty) return const {};
+  final result = <String, double>{};
+  final rows = sql_util.selectInChunks(
+    db,
+    refsList,
+    leadingArgs: [sourceKey],
+    sql: (ph) => 'SELECT song_ref, progress_hist FROM play_meta '
+        'WHERE source_key=? AND song_ref IN ($ph)',
+  );
+  for (final r in rows) {
+    final median =
+        PlayProgressHistogram.fromJson(r['progress_hist']).medianPercent;
+    if (median != null) result[r['song_ref'] as String] = median;
   }
   return result;
 }

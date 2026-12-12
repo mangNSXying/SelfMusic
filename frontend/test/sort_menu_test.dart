@@ -49,9 +49,20 @@ void main() {
     }
   });
 
-  testWidgets('歌曲页弹窗列出字符/歌手/专辑/权重/播放时长/播放次数/时长，无曲数', (tester) async {
-    await openMenu(tester, value: CollectionSort.defaultOrder, onChanged: (_) {});
-    for (final label in ['默认排序', '字符', '歌手', '专辑', '权重', '播放时长', '播放次数', '时长']) {
+  testWidgets('歌曲页弹窗列出字符/歌手/专辑/权重/播放时长/播放次数/时长/中位进度，无曲数', (tester) async {
+    await openMenu(tester,
+        value: CollectionSort.defaultOrder, onChanged: (_) {});
+    for (final label in [
+      '默认排序',
+      '字符',
+      '歌手',
+      '专辑',
+      '权重',
+      '播放时长',
+      '播放次数',
+      '时长',
+      '中位进度',
+    ]) {
       expect(find.text(label), findsOneWidget, reason: '缺字段 $label');
     }
     expect(find.text('曲数'), findsNothing);
@@ -73,19 +84,28 @@ void main() {
         value: CollectionSort.defaultOrder,
         scope: SortScope.collectionsWithStats,
         onChanged: (_) {});
-    for (final label in ['默认排序', '字符', '曲数', '权重', '播放时长', '播放次数', '时长']) {
+    for (final label in [
+      '默认排序',
+      '字符',
+      '曲数',
+      '权重',
+      '播放时长',
+      '播放次数',
+      '时长',
+      '中位进度',
+    ]) {
       expect(find.text(label), findsOneWidget, reason: '缺字段 $label');
     }
-    expect(find.byIcon(Icons.arrow_upward), findsNWidgets(6));
+    expect(find.byIcon(Icons.arrow_upward), findsNWidgets(7));
   });
 
   testWidgets('默认状态点方向按钮 → 该字段升序', (tester) async {
     CollectionSort? picked;
     await openMenu(tester,
         value: CollectionSort.defaultOrder, onChanged: (v) => picked = v);
-    // 默认排序行无按钮；其余 7 行各一个升序箭头。
+    // 默认排序行无按钮；其余 8 行各一个升序箭头。
     final up = find.byIcon(Icons.arrow_upward);
-    expect(up, findsNWidgets(7));
+    expect(up, findsNWidgets(8));
     // 「播放时长」是第 5 个字段（下标 4）。
     await tester.tap(up.at(4));
     await tester.pumpAndSettle();
@@ -141,14 +161,14 @@ void main() {
   });
 
   testWidgets('当前字段+方向用强调色标出（每行只有一个方向按钮）', (tester) async {
-    await openMenu(tester, value: CollectionSort.playCountDesc, onChanged: (_) {});
-    final scheme =
-        Theme.of(tester.element(find.text('播放次数'))).colorScheme;
+    await openMenu(tester,
+        value: CollectionSort.playCountDesc, onChanged: (_) {});
+    final scheme = Theme.of(tester.element(find.text('播放次数'))).colorScheme;
 
     // 只有生效的「播放次数」显示降序箭头，其余字段都是升序箭头。
     final down = find.byIcon(Icons.arrow_downward);
     expect(down, findsOneWidget);
-    expect(find.byIcon(Icons.arrow_upward), findsNWidgets(6));
+    expect(find.byIcon(Icons.arrow_upward), findsNWidgets(7));
     expect(_bgOf(tester, down), scheme.primaryContainer);
     expect(tester.widget<Icon>(down).color, scheme.onPrimaryContainer);
 

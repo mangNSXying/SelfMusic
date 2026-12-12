@@ -23,21 +23,19 @@ Song _song(String title,
 void main() {
   test('sortByChars：大小写无关升降序', () {
     final items = ['banana', 'Apple', 'cherry'];
-    expect(sortByChars(items, (s) => s, false),
-        ['Apple', 'banana', 'cherry']);
-    expect(sortByChars(items, (s) => s, true),
-        ['cherry', 'banana', 'Apple']);
+    expect(sortByChars(items, (s) => s, false), ['Apple', 'banana', 'cherry']);
+    expect(sortByChars(items, (s) => s, true), ['cherry', 'banana', 'Apple']);
     // 原列表不被修改
     expect(items, ['banana', 'Apple', 'cherry']);
   });
 
   test('sortByCollection：默认不排序，缺统计源时统计项保持原序', () {
     final items = ['b', 'a'];
-    expect(sortByCollection(items, CollectionSort.defaultOrder, (s) => s),
-        items);
+    expect(
+        sortByCollection(items, CollectionSort.defaultOrder, (s) => s), items);
     expect(sortByCollection(items, CollectionSort.weightDesc, (s) => s), items);
-    expect(sortByCollection(items, CollectionSort.charAsc, (s) => s),
-        ['a', 'b']);
+    expect(
+        sortByCollection(items, CollectionSort.charAsc, (s) => s), ['a', 'b']);
   });
 
   test('songSortOrder：权重升降 + 同权重按标题稳定回退', () {
@@ -65,11 +63,19 @@ void main() {
       final sec = {'a': 300, 'b': 60, 'c': 600};
       int ps(Song s) => sec[s.sourceRef]!;
       expect(
-        [for (final i in songSortOrder(songs, CollectionSort.playTimeAsc, playSecOf: ps)) songs[i].sourceRef],
+        [
+          for (final i in songSortOrder(songs, CollectionSort.playTimeAsc,
+              playSecOf: ps))
+            songs[i].sourceRef
+        ],
         ['b', 'a', 'c'],
       );
       expect(
-        [for (final i in songSortOrder(songs, CollectionSort.playTimeDesc, playSecOf: ps)) songs[i].sourceRef],
+        [
+          for (final i in songSortOrder(songs, CollectionSort.playTimeDesc,
+              playSecOf: ps))
+            songs[i].sourceRef
+        ],
         ['c', 'a', 'b'],
       );
     });
@@ -83,11 +89,19 @@ void main() {
       final sec = {'a': 100, 'b': 60, 'c': 500};
       int ps(Song s) => sec[s.sourceRef]!;
       expect(
-        [for (final i in songSortOrder(songs, CollectionSort.playCountAsc, playSecOf: ps)) songs[i].sourceRef],
+        [
+          for (final i in songSortOrder(songs, CollectionSort.playCountAsc,
+              playSecOf: ps))
+            songs[i].sourceRef
+        ],
         ['b', 'a', 'c'],
       );
       expect(
-        [for (final i in songSortOrder(songs, CollectionSort.playCountDesc, playSecOf: ps)) songs[i].sourceRef],
+        [
+          for (final i in songSortOrder(songs, CollectionSort.playCountDesc,
+              playSecOf: ps))
+            songs[i].sourceRef
+        ],
         ['c', 'a', 'b'],
       );
     });
@@ -99,11 +113,17 @@ void main() {
         _song('C', sourceRef: 'c', duration: 100),
       ];
       expect(
-        [for (final i in songSortOrder(songs, CollectionSort.durationAsc)) songs[i].sourceRef],
+        [
+          for (final i in songSortOrder(songs, CollectionSort.durationAsc))
+            songs[i].sourceRef
+        ],
         ['c', 'a', 'b'],
       );
       expect(
-        [for (final i in songSortOrder(songs, CollectionSort.durationDesc)) songs[i].sourceRef],
+        [
+          for (final i in songSortOrder(songs, CollectionSort.durationDesc))
+            songs[i].sourceRef
+        ],
         ['a', 'c', 'b'],
       );
     });
@@ -114,7 +134,10 @@ void main() {
         _song('A', sourceRef: 'a'),
       ];
       expect(
-        [for (final i in songSortOrder(songs, CollectionSort.playTimeDesc)) songs[i].sourceRef],
+        [
+          for (final i in songSortOrder(songs, CollectionSort.playTimeDesc))
+            songs[i].sourceRef
+        ],
         ['a', 'c'],
       );
     });
@@ -144,8 +167,7 @@ void main() {
       String name(({String name, int count}) e) => e.name;
       expect(
         [
-          for (final e in sortByCollection(
-              items, CollectionSort.countAsc, name,
+          for (final e in sortByCollection(items, CollectionSort.countAsc, name,
               countOf: count))
             e.name
         ],
@@ -247,16 +269,30 @@ void main() {
 
       expect(CollectionStats.ofSongs(const []), isNull);
       // 有统计源但时长全未知 → duration 为 null（其余项照常）；全无数据源 → null。
-      final onlyWeight = CollectionStats.ofSongs(
-          [_song('x', sourceRef: 'x')],
+      final onlyWeight = CollectionStats.ofSongs([_song('x', sourceRef: 'x')],
           factorOf: (_) => 1.0);
       expect(onlyWeight!.duration, isNull);
       expect(onlyWeight.weight, 1.0);
       expect(CollectionStats.ofSongs([_song('x', sourceRef: 'x')]), isNull);
     });
 
-    test('scope：曲数只在集合页，歌手/专辑只在歌曲页，统计项歌曲页与带统计集合页可用',
-        () {
+    test('CollectionStats：中位进度取组内有样本歌曲的中位数', () {
+      final songs = [
+        _song('A', sourceRef: 'a'),
+        _song('B', sourceRef: 'b'),
+        _song('C', sourceRef: 'c'),
+      ];
+      final progress = {'a': 80.0, 'b': 20.0};
+      final stats = CollectionStats.ofSongs(songs,
+          progressOf: (s) => progress[s.sourceRef]);
+      expect(stats?.progress, 50);
+      expect(
+        CollectionStats.ofSongs(songs, progressOf: (_) => null)?.progress,
+        isNull,
+      );
+    });
+
+    test('scope：曲数只在集合页，歌手/专辑只在歌曲页，统计项歌曲页与带统计集合页可用', () {
       for (final s in CollectionSort.values) {
         if (s.isCount) {
           expect(s.availableIn(SortScope.collections), isTrue);
@@ -269,7 +305,7 @@ void main() {
           expect(s.availableIn(SortScope.songs), isTrue);
           expect(s.availableIn(SortScope.collections), isFalse);
           expect(s.availableIn(SortScope.collectionsWithStats), isFalse);
-        } else if (s.isWeight || s.isPlayStat) {
+        } else if (s.isWeight || s.isPlayStat || s.isProgress) {
           expect(s.availableIn(SortScope.songs), isTrue);
           expect(s.availableIn(SortScope.collections), isFalse);
           expect(s.availableIn(SortScope.collectionsWithStats), isTrue);
@@ -292,10 +328,56 @@ void main() {
       expect(CollectionSort.countAsc.isDesc, isFalse);
       expect(CollectionSort.playTimeDesc.lineLabel, '播放时长 ↓');
       expect(CollectionSort.durationAsc.lineLabel, '时长 ↑');
+      expect(CollectionSort.progressDesc.lineLabel, '中位进度 ↓');
+      expect(CollectionSort.progressAsc.isProgress, isTrue);
+      expect(CollectionSort.durationAsc.isProgress, isFalse);
       // 持久化解析覆盖新枚举值
       for (final v in CollectionSort.values) {
         expect(CollectionSortX.parse(v.name), v);
       }
+    });
+
+    test('中位进度：歌曲升降序，无样本恒排最后', () {
+      final songs = [
+        _song('A', sourceRef: 'a'),
+        _song('B', sourceRef: 'b'),
+        _song('C', sourceRef: 'c'),
+      ];
+      final progress = {'a': 80.0, 'b': 20.0}; // c 无样本
+      double? p(Song s) => progress[s.sourceRef];
+      expect(
+        [
+          for (final i in songSortOrder(songs, CollectionSort.progressAsc,
+              progressOf: p))
+            songs[i].sourceRef
+        ],
+        ['b', 'a', 'c'],
+      );
+      expect(
+        [
+          for (final i in songSortOrder(songs, CollectionSort.progressDesc,
+              progressOf: p))
+            songs[i].sourceRef
+        ],
+        ['a', 'b', 'c'],
+      );
+    });
+
+    test('中位进度：专辑/歌手按组内中位数升降序，空值恒排最后', () {
+      final items = [
+        (name: 'a', stats: const CollectionStats(progress: 20)),
+        (name: 'b', stats: const CollectionStats(progress: 80)),
+        (name: 'c', stats: null),
+      ];
+      String name(({String name, CollectionStats? stats}) e) => e.name;
+      CollectionStats? stats(({String name, CollectionStats? stats}) e) =>
+          e.stats;
+      List<String> order(CollectionSort sort) => [
+            for (final e in sortByCollection(items, sort, name, statsOf: stats))
+              e.name
+          ];
+      expect(order(CollectionSort.progressAsc), ['a', 'b', 'c']);
+      expect(order(CollectionSort.progressDesc), ['b', 'a', 'c']);
     });
   });
 

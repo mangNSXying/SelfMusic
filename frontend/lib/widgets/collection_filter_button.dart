@@ -78,13 +78,14 @@ class CollectionFilterButton extends StatelessWidget {
   }
 }
 
-/// 菜单动作：四个指标 + 清除（[PopupMenuButton] 不把 null 当选中项，
+/// 菜单动作：指标 + 清除（[PopupMenuButton] 不把 null 当选中项，
 /// 清除必须用非空枚举值）。
 enum _FilterAction {
   weight,
   playTime,
   playCount,
   duration,
+  progress,
   clear;
 
   CollectionFilterMetric? get metric => switch (this) {
@@ -92,6 +93,7 @@ enum _FilterAction {
         _FilterAction.playTime => CollectionFilterMetric.playTime,
         _FilterAction.playCount => CollectionFilterMetric.playCount,
         _FilterAction.duration => CollectionFilterMetric.duration,
+        _FilterAction.progress => CollectionFilterMetric.progress,
         _FilterAction.clear => null,
       };
 

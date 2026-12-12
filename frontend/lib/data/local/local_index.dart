@@ -283,8 +283,9 @@ class LocalIndex {
     for (final r in rs) {
       final cacheKey = r['cache_key'] as String;
       final stored = (r['path'] as String?)?.trim();
-      final f = File(
-          (stored == null || stored.isEmpty) ? cachePathForKey(cacheKey) : stored);
+      final f = File((stored == null || stored.isEmpty)
+          ? cachePathForKey(cacheKey)
+          : stored);
       if (f.existsSync()) {
         try {
           f.deleteSync();
@@ -306,12 +307,12 @@ class LocalIndex {
     // 按源 key 存的应用设置在 SQL 里没有源表关联，只能在本 isolate 迁移
     //（设置走内存缓存，必须同步改）。不迁的话折叠/展开态与线路偏好会变成
     // 查不到归属的孤儿。`synced_sig` 随 sources 行一起被 SQL 带走，无需处理。
-    await settingsMigrateKey('group_collapsed_source:$oldKey',
-        'group_collapsed_source:$newKey');
-    await settingsMigrateKey('folder_expanded_source:$oldKey',
-        'folder_expanded_source:$newKey');
-    await settingsMigrateKey(sourceLineSettingKey(oldKey),
-        sourceLineSettingKey(newKey));
+    await settingsMigrateKey(
+        'group_collapsed_source:$oldKey', 'group_collapsed_source:$newKey');
+    await settingsMigrateKey(
+        'folder_expanded_source:$oldKey', 'folder_expanded_source:$newKey');
+    await settingsMigrateKey(
+        sourceLineSettingKey(oldKey), sourceLineSettingKey(newKey));
     await settingsMigrateKey(sourceCreatedFoldersSettingKey(oldKey),
         sourceCreatedFoldersSettingKey(newKey));
     await _writer!.op<void>('renameSource', {
@@ -347,7 +348,8 @@ class LocalIndex {
     // 墓碑删除会连源行一起删，本地 key / 封面路径只能删前反查；旁路数据
     // （缓存文件/按源 key 的设置/该源的深层列表锚定）与 [deleteSource] 同口径清理。
     final hitKey = deleted ? sourceKeyOfUuid(uuid) : null;
-    final covers = hitKey == null ? const <String>[] : coverPathsOfSource(hitKey);
+    final covers =
+        hitKey == null ? const <String>[] : coverPathsOfSource(hitKey);
     final changed = await _writer!.op<bool>('applySourceSnapshot', {
       'uuid': uuid,
       'kind': kind,
@@ -741,7 +743,8 @@ class LocalIndex {
   /// idx_songs + play_meta + song_lyrics + playlist_items + artist_song_map。
   /// 缓存文件/行由调用方另行经 [deleteCache] 清理（cache_key 需源侧计算）。
   Future<void> deleteSong(String sourceKey, String ref) {
-    return _writer!.op<void>('deleteSong', {'sourceKey': sourceKey, 'ref': ref});
+    return _writer!
+        .op<void>('deleteSong', {'sourceKey': sourceKey, 'ref': ref});
   }
 
   /// 读取歌曲歌词原文。三态语义：
@@ -881,8 +884,8 @@ class LocalIndex {
 
   /// 忘记主机指纹（指纹变更后用户选择重认前清理，或删源时按需调用）。
   Future<void> sshForget(String hostPort) {
-    return _writer!.exec(
-        'DELETE FROM ssh_known_hosts WHERE host_port=?', [hostPort]);
+    return _writer!
+        .exec('DELETE FROM ssh_known_hosts WHERE host_port=?', [hostPort]);
   }
 
   /// 「忽略音频（时长/大小）」过滤子句（改进.txt 功能6）：设置变更后，
@@ -1118,7 +1121,8 @@ class LocalIndex {
     for (final entry in bySource.entries) {
       final refs = <String>{for (final s in entry.value) s.sourceRef};
       final flags = <String, int>{};
-      for (final chunk in sql_util.chunksOf(refs.toList(growable: false), 400)) {
+      for (final chunk
+          in sql_util.chunksOf(refs.toList(growable: false), 400)) {
         final placeholders = sql_util.sqlPlaceholders(chunk.length);
         final rows = _db!.select(
           'SELECT ref, missing FROM idx_songs '
@@ -1130,9 +1134,9 @@ class LocalIndex {
         }
       }
       final configured = _db!.select(
-            'SELECT 1 FROM sources WHERE key=? LIMIT 1',
-            [entry.key],
-          ).isNotEmpty;
+        'SELECT 1 FROM sources WHERE key=? LIMIT 1',
+        [entry.key],
+      ).isNotEmpty;
       for (final s in entry.value) {
         final missing = flags[s.sourceRef];
         if (missing != null ? missing != 0 : configured) {
@@ -1247,11 +1251,10 @@ class LocalIndex {
 
   String get _cacheDir {
     final custom = customCacheDir;
-    final d = (custom != null &&
-            !_cacheDirFallback &&
-            Directory(custom).existsSync())
-        ? custom
-        : p.join(_dir!, 'cache');
+    final d =
+        (custom != null && !_cacheDirFallback && Directory(custom).existsSync())
+            ? custom
+            : p.join(_dir!, 'cache');
     Directory(d).createSync(recursive: true);
     return d;
   }
@@ -1291,17 +1294,18 @@ class LocalIndex {
         'ON CONFLICT(cache_key) DO UPDATE SET size=excluded.size, '
         'cached_at=COALESCE(excluded.cached_at, cache.cached_at), '
         'source_key=excluded.source_key, song_ref=excluded.song_ref, '
-        'kind=excluded.kind, variant_of=excluded.variant_of', [
-      cacheKey,
-      cachePathForKey(cacheKey),
-      bytes.length,
-      now,
-      now,
-      sourceKey,
-      songRef,
-      kind.dbValue,
-      variantOf,
-    ]);
+        'kind=excluded.kind, variant_of=excluded.variant_of',
+        [
+          cacheKey,
+          cachePathForKey(cacheKey),
+          bytes.length,
+          now,
+          now,
+          sourceKey,
+          songRef,
+          kind.dbValue,
+          variantOf,
+        ]);
   }
 
   /// 把下载好的临时文件移入缓存目录并登记（流式缓存，避免整文件常驻内存）。
@@ -1319,17 +1323,18 @@ class LocalIndex {
         'source_key, song_ref, kind, variant_of) VALUES(?,?,?,?,?,?,?,?,?) '
         'ON CONFLICT(cache_key) DO UPDATE SET size=excluded.size, '
         'source_key=excluded.source_key, song_ref=excluded.song_ref, '
-        'kind=excluded.kind, variant_of=excluded.variant_of', [
-      cacheKey,
-      dst,
-      size,
-      now,
-      now,
-      sourceKey,
-      songRef,
-      kind.dbValue,
-      variantOf,
-    ]);
+        'kind=excluded.kind, variant_of=excluded.variant_of',
+        [
+          cacheKey,
+          dst,
+          size,
+          now,
+          now,
+          sourceKey,
+          songRef,
+          kind.dbValue,
+          variantOf,
+        ]);
   }
 
   /// 移动文件，跨文件系统时回退到「复制 + 删除」。
@@ -1371,8 +1376,8 @@ class LocalIndex {
   /// 已登记缓存的可用路径；[kind] 非空时要求行类型匹配（用户缓存判定用）。
   /// 行不存在但有派生文件：无 kind 过滤时兼容旧行为，有过滤时不认。
   String? cachedPath(String cacheKey, {CacheEntryKind? kind}) {
-    final rs =
-        _db!.select('SELECT path, kind FROM cache WHERE cache_key=?', [cacheKey]);
+    final rs = _db!
+        .select('SELECT path, kind FROM cache WHERE cache_key=?', [cacheKey]);
     if (rs.isEmpty) {
       if (kind != null) return null;
       final stored = cachePathForKey(cacheKey);
@@ -1537,7 +1542,8 @@ class LocalIndex {
   /// 批量读整行 play_meta（纯读）：与 [playFactorsOf] 同款分片 IN 查询，
   /// 供列表首帧后整表预热 SongWeightStore 行元数据缓存——替代首进歌单页时
   /// 「整表逐行 metaOf = 数千条同步 SELECT 挤在同一帧」这一卡顿源。
-  Map<String, PlayMetaRow> playMetasOf(String sourceKey, Iterable<String> refs) =>
+  Map<String, PlayMetaRow> playMetasOf(
+          String sourceKey, Iterable<String> refs) =>
       playMetasOfDb(_db!, sourceKey, refs);
 
   /// 当前是否适合把批量读调度到后台只读 isolate。
@@ -1599,8 +1605,8 @@ class LocalIndex {
       return playWeightRowsOf(sourceKey, list);
     }
     try {
-      return await IndexReadWorker.instance.playWeightRows(
-          path, sourceKey, list);
+      return await IndexReadWorker.instance
+          .playWeightRows(path, sourceKey, list);
     } catch (_) {
       return playWeightRowsOf(sourceKey, list);
     }
@@ -1622,8 +1628,8 @@ class LocalIndex {
       return playWeightStateRowsOf(sourceKey, list);
     }
     try {
-      return await IndexReadWorker.instance.playWeightStateRows(
-          path, sourceKey, list);
+      return await IndexReadWorker.instance
+          .playWeightStateRows(path, sourceKey, list);
     } catch (_) {
       return playWeightStateRowsOf(sourceKey, list);
     }
@@ -1655,6 +1661,27 @@ class LocalIndex {
       return await IndexReadWorker.instance.playSecs(path, sourceKey, list);
     } catch (_) {
       return playSecsOf(sourceKey, list);
+    }
+  }
+
+  /// 批量读长期中位进度（百分比）：解析 `progress_hist`；无样本的歌不在结果里。
+  Map<String, double> playProgressPercentsOf(
+          String sourceKey, Iterable<String> refs) =>
+      playProgressPercentsOfDb(_db!, sourceKey, refs);
+
+  Future<Map<String, double>> playProgressPercentsOfAsync(
+      String sourceKey, Iterable<String> refs) async {
+    final list = refs.toSet().toList();
+    final path = _dbPath;
+    if (list.isEmpty) return const {};
+    if (path == null || IndexReadWorker.instance.inline) {
+      return playProgressPercentsOf(sourceKey, list);
+    }
+    try {
+      return await IndexReadWorker.instance
+          .playProgressPercents(path, sourceKey, list);
+    } catch (_) {
+      return playProgressPercentsOf(sourceKey, list);
     }
   }
 
@@ -2309,28 +2336,26 @@ class LocalIndex {
     String? headUpdatedAt,
     int roundPlayedSec = 0,
   }) {
-    return _writer!.exec(
-        kBreakpointMirrorV2UpsertSql,
-        [
-          playlistUuid,
-          songId,
-          sourceId,
-          source,
-          sourceRef,
-          positionMs,
-          deepListJson,
-          updatedAt,
-          deviceId,
-          lastEventAt,
-          headRev,
-          historyRev,
-          headClock,
-          headOpId,
-          headSession,
-          headPlaying ? 1 : 0,
-          headUpdatedAt,
-          roundPlayedSec,
-        ]);
+    return _writer!.exec(kBreakpointMirrorV2UpsertSql, [
+      playlistUuid,
+      songId,
+      sourceId,
+      source,
+      sourceRef,
+      positionMs,
+      deepListJson,
+      updatedAt,
+      deviceId,
+      lastEventAt,
+      headRev,
+      historyRev,
+      headClock,
+      headOpId,
+      headSession,
+      headPlaying ? 1 : 0,
+      headUpdatedAt,
+      roundPlayedSec,
+    ]);
   }
 
   /// pull 断点镜像·服务端原始形态直通：playlist 存在性判定（本地已删则清镜像）
@@ -2364,7 +2389,8 @@ class LocalIndex {
   /// [historyRev] 非空时同步记录该 base 对应的服务端历史版本；普通镜像
   /// 拉取/只落镜像的路径不得推进它（base 必须与本机已采用列表对齐）。
   Future<void> setBreakpointBaseDeepList(
-      String playlistUuid, String deepListJson, {int? historyRev}) {
+      String playlistUuid, String deepListJson,
+      {int? historyRev}) {
     return _writer!.exec(
         'INSERT INTO breakpoint_sync_base(playlist_uuid, deep_list_json, history_rev, updated_at) '
         'VALUES(?,?,?,?) ON CONFLICT(playlist_uuid) DO UPDATE SET '
@@ -2453,8 +2479,7 @@ class LocalIndex {
   /// 任一歌单已记录的服务端代次（用于启动时先收到网络响应、后恢复本机
   /// 断点的顺序下仍能识别 epoch 变化）。
   String? breakpointStoredServerEpoch() {
-    final rs = _db!.select(
-        'SELECT server_epoch FROM breakpoint_sync_state '
+    final rs = _db!.select('SELECT server_epoch FROM breakpoint_sync_state '
         'WHERE server_epoch IS NOT NULL AND server_epoch != \'\' LIMIT 1');
     if (rs.isEmpty) return null;
     final v = rs.first['server_epoch'] as String?;
@@ -2475,8 +2500,8 @@ class LocalIndex {
   /// 服务端 epoch 变化（DB 重建/迁移）：本地 revision 全部作废重来。
   /// 保留断点镜像的当前值（本机续播仍可用），只清版本号与 pending。
   Future<void> resetBreakpointSyncRevs(String serverEpoch) async {
-    await _writer!.exec(
-        'UPDATE breakpoint_mirror SET head_rev=0, history_rev=0');
+    await _writer!
+        .exec('UPDATE breakpoint_mirror SET head_rev=0, history_rev=0');
     await _writer!.exec('DELETE FROM breakpoint_sync_state');
   }
 
@@ -2590,8 +2615,8 @@ class LocalIndex {
   }
 
   PlayStateRow? getPlayState() {
-    final rs = _db!.select(
-        'SELECT $kPlayStateColumns FROM play_state WHERE id=1');
+    final rs =
+        _db!.select('SELECT $kPlayStateColumns FROM play_state WHERE id=1');
     if (rs.isEmpty) return null;
     final r = rs.first;
     return PlayStateRow(
@@ -2635,8 +2660,8 @@ class LocalIndex {
 
   /// 全部跨设备断点镜像（启动优先最新断点用）。
   List<BreakpointMirrorRow> allBreakpointMirrors() {
-    final rs = _db!.select(
-        'SELECT $kBreakpointMirrorColumns FROM breakpoint_mirror');
+    final rs =
+        _db!.select('SELECT $kBreakpointMirrorColumns FROM breakpoint_mirror');
     return [for (final r in rs) BreakpointMirrorRow.fromMap(r)];
   }
 
@@ -2907,18 +2932,23 @@ class LocalIndex {
         for (final s in songs) {
           (refsBySource[s.sourceKey] ??= <String>[]).add(s.sourceRef);
         }
-        final playStates = <String,
-            Map<String, ({double factor, bool frozen, int playSec})>>{
+        final playStates =
+            <String, Map<String, ({double factor, bool frozen, int playSec})>>{
           for (final e in refsBySource.entries)
             e.key: playWeightStateRowsOfDb(db, e.key, e.value),
+        };
+        final progress = <String, Map<String, double>>{
+          for (final e in refsBySource.entries)
+            e.key: playProgressPercentsOfDb(db, e.key, e.value),
         };
         double factorOf(Song s) =>
             playStates[s.sourceKey]?[s.sourceRef]?.factor ?? 1.0;
         int playSecOf(Song s) =>
             playStates[s.sourceKey]?[s.sourceRef]?.playSec ?? 0;
+        double? progressOf(Song s) => progress[s.sourceKey]?[s.sourceRef];
         perfPhase('index.snapshot.albumGroups'); // TEMP-PROBE
-        final albums =
-            Album.fromSongs(songs, factorOf: factorOf, playSecOf: playSecOf);
+        final albums = Album.fromSongs(songs,
+            factorOf: factorOf, playSecOf: playSecOf, progressOf: progressOf);
         perfPhase('index.snapshot.artistGroups'); // TEMP-PROBE
         return (
           songs: songs,
@@ -4213,10 +4243,8 @@ String? emptyToNull(String? v) {
 /// 各身份的展示口径统计（歌曲数 + 专辑数）：沿成员边向上递归到「自己 + 全部
 /// 祖先」，统计祖先名下 role='main' 的歌曲。专辑数按全局专辑分组键统计，与
 /// [Album.fromSongs] 一致。语义与 [LocalIndex.identitySongs] 同源。
-Map<String, ({int songs, int albums})> identityDisplayStatsOf(
-    Database db,
-    {int minDurationSec = 0,
-    int minSizeBytes = 0}) {
+Map<String, ({int songs, int albums})> identityDisplayStatsOf(Database db,
+    {int minDurationSec = 0, int minSizeBytes = 0}) {
   final ignore = ignoreFilterSql(minDurationSec, minSizeBytes);
   final out = <String, ({int songs, int albums})>{};
   for (final r in db.select('''
@@ -4238,8 +4266,7 @@ Map<String, ({int songs, int albums})> identityDisplayStatsOf(
         ${ignore.sql}
       GROUP BY u.k
     ''', ignore.args)) {
-    out[r['k'] as String] =
-        (songs: r['n'] as int, albums: r['albums'] as int);
+    out[r['k'] as String] = (songs: r['n'] as int, albums: r['albums'] as int);
   }
   return out;
 }
@@ -4249,15 +4276,14 @@ Map<String, ({int songs, int albums})> identityDisplayStatsOf(
 /// 与 [identityDisplayStatsOf] 同一递归口径：沿成员边向上递归到「自己 + 全部
 /// 祖先」，同一首歌按 `(source_key, ref)` 去重只算一票。权重/播放时长/播放次数/
 /// 时长四项分别取中位数（偶数个取中间两个的平均），口径见 [CollectionStats]。
-Map<String, CollectionStats> identityDisplayMediansOf(
-    Database db,
-    {int minDurationSec = 0,
-    int minSizeBytes = 0}) {
+Map<String, CollectionStats> identityDisplayMediansOf(Database db,
+    {int minDurationSec = 0, int minSizeBytes = 0}) {
   final ignore = ignoreFilterSql(minDurationSec, minSizeBytes);
   final weights = <String, List<num>>{};
   final playSecs = <String, List<num>>{};
   final playCounts = <String, List<num>>{};
   final durations = <String, List<num>>{};
+  final progresses = <String, List<num>>{};
   for (final r in db.select('''
       WITH RECURSIVE up(k, owner) AS (
         SELECT artist_key, artist_key FROM artists
@@ -4267,7 +4293,8 @@ Map<String, CollectionStats> identityDisplayMediansOf(
       SELECT DISTINCT u.k AS k, m.source_key AS sk, m.ref AS ref,
              i.duration AS duration,
              COALESCE(p.play_sec, 0) AS play_sec,
-             COALESCE(p.factor, 1.0) AS factor
+             COALESCE(p.factor, 1.0) AS factor,
+             p.progress_hist AS progress_hist
       FROM up u
       JOIN artist_song_map m ON m.artist_key=u.owner AND m.role='main'
       JOIN idx_songs i ON i.source_key=m.source_key AND i.ref=m.ref AND i.missing=0
@@ -4277,10 +4304,13 @@ Map<String, CollectionStats> identityDisplayMediansOf(
     final k = r['k'] as String;
     final sec = (r['play_sec'] as num).toInt();
     final dur = (r['duration'] as num?)?.toInt();
+    final median =
+        PlayProgressHistogram.fromJson(r['progress_hist']).medianPercent;
     (weights[k] ??= <num>[]).add((r['factor'] as num).toDouble());
     (playSecs[k] ??= <num>[]).add(sec);
     (playCounts[k] ??= <num>[]).add(playCountOf(sec, dur));
     if (dur != null) (durations[k] ??= <num>[]).add(dur);
+    if (median != null) (progresses[k] ??= <num>[]).add(median);
   }
   return {
     for (final k in weights.keys)
@@ -4289,6 +4319,7 @@ Map<String, CollectionStats> identityDisplayMediansOf(
         playSecs: playSecs[k],
         playCounts: playCounts[k],
         durations: durations[k],
+        progresses: progresses[k],
       )!,
   };
 }
@@ -4313,7 +4344,8 @@ List<Artist> identityArtistGroupsOf(
     types[r['artist_key'] as String] = (r['type'] as String?) ?? 'person';
   }
   final children = <String, List<String>>{};
-  for (final r in db.select('SELECT parent_key, member_key FROM artist_member')) {
+  for (final r
+      in db.select('SELECT parent_key, member_key FROM artist_member')) {
     (children[r['parent_key'] as String] ??= <String>[])
         .add(r['member_key'] as String);
   }
@@ -4348,8 +4380,8 @@ List<Artist> identityArtistGroupsOf(
   // 展示集合：pairs 里的 display 身份去重后按名字 LIKE 过滤；无歌（或全被忽略
   // 规则过滤）的身份不展示。
   final displayRows = <String, ArtistRow>{};
-  for (final r in db.select(
-      'SELECT * FROM artists WHERE display_name LIKE ?', [like])) {
+  for (final r
+      in db.select('SELECT * FROM artists WHERE display_name LIKE ?', [like])) {
     final a = artistRowFrom(r);
     displayRows[a.artistKey] = a;
   }
@@ -4402,10 +4434,8 @@ List<Artist> identityArtistGroupsOf(
 
 /// identity 模式无映射（本地聚合键未命中的残留）按原字符串分组；正常应为空，
 /// 兜底保证聚合开启后歌手页仍完整。
-List<Artist> identityFallbackGroupsOf(
-    Database db,
-    {int minDurationSec = 0,
-    int minSizeBytes = 0}) {
+List<Artist> identityFallbackGroupsOf(Database db,
+    {int minDurationSec = 0, int minSizeBytes = 0}) {
   final ignore = ignoreFilterSql(minDurationSec, minSizeBytes);
   final fallback = ignore.sql.replaceAll('i.', 's.');
   final cover = ignore.sql
@@ -4434,10 +4464,12 @@ List<Artist> identityFallbackGroupsOf(
   final playSecs = <String, List<num>>{};
   final playCounts = <String, List<num>>{};
   final durations = <String, List<num>>{};
+  final progresses = <String, List<num>>{};
   for (final r in db.select('''
       SELECT s.artist raw, s.duration duration,
              COALESCE(p.play_sec, 0) play_sec,
-             COALESCE(p.factor, 1.0) factor
+             COALESCE(p.factor, 1.0) factor,
+             p.progress_hist progress_hist
       FROM idx_songs s
       LEFT JOIN play_meta p ON p.source_key=s.source_key AND p.song_ref=s.ref
       WHERE s.missing=0 AND s.artist IS NOT NULL AND s.artist<>''
@@ -4448,10 +4480,13 @@ List<Artist> identityFallbackGroupsOf(
     final raw = r['raw'] as String;
     final sec = (r['play_sec'] as num).toInt();
     final dur = (r['duration'] as num?)?.toInt();
+    final median =
+        PlayProgressHistogram.fromJson(r['progress_hist']).medianPercent;
     (weights[raw] ??= <num>[]).add((r['factor'] as num).toDouble());
     (playSecs[raw] ??= <num>[]).add(sec);
     (playCounts[raw] ??= <num>[]).add(playCountOf(sec, dur));
     if (dur != null) (durations[raw] ??= <num>[]).add(dur);
+    if (median != null) (progresses[raw] ??= <num>[]).add(median);
   }
   return [
     for (final r in rs)
@@ -4465,6 +4500,7 @@ List<Artist> identityFallbackGroupsOf(
           playSecs: playSecs[r['raw']],
           playCounts: playCounts[r['raw']],
           durations: durations[r['raw']],
+          progresses: progresses[r['raw']],
         ),
       ),
   ];

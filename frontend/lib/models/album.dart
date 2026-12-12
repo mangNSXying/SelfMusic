@@ -82,16 +82,19 @@ class Album {
   /// 无专辑标签（空/null/纯空白 → 'Unknown Album'）保持按专辑歌手原串分组，
   /// 避免杂烩文件被强行并成一张。
   ///
-  /// [factorOf]/[playSecOf] 提供组内歌曲的权重与累计播放秒数，用于聚合
-  /// 排序用的统计中位数；不传时 [stats] 为 null（统计排序恒排最后）。
+  /// [factorOf]/[playSecOf]/[progressOf] 提供组内歌曲的权重、累计播放秒数与
+  /// 长期中位进度，用于聚合排序用的统计中位数；不传时对应项为 null。
   static List<Album> fromSongs(List<Song> songs,
-      {double Function(Song)? factorOf, int Function(Song)? playSecOf}) {
+      {double Function(Song)? factorOf,
+      int Function(Song)? playSecOf,
+      double? Function(Song)? progressOf}) {
     final map = <String, List<Song>>{};
     final displayOf = <String, String>{};
     for (final s in songs) {
       final key = _groupKeyOfSong(s);
       map.putIfAbsent(key, () => []).add(s);
-      if (!_isUnknownSong(s)) displayOf.putIfAbsent(key, () => s.albumName!.trim());
+      if (!_isUnknownSong(s))
+        displayOf.putIfAbsent(key, () => s.albumName!.trim());
     }
     final list = map.entries.map((e) {
       final group = e.value;
@@ -108,11 +111,10 @@ class Album {
         year: first.year,
         genre: first.genre,
         trackCount: group.length,
-        totalDuration:
-            group.fold(0, (sum, s) => sum + (s.duration ?? 0)),
+        totalDuration: group.fold(0, (sum, s) => sum + (s.duration ?? 0)),
         coverPath: coverSong?.coverPath,
         stats: CollectionStats.ofSongs(group,
-            factorOf: factorOf, playSecOf: playSecOf),
+            factorOf: factorOf, playSecOf: playSecOf, progressOf: progressOf),
       );
     }).toList();
     list.sort((a, b) => a.album.compareTo(b.album));

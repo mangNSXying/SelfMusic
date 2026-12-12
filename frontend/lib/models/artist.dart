@@ -85,15 +85,16 @@ class Artist {
 
   /// 从歌曲列表按歌手名分组聚合（非 identity 模式）。
   ///
-  /// [factorOf]/[playSecOf] 提供歌曲权重与累计播放秒数，用于聚合排序用的
-  /// 统计中位数；不传时 [stats] 为 null（统计排序恒排最后）。
+  /// [factorOf]/[playSecOf]/[progressOf] 提供歌曲权重、累计播放秒数与长期
+  /// 中位进度，用于聚合排序用的统计中位数；不传时对应项为 null。
   static List<Artist> fromSongs(List<Song> songs,
-      {double Function(Song)? factorOf, int Function(Song)? playSecOf}) {
+      {double Function(Song)? factorOf,
+      int Function(Song)? playSecOf,
+      double? Function(Song)? progressOf}) {
     final map = <String, List<Song>>{};
     for (final s in songs) {
-      final artist = (s.artist == null || s.artist!.isEmpty)
-          ? 'Unknown'
-          : s.artist!;
+      final artist =
+          (s.artist == null || s.artist!.isEmpty) ? 'Unknown' : s.artist!;
       map.putIfAbsent(artist, () => []).add(s);
     }
     final list = map.entries.map((e) {
@@ -106,7 +107,7 @@ class Artist {
         albumCount: albumNames.length,
         coverPath: coverSong?.coverPath,
         stats: CollectionStats.ofSongs(group,
-            factorOf: factorOf, playSecOf: playSecOf),
+            factorOf: factorOf, playSecOf: playSecOf, progressOf: progressOf),
       );
     }).toList();
     list.sort((a, b) => a.name.compareTo(b.name));

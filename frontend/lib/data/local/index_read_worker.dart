@@ -51,6 +51,13 @@ class IndexReadWorker {
       await _request(path, 'playSecs', sourceKey, refs.toSet().toList())
           as Map<String, int>;
 
+  /// 长期中位进度（百分比，只有有样本的歌在结果里）。
+  Future<Map<String, double>> playProgressPercents(
+          String path, String sourceKey, Iterable<String> refs) async =>
+      await _request(
+              path, 'playProgressPercents', sourceKey, refs.toSet().toList())
+          as Map<String, double>;
+
   Future<Map<String, ({double factor, bool frozen})>> playWeightRows(
           String path, String sourceKey, Iterable<String> refs) async =>
       await _request(path, 'playWeightRows', sourceKey, refs.toSet().toList())
@@ -184,6 +191,8 @@ void _readWorkerEntry(List<Object?> args) {
           reply['result'] = playFactorsOfDb(db!, sourceKey, refs);
         case 'playSecs':
           reply['result'] = playSecsOfDb(db!, sourceKey, refs);
+        case 'playProgressPercents':
+          reply['result'] = playProgressPercentsOfDb(db!, sourceKey, refs);
         case 'playWeightRows':
           reply['result'] = playWeightRowsOfDb(db!, sourceKey, refs);
         case 'playWeightStateRows':

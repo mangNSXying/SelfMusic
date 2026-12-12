@@ -51,6 +51,9 @@ class SongWeightStore {
   /// weightRowsOf / factorsOf）先查这里，缺失才回退主连接同步查询。
   final Map<String, double> _factorCache = {};
   final Map<String, int> _playSecCache = {};
+
+  /// 长期中位进度缓存；`containsKey && value == null` 表示「查过但没有样本」。
+  final Map<String, double?> _progressCache = {};
   final Map<String, ({double factor, bool frozen, int playSec})>
       _weightRowCache = {};
 
@@ -68,6 +71,7 @@ class SongWeightStore {
     _metaCache.clear();
     _factorCache.clear();
     _playSecCache.clear();
+    _progressCache.clear();
     _weightRowCache.clear();
     _missingDerived.clear();
   }
@@ -85,6 +89,7 @@ class SongWeightStore {
     if (_factorCache.length >= _metaCacheCap) {
       _factorCache.clear();
       _playSecCache.clear();
+      _progressCache.clear();
       _weightRowCache.clear();
       _missingDerived.clear();
     }
@@ -92,6 +97,8 @@ class SongWeightStore {
     _missingDerived.remove(k);
     _factorCache[k] = row.factor;
     _playSecCache[k] = row.playSec;
+    _progressCache[k] =
+        PlayProgressHistogram.fromJson(row.progressHist).medianPercent;
     _weightRowCache[k] =
         (factor: row.factor, frozen: row.frozen, playSec: row.playSec);
   }
@@ -102,6 +109,7 @@ class SongWeightStore {
     final k = _metaKey(key, ref);
     _factorCache.remove(k);
     _playSecCache.remove(k);
+    _progressCache.remove(k);
     _weightRowCache.remove(k);
     _missingDerived.add(k);
   }
@@ -113,8 +121,8 @@ class SongWeightStore {
       final row = index.playMetaOrNull(sourceKey, songRef);
       if (_metaCache.length >= _metaCacheCap) _clearCaches();
       if (row == null) {
-        _metaCache[key] = PlayMetaRow.empty(sourceKey, songRef,
-            factor: defaultFactor);
+        _metaCache[key] =
+            PlayMetaRow.empty(sourceKey, songRef, factor: defaultFactor);
         _markDerivedMissing(sourceKey, songRef);
       } else {
         _metaCache[key] = row;
@@ -125,6 +133,7 @@ class SongWeightStore {
       _metaCache.remove(key);
       _factorCache.remove(key);
       _playSecCache.remove(key);
+      _progressCache.remove(key);
       _weightRowCache.remove(key);
       _missingDerived.remove(key);
     }
@@ -172,8 +181,8 @@ class SongWeightStore {
       }
       for (final ref in refs) {
         final row = rows[ref];
-        _metaCache[_metaKey(entry.key, ref)] = row ??
-            PlayMetaRow.empty(entry.key, ref, factor: defaultFactor);
+        _metaCache[_metaKey(entry.key, ref)] =
+            row ?? PlayMetaRow.empty(entry.key, ref, factor: defaultFactor);
         if (row != null) {
           _putDerived(entry.key, ref, row);
         } else {
@@ -227,8 +236,8 @@ class SongWeightStore {
           }
           for (final ref in batch) {
             final row = rows[ref];
-            _metaCache[_metaKey(key, ref)] = row ??
-                PlayMetaRow.empty(key, ref, factor: defaultFactor);
+            _metaCache[_metaKey(key, ref)] =
+                row ?? PlayMetaRow.empty(key, ref, factor: defaultFactor);
             if (row != null) {
               // 顺带填充排序/抽样派生缓存，后续同步调用无需再查库。
               _putDerived(key, ref, row);
@@ -304,7 +313,8 @@ class SongWeightStore {
     if (index.supportsBackgroundReads) {
       unawaited(warmWeightRowsOf(songs));
     }
-    final result = <String, Map<String, ({double factor, bool frozen, int playSec})>>{};
+    final result =
+        <String, Map<String, ({double factor, bool frozen, int playSec})>>{};
     _groupRefs(songs).forEach((key, refs) {
       final values = <String, ({double factor, bool frozen, int playSec})>{};
       final missing = <String>[];
@@ -376,9 +386,47 @@ class SongWeightStore {
     return result;
   }
 
-  /// 后台预热排序键（权重/播放时长）：命中缓存的不再查询。
+  /// 批量读长期中位进度（百分比）：缓存优先，缺失才同步回退。
+  ///
+  /// 只返回有样本的歌；无播放记录/空直方图的歌不在结果里（排序按 null 处理）。
+  Map<String, Map<String, double>> progressesOf(List<Song> songs) {
+    final result = <String, Map<String, double>>{};
+    _groupRefs(songs).forEach((key, refs) {
+      final values = <String, double>{};
+      final missing = <String>[];
+      for (final ref in refs) {
+        final k = _metaKey(key, ref);
+        if (_missingDerived.contains(k)) continue;
+        if (_progressCache.containsKey(k)) {
+          final value = _progressCache[k];
+          if (value != null) values[ref] = value;
+        } else {
+          missing.add(ref);
+        }
+      }
+      if (missing.isNotEmpty) {
+        try {
+          final fetched = index.playProgressPercentsOf(key, missing);
+          for (final ref in missing) {
+            final value = fetched[ref];
+            // null 也写入缓存：表示查过，只是没有样本。
+            _progressCache[_metaKey(key, ref)] = value;
+            if (value != null) values[ref] = value;
+          }
+        } catch (_) {
+          // 查询失败不缓存；本次按无进度参与排序/筛选。
+        }
+      }
+      if (values.isNotEmpty) result[key] = values;
+    });
+    return result;
+  }
+
+  /// 后台预热排序键（权重/播放时长/中位进度）：命中缓存的不再查询。
   Future<void> warmSortKeysOf(List<Song> songs,
-      {bool factors = false, bool playSecs = false}) async {
+      {bool factors = false,
+      bool playSecs = false,
+      bool progresses = false}) async {
     final bySource = _groupRefs(songs);
     for (final entry in bySource.entries) {
       final key = entry.key;
@@ -428,6 +476,26 @@ class SongWeightStore {
           });
         }
       }
+      if (progresses) {
+        final missing = [
+          for (final ref in entry.value)
+            if (!_progressCache.containsKey(_metaKey(key, ref)) &&
+                !_missingDerived.contains(_metaKey(key, ref)))
+              ref
+        ];
+        if (missing.isNotEmpty) {
+          await _warmOnce('p:$key', () async {
+            try {
+              final rows =
+                  await index.playProgressPercentsOfAsync(key, missing);
+              for (final ref in missing) {
+                // 无样本也写 null：表示查过，避免反复查询。
+                _progressCache[_metaKey(key, ref)] = rows[ref];
+              }
+            } catch (_) {/* 同上 */}
+          });
+        }
+      }
     }
   }
 
@@ -464,14 +532,16 @@ class SongWeightStore {
   /// 首次调用仍可能对缺失项同步回退（保持排序立即可用）；预热完成后，
   /// 后续重建/切换排序不再落到主连接。
   SongSortKeys sortKeysOf(List<Song> songs,
-      {bool factors = false, bool playSecs = false}) {
+      {bool factors = false, bool playSecs = false, bool progresses = false}) {
     perfPhase('weight.sortKeysOf'); // TEMP-PROBE
-    if ((factors || playSecs) && index.supportsBackgroundReads) {
-      unawaited(warmSortKeysOf(songs, factors: factors, playSecs: playSecs));
+    if ((factors || playSecs || progresses) && index.supportsBackgroundReads) {
+      unawaited(warmSortKeysOf(songs,
+          factors: factors, playSecs: playSecs, progresses: progresses));
     }
     return SongSortKeys(
       factors: factors ? factorsOf(songs) : const {},
       playSecs: playSecs ? playSecsOf(songs) : const {},
+      progresses: progresses ? progressesOf(songs) : const {},
     );
   }
 
@@ -481,8 +551,14 @@ class SongWeightStore {
   bool isFavorite(Song s) => metaOf(s).favorite;
 
   /// 长期中位进度（全历史直方图中位数）；无样本返回 null。
-  double? medianProgressPercentOf(Song s) =>
-      PlayProgressHistogram.fromJson(metaOf(s).progressHist).medianPercent;
+  double? medianProgressPercentOf(Song s) {
+    final k = _metaKey(s.sourceKey, s.sourceRef);
+    if (_progressCache.containsKey(k)) return _progressCache[k];
+    final median =
+        PlayProgressHistogram.fromJson(metaOf(s).progressHist).medianPercent;
+    _progressCache[k] = median;
+    return median;
+  }
 
   /// 30%~95% 中性离开：进直方图、清零连续完播（like_streak），并按长期
   /// 资格线钳制权重；dislike_streak/收藏/播放时长不变。与推送服务端的
@@ -514,7 +590,8 @@ class SongWeightStore {
   /// 中性离开不清零 dislike_streak。
   /// 「不喜欢」（frozen）态只记 streak，不自动调权。
   Future<void> onSkipped(Song s, {int? progressPct}) async {
-    await _apply(s, 'skip', progressPct: progressPct, tracked: progressPct != null);
+    await _apply(s, 'skip',
+        progressPct: progressPct, tracked: progressPct != null);
     await _emit(s, SyncEventTypes.songSkipped,
         progressPct == null ? null : {'progress_pct': progressPct});
   }
@@ -592,9 +669,7 @@ class SongWeightStore {
     final key = s.uid;
     final now = nowForTest ?? DateTime.now();
     final last = _lastPlaySecPush[key];
-    if (!force &&
-        last != null &&
-        now.difference(last) < playSecPushInterval) {
+    if (!force && last != null && now.difference(last) < playSecPushInterval) {
       return false;
     }
     PlayMetaRow m;
@@ -749,10 +824,20 @@ class SongSortKeys {
   final Map<String, Map<String, double>> factors;
   final Map<String, Map<String, int>> playSecs;
 
-  const SongSortKeys({this.factors = const {}, this.playSecs = const {}});
+  /// 长期中位进度（百分比）；没有样本的歌不在 map 里。
+  final Map<String, Map<String, double>> progresses;
+
+  const SongSortKeys({
+    this.factors = const {},
+    this.playSecs = const {},
+    this.progresses = const {},
+  });
 
   double factorOf(Song s) =>
       factors[s.sourceKey]?[s.sourceRef] ?? SongWeightStore.defaultFactor;
 
   int playSecOf(Song s) => playSecs[s.sourceKey]?[s.sourceRef] ?? 0;
+
+  /// 无样本返回 null（排序恒排最后 / 筛选不命中）。
+  double? progressOf(Song s) => progresses[s.sourceKey]?[s.sourceRef];
 }
