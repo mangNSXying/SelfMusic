@@ -756,10 +756,12 @@ class DesktopLyricsController extends ChangeNotifier {
           // 已锁时工具栏仍显示在桌面端（穿透只收窄到工具栏以外），
           // 所以这个分支必须在锁定态也能被点到。
           await setLocked(!_locked);
+        // 按钮是 <<（快退）/ >>（快进）：快进要让歌词往前赶，即时间变小；
+        // 快退让它延后。id 名沿用历史命名（advance/delay），以 id 为准。
         case LyricsToolbarAction.lyricAdvance:
-          _queueLyricShift(-_lyricShiftStep);
-        case LyricsToolbarAction.lyricDelay:
           _queueLyricShift(_lyricShiftStep);
+        case LyricsToolbarAction.lyricDelay:
+          _queueLyricShift(-_lyricShiftStep);
         case LyricsToolbarAction.position:
           await _withPositioning((p) => p.togglePositionMenu());
         case LyricsToolbarAction.alignTop:

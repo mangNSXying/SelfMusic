@@ -96,7 +96,7 @@ void main() {
       c.dispose();
     });
 
-    test('整体提前/推迟按设置步长回调注入的平移器', () async {
+    test('快退/快进按设置步长回调注入的平移器（方向与按钮一致）', () async {
       final platform = _EventPlatform();
       final c = DesktopLyricsController(platform: platform);
       c.listenPlatformEvents();
@@ -113,10 +113,11 @@ void main() {
           const LyricsPlatformEvent(action: LyricsToolbarAction.lyricDelay));
       await Future<void>.delayed(Duration.zero);
 
-      // 未注入 AppSettings 时按默认步长 500ms。
+      // lyricAdvance 是 <<（快退）→ 歌词延后（+）；
+      // lyricDelay 是 >>（快进）→ 歌词提前（-）。未注入设置时步长 500ms。
       expect(deltas, const [
-        Duration(milliseconds: -500),
         Duration(milliseconds: 500),
+        Duration(milliseconds: -500),
       ]);
       c.dispose();
     });
@@ -139,7 +140,12 @@ void main() {
           action: LyricsToolbarAction.lyricDelay));
       await Future<void>.delayed(const Duration(milliseconds: 10));
 
-      expect(order, [500, 0, 500, 0]);
+      // 只验证「串行 + 两次同向点击产生同一增量」，不绑定具体方向。
+      expect(order.length, 4);
+      expect(order[1], 0);
+      expect(order[3], 0);
+      expect(order[0], order[2]);
+      expect(order[0], isNot(0));
       c.dispose();
     });
 

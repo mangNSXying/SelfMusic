@@ -422,7 +422,8 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
   String get _shiftStepLabel =>
       '${(_shiftStepMs / 1000).toStringAsFixed(1)} 秒';
 
-  /// 整体快退（[deltaMs] < 0）/ 快进（> 0）歌词时间轴。
+  /// 平移歌词时间轴：[deltaMs] > 0 让歌词**延后**（快退），< 0 让它**提前**
+  /// （快进）。注意方向按「按钮观感」定：快进 = 歌词往前赶，时间变小。
   ///
   /// 直接写控件而不是 [_setText]：让 [TextEditingController] 的监听走
   /// [_onChanged]，这次平移才会进入撤回栈。
@@ -785,13 +786,13 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
               children: [
                 const Spacer(),
                 IconButton(
-                  onPressed: _busy ? null : () => _shiftLyrics(-_shiftStepMs),
+                  onPressed: _busy ? null : () => _shiftLyrics(_shiftStepMs),
                   icon: const Icon(Icons.fast_rewind_rounded),
                   tooltip: '整体快退 $_shiftStepLabel（同时作用于所有分组）',
                   visualDensity: VisualDensity.compact,
                 ),
                 IconButton(
-                  onPressed: _busy ? null : () => _shiftLyrics(_shiftStepMs),
+                  onPressed: _busy ? null : () => _shiftLyrics(-_shiftStepMs),
                   icon: const Icon(Icons.fast_forward_rounded),
                   tooltip: '整体快进 $_shiftStepLabel（同时作用于所有分组）',
                   visualDensity: VisualDensity.compact,
@@ -801,7 +802,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
                 IconButton(
                   onPressed: (_busy || _cursorLineMs == null)
                       ? null
-                      : () => _nudgeLine(-_shiftStepMs),
+                      : () => _nudgeLine(_shiftStepMs),
                   icon: const Icon(Icons.keyboard_double_arrow_left_rounded),
                   tooltip: _cursorLineMs == null
                       ? '当前行快退（把光标停在某一行上）'
@@ -811,7 +812,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
                 IconButton(
                   onPressed: (_busy || _cursorLineMs == null)
                       ? null
-                      : () => _nudgeLine(_shiftStepMs),
+                      : () => _nudgeLine(-_shiftStepMs),
                   icon: const Icon(Icons.keyboard_double_arrow_right_rounded),
                   tooltip: _cursorLineMs == null
                       ? '当前行快进（把光标停在某一行上）'

@@ -573,9 +573,9 @@ void main() {
 
     final lyrics = direct.index.lyricsOf('local:info', '/music/a.flac') ?? '';
     final tokens = direct.index.tokensOf('local:info', '/music/a.flac') ?? '';
-    expect(lyrics, contains('[00:01.50]Hello'), reason: '正文应整体快进 0.5s');
+    expect(lyrics, contains('[00:00.50]Hello'), reason: '正文应整体提前 0.5s');
     expect(tokens, isNotEmpty, reason: '平移时间轴不应清空逐字');
-    expect(tokens, contains('[00:01.50]<00:01.50>He<00:01.80>llo'),
+    expect(tokens, contains('[00:00.50]<00:00.50>He<00:00.80>llo'),
         reason: '逐字行时间与内联时间要同步快进');
   });
 
@@ -606,7 +606,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final body = field.controller!.text;
-    expect(body, contains('[00:01.50]Hello'), reason: '第 1 行快进 0.5s');
+    expect(body, contains('[00:00.50]Hello'), reason: '第 1 行快进 0.5s（提前）');
     expect(body, contains('[00:05.00]World'), reason: '第 2 行不动');
 
     await tester.tap(find.text('保存'));
@@ -615,8 +615,8 @@ void main() {
     await tester.pumpAndSettle();
 
     final tokens = direct.index.tokensOf('local:info', '/music/a.flac') ?? '';
-    expect(tokens, contains('[00:01.50]<00:01.50>He<00:01.80>llo'),
-        reason: '第 1 行逐字同样快进');
+    expect(tokens, contains('[00:00.50]<00:00.50>He<00:00.80>llo'),
+        reason: '第 1 行逐字同样提前');
     expect(tokens, contains('[00:05.00]<00:05.00>Wo'),
         reason: '第 2 行逐字不动');
   });
