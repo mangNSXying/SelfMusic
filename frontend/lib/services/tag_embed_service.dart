@@ -162,6 +162,12 @@ class TagEmbedService {
     }
     final isLocal = src.kind == SourceKind.local;
 
+    if (await _alreadyEmbedded(src, song, content, isLocal: isLocal)) {
+      onProgress?.call(EmbedPhase.verifying, null);
+      onProgress?.call(EmbedPhase.cleaning, null);
+      return;
+    }
+
     if (!isLocal && settings.serverEmbedEnabled && api != null) {
       try {
         await _serverEmbed(song, src, content,
@@ -266,7 +272,7 @@ class TagEmbedService {
           }
         }
 
-        await src.uploadFile(parent, leaf, chunks(), length);
+        await src.replaceFile(parent, leaf, chunks, length);
         if (shouldAbort?.call() ?? false) {
           // 整传完成后才发现取消：回传原文件，保持源站与取消前一致。
           await _restoreRemote(src, parent, leaf, tmpIn);
@@ -302,6 +308,62 @@ class TagEmbedService {
           if (await f.exists()) await f.delete();
         } catch (_) {}
       }
+    }
+  }
+
+  /// 当前文件已含同样歌词/封面时直接跳过，避免整首下载与写回。
+  Future<bool> _alreadyEmbedded(
+    MusicSource src,
+    Song song,
+    ({String? lyrics, Uint8List? coverBytes}) content, {
+    required bool isLocal,
+  }) async {
+    Future<Uint8List> readRange(int start, int length) async {
+      if (isLocal) {
+        final path = await _requireLocalPath(src, song);
+        final raf = await File(path).open();
+        try {
+          await raf.setPosition(start);
+          return await raf.read(length);
+        } finally {
+          await raf.close();
+        }
+      }
+      final opened = await src.open(song, range: IntRange(start, length));
+      final out = BytesBuilder();
+      await for (final chunk in opened.stream) {
+        out.add(chunk);
+        if (out.length >= length) break;
+      }
+      return out.takeBytes();
+    }
+
+    if (!isLocal && song.fileSize <= 0) return false;
+    try {
+      final fileSize = isLocal
+          ? await File(await _requireLocalPath(src, song)).length()
+          : song.fileSize;
+      final meta = await readAudioMeta(
+        readRange: readRange,
+        format: formatOf(song),
+        fileSize: fileSize,
+      );
+      if (meta == null) return false;
+      final wantLyrics = content.lyrics;
+      if (wantLyrics != null && meta.lyrics != wantLyrics) return false;
+      final wantCover = content.coverBytes;
+      if (wantCover != null) {
+        final got = meta.cover;
+        if (got == null ||
+            got.length != wantCover.length ||
+            sha256.convert(got).toString() !=
+                sha256.convert(wantCover).toString()) {
+          return false;
+        }
+      }
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 

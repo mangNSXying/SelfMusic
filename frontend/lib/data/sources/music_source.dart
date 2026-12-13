@@ -437,6 +437,11 @@ abstract class MusicSource {
           Stream<List<int>> bytes, int length) async =>
       throw UnimplementedError('$key 不支持上传');
 
+  /// 原子替换整文件：默认转 [uploadFile]；WebDAV 覆盖为临时名 + MOVE。
+  Future<void> replaceFile(String parentRef, String filename,
+          Stream<List<int>> Function() bytes, int length) =>
+      uploadFile(parentRef, filename, bytes(), length);
+
   /// 上传元数据 sidecar（歌词 `.lrc` / 封面图）到 [parentRef] 目录下。
   ///
   /// 语义与 [uploadFile] 相同（同名覆盖），但文件名必须是

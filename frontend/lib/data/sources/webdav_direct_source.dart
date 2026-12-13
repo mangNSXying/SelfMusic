@@ -384,7 +384,44 @@ class WebdavDirectSource extends MusicSource {
     if (!isAudioFileName(filename) && !isSidecarFileName(filename)) {
       throw StateError('仅支持上传音频文件（mp3/flac/m4a/aac/ogg/wav/aif[f][c]）与歌词/封面 sidecar（.lrc/.jpg/.png/.webp）');
     }
-    final url = _writeUrl(parentRef, filename);
+    await _put(_writeUrl(parentRef, filename), bytes, length);
+  }
+
+  /// 原子替换：先 PUT 临时名，再 MOVE 覆盖；服务器不支持时回落直接 PUT。
+  @override
+  Future<void> replaceFile(String parentRef, String filename,
+      Stream<List<int>> Function() bytes, int length) async {
+    final target = _writeUrl(parentRef, filename);
+    final temp = _writeUrl(parentRef,
+        '.selfmusic-embed-${DateTime.now().microsecondsSinceEpoch}.tmp');
+    try {
+      await _put(temp, bytes(), length);
+    } catch (_) {
+      await _put(target, bytes(), length);
+      return;
+    }
+    final client = _newClient(allowSelfSigned);
+    try {
+      final req = await client.openUrl('MOVE', Uri.parse(temp));
+      _auth(req, username, password);
+      req.headers.set('Destination', target);
+      req.headers.set('Overwrite', 'T');
+      final resp = await req.close().timeout(_kRequestDeadline);
+      await resp.drain<void>();
+      if (resp.statusCode == 200 || resp.statusCode == 201 ||
+          resp.statusCode == 204 || resp.statusCode == 207) {
+        return;
+      }
+    } catch (_) {
+      // 回落直接覆盖。
+    } finally {
+      client.close(force: true);
+    }
+    await _deleteQuietly(temp);
+    await _put(target, bytes(), length);
+  }
+
+  Future<void> _put(String url, Stream<List<int>> bytes, int length) async {
     final client = _newClient(allowSelfSigned);
     try {
       final req = await client.openUrl('PUT', Uri.parse(url));
@@ -392,14 +429,28 @@ class WebdavDirectSource extends MusicSource {
       req.contentLength = length;
       req.headers.set(HttpHeaders.contentTypeHeader, 'application/octet-stream');
       await req.addStream(bytes);
-      final resp = await _withDeadline(req.close(), _kCacheDownloadDeadline, 'WebDAV 上传（$url）');
+      final resp = await _withDeadline(
+          req.close(), _kCacheDownloadDeadline, 'WebDAV 上传（$url）');
       await resp.drain<void>();
       if (resp.statusCode != 200 && resp.statusCode != 201 && resp.statusCode != 204) {
         if (resp.statusCode == 401) {
-          throw SourceAuthException(WebdavStatusException(resp.statusCode, url).toString());
+          throw SourceAuthException(
+              WebdavStatusException(resp.statusCode, url).toString());
         }
         throw WebdavStatusException(resp.statusCode, url, write: true);
       }
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _deleteQuietly(String url) async {
+    final client = _newClient(allowSelfSigned);
+    try {
+      final req = await client.openUrl('DELETE', Uri.parse(url));
+      _auth(req, username, password);
+      await req.close().timeout(_kRequestDeadline);
+    } catch (_) {
     } finally {
       client.close(force: true);
     }
