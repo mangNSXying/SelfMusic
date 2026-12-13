@@ -65,6 +65,7 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
   bool _hasCover = false;
   int _fileSize = 0;
   bool _isLocal = false;
+  bool _useServer = false;
   String? _denyReason;
 
   @override
@@ -92,8 +93,12 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
                 api: direct.api,
                 cache: direct.cache);
         final content = await svc.embeddableContent(widget.song);
+        final useServer = content == null
+            ? false
+            : await svc.canUseServer(widget.song, src);
         if (!mounted) return;
         setState(() {
+          _useServer = useServer;
           _loading = false;
           _target = src.displayPath(widget.song);
           _hasLyrics = content?.lyrics != null;
@@ -156,6 +161,9 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
           });
         },
         shouldAbort: () => _aborted,
+        onServerFallback: () {
+          if (mounted) setState(() => _useServer = false);
+        },
         // 写盘/上传前：正在播放的恰是本曲时自动暂停（等引擎实际暂停），
         // 流程结束（成功/失败/取消）统一在 finally 恢复。
         beforeWrite: () async {
@@ -170,7 +178,9 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
       Navigator.of(context)
           .pop(const EmbedOutcome(EmbedOutcomeStatus.embedded));
       if (widget.toastOnSuccess) {
-        AppToast.show('已嵌入到文件并清理 sidecar', isError: false);
+        AppToast.show(
+            _useServer ? '已由服务端嵌入并清理 sidecar' : '已嵌入到文件并清理 sidecar',
+            isError: false);
       }
     } on PreloadAbortedException {
       if (!mounted) return;
@@ -207,7 +217,7 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return AlertDialog(
-      title: const Text('嵌入到文件'),
+      title: Text(_useServer ? '服务端内嵌' : '嵌入到文件'),
       content: SizedBox(
         width: 340,
         child: _loading
@@ -225,7 +235,7 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
         else if (!_started) ...[
           ...appDialogActions(
             context,
-            confirmLabel: '开始嵌入',
+            confirmLabel: _useServer ? '交给服务端' : '开始嵌入',
             onCancel: () => Navigator.of(context).pop(),
             onConfirm: _start,
           ),
@@ -288,14 +298,18 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
         ),
         const SizedBox(height: kSpace12),
         Text(
-          _isLocal
-              ? '本地文件：同目录 tmp+rename 原子替换，无上传流量。'
-              : '远端文件：将产生约 ${_fmtBytes(_fileSize * 2)} 流量（整首下载＋整首上传），建议 Wi-Fi 下操作。',
+          _useServer
+              ? '由服务端下载、改写并上传，本机不下载整首；服务端不可用时会自动改由本机处理。'
+              : _isLocal
+                  ? '本地文件：同目录 tmp+rename 原子替换，无上传流量。'
+                  : '远端文件：将产生约 ${_fmtBytes(_fileSize * 2)} 流量（整首下载＋整首上传），建议 Wi-Fi 下操作。',
           style: hint,
         ),
         const SizedBox(height: kSpace4),
         Text(
-          '同名 sidecar（<stem>.lrc / cover.jpg）将在验签通过后删除；应用缓存保留；同曲在播将在写盘前自动暂停，完成后自动恢复。',
+          _useServer
+              ? '同名 sidecar 由服务端在验签通过后删除；本地缓存会失效并在下次播放时重建；同曲在播会在服务端写入前自动暂停，完成后自动恢复。'
+              : '同名 sidecar（<stem>.lrc / cover.jpg）将在验签通过后删除；应用缓存保留；同曲在播将在写盘前自动暂停，完成后自动恢复。',
           style: hint,
         ),
         if (_error.isNotEmpty) ...[
@@ -306,12 +320,26 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
     );
   }
 
+  String _phaseLabel() {
+    final label = _phase?.label ?? '准备中…';
+    if (!_useServer) return label;
+    return switch (_phase) {
+      EmbedPhase.downloading => '服务端下载原文件',
+      EmbedPhase.embedding => '服务端写入歌词/封面',
+      EmbedPhase.verifying => '服务端校验',
+      EmbedPhase.uploading => '服务端上传回源',
+      EmbedPhase.verifyingRemote => '复验源文件',
+      EmbedPhase.cleaning => '清理 sidecar',
+      null => '准备中…',
+    };
+  }
+
   Widget _progressBody(ColorScheme cs) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(_phase?.label ?? '准备中…',
+        Text(_phaseLabel(),
             style: const TextStyle(fontWeight: FontWeight.w600)),
         const SizedBox(height: kSpace12),
         _fraction == null
@@ -329,7 +357,10 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
         ],
         if (_aborted) ...[
           const SizedBox(height: kSpace8),
-          Text('已请求取消：正在上传时会等整传完成后还原原文件（不再半截掐断）。',
+          Text(
+              _useServer
+                  ? '已请求取消：服务端已开始上传时不会中断，需等待其自行完成。'
+                  : '已请求取消：正在上传时会等整传完成后还原原文件（不再半截掐断）。',
               style: TextStyle(fontSize: 12, color: cs.error)),
         ],
       ],

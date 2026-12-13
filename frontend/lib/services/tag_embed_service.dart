@@ -119,6 +119,7 @@ class TagEmbedService {
     EmbedProgressCallback? onProgress,
     bool Function()? shouldAbort,
     Future<void> Function()? beforeWrite,
+    void Function()? onServerFallback,
   }) {
     final key = '${song.sourceKey}|${song.sourceRef}';
     final previous = _running[key];
@@ -130,7 +131,8 @@ class TagEmbedService {
         await _embedSongUnlocked(song, src,
             onProgress: onProgress,
             shouldAbort: shouldAbort,
-            beforeWrite: beforeWrite);
+            beforeWrite: beforeWrite,
+            onServerFallback: onServerFallback);
       } finally {
         gate.complete();
         if (identical(_running[key], gate.future)) {
@@ -147,6 +149,7 @@ class TagEmbedService {
     EmbedProgressCallback? onProgress,
     bool Function()? shouldAbort,
     Future<void> Function()? beforeWrite,
+    void Function()? onServerFallback,
   }) async {
     void checkAborted() {
       if (shouldAbort?.call() ?? false) {
@@ -175,10 +178,10 @@ class TagEmbedService {
             beforeWrite: beforeWrite);
         return;
       } on _ServerSkipped {
-        // 服务端不支持/超限：回落本机内嵌。
+        onServerFallback?.call();
       } on _ServerFailed catch (e) {
         if (e.wrote) throw StateError(e.message);
-        // 写回前的失败同样回落本机。
+        onServerFallback?.call();
       }
     }
 
@@ -367,6 +370,34 @@ class TagEmbedService {
     }
   }
 
+  /// 弹窗确认用：当前歌是否真的会走服务端（开关、配对、能力、格式、大小）。
+  Future<bool> canUseServer(Song song, MusicSource src) async {
+    if (!settings.serverEmbedEnabled || api == null) return false;
+    if (src.kind == SourceKind.local) return false;
+    final cap = await _serverCapability();
+    return _capAllows(cap, song, src);
+  }
+
+  Future<Map<String, dynamic>?> _serverCapability() async {
+    try {
+      final meta = await api?.fetchServerMeta();
+      final cap = meta?['serverEmbed'];
+      return cap is Map ? Map<String, dynamic>.from(cap) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool _capAllows(Map<String, dynamic>? cap, Song song, MusicSource src) {
+    if (cap == null || cap['available'] != true) return false;
+    if (src.proxyOrigin(song) == null) return false;
+    final formats = (cap['formats'] as List?)?.map((e) => '$e').toList() ??
+        const <String>[];
+    if (!formats.contains(formatOf(song))) return false;
+    final maxMib = (cap['maxMib'] as num?)?.toInt() ?? 0;
+    return maxMib <= 0 || song.fileSize <= maxMib * 1024 * 1024;
+  }
+
   Future<void> _serverEmbed(
     Song song,
     MusicSource src,
@@ -379,22 +410,8 @@ class TagEmbedService {
     final origin = src.proxyOrigin(song);
     final fmt = formatOf(song);
     if (origin == null) throw const _ServerSkipped();
-
-    Map<String, dynamic>? meta;
-    try {
-      meta = await client.fetchServerMeta();
-    } catch (_) {
-      throw const _ServerSkipped();
-    }
-    final cap = meta?['serverEmbed'];
-    if (cap is! Map || cap['available'] != true) throw const _ServerSkipped();
-    final formats = (cap['formats'] as List?)?.map((e) => '$e').toList() ??
-        const <String>[];
-    if (!formats.contains(fmt)) throw const _ServerSkipped();
-    final maxMib = (cap['maxMib'] as num?)?.toInt() ?? 0;
-    if (maxMib > 0 && song.fileSize > maxMib * 1024 * 1024) {
-      throw const _ServerSkipped();
-    }
+    final cap = await _serverCapability();
+    if (!_capAllows(cap, song, src)) throw const _ServerSkipped();
 
     final cover = content.coverBytes;
     String? mime;
