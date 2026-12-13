@@ -2,22 +2,18 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-/// 多列块的对齐口径。
-enum ColumnGridAlign {
-  /// 列宽被上限封顶后整块居中（设置页：整页只有这一块内容，居中收边更好看）。
-  center,
-
-  /// 靠左，与页面其它内容共用左基线（详情页：同一页里有多组，左缘必须一致）。
-  start,
-}
-
-/// 「行」的多列容器：列数由可用宽度算出，不写死。
+/// 「行」的多列容器：列数由可用宽度算出，不写死；列宽随后把整行铺满。
 ///
 /// 两处在用，口径不同：
-/// - 设置页组内（`SettingsColumns`，列宽 500–660）：列数收被子项数、封顶后整组
-///   居中、孤列跨满整行；
+/// - 设置页组内（`SettingsColumns`，目标列宽 500–660）：列数收被子项数、孤列
+///   跨满整行；
 /// - 歌手详情页的组合/角色/成员（240–360）：列数**只看可用宽度**（同页多组共用
-///   同一套列线）、靠左、孤列保持列宽（单项被拉成整行就退回「裸行」观感了）。
+///   同一套列线）、孤列保持列宽（单项被拉成整行就退回「裸行」观感了）。
+///
+/// **列宽永远是「可用宽度 / 列数」**，所以整块严格铺满、左右不留白、也不需要
+/// 居中：给定列数后把余量摊到每一列，比「封顶后居中」少一层视觉嵌套——各组的
+/// 左右边界都落在外层内容区上。`maxColumnWidth` 只用来决定列数（每列不超过它
+/// 所需的列数），不当作列宽的硬上限；[minColumnWidth] 才是「列太窄就减一列」。
 ///
 /// **列间距由子项自己承担**：设置行自带左右 16 内边距（相邻两列天然 32），
 /// 详情卡片自带右/下 12 外边距，所以容器自己不加间距，第一列仍落在内容左缘。
@@ -27,7 +23,6 @@ class ColumnGrid extends StatelessWidget {
     required this.children,
     required this.minColumnWidth,
     required this.maxColumnWidth,
-    this.align = ColumnGridAlign.center,
     this.capColumnsToCount = true,
     this.stretchOrphan = true,
   });
@@ -35,7 +30,6 @@ class ColumnGrid extends StatelessWidget {
   final List<Widget> children;
   final double minColumnWidth;
   final double maxColumnWidth;
-  final ColumnGridAlign align;
 
   /// 列数是否收被子项数：`false` 时列线只由宽度决定，同页多组因此对齐。
   final bool capColumnsToCount;
@@ -55,7 +49,7 @@ class ColumnGrid extends StatelessWidget {
         _columnsFor(available, minColumnWidth, maxColumnWidth), count);
   }
 
-  /// 给定可用宽度与子项数量，算出列宽。
+  /// 给定可用宽度与子项数量，算出列宽（= 可用宽度 / 列数，铺满整行）。
   static double columnWidthFor(
     double available,
     int count, {
@@ -64,11 +58,14 @@ class ColumnGrid extends StatelessWidget {
   }) {
     final cols = columnCountFor(available, count,
         minColumnWidth: minColumnWidth, maxColumnWidth: maxColumnWidth);
-    if (cols <= 1) return available;
-    return math.min(maxColumnWidth, available / cols);
+    return _widthFor(available, cols);
   }
 
-  /// 只按宽度算列数：先取「每列不超过上限」所需的最少列数，窄于下限就减一列。
+  static double _widthFor(double available, int cols) =>
+      cols <= 1 ? available : available / cols;
+
+  /// 只按宽度算列数：先取「每列不超过 [maxColumnWidth]」所需的最少列数，
+  /// 窄于 [minColumnWidth] 就减一列。
   static int _columnsFor(
       double available, double minColumnWidth, double maxColumnWidth) {
     if (available <= 0) return 1;
@@ -101,26 +98,18 @@ class ColumnGrid extends StatelessWidget {
             children: children,
           );
         }
-        final colWidth = math.min(maxColumnWidth, available / cols);
-        // 整块宽度 = 列数 × 列宽；列宽被封顶时它会窄于可用宽度，按口径收边。
-        final blockWidth = colWidth * cols;
+        final colWidth = _widthFor(available, cols);
         final rows = <Widget>[];
         for (var start = 0; start < children.length; start += cols) {
           final cells =
               children.sublist(start, math.min(start + cols, children.length));
-          rows.add(_row(cells, colWidth, blockWidth));
+          rows.add(_row(cells, colWidth, available));
         }
-        final column = SizedBox(
-          width: blockWidth,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: rows,
-          ),
+        // 列宽已把整行铺满，块宽就等于可用宽度，不需要再收边/居中。
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: rows,
         );
-        if (align == ColumnGridAlign.start) {
-          return Align(alignment: Alignment.topLeft, child: column);
-        }
-        return Align(alignment: Alignment.topCenter, child: column);
       },
     );
   }

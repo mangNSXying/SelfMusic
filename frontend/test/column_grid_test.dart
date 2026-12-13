@@ -52,19 +52,18 @@ void main() {
     await tester.pump();
   }
 
-  test('列数由宽度算出，列宽夹在上下限之间', () {
-    // 不够两列：退回一列，且一列不再封顶。
+  test('列数由宽度算出，列宽把整行铺满', () {
+    // 不够两列：退回一列，且一列就是整行宽。
     expect(cols(min * 2 - 1, 6), 1);
     expect(colWidth(min * 2 - 1, 6), min * 2 - 1);
     // 刚好够两列。
     expect(cols(min * 2, 6), 2);
 
-    for (final width in <double>[600, 1000, 1600, 2400]) {
+    for (final width in <double>[600, 1000, 1600, 2400, 1440, 1500]) {
       final c = cols(width, 99);
       final w = colWidth(width, 99);
-      expect(w, lessThanOrEqualTo(max + 0.01), reason: '$width 宽时列宽超上限');
-      expect(c * w, lessThanOrEqualTo(width + 0.01),
-          reason: '$width 宽时 $c 列溢出');
+      // 铺满：列宽 × 列数正好等于可用宽度（不留白，也不溢出）。
+      expect(c * w, closeTo(width, 0.01), reason: '$width 宽时没有铺满整行');
       if (c > 1) {
         expect(w, greaterThanOrEqualTo(min - 0.01),
             reason: '$width 宽时 $c 列窄于下限');
@@ -108,14 +107,17 @@ void main() {
     expect(cellWidth, closeTo(colWidth(1280, 5) * 4, 0.01));
   });
 
-  testWidgets('列宽被上限封顶时整组居中', (tester) async {
+  testWidgets('子项少于列数时：已有列直接加宽铺满，不居中', (tester) async {
     const width = 1600.0;
     await pump(tester, width, 2);
 
     final w = colWidth(width, 2);
-    expect(w, closeTo(max, 0.01), reason: '两项时列宽应被上限封顶');
-    final leftover = width - w * 2;
-    expect(leftover, greaterThan(0), reason: '这个宽度下必须存在富余才测得到居中');
-    expect(tester.getTopLeft(find.text('项 0')).dx, closeTo(leftover / 2, 0.01));
+    expect(w, closeTo(width / 2, 0.01), reason: '两项应各占半行');
+    expect(tester.getTopLeft(find.text('项 0')).dx, 0,
+        reason: '铺满前提下左缘落在 0，不留居中富余');
+    expect(tester.getTopLeft(find.text('项 1')).dx, closeTo(width / 2, 0.01));
+    // 第二格贴到整行右边，没有右侧富余。
+    expect(tester.getRect(find.byKey(const ValueKey('项 1'))).right,
+        closeTo(width, 0.01));
   });
 }

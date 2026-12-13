@@ -328,9 +328,8 @@ class _RefGroupState extends State<_RefGroup> {
             child: ColumnGrid(
               minColumnWidth: _RefGroup.cardMinWidth,
               maxColumnWidth: _RefGroup.cardMaxWidth,
-              // 同页有多组：列线只由宽度决定并靠左，几组的卡片左缘因此对齐；
+              // 同页有多组：列线只由宽度决定，几组的卡片左缘因此对齐；
               // 单项（如只有一个角色）保持列宽，不被拉成整行。
-              align: ColumnGridAlign.start,
               capColumnsToCount: false,
               stretchOrphan: false,
               children: [

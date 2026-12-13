@@ -1,15 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:selfmusic/theme/app_metrics.dart';
+import 'package:selfmusic/theme/app_spacing.dart';
 import 'package:selfmusic/theme/app_theme.dart';
 import 'package:selfmusic/widgets/settings_columns.dart';
 import 'package:selfmusic/widgets/settings_tile.dart';
 
 /// 守卫：设置组内的多列容器。
 ///
-/// 契约：列数由可用宽度算出（不写死）、列宽夹在
-/// [kSettingsColumnMinWidth] / [kSettingsColumnMaxWidth] 之间、整组**居中**
-/// （列宽被上限封顶后，富余宽度要分在两边而不是全留在右边）。
+/// 契约：列数由可用宽度算出（不写死）、列宽 = **可用宽度 / 列数**（整行永远
+/// 铺满，不封顶、不居中）。[kSettingsColumnMinWidth] 只用来「列太窄就减一列」，
+/// [kSettingsColumnMaxWidth] 只用来「每列不超过它所需的列数」。
 ///
 /// 断言里一律用常量推导，不写死魔数：这两个值会按需求调，调完这条测试还应
 /// 该继续表达同一条规则。
@@ -43,7 +44,7 @@ void main() {
   }
 
   test('列数/列宽由宽度算出', () {
-    // 不够两列（哪怕差 1px）时退回一列，且一列不再封顶。
+    // 不够两列（哪怕差 1px）时退回一列，且一列就是整行宽。
     final narrow = kSettingsColumnMinWidth * 2 - 1;
     expect(SettingsColumns.columnCountFor(narrow, 6), 1);
     expect(SettingsColumns.columnWidthFor(narrow, 6), narrow);
@@ -51,14 +52,13 @@ void main() {
     // 刚好够两列。
     expect(SettingsColumns.columnCountFor(kSettingsColumnMinWidth * 2, 6), 2);
 
-    // 任何宽度下都不变的两条：列宽不超过上限、总宽不溢出。
-    for (final width in <double>[1000, 1600, 2400, 3200, 4321]) {
+    // 任何宽度下都不变的两条：列宽 × 列数 == 可用宽度（铺满，不居中也不溢出），
+    // 且多列时每列不窄于下限。
+    for (final width in <double>[1000, 1600, 2400, 3200, 4321, 1440, 1500]) {
       final cols = SettingsColumns.columnCountFor(width, 99);
       final colWidth = SettingsColumns.columnWidthFor(width, 99);
-      expect(colWidth, lessThanOrEqualTo(kSettingsColumnMaxWidth + 0.01),
-          reason: '$width 宽时列宽 $colWidth 超过上限');
-      expect(cols * colWidth, lessThanOrEqualTo(width + 0.01),
-          reason: '$width 宽时 $cols 列溢出');
+      expect(cols * colWidth, closeTo(width, 0.01),
+          reason: '$width 宽时 $cols 列没有铺满整行');
       if (cols > 1) {
         expect(colWidth, greaterThanOrEqualTo(kSettingsColumnMinWidth - 0.01),
             reason: '$width 宽时 $cols 列窄于下限');
@@ -107,23 +107,25 @@ void main() {
     expect(wrapped.dy, greaterThan(first.dy));
   });
 
-  testWidgets('列宽被上限封顶时，整组居中而不是靠左', (tester) async {
-    // 子项数少于算出的列数：列宽被上限封顶，右侧出现富余。
+  testWidgets('列数不够填满时：列宽加宽铺满整行，不居中', (tester) async {
+    // 子项数少于算出的列数：列数收被子项数，列宽随之加宽。
     const width = 1600.0;
     await pump(tester, width, 2);
 
     final colWidth = SettingsColumns.columnWidthFor(width, 2);
-    expect(colWidth, closeTo(kSettingsColumnMaxWidth, 0.01),
-        reason: '两项时列宽应被上限封顶');
-    final leftover = width - colWidth * 2;
-    expect(leftover, greaterThan(0), reason: '这个宽度下必须存在富余才测得到居中');
+    expect(colWidth, closeTo(width / 2, 0.01),
+        reason: '两项时应各占半行，而不是封顶后居中');
 
     final a = tester.getTopLeft(find.text('开关 0'));
     final b = tester.getTopLeft(find.text('开关 1'));
-    expect(a.dx, closeTo(leftover / 2 + 16, 0.01),
-        reason: '左端应留出富余的一半，而不是贴着 0');
-    expect(b.dx, closeTo(leftover / 2 + colWidth + 16, 0.01));
+    // 第一列的标题仍落在内容左缘 16（行自带 16 内边距）。
+    expect(a.dx, closeTo(kSettingsTileInset.left, 0.01),
+        reason: '左端不能留白，铺满前提下左缘就是内容基线');
+    expect(b.dx, closeTo(colWidth + kSettingsTileInset.left, 0.01));
     expect(b.dy, a.dy);
+    // 右侧也没有富余：第二行的右缘贴到整行右边。
+    expect(tester.getRect(find.byType(SettingsTile).at(1)).right,
+        closeTo(width, 0.01));
   });
 
   testWidgets('只有一项时退回整行宽，不残留列宽', (tester) async {
