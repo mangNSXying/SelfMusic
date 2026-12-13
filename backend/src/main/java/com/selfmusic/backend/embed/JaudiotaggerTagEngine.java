@@ -11,6 +11,7 @@ import org.jaudiotagger.tag.wav.WavTag;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
+import java.util.Map;
 
 /**
  * RouHim/jaudiotagger 1.4.31 写标签。
@@ -22,8 +23,8 @@ import java.nio.file.Path;
 public class JaudiotaggerTagEngine implements TagEngine {
 
     @Override
-    public Result embed(Path file, String format, String lyrics, Path cover)
-            throws Exception {
+    public Result embed(Path file, String format, String lyrics, Path cover,
+                        Map<String, String> metadata) throws Exception {
         boolean wantLyrics = lyrics != null && !lyrics.isBlank();
         AudioFile audio = AudioFileIO.read(file.toFile());
         Tag tag = audio.getTagOrCreateAndSetDefault();
@@ -34,12 +35,14 @@ public class JaudiotaggerTagEngine implements TagEngine {
                 wav.setID3Tag(id3);
             }
             if (wantLyrics) id3.setField(FieldKey.LYRICS, lyrics);
+            applyMetadata(id3, metadata);
             if (cover != null) {
                 id3.setField(ArtworkFactory.createArtworkFromFile(cover.toFile()));
             }
             audio.setTag(wav);
         } else {
             if (wantLyrics) tag.setField(FieldKey.LYRICS, lyrics);
+            applyMetadata(tag, metadata);
             if (cover != null) {
                 tag.setField(ArtworkFactory.createArtworkFromFile(cover.toFile()));
             }
@@ -47,5 +50,21 @@ public class JaudiotaggerTagEngine implements TagEngine {
         }
         audio.commit();
         return new Result(wantLyrics, cover != null);
+    }
+
+    private static void applyMetadata(Tag tag, Map<String, String> metadata)
+            throws Exception {
+        if (metadata == null) return;
+        put(tag, FieldKey.TITLE, metadata.get("title"));
+        put(tag, FieldKey.ARTIST, metadata.get("artist"));
+        put(tag, FieldKey.ALBUM, metadata.get("album"));
+        put(tag, FieldKey.ALBUM_ARTIST, metadata.get("album_artist"));
+        put(tag, FieldKey.YEAR, metadata.get("year"));
+    }
+
+    private static void put(Tag tag, FieldKey key, String value) throws Exception {
+        if (value != null && !value.isBlank()) {
+            tag.setField(key, value.trim());
+        }
     }
 }

@@ -44,6 +44,7 @@ public class EmbedService {
             String lyrics,
             byte[] cover,
             String coverExt,
+            java.util.Map<String, String> metadata,
             String authHeader,
             String sshHeader,
             String smbHeader) {}
@@ -75,6 +76,7 @@ public class EmbedService {
 
     public Request request(URI origin, String format, Long expectedSize,
                            String lyrics, String coverBase64, String coverMime,
+                           java.util.Map<String, String> metadata,
                            String authHeader, String sshHeader, String smbHeader) {
         String fmt = format == null ? "" : format.trim().toLowerCase();
         if (!FORMATS.contains(fmt)) {
@@ -96,15 +98,19 @@ public class EmbedService {
                 throw new BizException(40001, "封面仅支持 jpeg/png");
             }
         }
-        if ((lyrics == null || lyrics.isBlank()) && cover == null) {
-            throw new BizException(40001, "歌词与封面不能同时为空");
+        java.util.Map<String, String> meta = metadata == null
+                ? java.util.Map.of() : new java.util.LinkedHashMap<>(metadata);
+        meta.values().removeIf(v -> v == null || v.isBlank());
+        if ((lyrics == null || lyrics.isBlank()) && cover == null
+                && meta.isEmpty()) {
+            throw new BizException(40001, "歌词、封面与文本元数据不能同时为空");
         }
         if (expectedSize != null && expectedSize > config.maxBytes()) {
             throw new BizException(41301, "文件超过上限");
         }
         return new Request(origin, fmt, expectedSize,
                 lyrics == null || lyrics.isBlank() ? null : lyrics,
-                cover, ext, authHeader, sshHeader, smbHeader);
+                cover, ext, java.util.Map.copyOf(meta), authHeader, sshHeader, smbHeader);
     }
 
     public void submit(EmbedJob job, Request req) {
@@ -153,7 +159,7 @@ public class EmbedService {
                     Files.write(cover, req.cover());
                 }
                 TagEngine.Result tags = tagEngine.embed(
-                        in, req.format(), req.lyrics(), cover);
+                        in, req.format(), req.lyrics(), cover, req.metadata());
                 if (job.cancelRequested()) {
                     job.cancelled();
                     return;

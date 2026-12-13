@@ -20,8 +20,12 @@ public class EmbedController {
 
     public record CoverPayload(String mime, String data) {}
 
+    public record Metadata(String title, String artist, String album,
+                           String album_artist, String year) {}
+
     public record CreateRequest(String origin, String format, Long expected_size,
-                                String lyrics, CoverPayload cover) {}
+                                String lyrics, CoverPayload cover,
+                                Metadata metadata) {}
 
     private final EmbedService embedService;
     private final EmbedJobRegistry registry;
@@ -52,9 +56,17 @@ public class EmbedController {
         String smbValue = originCrypto.resolve(smb, clientId, "POST", body.origin());
         String coverData = body.cover() == null ? null : body.cover().data();
         String coverMime = body.cover() == null ? null : body.cover().mime();
+        java.util.Map<String, String> meta = new java.util.LinkedHashMap<>();
+        if (body.metadata() != null) {
+            putIfPresent(meta, "title", body.metadata().title());
+            putIfPresent(meta, "artist", body.metadata().artist());
+            putIfPresent(meta, "album", body.metadata().album());
+            putIfPresent(meta, "album_artist", body.metadata().album_artist());
+            putIfPresent(meta, "year", body.metadata().year());
+        }
         EmbedService.Request req = embedService.request(
                 origin, body.format(), body.expected_size(), body.lyrics(),
-                coverData, coverMime, authValue, sshValue, smbValue);
+                coverData, coverMime, meta, authValue, sshValue, smbValue);
         EmbedJob job = registry.create(clientId, idem);
         embedService.submit(job, req);
         return ResponseEntity.status(HttpStatus.ACCEPTED)
@@ -71,6 +83,11 @@ public class EmbedController {
         EmbedJob job = registry.get(id, clientId());
         job.requestCancel();
         return ApiResponse.ok(job.snapshot());
+    }
+
+    private static void putIfPresent(java.util.Map<String, String> map,
+                                     String key, String value) {
+        if (value != null && !value.isBlank()) map.put(key, value);
     }
 
     private static String clientId() {

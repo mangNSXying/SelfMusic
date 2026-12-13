@@ -53,13 +53,23 @@ class JaudiotaggerTagEngineTest {
         for (String fmt : List.of("mp3", "flac", "wav", "aiff", "aifc", "m4a", "mp4")) {
             Path file = work.resolve("out." + fmt);
             Files.copy(work.resolve("base/base." + fmt), file);
-            TagEngine.Result r = engine.embed(file, fmt, LYRICS, cover);
+            TagEngine.Result r = engine.embed(file, fmt, LYRICS, cover, java.util.Map.of(
+                    "title", "标题-" + fmt, "artist", "歌手", "album", "专辑",
+                    "album_artist", "专辑歌手", "year", "2024"));
             assertTrue(r.lyricsEmbedded(), fmt + " lyrics");
             assertTrue(r.coverEmbedded(), fmt + " cover");
             JaudiotaggerVerifier.Verification v = verifier.verify(file, true, true);
             assertTrue(v.lyrics(), fmt + " verify lyrics");
             assertTrue(v.cover(), fmt + " verify cover");
             assertTrue(v.durationSeconds() > 0, fmt + " duration");
+            org.jaudiotagger.audio.AudioFile af =
+                    org.jaudiotagger.audio.AudioFileIO.read(file.toFile());
+            assertEquals("标题-" + fmt,
+                    af.getTag().getFirst(org.jaudiotagger.tag.FieldKey.TITLE),
+                    fmt + " title");
+            assertEquals("歌手",
+                    af.getTag().getFirst(org.jaudiotagger.tag.FieldKey.ARTIST),
+                    fmt + " artist");
         }
     }
 
@@ -74,7 +84,7 @@ class JaudiotaggerTagEngineTest {
         Path file = work.resolve("notag.mp3");
         Files.copy(base, file);
         new JaudiotaggerTagEngine().embed(file, "mp3", LYRICS,
-                work.resolve("cover.jpg"));
+                work.resolve("cover.jpg"), java.util.Map.of());
         new JaudiotaggerVerifier().verify(file, true, true);
     }
 

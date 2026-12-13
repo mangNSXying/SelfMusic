@@ -42,21 +42,48 @@ class TagEmbedResult {
   });
 }
 
-/// 把 [srcPath] 的歌词/封面改写后写入 [dstPath]（两路径必须不同）。
+/// 用户手改过的文本元数据（仅写非空字段；空值保持文件原样）。
+class TagTextMeta {
+  final String? title;
+  final String? artist;
+  final String? album;
+  final String? albumArtist;
+  final int? year;
+  const TagTextMeta({
+    this.title,
+    this.artist,
+    this.album,
+    this.albumArtist,
+    this.year,
+  });
+
+  bool get isEmpty =>
+      (title == null || title!.isEmpty) &&
+      (artist == null || artist!.isEmpty) &&
+      (album == null || album!.isEmpty) &&
+      (albumArtist == null || albumArtist!.isEmpty) &&
+      year == null;
+}
+
+/// 把 [srcPath] 的歌词/封面/文本元数据改写后写入 [dstPath]（两路径必须不同）。
 ///
-/// [lyrics]/[coverBytes] 至少其一非空；封面须通过 [isCompleteImageBytes]。
+/// [lyrics]/[coverBytes]/[text] 至少其一非空；封面须通过 [isCompleteImageBytes]。
 /// 不支持的容器/版本抛 [UnsupportedError]，内容非法抛 [StateError]。
 Future<TagEmbedResult> embedAudioTags({
   required String srcPath,
   required String dstPath,
   String? lyrics,
   Uint8List? coverBytes,
+  TagTextMeta? text,
   String? format,
 }) async {
   final lyric = lyrics?.trim();
   Uint8List? cover = coverBytes;
-  if ((lyric == null || lyric.isEmpty) && (cover == null || cover.isEmpty)) {
-    throw StateError('歌词与封面均为空，不嵌入');
+  final textMeta = (text != null && !text.isEmpty) ? text : null;
+  if ((lyric == null || lyric.isEmpty) &&
+      (cover == null || cover.isEmpty) &&
+      textMeta == null) {
+    throw StateError('歌词、封面与文本元数据均为空，不嵌入');
   }
   if (cover != null && cover.isNotEmpty && !isCompleteImageBytes(cover)) {
     throw StateError('封面字节不完整（疑似截断/非图片），拒绝嵌入');
@@ -66,18 +93,18 @@ Future<TagEmbedResult> embedAudioTags({
       .toLowerCase();
   switch (fmt) {
     case 'mp3':
-      return _embedMp3(srcPath, dstPath, lyric, cover);
+      return _embedMp3(srcPath, dstPath, lyric, cover, textMeta);
     case 'flac':
-      return _embedFlac(srcPath, dstPath, lyric, cover);
+      return _embedFlac(srcPath, dstPath, lyric, cover, textMeta);
     case 'wav':
-      return _embedRiff(srcPath, dstPath, lyric, cover, be: false);
+      return _embedRiff(srcPath, dstPath, lyric, cover, textMeta, be: false);
     case 'aiff':
     case 'aif':
     case 'aifc':
-      return _embedRiff(srcPath, dstPath, lyric, cover, be: true);
+      return _embedRiff(srcPath, dstPath, lyric, cover, textMeta, be: true);
     case 'm4a':
     case 'mp4':
-      return _embedM4a(srcPath, dstPath, lyric, cover);
+      return _embedM4a(srcPath, dstPath, lyric, cover, textMeta);
     default:
       throw UnsupportedError('不支持内嵌的格式：$fmt');
   }
@@ -193,6 +220,11 @@ _Id3Tag? _parseId3Tag(Uint8List tag) {
   return _Id3Tag(major, flags & 0x10, Uint8List.fromList(ext), frames);
 }
 
+Uint8List _textFrameBody(String value) => Uint8List.fromList([
+      0x03, // UTF-8
+      ...utf8.encode(value),
+    ]);
+
 Uint8List _usltFrameBody(String lyrics) => Uint8List.fromList([
       0x03, // UTF-8
       ...'eng'.codeUnits, // language
@@ -246,8 +278,8 @@ Uint8List _buildId3Tag(
 
 // ---------- MP3 ----------
 
-Future<TagEmbedResult> _embedMp3(
-    String src, String dst, String? lyrics, Uint8List? cover) async {
+Future<TagEmbedResult> _embedMp3(String src, String dst, String? lyrics,
+    Uint8List? cover, TagTextMeta? text) async {
   final srcFile = File(src);
   final raf = await srcFile.open();
   int audioStart = 0;
@@ -279,10 +311,27 @@ Future<TagEmbedResult> _embedMp3(
     await raf.close();
   }
   final major = old?.major ?? 3; // 无 tag 时默认写 v2.3（兼容车机）
+  final textIds = <String>{};
+  if (text != null) {
+    textIds.addAll(['TIT2', 'TPE1', 'TALB', 'TPE2', 'TYER', 'TDRC']);
+  }
   final kept = [
     for (final f in (old?.frames ?? const <_Id3Frame>[]))
-      if (f.id != 'USLT' && f.id != 'APIC') f,
+      if (f.id != 'USLT' && f.id != 'APIC' && !textIds.contains(f.id)) f,
   ];
+  if (text != null) {
+    void put(String id, String? value) {
+      if (value != null && value.trim().isNotEmpty) {
+        kept.add(_Id3Frame(id, _textFrameBody(value.trim())));
+      }
+    }
+
+    put('TIT2', text.title);
+    put('TPE1', text.artist);
+    put('TALB', text.album);
+    put('TPE2', text.albumArtist);
+    if (text.year != null) put('TYER', '${text.year}');
+  }
   var lyricOk = false, coverOk = false;
   if (lyrics != null && lyrics.isNotEmpty) {
     kept.add(_Id3Frame('USLT', _usltFrameBody(lyrics)));
@@ -615,8 +664,8 @@ Future<({int flacStart, Uint8List? id3Tag})> _locateFlac(
   throw StateError('前置 ID3 标签之后未找到 FLAC 数据');
 }
 
-Future<TagEmbedResult> _embedFlac(
-    String src, String dst, String? lyrics, Uint8List? cover) async {
+Future<TagEmbedResult> _embedFlac(String src, String dst, String? lyrics,
+    Uint8List? cover, TagTextMeta? text) async {
   final raf = await File(src).open();
   final fileLen = await raf.length();
   final types = <int>[];
@@ -701,13 +750,32 @@ Future<TagEmbedResult> _embedFlac(
       keptOthers.add(MapEntry(t, b));
     }
   }
+  final textKeys = <String>{};
+  if (text != null) {
+    textKeys.addAll(['TITLE', 'ARTIST', 'ALBUM', 'ALBUMARTIST', 'DATE', 'YEAR']);
+  }
   final newEntries = <Uint8List>[];
   final keys = <String>{};
   for (final e in vcEntries) {
     if (lyrics != null && lyrics.isNotEmpty && _isLyricKey(e)) continue;
-    newEntries.add(e);
     final key = _vorbisEntryKey(e);
+    if (textKeys.contains(key)) continue;
+    newEntries.add(e);
     if (key.isNotEmpty) keys.add(key);
+  }
+  if (text != null) {
+    void put(String key, String? value) {
+      if (value != null && value.trim().isNotEmpty) {
+        newEntries.add(Uint8List.fromList(utf8.encode('$key=${value.trim()}')));
+        keys.add(key);
+      }
+    }
+
+    put('TITLE', text.title);
+    put('ARTIST', text.artist);
+    put('ALBUM', text.album);
+    put('ALBUMARTIST', text.albumArtist);
+    if (text.year != null) put('DATE', '${text.year}');
   }
   bool hasLyricKey() => keys.any((k) =>
       k == 'LYRICS' || k == 'UNSYNCEDLYRICS' || k == 'UNSYNCED LYRICS' ||
@@ -785,8 +853,8 @@ class _RiffChunk {
   _RiffChunk(this.id, this.size, this.body, this.fileOffset);
 }
 
-Future<TagEmbedResult> _embedRiff(
-    String src, String dst, String? lyrics, Uint8List? cover,
+Future<TagEmbedResult> _embedRiff(String src, String dst, String? lyrics,
+    Uint8List? cover, TagTextMeta? text,
     {required bool be}) async {
   final raf = await File(src).open();
   final fileLen = await raf.length();
@@ -831,6 +899,10 @@ Future<TagEmbedResult> _embedRiff(
     }
     final tailStart = pos; // 已解析末端（截断残留起点）
     // 旧 ID3 块解析（文本帧沿用）
+    final textIds = <String>{};
+    if (text != null) {
+      textIds.addAll(['TIT2', 'TPE1', 'TALB', 'TPE2', 'TYER', 'TDRC']);
+    }
     final kept = <_Id3Frame>[];
     for (final c in chunks) {
       final idStr = String.fromCharCodes(c.id);
@@ -839,10 +911,26 @@ Future<TagEmbedResult> _embedRiff(
         if (tag != null) {
           kept.addAll([
             for (final f in tag.frames)
-              if (f.id != 'USLT' && f.id != 'APIC') f,
+              if (f.id != 'USLT' &&
+                  f.id != 'APIC' &&
+                  !textIds.contains(f.id))
+                f,
           ]);
         }
       }
+    }
+    if (text != null) {
+      void put(String id, String? value) {
+        if (value != null && value.trim().isNotEmpty) {
+          kept.add(_Id3Frame(id, _textFrameBody(value.trim())));
+        }
+      }
+
+      put('TIT2', text.title);
+      put('TPE1', text.artist);
+      put('TALB', text.album);
+      put('TPE2', text.albumArtist);
+      if (text.year != null) put('TYER', '${text.year}');
     }
     var lyricOk = false, coverOk = false;
     if (lyrics != null && lyrics.isNotEmpty) {
@@ -852,6 +940,24 @@ Future<TagEmbedResult> _embedRiff(
     if (cover != null && cover.isNotEmpty) {
       kept.add(_Id3Frame('APIC', _apicFrameBody(cover, _coverMime(cover))));
       coverOk = true;
+    }
+    // AIFF/AIFC 的标准 NAME/AUTH 文本块优先级高于尾部 ID3：写文本时要一并
+    // 替换，否则读侧仍显示旧标题/歌手。
+    final textChunks = <Uint8List>[];
+    if (be && text != null) {
+      void textChunk(String id, String? value) {
+        if (value == null || value.trim().isEmpty) return;
+        final body = utf8.encode(value.trim());
+        final b = BytesBuilder()
+          ..add(id.codeUnits)
+          ..add(_be32Bytes(body.length))
+          ..add(body);
+        if (body.length & 1 != 0) b.add([0]);
+        textChunks.add(b.takeBytes());
+      }
+
+      textChunk('NAME', text.title);
+      textChunk('AUTH', text.artist);
     }
     // RIFF/AIFF 块统一写 ID3v2.3（大写 `ID3 ` 块名，与 mutagen AIFF 对齐）。
     final tag = _buildId3Tag(3, 0, Uint8List(0), kept);
@@ -867,9 +973,13 @@ Future<TagEmbedResult> _embedRiff(
     for (final c in chunks) {
       final idStr = String.fromCharCodes(c.id);
       if (idStr == 'id3 ' || idStr == 'ID3 ') continue; // 旧块删除
+      if (be && text != null && (idStr == 'NAME' || idStr == 'AUTH' || idStr == 'ANNO')) continue;
       total += 8 + c.size + (c.size & 1);
     }
     total += newId3Bytes.length + (fileLen - tailStart);
+    for (final t in textChunks) {
+      total += t.length;
+    }
     final outSink = File(dst).openWrite();
     try {
       outSink.add(hdr.sublist(0, 4));
@@ -879,6 +989,7 @@ Future<TagEmbedResult> _embedRiff(
       for (final c in chunks) {
         final idStr = String.fromCharCodes(c.id);
         if (idStr == 'id3 ' || idStr == 'ID3 ') continue;
+        if (be && text != null && (idStr == 'NAME' || idStr == 'AUTH' || idStr == 'ANNO')) continue;
         outSink.add(c.id);
         outSink.add(be ? _be32Bytes(c.size) : _le32Bytes(c.size));
         if (c.body != null) {
@@ -888,6 +999,9 @@ Future<TagEmbedResult> _embedRiff(
           await _pipeRange(inRaf, outSink, c.fileOffset + 8, c.size);
           if (c.size & 1 != 0) outSink.add([0]);
         }
+      }
+      for (final t in textChunks) {
+        outSink.add(t);
       }
       outSink.add(newId3Bytes);
       if (tailStart < fileLen) {
@@ -1016,8 +1130,8 @@ int _fixStco(Uint8List moov, int delta) {
   return fixed;
 }
 
-Future<TagEmbedResult> _embedM4a(
-    String src, String dst, String? lyrics, Uint8List? cover) async {
+Future<TagEmbedResult> _embedM4a(String src, String dst, String? lyrics,
+    Uint8List? cover, TagTextMeta? text) async {
   if (cover != null && cover.isNotEmpty) {
     final m = _coverMime(cover);
     if (m != 'image/jpeg' && m != 'image/png') {
@@ -1076,12 +1190,32 @@ Future<TagEmbedResult> _embedM4a(
     final items = _mp4Boxes(moov, ilst.bodyStart, ilst.end);
     final dropLyric = lyrics != null && lyrics.isNotEmpty;
     final dropCover = cover != null && cover.isNotEmpty;
+    final dropText = text != null
+        ? {'©nam', '©ART', '©alb', 'aART', '©day'}
+        : const <String>{};
     final kept = <Uint8List>[];
     for (final it in items) {
       if (it.header != 8) throw UnsupportedError('largesize item 不支持');
       if (dropLyric && it.type == '©lyr') continue;
       if (dropCover && it.type == 'covr') continue;
+      if (dropText.contains(it.type)) continue;
       kept.add(Uint8List.sublistView(moov, it.offset, it.end));
+    }
+    if (text != null) {
+      void put(String type, String? value) {
+        if (value != null && value.trim().isNotEmpty) {
+          kept.add(Uint8List.fromList(_mp4Item(
+              type,
+              _mp4DataBox(
+                  Uint8List.fromList(utf8.encode(value.trim())), 1))));
+        }
+      }
+
+      put('©nam', text.title);
+      put('©ART', text.artist);
+      put('©alb', text.album);
+      put('aART', text.albumArtist);
+      if (text.year != null) put('©day', '${text.year}');
     }
     var lyricOk = false, coverOk = false;
     final lyricText =

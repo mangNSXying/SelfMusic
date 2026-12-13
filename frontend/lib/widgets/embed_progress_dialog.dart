@@ -63,6 +63,7 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
   String? _target;
   bool _hasLyrics = false;
   bool _hasCover = false;
+  bool _hasText = false;
   int _fileSize = 0;
   bool _isLocal = false;
   bool _useServer = false;
@@ -93,7 +94,8 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
                 api: direct.api,
                 cache: direct.cache);
         final content = await svc.embeddableContent(widget.song);
-        final useServer = content == null
+        final text = svc.editableText(widget.song);
+        final useServer = (content == null && text == null)
             ? false
             : await svc.canUseServer(widget.song, src);
         if (!mounted) return;
@@ -103,9 +105,12 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
           _target = src.displayPath(widget.song);
           _hasLyrics = content?.lyrics != null;
           _hasCover = content?.coverBytes != null;
+          _hasText = text != null;
           _fileSize = widget.song.fileSize;
           _isLocal = src.kind == SourceKind.local;
-          if (content == null) _denyReason = '没有可嵌入的内容（歌词与封面均无）';
+          if (content == null && text == null) {
+            _denyReason = '没有可嵌入的内容（歌词/封面/元数据均为空）';
+          }
         });
         if (_denyReason != null) {
           if (widget.autoStart) {
@@ -285,6 +290,11 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
         const SizedBox(height: kSpace4),
         Row(
           children: [
+            Icon(_hasText ? Icons.check : Icons.close,
+                size: 18, color: _hasText ? Colors.green : cs.outline),
+            const SizedBox(width: kSpace4),
+            const Text('元数据'),
+            const SizedBox(width: kSpace16),
             Icon(_hasLyrics ? Icons.check : Icons.close,
                 size: 18, color: _hasLyrics ? Colors.green : cs.outline),
             const SizedBox(width: kSpace4),

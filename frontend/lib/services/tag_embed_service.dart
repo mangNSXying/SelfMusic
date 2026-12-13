@@ -102,6 +102,21 @@ class TagEmbedService {
     } catch (_) {}
   }
 
+  /// 用户手改过的文本元数据（仅非空字段；未手改返回 null）。
+  TagTextMeta? editableText(Song song) {
+    if (!index.isUserEdited(song.sourceKey, song.sourceRef)) return null;
+    final fresh =
+        index.songByRef(song.sourceKey, song.sourceRef) ?? song;
+    final text = TagTextMeta(
+      title: fresh.title,
+      artist: fresh.artist,
+      album: fresh.albumName,
+      albumArtist: fresh.albumArtist,
+      year: fresh.year,
+    );
+    return text.isEmpty ? null : text;
+  }
+
   static String parentOf(String ref) => refParent(ref);
 
   static String leafOf(String ref) => refLeaf(ref);
@@ -160,12 +175,15 @@ class TagEmbedService {
     if (!song.isDirect) throw StateError('服务端歌曲没有文件，无法嵌入');
     if (!src.supportsWrite) throw StateError('该源不支持写入，无法嵌入');
     final content = await embeddableContent(song);
-    if (content == null) {
-      throw StateError('没有可嵌入的内容（歌词与封面均无）');
+    final text = editableText(song);
+    if (content == null && text == null) {
+      throw StateError('没有可嵌入的内容（歌词/封面/文本元数据均为空）');
     }
     final isLocal = src.kind == SourceKind.local;
 
-    if (await _alreadyEmbedded(src, song, content, isLocal: isLocal)) {
+    if (content != null &&
+        text == null &&
+        await _alreadyEmbedded(src, song, content, isLocal: isLocal)) {
       onProgress?.call(EmbedPhase.verifying, null);
       onProgress?.call(EmbedPhase.cleaning, null);
       return;
@@ -173,7 +191,7 @@ class TagEmbedService {
 
     if (!isLocal && settings.serverEmbedEnabled && api != null) {
       try {
-        await _serverEmbed(song, src, content,
+        await _serverEmbed(song, src, content, text,
             onProgress: onProgress, shouldAbort: shouldAbort,
             beforeWrite: beforeWrite);
         return;
@@ -243,8 +261,9 @@ class TagEmbedService {
         srcPath: tmpIn,
         dstPath: tmpOut,
         format: formatOf(song),
-        lyrics: content.lyrics,
-        coverBytes: content.coverBytes,
+        lyrics: content?.lyrics,
+        coverBytes: content?.coverBytes,
+        text: text,
       );
       // ---- 3. 验（读侧全路径重读 tmp 产物）
       onProgress?.call(EmbedPhase.verifying, null);
@@ -401,7 +420,8 @@ class TagEmbedService {
   Future<void> _serverEmbed(
     Song song,
     MusicSource src,
-    ({String? lyrics, Uint8List? coverBytes}) content, {
+    ({String? lyrics, Uint8List? coverBytes})? content,
+    TagTextMeta? text, {
     EmbedProgressCallback? onProgress,
     bool Function()? shouldAbort,
     Future<void> Function()? beforeWrite,
@@ -413,13 +433,13 @@ class TagEmbedService {
     final cap = await _serverCapability();
     if (!_capAllows(cap, song, src)) throw const _ServerSkipped();
 
-    final cover = content.coverBytes;
+    final cover = content?.coverBytes;
     String? mime;
     if (cover != null) {
       mime = _coverMime(cover);
       if (mime == null) throw const _ServerSkipped();
     }
-    final lyrics = content.lyrics;
+    final lyrics = content?.lyrics;
     final digest = sha256.convert(utf8.encode(
         '${song.sourceKey}|${song.sourceRef}|${lyrics ?? ''}|${cover == null ? '' : sha256.convert(cover)}'));
     final idem = digest.toString();
@@ -432,6 +452,15 @@ class TagEmbedService {
       if (lyrics != null) 'lyrics': lyrics,
       if (cover != null)
         'cover': {'mime': mime, 'data': base64Encode(cover)},
+      if (text != null)
+        'metadata': {
+          if (text.title?.isNotEmpty ?? false) 'title': text.title,
+          if (text.artist?.isNotEmpty ?? false) 'artist': text.artist,
+          if (text.album?.isNotEmpty ?? false) 'album': text.album,
+          if (text.albumArtist?.isNotEmpty ?? false)
+            'album_artist': text.albumArtist,
+          if (text.year != null) 'year': text.year,
+        },
     };
 
     if (shouldAbort?.call() ?? false) {
@@ -478,7 +507,7 @@ class TagEmbedService {
         try {
           await cache?.deleteSongCache(src, song);
         } catch (_) {}
-        return;
+          return;
       }
       if (state == 'failed') {
         final err = (job['error'] as Map?)?['message']?.toString();

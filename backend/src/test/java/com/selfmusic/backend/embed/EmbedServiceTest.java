@@ -71,7 +71,9 @@ class EmbedServiceTest {
                 URI.create("http://127.0.0.1:" + port + "/music/a.mp3"),
                 "mp3", (long) original.length, LYRICS,
                 Base64.getEncoder().encodeToString(Files.readAllBytes(cover)),
-                "image/jpeg", "Basic x", null, null);
+                "image/jpeg",
+                java.util.Map.of("title", "服务端标题", "artist", "服务端歌手"),
+                "Basic x", null, null);
         service.submit(job, req);
 
         long deadline = System.currentTimeMillis() + 15_000;
@@ -93,6 +95,11 @@ class EmbedServiceTest {
                 new JaudiotaggerVerifier().verify(check, true, true);
         assertTrue(v.lyrics());
         assertTrue(v.cover());
+        var af = org.jaudiotagger.audio.AudioFileIO.read(check.toFile());
+        assertEquals("服务端标题", af.getTag()
+                .getFirst(org.jaudiotagger.tag.FieldKey.TITLE));
+        assertEquals("服务端歌手", af.getTag()
+                .getFirst(org.jaudiotagger.tag.FieldKey.ARTIST));
     }
 
     private void handle(HttpExchange ex) throws IOException {

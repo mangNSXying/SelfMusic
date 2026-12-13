@@ -419,6 +419,38 @@ class LocalIndex {
     });
   }
 
+  /// 该行是否被用户手改过（标题/歌手/专辑等文本字段受保护）。
+  bool isUserEdited(String sourceKey, String songRef) {
+    final rows = _db!.select(
+        'SELECT user_edited FROM idx_songs WHERE source_key=? AND ref=?',
+        [sourceKey, songRef]);
+    return rows.isNotEmpty && (rows.first['user_edited'] as int? ?? 0) == 1;
+  }
+
+  /// 扫描记录的远端文件 mtime（秒；未知 0）。
+  int songMtime(String sourceKey, String songRef) {
+    final rows = _db!.select(
+        'SELECT mtime FROM idx_songs WHERE source_key=? AND ref=?',
+        [sourceKey, songRef]);
+    return rows.isEmpty ? 0 : (rows.first['mtime'] as int? ?? 0);
+  }
+
+  /// 用户最后一次手改文本元数据的时间（ms；未改过 0）。
+  int metaEditedAt(String sourceKey, String songRef) {
+    final rows = _db!.select(
+        'SELECT meta_edited_at FROM idx_songs WHERE source_key=? AND ref=?',
+        [sourceKey, songRef]);
+    return rows.isEmpty ? 0 : (rows.first['meta_edited_at'] as int? ?? 0);
+  }
+
+  /// 歌词记录最后更新时间（ms；无记录 0）。
+  int lyricsUpdatedAt(String sourceKey, String songRef) {
+    final rows = _db!.select(
+        'SELECT updated_at FROM song_lyrics WHERE source_key=? AND ref=?',
+        [sourceKey, songRef]);
+    return rows.isEmpty ? 0 : (rows.first['updated_at'] as int? ?? 0);
+  }
+
   /// 播放懒补全：把播放时解析出的额外元数据（标题/歌手/专辑/专辑歌手/时长/流派/
   /// 曲目/年份/封面）回填，并标记已读（后台不再重复扫描）。
   /// 用户手改过的行（user_edited=1）不回写文本字段，只补技术字段。

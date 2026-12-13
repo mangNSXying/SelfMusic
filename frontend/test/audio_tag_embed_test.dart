@@ -375,4 +375,50 @@ void main() {
       throwsA(isA<UnsupportedError>()),
     );
   });
+  test('文本元数据写入五种容器', () async {
+    final samples = <String, String>{
+      'mp3': '山本希望 - キズナヒトツ (一份羁绊).mp3',
+      'flac': '周杰伦 - 发如雪.flac',
+      'wav': '01 スタートリップ.wav',
+      'aiff': 'test-audio-aiff-16bit-44khz.aiff',
+      'm4a': 'test-audio-alac-16bit-44khz.m4a',
+    };
+    const text = TagTextMeta(
+      title: '新标题',
+      artist: '新歌手',
+      album: '新专辑',
+      albumArtist: '新专辑歌手',
+      year: 2026,
+    );
+    for (final e in samples.entries) {
+      final src = await _copyToTemp(e.value);
+      final dst = '$src.text.${e.key}';
+      await embedAudioTags(
+        srcPath: src,
+        dstPath: dst,
+        text: text,
+        format: e.key,
+      );
+      final after = await _readBack(dst, e.key);
+      expect(after, isNotNull, reason: e.key);
+      expect(after!.title, '新标题', reason: e.key);
+      expect(after.artist, '新歌手', reason: e.key);
+      expect(after.album, '新专辑', reason: e.key);
+      expect(after.albumArtist, '新专辑歌手', reason: e.key);
+      expect(after.year, 2026, reason: e.key);
+    }
+  });
+
+  test('仅文本元数据也可内嵌', () async {
+    final src = await _copyToTemp('山本希望 - キズナヒトツ (一份羁绊).mp3');
+    final dst = '$src.text-only.mp3';
+    await embedAudioTags(
+      srcPath: src,
+      dstPath: dst,
+      text: const TagTextMeta(title: '只有标题'),
+    );
+    final after = await _readBack(dst, 'mp3');
+    expect(after?.title, '只有标题');
+  });
+
 }
