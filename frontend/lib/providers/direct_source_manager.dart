@@ -406,6 +406,8 @@ class DirectSourceManager extends ChangeNotifier {
   }
 
   /// 关联后端接入点（同步/配对用；未配置时同步全跳）。
+  ApiClient? get api => _api;
+
   void attachApi(ApiClient api) {
     _api = api;
     unawaited(_bootstrapSourceSync());
@@ -2674,7 +2676,12 @@ class DirectSourceManager extends ChangeNotifier {
                 !TagEmbedService.supportsFormat(song)) {
               break;
             }
-            await TagEmbedService(index: index, settings: settings).embedSong(
+            await TagEmbedService(
+                    index: index,
+                    settings: settings,
+                    api: api,
+                    cache: cache)
+                .embedSong(
               song,
               src,
               // 下载/改标签期间用户切回本曲：写盘前放弃，避免改正在播放的文件。

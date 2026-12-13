@@ -33,6 +33,7 @@ import 'data/local/syncable_settings.dart';
 import 'providers/auth_provider.dart';
 import 'providers/library_provider.dart';
 import 'providers/direct_source_manager.dart';
+import 'services/tag_embed_service.dart';
 import 'providers/playlists_provider.dart';
 import 'providers/player_provider.dart';
 import 'providers/navigation_provider.dart';
@@ -317,6 +318,7 @@ Future<void> main() async {
       // Windows 冷启动恢复最大化：必须等首帧（详见 DesktopWindowState.restore）。
       unawaited(DesktopWindowState.instance.applyDeferredMaximize());
       direct.attachApi(api); // 内部补发存量 source.create（有服务器才发）
+      unawaited(TagEmbedService.cleanupTempFiles());
       artistResolver.start();
       sync.start();
       // 服务端设置慢阶段（A）：配对密钥安全存储读 + 明文迁移。此时插件已预热，

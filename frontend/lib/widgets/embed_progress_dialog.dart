@@ -86,7 +86,11 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
     } else {
       try {
         final svc =
-            TagEmbedService(index: direct.index, settings: direct.settings);
+            TagEmbedService(
+                index: direct.index,
+                settings: direct.settings,
+                api: direct.api,
+                cache: direct.cache);
         final content = await svc.embeddableContent(widget.song);
         if (!mounted) return;
         setState(() {
@@ -136,7 +140,11 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
       final src = direct.sourceByKey(widget.song.sourceKey);
       if (src == null) throw StateError('播放源不在本机');
       final svc =
-          TagEmbedService(index: direct.index, settings: direct.settings);
+          TagEmbedService(
+              index: direct.index,
+              settings: direct.settings,
+              api: direct.api,
+              cache: direct.cache);
       await svc.embedSong(
         widget.song,
         src,

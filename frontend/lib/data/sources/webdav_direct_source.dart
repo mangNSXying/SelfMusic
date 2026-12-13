@@ -289,14 +289,15 @@ class WebdavDirectSource extends MusicSource {
 
   /// 代理鉴权头（`X-Origin-Auth: Basic …`，无用户时空）。
   @override
-  Future<Map<String, String>> proxyAuthHeaders(Song song) async {
+  Future<Map<String, String>> proxyAuthHeaders(Song song,
+      {String method = 'GET'}) async {
     final basic = _basicAuthHeaders()?['Authorization'];
     if (basic == null || basic.isEmpty) return const {};
     final origin = proxyOrigin(song);
     if (origin == null) return const {};
     final value = envelope == null
         ? basic
-        : await envelope!.wrap(value: basic, method: 'GET', origin: origin);
+        : await envelope!.wrap(value: basic, method: method, origin: origin);
     return {'X-Origin-Auth': value};
   }
 

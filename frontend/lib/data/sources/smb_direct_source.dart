@@ -285,13 +285,14 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
 
   /// 代理鉴权头（`X-Origin-Smb` 信封；匿名源用户与密码双空）。
   @override
-  Future<Map<String, String>> proxyAuthHeaders(Song song) async {
+  Future<Map<String, String>> proxyAuthHeaders(Song song,
+      {String method = 'GET'}) async {
     final raw = buildSmbEnvelope(username: username, password: password);
     final origin = proxyOrigin(song);
     if (origin == null) return const {};
     final value = envelope == null
         ? raw
-        : await envelope!.wrap(value: raw, method: 'GET', origin: origin);
+        : await envelope!.wrap(value: raw, method: method, origin: origin);
     return {'X-Origin-Smb': value};
   }
 

@@ -7,12 +7,16 @@
 /// PUT 失败/复验失败用本地 .bak 还原。
 library;
 
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../data/local/app_settings.dart';
+import '../data/local/cache_manager.dart';
 import '../data/local/audio_metadata.dart';
 import '../data/local/audio_tag_writer.dart';
 import '../data/local/local_index.dart';
@@ -20,6 +24,7 @@ import '../data/sources/music_source.dart';
 import '../models/song.dart';
 import '../utils/media_kinds.dart';
 import '../utils/source_ref.dart';
+import 'api_client.dart';
 import 'online_meta/online_meta_service.dart';
 
 /// 嵌入阶段（进度对话框展示用）。
@@ -42,8 +47,15 @@ typedef EmbedProgressCallback = void Function(
 class TagEmbedService {
   final LocalIndex index;
   final AppSettings settings;
+  final ApiClient? api;
+  final CacheManager? cache;
 
-  TagEmbedService({required this.index, required this.settings});
+  TagEmbedService({
+    required this.index,
+    required this.settings,
+    this.api,
+    this.cache,
+  });
 
   /// 该歌是否有可嵌入内容（DB 歌词非空，或封面文件存在且完整）。
   /// 返回 null 表示无内容。
@@ -68,6 +80,28 @@ class TagEmbedService {
     return (lyrics: lyrics, coverBytes: cover);
   }
 
+  /// 启动清理：进程被杀留下的 `.selfmusic-embed-*` 超过 1 小时即删。
+  static Future<void> cleanupTempFiles() async {
+    try {
+      final dir = Directory.systemTemp;
+      final cutoff = DateTime.now().subtract(const Duration(hours: 1));
+      await for (final e in dir.list(followLinks: false)) {
+        final name = p.basename(e.path);
+        if (!name.startsWith('.selfmusic-embed-')) continue;
+        try {
+          final stat = await e.stat();
+          if (stat.modified.isBefore(cutoff)) {
+            if (e is File) {
+              await e.delete();
+            } else if (e is Directory) {
+              await e.delete(recursive: true);
+            }
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   static String parentOf(String ref) => refParent(ref);
 
   static String leafOf(String ref) => refLeaf(ref);
@@ -76,7 +110,38 @@ class TagEmbedService {
   /// （PUT 一旦发起不再中断，取消在整传完成后还原处理）。
   /// [beforeWrite] 在**触碰源文件之前**（本地 rename / 远端 PUT 前）等待，
   /// 供调用方暂停正在播放的同曲；恢复由调用方在流程结束后自行处理。
+  static final Map<String, Future<void>> _running = {};
+
+  /// 同曲串行：两次保存/两个入口同时改同一文件时，后一次等前一次收尾。
   Future<void> embedSong(
+    Song song,
+    MusicSource src, {
+    EmbedProgressCallback? onProgress,
+    bool Function()? shouldAbort,
+    Future<void> Function()? beforeWrite,
+  }) {
+    final key = '${song.sourceKey}|${song.sourceRef}';
+    final previous = _running[key];
+    final gate = Completer<void>();
+    _running[key] = gate.future;
+    Future<void> run() async {
+      try {
+        if (previous != null) await previous;
+        await _embedSongUnlocked(song, src,
+            onProgress: onProgress,
+            shouldAbort: shouldAbort,
+            beforeWrite: beforeWrite);
+      } finally {
+        gate.complete();
+        if (identical(_running[key], gate.future)) {
+          _running.remove(key);
+        }
+      }
+    }
+    return run();
+  }
+
+  Future<void> _embedSongUnlocked(
     Song song,
     MusicSource src, {
     EmbedProgressCallback? onProgress,
@@ -97,6 +162,20 @@ class TagEmbedService {
     }
     final isLocal = src.kind == SourceKind.local;
 
+    if (!isLocal && settings.serverEmbedEnabled && api != null) {
+      try {
+        await _serverEmbed(song, src, content,
+            onProgress: onProgress, shouldAbort: shouldAbort,
+            beforeWrite: beforeWrite);
+        return;
+      } on _ServerSkipped {
+        // 服务端不支持/超限：回落本机内嵌。
+      } on _ServerFailed catch (e) {
+        if (e.wrote) throw StateError(e.message);
+        // 写回前的失败同样回落本机。
+      }
+    }
+
     // 工作目录：本地用目标同目录（rename 原子性要求同 fs），远端用系统 tmp。
     final stageDir = isLocal
         ? p.dirname(await _requireLocalPath(src, song))
@@ -104,36 +183,49 @@ class TagEmbedService {
     final stamp = DateTime.now().millisecondsSinceEpoch;
     final tmpIn = p.join(stageDir, '.selfmusic-embed-$stamp-in.tmp');
     final tmpOut = p.join(stageDir, '.selfmusic-embed-$stamp-out.tmp');
-    final bak = p.join(stageDir, '.selfmusic-embed-$stamp.bak');
     try {
-      // ---- 1. 取原文件 + 备份
+      // ---- 1. 取原文件（tmpIn 同时就是远端回滚备份）
       if (isLocal) {
         final orig = await _requireLocalPath(src, song);
-        await File(orig).copy(bak);
         await File(orig).copy(tmpIn);
       } else {
-        onProgress?.call(EmbedPhase.downloading, 0);
-        final opened = await src.open(song);
-        final total = opened.totalLength ?? song.fileSize;
-        final sink = File(tmpIn).openWrite();
-        var got = 0;
-        try {
-          await for (final chunk in opened.stream) {
-            checkAborted();
-            sink.add(chunk);
-            got += chunk.length;
-            if (total > 0) {
-              onProgress?.call(
-                  EmbedPhase.downloading, (got / total).clamp(0.0, 1.0));
+        var usedCache = false;
+        final cached = await src.cachedFilePath(song);
+        if (cached != null) {
+          try {
+            final f = File(cached);
+            final len = await f.length();
+            if (await f.exists() &&
+                (song.fileSize <= 0 || len == song.fileSize)) {
+              await f.copy(tmpIn);
+              usedCache = true;
+              onProgress?.call(EmbedPhase.downloading, 1);
             }
+          } catch (_) {}
+        }
+        if (!usedCache) {
+          onProgress?.call(EmbedPhase.downloading, 0);
+          final opened = await src.open(song);
+          final total = opened.totalLength ?? song.fileSize;
+          final sink = File(tmpIn).openWrite();
+          var got = 0;
+          try {
+            await for (final chunk in opened.stream) {
+              checkAborted();
+              sink.add(chunk);
+              got += chunk.length;
+              if (total > 0) {
+                onProgress?.call(
+                    EmbedPhase.downloading, (got / total).clamp(0.0, 1.0));
+              }
+            }
+          } finally {
+            await sink.close();
           }
-        } finally {
-          await sink.close();
+          if (total > 0 && got < total) {
+            throw StateError('下载被截断（$got/$total 字节），已放弃');
+          }
         }
-        if (total > 0 && got < total) {
-          throw StateError('下载被截断（$got/$total 字节），已放弃');
-        }
-        await File(tmpIn).copy(bak);
       }
       checkAborted();
       // ---- 2. 改
@@ -160,35 +252,34 @@ class TagEmbedService {
         onProgress?.call(EmbedPhase.uploading, 0);
         final parent = parentOf(song.sourceRef);
         final leaf = leafOf(song.sourceRef);
-        final bytes = await File(tmpOut).readAsBytes();
+        final outFile = File(tmpOut);
+        final length = await outFile.length();
         var sent = 0;
         // PUT 一旦发起就不得中途掐断（半截上传会给源站留坏文件且无法
         // 事后还原）；取消请求在整传完成后统一处理：回传备份还原。
         Stream<List<int>> chunks() async* {
-          while (sent < bytes.length) {
-            final n = (bytes.length - sent) < 1048576
-                ? bytes.length - sent
-                : 1048576;
-            yield bytes.sublist(sent, sent + n);
-            sent += n;
+          await for (final chunk in outFile.openRead()) {
+            sent += chunk.length;
+            yield chunk;
             onProgress?.call(
-                EmbedPhase.uploading, (sent / bytes.length).clamp(0.0, 1.0));
+                EmbedPhase.uploading, (sent / length).clamp(0.0, 1.0));
           }
         }
 
-        await src.uploadFile(parent, leaf, chunks(), bytes.length);
+        await src.uploadFile(parent, leaf, chunks(), length);
         if (shouldAbort?.call() ?? false) {
           // 整传完成后才发现取消：回传原文件，保持源站与取消前一致。
-          await _restoreRemote(src, parent, leaf, bak);
+          await _restoreRemote(src, parent, leaf, tmpIn);
           throw const PreloadAbortedException();
         }
-        // ---- 5. 复验：头+尾确认新标签已生效；失败还原备份。
+        // ---- 5. 复验：头确认新标签已生效；失败还原备份。
         onProgress?.call(EmbedPhase.verifyingRemote, null);
-        if (!await _remoteOk(src, song, await File(tmpOut).length(),
+        if (!await _remoteOk(src, song, length,
             wantLyrics: r.lyricsEmbedded, wantCover: r.coverEmbedded)) {
-          await _restoreRemote(src, parent, leaf, bak);
+          await _restoreRemote(src, parent, leaf, tmpIn);
           throw StateError('上传后复验失败，已还原原文件');
         }
+        await _refreshLocalCache(src, song, tmpOut);
       }
       // ---- 6. 收尾：删 sidecar + 刷指纹
       onProgress?.call(EmbedPhase.cleaning, null);
@@ -205,12 +296,143 @@ class TagEmbedService {
             DateTime.now().millisecondsSinceEpoch ~/ 1000);
       }
     } finally {
-      for (final t in [tmpIn, tmpOut, bak]) {
+      for (final t in [tmpIn, tmpOut]) {
         try {
           final f = File(t);
           if (await f.exists()) await f.delete();
         } catch (_) {}
       }
+    }
+  }
+
+  Future<void> _serverEmbed(
+    Song song,
+    MusicSource src,
+    ({String? lyrics, Uint8List? coverBytes}) content, {
+    EmbedProgressCallback? onProgress,
+    bool Function()? shouldAbort,
+    Future<void> Function()? beforeWrite,
+  }) async {
+    final client = api!;
+    final origin = src.proxyOrigin(song);
+    final fmt = formatOf(song);
+    if (origin == null) throw const _ServerSkipped();
+
+    Map<String, dynamic>? meta;
+    try {
+      meta = await client.fetchServerMeta();
+    } catch (_) {
+      throw const _ServerSkipped();
+    }
+    final cap = meta?['serverEmbed'];
+    if (cap is! Map || cap['available'] != true) throw const _ServerSkipped();
+    final formats = (cap['formats'] as List?)?.map((e) => '$e').toList() ??
+        const <String>[];
+    if (!formats.contains(fmt)) throw const _ServerSkipped();
+    final maxMib = (cap['maxMib'] as num?)?.toInt() ?? 0;
+    if (maxMib > 0 && song.fileSize > maxMib * 1024 * 1024) {
+      throw const _ServerSkipped();
+    }
+
+    final cover = content.coverBytes;
+    String? mime;
+    if (cover != null) {
+      mime = _coverMime(cover);
+      if (mime == null) throw const _ServerSkipped();
+    }
+    final lyrics = content.lyrics;
+    final digest = sha256.convert(utf8.encode(
+        '${song.sourceKey}|${song.sourceRef}|${lyrics ?? ''}|${cover == null ? '' : sha256.convert(cover)}'));
+    final idem = digest.toString();
+
+    final headers = await src.proxyAuthHeaders(song, method: 'POST');
+    final body = <String, dynamic>{
+      'origin': origin,
+      'format': fmt,
+      if (song.fileSize > 0) 'expected_size': song.fileSize,
+      if (lyrics != null) 'lyrics': lyrics,
+      if (cover != null)
+        'cover': {'mime': mime, 'data': base64Encode(cover)},
+    };
+
+    if (shouldAbort?.call() ?? false) {
+      throw const PreloadAbortedException();
+    }
+    await beforeWrite?.call();
+
+    onProgress?.call(EmbedPhase.downloading, 0);
+    Map<String, dynamic>? created;
+    try {
+      created = await client.createEmbedJob(
+          body: body, headers: headers, idempotencyKey: idem);
+    } catch (e) {
+      throw _ServerFailed(false, '$e');
+    }
+    final id = created?['job_id']?.toString();
+    if (id == null) throw const _ServerFailed(false, '服务端未返回作业编号');
+
+    var delay = const Duration(milliseconds: 400);
+    final deadline = DateTime.now().add(const Duration(minutes: 30));
+    while (DateTime.now().isBefore(deadline)) {
+      if (shouldAbort?.call() ?? false) {
+        try {
+          await client.cancelEmbedJob(id);
+        } catch (_) {}
+        throw const PreloadAbortedException();
+      }
+      Map<String, dynamic>? job;
+      try {
+        job = await client.embedJob(id);
+      } catch (e) {
+        throw _ServerFailed(false, '$e');
+      }
+      if (job == null) throw const _ServerFailed(false, '作业不存在');
+      _reportServerProgress(job, onProgress);
+      final state = job['state']?.toString();
+      if (state == 'succeeded') {
+        final size = (job['file_size'] as num?)?.toInt();
+        if (size != null && size > 0) {
+          await index.updateFileFingerprint(song.sourceKey, song.sourceRef,
+              size, DateTime.now().millisecondsSinceEpoch ~/ 1000);
+        }
+        try {
+          await cache?.deleteSongCache(src, song);
+        } catch (_) {}
+        return;
+      }
+      if (state == 'failed') {
+        final err = (job['error'] as Map?)?['message']?.toString();
+        throw _ServerFailed(job['wrote'] == true,
+            err == null || err.isEmpty ? '服务端内嵌失败' : err);
+      }
+      if (state == 'cancelled') {
+        throw const PreloadAbortedException();
+      }
+      await Future<void>.delayed(delay);
+      delay = const Duration(seconds: 1);
+    }
+    try {
+      await client.cancelEmbedJob(id);
+    } catch (_) {}
+    throw const _ServerFailed(false, '服务端内嵌超时');
+  }
+
+  void _reportServerProgress(
+      Map<String, dynamic> job, EmbedProgressCallback? onProgress) {
+    if (onProgress == null) return;
+    final phase = job['phase']?.toString();
+    final p = (job['progress'] as num?)?.toDouble() ?? 0;
+    switch (phase) {
+      case 'download':
+        onProgress(EmbedPhase.downloading, (p / 0.4).clamp(0.0, 1.0));
+      case 'embed':
+        onProgress(EmbedPhase.embedding, null);
+      case 'upload':
+        onProgress(EmbedPhase.uploading, ((p - 0.6) / 0.35).clamp(0.0, 1.0));
+      case 'verify':
+        onProgress(EmbedPhase.verifying, null);
+      default:
+        onProgress(EmbedPhase.embedding, null);
     }
   }
 
@@ -222,9 +444,26 @@ class TagEmbedService {
 
   /// 远端还原：把本地备份整文件回传（复验失败 / 上传后取消共用）。
   Future<void> _restoreRemote(
-      MusicSource src, String parent, String leaf, String bak) async {
-    final bakBytes = await File(bak).readAsBytes();
-    await src.uploadFile(parent, leaf, Stream.value(bakBytes), bakBytes.length);
+      MusicSource src, String parent, String leaf, String backup) async {
+    final file = File(backup);
+    await src.uploadFile(
+        parent, leaf, file.openRead(), await file.length());
+  }
+
+  /// 内嵌成功后同步本地缓存字节，并清掉该歌的旧转码变体。
+  Future<void> _refreshLocalCache(
+      MusicSource src, Song song, String produced) async {
+    if (src.kind == SourceKind.local) return;
+    try {
+      final cached = await src.cachedFilePath(song);
+      if (cached != null) {
+        final f = File(produced);
+        await f.copy(cached);
+      }
+    } catch (_) {}
+    try {
+      await cache?.deleteVariantsOf(src, song);
+    } catch (_) {}
   }
 
   /// 验签：读侧全路径重读嵌入产物（标题/时长 sanity + 歌词/封面 presence）。
@@ -322,4 +561,31 @@ class TagEmbedService {
   /// 该歌容器是否支持标签内嵌（保存前预检；不支持的退化为仅应用缓存）。
   static bool supportsFormat(Song song) =>
       kEmbedFormats.contains(formatOf(song));
+}
+
+
+/// 服务端不支持/超限：静默回落本机内嵌。
+class _ServerSkipped implements Exception {
+  const _ServerSkipped();
+}
+
+/// 服务端作业失败；[wrote] 为真时源文件可能已被改写，禁止再走本机。
+class _ServerFailed implements Exception {
+  final bool wrote;
+  final String message;
+  const _ServerFailed(this.wrote, this.message);
+}
+
+String? _coverMime(Uint8List b) {
+  if (b.length > 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) {
+    return 'image/jpeg';
+  }
+  if (b.length > 8 &&
+      b[0] == 0x89 &&
+      b[1] == 0x50 &&
+      b[2] == 0x4E &&
+      b[3] == 0x47) {
+    return 'image/png';
+  }
+  return null;
 }

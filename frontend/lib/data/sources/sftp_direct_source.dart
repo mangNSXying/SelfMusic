@@ -365,7 +365,8 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
 
   /// 代理鉴权头（`X-Origin-Ssh` 信封；指纹缺失即抛错引导先确认）。
   @override
-  Future<Map<String, String>> proxyAuthHeaders(Song song) async {
+  Future<Map<String, String>> proxyAuthHeaders(Song song,
+      {String method = 'GET'}) async {
     final fp = index.sshFingerprint(hostPort);
     if (fp == null || fp.isEmpty) {
       throw StateError('未知 SSH 主机，请先测试连接并确认主机指纹');
@@ -381,7 +382,7 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
     if (origin == null) return const {};
     final value = envelope == null
         ? raw
-        : await envelope!.wrap(value: raw, method: 'GET', origin: origin);
+        : await envelope!.wrap(value: raw, method: method, origin: origin);
     return {'X-Origin-Ssh': value};
   }
 

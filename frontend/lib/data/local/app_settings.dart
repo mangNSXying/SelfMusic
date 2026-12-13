@@ -1830,6 +1830,10 @@ class AppSettings {
   /// `sidecar`=同时写回源目录（歌词 `<stem>.lrc` + 封面 `cover.jpg`，同名覆盖）。
   static const String kOnlineMetaSaveMode = 'online_meta_save_mode';
 
+  /// 服务端内嵌（默认关，仅本机）：开启且保存方式=内嵌时，歌词/封面由
+  /// 已配对服务端下载改写后上传；失败或服务端不支持时回落本机内嵌。
+  static const String kServerEmbedEnabled = 'server_embed_enabled';
+
   /// 自定义歌词目录（sidecar 模式＋本地源用）：空=写歌曲同目录；非空=写该目录
   /// `<歌名>.lrc`。目录不存在时回退不同步写盘（只写 DB）；远端源恒写歌曲同目录。
   static const String kOnlineMetaLyricDir = 'online_meta_lyric_dir';
@@ -1857,6 +1861,11 @@ class AppSettings {
       OnlineMetaSaveMode.parse(index.settingsGet(kOnlineMetaSaveMode));
   set onlineMetaSaveMode(OnlineMetaSaveMode v) =>
       _syncedSet(kOnlineMetaSaveMode, v.name);
+
+  bool get serverEmbedEnabled =>
+      (index.settingsGet(kServerEmbedEnabled) ?? '0') == '1';
+  set serverEmbedEnabled(bool v) =>
+      index.settingsSet(kServerEmbedEnabled, v ? '1' : '0');
 
   String get onlineMetaLyricDir => index.settingsGet(kOnlineMetaLyricDir) ?? '';
   set onlineMetaLyricDir(String v) => index.settingsSet(kOnlineMetaLyricDir, v);

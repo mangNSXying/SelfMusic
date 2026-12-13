@@ -263,6 +263,34 @@ class ApiClient {
     }
   }
 
+  // ---------- 服务端内嵌（默认关闭；作业轮询） ----------
+
+  Future<Map<String, dynamic>?> createEmbedJob({
+    required Map<String, dynamic> body,
+    required Map<String, String> headers,
+    String? idempotencyKey,
+  }) async {
+    if (dio.options.baseUrl.isEmpty) return null;
+    final resp = await dio.post(
+      '/api/v1/embed/jobs',
+      data: body,
+      options: Options(headers: {
+        ...headers,
+        if (idempotencyKey != null) 'Idempotency-Key': idempotencyKey,
+      }),
+    );
+    return (resp.data['data'] as Map<String, dynamic>?);
+  }
+
+  Future<Map<String, dynamic>?> embedJob(String id) async {
+    final resp = await dio.get('/api/v1/embed/jobs/$id');
+    return (resp.data['data'] as Map<String, dynamic>?);
+  }
+
+  Future<void> cancelEmbedJob(String id) async {
+    await dio.delete('/api/v1/embed/jobs/$id');
+  }
+
   // ---------- 无状态转码（阶段6）：播放期 URL 构造 ----------
 
   /// 构造转码流 URL（不发请求，供 just_audio setUrl）。

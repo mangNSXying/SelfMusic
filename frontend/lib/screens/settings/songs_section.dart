@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_selector/file_selector.dart';
 
 import 'package:flutter/material.dart';
@@ -7,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../../data/local/app_settings.dart';
 import '../../platform/harmonyos/ohos_bootstrap.dart';
 import '../../providers/direct_source_manager.dart';
+import '../../services/api_client.dart';
 import '../../services/artist_resolver.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/format_bytes.dart';
@@ -31,11 +34,31 @@ class SongsSection extends StatefulWidget {
 
 class _SongsSettingsState extends State<SongsSection> {
   late AppSettings _settings;
+  bool _serverEmbedChecked = false;
+  bool? _serverEmbedSupported;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _settings = context.read<DirectSourceManager>().settings;
+    if (!_serverEmbedChecked) {
+      _serverEmbedChecked = true;
+      unawaited(_checkServerEmbed());
+    }
+  }
+
+  Future<void> _checkServerEmbed() async {
+    var supported = false;
+    try {
+      final meta = await context.read<ApiClient>().fetchServerMeta();
+      final cap = meta?['serverEmbed'];
+      supported = cap is Map && cap['available'] == true;
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _serverEmbedSupported = supported;
+      if (!supported) _settings.serverEmbedEnabled = false;
+    });
   }
 
   Widget _anchor(String label, Widget child) => SettingsFocusAnchor(
@@ -181,6 +204,26 @@ class _SongsSettingsState extends State<SongsSection> {
             onTap: _settings.onlineMetaSaveMode != OnlineMetaSaveMode.sidecar
                 ? null
                 : () => _pickLyricDir(context),
+          ),
+        ),
+        _anchor(
+          '服务端内嵌',
+          SettingsTile.toggle(
+            title: '服务端内嵌',
+            description: _serverEmbedSupported != true
+                ? '服务端不支持或未配对，仍由本机内嵌'
+                : _settings.serverEmbedEnabled
+                    ? '开：歌词和封面由服务端改写并上传，本机不下载整首'
+                    : '关：歌词和封面由本机下载改写后上传',
+            value: _serverEmbedSupported == true &&
+                _settings.onlineMetaSaveMode == OnlineMetaSaveMode.embed &&
+                _settings.serverEmbedEnabled,
+            onChanged: _serverEmbedSupported == true &&
+                    _settings.onlineMetaSaveMode == OnlineMetaSaveMode.embed
+                ? (v) {
+                    setState(() => _settings.serverEmbedEnabled = v);
+                  }
+                : null,
           ),
         ),
         const SettingsSubgroupHeader('歌词编辑'),

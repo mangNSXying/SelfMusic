@@ -374,7 +374,10 @@ abstract class MusicSource {
 
   /// 代理鉴权头：WebDAV 为 `X-Origin-Auth: Basic …`，SFTP 为 `X-Origin-Ssh`
   /// 信封，SMB 为 `X-Origin-Smb` 信封；默认空（不走代理的源）。
-  Future<Map<String, String>> proxyAuthHeaders(Song song) async => const {};
+  /// [method] 参与 v2 信封 AAD（转码 GET / 内嵌 POST）。
+  Future<Map<String, String>> proxyAuthHeaders(Song song,
+          {String method = 'GET'}) async =>
+      const {};
 
   /// 预热：确认该曲可取（连通 / 鉴权 / 可达），不产生任何播放副作用。
   ///

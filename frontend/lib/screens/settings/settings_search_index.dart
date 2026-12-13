@@ -420,6 +420,13 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   SettingsSearchEntry(
     section: SettingsItem.songs,
     group: '元数据',
+    label: '服务端内嵌',
+    aliases: ['服务端', '内嵌', '歌词', '封面'],
+    target: settingsAnchorId(SettingsItem.songs, '服务端内嵌'),
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.songs,
+    group: '元数据',
     label: '歌词目录',
     aliases: ['自定义歌词目录', 'LRC目录'],
     target: settingsAnchorId(SettingsItem.songs, '保存方式'),
