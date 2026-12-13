@@ -50,3 +50,9 @@ spring:
 # 为 DEBUG。按需临时打开，无需改本文件：
 #   LOGGING_LEVEL_COM_SELFMUSIC_BACKEND_SYNC=DEBUG
 #   LOGGING_LEVEL_COM_SELFMUSIC_BACKEND_PLAYLIST=DEBUG
+
+# jaudiotagger 在读取 AIFF/FLAC 时会打印大量内部 ERROR（并非失败），
+# 标签读写结果由服务端 JaudiotaggerVerifier 校验。
+logging:
+  level:
+    org.jaudiotagger: OFF

@@ -21,6 +21,14 @@
         <java.version>21</java.version>
     </properties>
 
+    <repositories>
+        <!-- 内置的 jaudiotagger（RouHim fork 1.4.31，Java 21 字节码）：不依赖 JitPack 构建期可达 -->
+        <repository>
+            <id>local-vendor</id>
+            <url>file://${project.basedir}/local-repo</url>
+        </repository>
+    </repositories>
+
     <dependencies>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -70,6 +78,13 @@
             <groupId>com.hierynomus</groupId>
             <artifactId>smbj</artifactId>
             <version>0.13.0</version>
+        </dependency>
+
+        <!-- 音频标签写入（原地改，不重编码）。WAV 需 WavTag + ID3 特判。 -->
+        <dependency>
+            <groupId>com.github.RouHim</groupId>
+            <artifactId>jaudiotagger</artifactId>
+            <version>1.4.31</version>
         </dependency>
 
         <dependency>

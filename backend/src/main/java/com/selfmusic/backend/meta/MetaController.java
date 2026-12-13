@@ -3,7 +3,10 @@ package com.selfmusic.backend.meta;
 import com.selfmusic.backend.common.ApiResponse;
 import com.selfmusic.backend.domain.repository.DeviceRepository;
 import com.selfmusic.backend.domain.repository.SyncEventRepository;
+import com.selfmusic.backend.embed.EmbedConfig;
+import com.selfmusic.backend.embed.EmbedService;
 import com.selfmusic.backend.transcode.TranscodeService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -25,15 +28,26 @@ public class MetaController {
     private final DeviceRepository deviceRepository;
     private final SyncEventRepository syncEventRepository;
     private final ServerBuildInfo buildInfo;
+    private final EmbedConfig embedConfig;
 
     public MetaController(TranscodeService transcodeService,
                           DeviceRepository deviceRepository,
                           SyncEventRepository syncEventRepository,
                           ServerBuildInfo buildInfo) {
+        this(transcodeService, deviceRepository, syncEventRepository, buildInfo, null);
+    }
+
+    @Autowired
+    public MetaController(TranscodeService transcodeService,
+                          DeviceRepository deviceRepository,
+                          SyncEventRepository syncEventRepository,
+                          ServerBuildInfo buildInfo,
+                          EmbedConfig embedConfig) {
         this.transcodeService = transcodeService;
         this.deviceRepository = deviceRepository;
         this.syncEventRepository = syncEventRepository;
         this.buildInfo = buildInfo;
+        this.embedConfig = embedConfig;
     }
 
     @GetMapping("/server")
@@ -44,6 +58,15 @@ public class MetaController {
         data.put("builtAt", buildInfo.builtAt());
         data.put("apiLevel", buildInfo.apiLevel());
         data.put("originEnvelope", List.of("v1", "v2"));
+        java.util.Map<String, Object> embed = new java.util.LinkedHashMap<>();
+        embed.put("available", embedConfig != null);
+        embed.put("formats", EmbedConfig.SUPPORTED_FORMATS);
+        if (embedConfig != null) {
+            embed.put("maxMib", embedConfig.maxBytes() / (1024 * 1024));
+            embed.put("maxCoverMib", embedConfig.maxCoverBytes() / (1024 * 1024));
+            embed.put("maxConcurrency", embedConfig.maxConcurrency());
+        }
+        data.put("serverEmbed", embed);
         data.put("ffmpegAvailable", transcodeService.isFfmpegAvailable());
         data.put("transcodeMaxConcurrency", transcodeService.getMaxConcurrency());
         data.put("transcodeActive", transcodeService.activeCount());

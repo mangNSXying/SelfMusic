@@ -20,6 +20,11 @@ services:
       CACHE_MAX_MIB: ${CACHE_MAX_MIB:-5120}
       CACHE_SONG_LIMIT: ${CACHE_SONG_LIMIT:-200}
       TRANSCODE_MAX_CONCURRENCY: ${TRANSCODE_MAX_CONCURRENCY:-2}
+      EMBED_MAX_CONCURRENCY: ${EMBED_MAX_CONCURRENCY:-1}
+      EMBED_MAX_MIB: ${EMBED_MAX_MIB:-1024}
+      EMBED_MAX_COVER_MIB: ${EMBED_MAX_COVER_MIB:-8}
+      EMBED_JOB_TTL_SECONDS: ${EMBED_JOB_TTL_SECONDS:-900}
+      ORIGIN_TLS_INSECURE: ${ORIGIN_TLS_INSECURE:-false}
       TZ: Asia/Shanghai
     volumes:
       - backend-maven-repo:/root/.m2
@@ -48,6 +53,11 @@ services:
       CACHE_MAX_MIB: ${CACHE_MAX_MIB:-5120}
       CACHE_SONG_LIMIT: ${CACHE_SONG_LIMIT:-200}
       TRANSCODE_MAX_CONCURRENCY: ${TRANSCODE_MAX_CONCURRENCY:-2}
+      EMBED_MAX_CONCURRENCY: ${EMBED_MAX_CONCURRENCY:-1}
+      EMBED_MAX_MIB: ${EMBED_MAX_MIB:-1024}
+      EMBED_MAX_COVER_MIB: ${EMBED_MAX_COVER_MIB:-8}
+      EMBED_JOB_TTL_SECONDS: ${EMBED_JOB_TTL_SECONDS:-900}
+      ORIGIN_TLS_INSECURE: ${ORIGIN_TLS_INSECURE:-false}
       TZ: Asia/Shanghai
     command:
       - "/bin/sh"
@@ -55,6 +65,7 @@ services:
       - "mvn -B -Dmaven.repo.local=/home/ubuntu/.m2/repository spring-boot:run"
     volumes:
       - ./backend/pom.xml:/home/ubuntu/app/pom.xml
+      - ./backend/local-repo:/home/ubuntu/app/local-repo
       - ./backend/src:/home/ubuntu/app/src
       - ${HOME}/.m2:/home/ubuntu/.m2
     restart: unless-stopped

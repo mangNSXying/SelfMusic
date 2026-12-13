@@ -98,6 +98,12 @@ curl http://localhost:18088/api/v1/health
 | `CACHE_MAX_MIB` | `5120` | 下发给客户端的缓存容量建议（MiB） |
 | `CACHE_SONG_LIMIT` | `200` | 下发给客户端的缓存歌曲数建议 |
 | `TRANSCODE_MAX_CONCURRENCY` | `2` | 转码并发上限（1–32），超限 429 |
+| `EMBED_MAX_CONCURRENCY` | `1` | 服务端内嵌并发（1–8），超限 429 |
+| `EMBED_MAX_MIB` | `1024` | 内嵌单文件上限（MiB） |
+| `EMBED_MAX_COVER_MIB` | `8` | 内嵌请求体封面上限（MiB） |
+| `EMBED_TMP_DIR` | 系统临时目录 | 内嵌临时目录，容器无卷 |
+| `EMBED_JOB_TTL_SECONDS` | `900` | 终态作业保留时间 |
+| `ORIGIN_TLS_INSECURE` | `false` | 回源是否信任自签名证书 |
 | `TZ` | `Asia/Shanghai` | 建议 `Asia/Shanghai` |
 
 > 构建信息：`/api/v1/meta/server` 的 `version` / `commit` / `builtAt` / `apiLevel` 在镜像构建时生成。`mvn package` 通过 Spring Boot `build-info` 写入版本与构建时间；`APP_COMMIT` 由 `build-backend.sh` 导出为 Docker build arg，`APP_VERSION` / `APP_BUILD_TIME` 可覆盖。`spring-boot:run` 下版本回退 `dev`。
@@ -108,7 +114,8 @@ curl http://localhost:18088/api/v1/health
 |------|------|------|
 | `GET /api/v1/health` | 匿名 | 健康检查 |
 | `POST /api/v1/auth/pair` / `/refresh` | 匿名 | 设备配对 / 刷新令牌 |
-| `GET /api/v1/meta/server` | Bearer | 版本 / commit / 构建时间 / API 级别、ffmpeg 可用性、转码水位、设备数 |
+| `GET /api/v1/meta/server` | Bearer | 版本 / commit / 构建时间 / API 级别、ffmpeg 可用性、转码水位、设备数、源凭据信封能力、服务端内嵌能力 |
+| `POST/GET/DELETE /api/v1/embed/jobs` | Bearer | 服务端内嵌作业（默认由客户端设置开启；歌词/封面原地写标签后写回源） |
 | 同步 / 歌单 / 设备管理 | Bearer | 完整契约见源码仓库 DEVELOPER.md「API 设计」 |
 
 ## 镜像信息
