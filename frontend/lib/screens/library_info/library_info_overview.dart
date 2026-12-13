@@ -134,7 +134,7 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
     final wide = ScreenMetrics.of(context).isWide;
     final showTable = wide && tableEnabled;
     if (showTable) {
-      return _tableLayout(context, stats, valid, wide);
+      return _tableLayout(context, stats, total, missing, valid);
     }
     return _cardLayout(context, stats, formats, artistStats, play, total,
         missing, valid, wide);
@@ -152,12 +152,16 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
     return rows;
   }
 
-  /// 宽屏表格：KPI 条 + 维度覆盖一览（不分页）。
+  /// 宽屏表格：曲库概览 KPI + 维度覆盖一览（不分页）。
+  ///
+  /// KPI 卡与卡片态同源（[_OverviewHero]），表格态同样保留——两种形态展示
+  /// 同一组信息，只换逐行的排布。
   Widget _tableLayout(
     BuildContext context,
     Map<String, int> stats,
+    int total,
+    int missing,
     int valid,
-    bool wide,
   ) {
     final rows = _coverageRows(stats, valid);
     rows.sort((a, b) {
@@ -180,30 +184,46 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
 
     return LibraryInfoPane(
       maxWidth: null,
-      toolbar: LibraryDetailToolbar(
-        countLabel: '${rows.length} 个维度 · 有效 $valid 首',
-      ),
-      child: ResizablePaginatedTable<_CoverageRow>(
-        key: const Key('overview-coverage-table'),
-        tableId: 'library_overview_table',
-        columns: _columns,
-        rows: rows,
-        resetToken: '$_sortMode|$_ascending',
-        sortIndex: _sortMode,
-        sortAscending: _ascending,
-        onSortColumn: (i) => setState(() {
-          if (_sortMode == i) {
-            _ascending = !_ascending;
-          } else {
-            _sortMode = i;
-            _ascending = i == 0; // 维度默认升序，数值列默认降序。
-          }
-        }),
-        padding: const EdgeInsets.symmetric(horizontal: kSpace16),
-        rowHeight: 48,
-        paginated: false,
-        freezeFirstColumn: freezeEnabled,
-        cellBuilder: _coverageCell(valid),
+      // 总览不需要工具栏：概览卡与表格本身已足够，也不显示维度/曲数计数。
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                kSpace16, kSpace8, kSpace16, kSpace8),
+            child: _OverviewHero(
+              total: total,
+              valid: valid,
+              missing: missing,
+              read: stats['meta_read'] ?? 0,
+              cover: stats['cover'] ?? 0,
+              lyrics: stats['lyrics'] ?? 0,
+            ),
+          ),
+          Expanded(
+            child: ResizablePaginatedTable<_CoverageRow>(
+              key: const Key('overview-coverage-table'),
+              tableId: 'library_overview_table',
+              columns: _columns,
+              rows: rows,
+              resetToken: '$_sortMode|$_ascending',
+              sortIndex: _sortMode,
+              sortAscending: _ascending,
+              onSortColumn: (i) => setState(() {
+                if (_sortMode == i) {
+                  _ascending = !_ascending;
+                } else {
+                  _sortMode = i;
+                  _ascending = i == 0; // 维度默认升序，数值列默认降序。
+                }
+              }),
+              padding: const EdgeInsets.symmetric(horizontal: kSpace16),
+              rowHeight: 48,
+              paginated: false,
+              freezeFirstColumn: freezeEnabled,
+              cellBuilder: _coverageCell(valid),
+            ),
+          ),
+        ],
       ),
     );
   }

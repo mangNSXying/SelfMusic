@@ -680,14 +680,16 @@ class LibraryDetailToolbar extends StatelessWidget {
   final Widget? search;
   final String? summary;
   final List<Widget> actions;
-  final String countLabel;
+
+  /// 右侧计数文案；null = 不显示（例如总览不需要计数）。
+  final String? countLabel;
 
   const LibraryDetailToolbar({
     super.key,
     this.search,
     this.summary,
     this.actions = const [],
-    required this.countLabel,
+    this.countLabel,
   });
 
   @override
@@ -715,15 +717,17 @@ class LibraryDetailToolbar extends StatelessWidget {
                 kSpace16, summary == null ? 12 : 8, kSpace16, 0),
             child: search!,
           ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            kSpace16,
-            summary == null && search == null ? 12 : 8,
-            kSpace16,
-            kSpace4,
+        // 动作与计数都为空时整行省略，避免留一条空白。
+        if (actions.isNotEmpty || countLabel != null)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              kSpace16,
+              summary == null && search == null ? 12 : 8,
+              kSpace16,
+              kSpace4,
+            ),
+            child: _actionsLine(countStyle),
           ),
-          child: _actionsLine(countStyle),
-        ),
       ],
     );
   }
@@ -733,9 +737,12 @@ class LibraryDetailToolbar extends StatelessWidget {
   /// 以前用 `Row + Expanded(Wrap)`，计数文案一长就把动作区压到 pill 的最小
   /// 宽度以下，pill 内部 Row 直接溢出（格式页"共 250 首 · 3 种格式"就会触发）。
   Widget _actionsLine(TextStyle? countStyle) {
-    final count = Text(countLabel, style: countStyle);
+    final label = countLabel;
+    final count = label == null ? null : Text(label, style: countStyle);
     if (actions.isEmpty) {
-      return Align(alignment: Alignment.centerRight, child: count);
+      return count == null
+          ? const SizedBox.shrink()
+          : Align(alignment: Alignment.centerRight, child: count);
     }
     return Wrap(
       alignment: WrapAlignment.spaceBetween,
@@ -749,7 +756,7 @@ class LibraryDetailToolbar extends StatelessWidget {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: actions,
         ),
-        count,
+        if (count != null) count,
       ],
     );
   }

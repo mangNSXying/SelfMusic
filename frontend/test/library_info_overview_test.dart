@@ -115,9 +115,14 @@ void main() {
     await tester.pumpWidget(_wrapNav(mgr, resolver));
     await tester.pumpAndSettle();
 
-    // 宽屏默认表格：维度 / 已获取 / 缺失 / 覆盖率 / 分布 五列。
-    // 默认按维度排序列，表头文案带方向箭头（「维度 ↑」）。
+    // 宽屏默认表格：曲库概览 KPI 保留 + 维度 / 已获取 / 缺失 / 覆盖率 / 分布。
     expect(find.byKey(const Key('overview-coverage-table')), findsOneWidget);
+    // 表格态也必须能看到曲库概览（此前只在卡片态显示）。
+    expect(find.text('曲库概览'), findsOneWidget);
+    for (final kpi in ['曲目总数', '元数据已读', '有封面', '有歌词']) {
+      expect(find.text(kpi), findsOneWidget, reason: '表格态应保留 KPI：$kpi');
+    }
+    // 默认按维度排序列，表头文案带方向箭头（「维度 ↑」）。
     for (final h in ['已获取', '缺失', '覆盖率', '分布']) {
       expect(find.text(h), findsOneWidget, reason: '表头应含 $h');
     }
@@ -125,7 +130,8 @@ void main() {
     // 12 个维度行（已读元数据 + 11 维），不分页。
     expect(find.text('已读元数据'), findsOneWidget);
     expect(find.text('码率'), findsOneWidget);
-    expect(find.textContaining('个维度'), findsOneWidget);
+    // 右上角不再显示「N 个维度 · 有效 M 首」计数。
+    expect(find.textContaining('个维度'), findsNothing);
     expect(tester.takeException(), isNull);
 
     // 切回卡片：宽屏两列，五张卡齐全。
