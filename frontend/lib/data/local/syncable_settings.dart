@@ -34,6 +34,7 @@ abstract final class SyncableSettings {
     'lyric_shift_step_ms',
     'artist_resolve_auto',
     'fallback_auto_repair',
+    'server_embed_enabled',
   };
 
   static const Set<String> interfaceKeys = {

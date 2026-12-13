@@ -57,7 +57,6 @@ class _SongsSettingsState extends State<SongsSection> {
     if (!mounted) return;
     setState(() {
       _serverEmbedSupported = supported;
-      if (!supported) _settings.serverEmbedEnabled = false;
     });
   }
 

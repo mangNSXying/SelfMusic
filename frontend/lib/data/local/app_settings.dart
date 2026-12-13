@@ -710,6 +710,8 @@ class AppSettings {
         final v = _enumByName(OnlineMetaSaveMode.values, value);
         if (v == null) return false;
         onlineMetaSaveMode = v;
+      } else if (key == kServerEmbedEnabled) {
+        serverEmbedEnabled = value == '1';
       } else if (key == kArtistResolveAuto) {
         artistResolveAuto = value == '1';
       } else if (key == kFallbackAutoRepair) {
@@ -1911,7 +1913,7 @@ class AppSettings {
   bool get serverEmbedEnabled =>
       (index.settingsGet(kServerEmbedEnabled) ?? '0') == '1';
   set serverEmbedEnabled(bool v) =>
-      index.settingsSet(kServerEmbedEnabled, v ? '1' : '0');
+      _syncedSet(kServerEmbedEnabled, v ? '1' : '0');
 
   String get onlineMetaLyricDir => index.settingsGet(kOnlineMetaLyricDir) ?? '';
   set onlineMetaLyricDir(String v) => index.settingsSet(kOnlineMetaLyricDir, v);
@@ -2054,6 +2056,7 @@ class AppSettings {
     kLibraryInfoTable,
     kLibraryInfoFreezeFirst,
     kOnlineMetaSaveMode,
+    kServerEmbedEnabled,
     kOnlineMetaLyricDir,
     kOnlineMetaLyricSource,
     kOnlineMetaCoverSource,

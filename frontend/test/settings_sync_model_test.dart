@@ -82,6 +82,7 @@ void main() {
       AppSettings.kLyricShiftStepMs,
       AppSettings.kArtistResolveAuto,
       AppSettings.kFallbackAutoRepair,
+      AppSettings.kServerEmbedEnabled,
     });
     expect(SyncableSettings.interfaceKeys, {
       AppSettings.kSongTitleFormat,
@@ -101,7 +102,7 @@ void main() {
       ThemeProvider.syncKeyAccent,
       ThemeProvider.syncKeyBackground,
     });
-    expect(SyncableSettings.keys, hasLength(39));
+    expect(SyncableSettings.keys, hasLength(40));
 
     for (final key in SyncableSettings.keys) {
       // 主题存在 ThemeProvider(secure storage)，不在 app_settings.knownKeys。
@@ -166,6 +167,9 @@ void main() {
         settings.applyRemoteSetting(AppSettings.kOnlineMetaSaveMode, 'sidecar'),
         isTrue);
     expect(settings.onlineMetaSaveMode, OnlineMetaSaveMode.sidecar);
+    expect(settings.applyRemoteSetting(AppSettings.kServerEmbedEnabled, '1'),
+        isTrue);
+    expect(settings.serverEmbedEnabled, isTrue);
 
     expect(
         settings.applyRemoteSetting(AppSettings.kCurveWeightPoints,
