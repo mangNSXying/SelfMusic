@@ -384,7 +384,8 @@ class TagEmbedService {
       try {
         job = await client.embedJob(id);
       } catch (e) {
-        throw _ServerFailed(false, '$e');
+        final safe = await _cancelServerJob(client, id);
+        throw _ServerFailed(!safe, safe ? '$e' : '与服务端失联，已避免本机重写');
       }
       if (job == null) throw const _ServerFailed(false, '作业不存在');
       _reportServerProgress(job, onProgress);
@@ -411,10 +412,20 @@ class TagEmbedService {
       await Future<void>.delayed(delay);
       delay = const Duration(seconds: 1);
     }
+    final safe = await _cancelServerJob(client, id);
+    throw _ServerFailed(!safe, safe ? '服务端内嵌超时' : '服务端内嵌超时，已避免本机重写');
+  }
+
+  /// 轮询失联/超时时取消作业；返回 true 才允许回落本机。
+  Future<bool> _cancelServerJob(ApiClient client, String id) async {
     try {
-      await client.cancelEmbedJob(id);
-    } catch (_) {}
-    throw const _ServerFailed(false, '服务端内嵌超时');
+      final snap = await client.cancelEmbedJob(id);
+      if (snap == null) return false;
+      if (snap['state'] == 'succeeded') return false;
+      return snap['wrote'] != true;
+    } catch (_) {
+      return false;
+    }
   }
 
   void _reportServerProgress(

@@ -287,8 +287,9 @@ class ApiClient {
     return (resp.data['data'] as Map<String, dynamic>?);
   }
 
-  Future<void> cancelEmbedJob(String id) async {
-    await dio.delete('/api/v1/embed/jobs/$id');
+  Future<Map<String, dynamic>?> cancelEmbedJob(String id) async {
+    final resp = await dio.delete('/api/v1/embed/jobs/$id');
+    return (resp.data['data'] as Map<String, dynamic>?);
   }
 
   // ---------- 无状态转码（阶段6）：播放期 URL 构造 ----------
