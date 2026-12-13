@@ -32,6 +32,19 @@ const int kCoverThumbQuality = 82;
 /// 同步；单元测试按需置位。
 bool coverThumbCompressionEnabled = false;
 
+/// 封面文件的 size|mtime 指纹：同路径原地重写时用于检出“图换了”。
+String coverStampOf(String? path) {
+  if (path == null || path.isEmpty) return '';
+  try {
+    final f = File(path);
+    if (!f.existsSync()) return '';
+    final st = f.statSync();
+    return '${st.size}|${st.modified.millisecondsSinceEpoch}';
+  } catch (_) {
+    return '';
+  }
+}
+
 /// 同步压缩开关并失效显示缓存（开/关都要清，下次按新开关重判）。
 /// 只清内存映射，不删磁盘 `*.thumb.jpg`（删文件走 [clearCoverThumbFiles]）。
 void setCoverThumbCompressionEnabled(bool v) {

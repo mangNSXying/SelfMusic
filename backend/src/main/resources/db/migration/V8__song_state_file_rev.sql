@@ -1,0 +1,1 @@
+ALTER TABLE song_states ADD COLUMN file_rev BIGINT NOT NULL DEFAULT 0;

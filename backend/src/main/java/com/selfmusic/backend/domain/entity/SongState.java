@@ -58,6 +58,10 @@ public class SongState {
     @Column(name = "progress_hist", columnDefinition = "TEXT")
     private String progressHist;
 
+    /** 最近一次文件内嵌完成的时间戳（ms）；其它设备据此重读该曲。 */
+    @Column(name = "file_rev")
+    private Long fileRev = 0L;
+
     @Column(name = "last_event_at")
     private LocalDateTime lastEventAt;
 
@@ -109,6 +113,9 @@ public class SongState {
 
     public String getProgressHist() { return progressHist; }
     public void setProgressHist(String progressHist) { this.progressHist = progressHist; }
+
+    public Long getFileRev() { return fileRev; }
+    public void setFileRev(Long fileRev) { this.fileRev = fileRev; }
 
     public LocalDateTime getLastEventAt() { return lastEventAt; }
     public void setLastEventAt(LocalDateTime lastEventAt) { this.lastEventAt = lastEventAt; }

@@ -226,6 +226,15 @@ void applySchema(Database db) {
   if (!songCols.contains('album_artist')) {
     db.execute('ALTER TABLE idx_songs ADD COLUMN album_artist TEXT');
   }
+  // 用户最后一次手改文本元数据的时间（ms）：文件 mtime 更新时用于判定
+  // “文件里的内嵌元数据是否比本机未嵌入的编辑更新”。
+  if (!songCols.contains('meta_edited_at')) {
+    db.execute('ALTER TABLE idx_songs ADD COLUMN meta_edited_at INTEGER');
+  }
+  // 远端内嵌完成版本（ms）：其它设备拉到更大的值就把该曲标为待重读。
+  if (!songCols.contains('file_rev')) {
+    db.execute('ALTER TABLE idx_songs ADD COLUMN file_rev INTEGER');
+  }
   // 歌词（内嵌标签 / 同目录 .lrc 原文）：独立表存储，歌曲列表查询不加载大文本。
   db.execute('''
     CREATE TABLE IF NOT EXISTS song_lyrics (

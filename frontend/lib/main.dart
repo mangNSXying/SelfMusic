@@ -279,7 +279,11 @@ Future<void> main() async {
     };
     // 远端拉回的收藏/权重落库后刷新行缓存与版本，否则喜欢页与列表行仍显示旧态。
     sync.onSongStatesApplied = () {
-      scheduleAfterFrame(direct.notifyPlayMetaChanged);
+      scheduleAfterFrame(() {
+        direct.notifyPlayMetaChanged();
+        // 其它设备内嵌完成（file_rev 变大）会把行标成 meta_read=0：立刻补读。
+        direct.enrichUnreadInBackground();
+      });
     };
     // 本地设置变更 → outbox（SyncEngine 内部再按同步开关/类目过滤）。
     direct.settings.onLocalSettingChanged = sync.onLocalSettingChanged;

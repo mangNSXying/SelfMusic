@@ -290,6 +290,17 @@ public class SyncService {
      * 补录事件行已存在（last_event_at 非空）即判输：只补没有的行。
      */
     private Object applySongState(PushEvent ev, SongState song) {
+        JsonNode payload = ev.payload();
+        // 文件版本单调合并且不受行级 LWW 影响：播放进度事件可能晚于内嵌事件到达，
+        // 否则“文件已改”通知会被判输丢掉。
+        if (payload != null && payload.has("file_rev")) {
+            long incoming = payload.path("file_rev").asLong(0);
+            long current = song.getFileRev() == null ? 0 : song.getFileRev();
+            if (incoming > current) {
+                song.setFileRev(incoming);
+                songStateRepository.save(song);
+            }
+        }
         if (isBackfill(ev.payload()) && song.getLastEventAt() != null) return songSnapshot(song);
         if (!eventWins(ev.occurred_at(), song.getLastEventAt())) {
             log.debug("song.state 判输（保留服务端较新行） ref={} device={} occurred={} lastEventAt={}",
@@ -1576,6 +1587,9 @@ public class SyncService {
         m.put("frozen", s.isFrozen());
         m.put("is_favorite", s.isFavorite());
         m.put("play_sec", nvl(s.getPlaySec()));
+        if (s.getFileRev() != null && s.getFileRev() > 0) {
+            m.put("file_rev", s.getFileRev());
+        }
         // 直方图只由样本事件累加，song.state 不携带；空直方图省略以减小 pull 载荷。
         if (PlayProgress.total(s.getProgressHist()) > 0) {
             m.put("progress_hist", PlayProgress.toList(s.getProgressHist()));

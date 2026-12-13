@@ -1148,6 +1148,25 @@ void _opApplySongSnapshot(Database db, Map<String, dynamic> a) {
 void _opApplySongSnapshotRaw(Database db, Map<String, dynamic> a) {
   final ref = a['source_ref'] as String?;
   if (ref == null || ref.isEmpty) return;
+  final fileRev = (a['file_rev'] as num?)?.toInt();
+  if (fileRev != null && fileRev > 0) {
+    final sid = a['source_id'] as String?;
+    final key = sid == null ? null : sql_util.sourceKeyOfUuid(db, sid);
+    if (key != null) {
+      final rows = db.select(
+          'SELECT file_rev FROM idx_songs WHERE source_key=? AND ref=?',
+          [key, ref]);
+      final cur = rows.isEmpty
+          ? 0
+          : (rows.first['file_rev'] as int? ?? 0);
+      if (fileRev > cur) {
+        db.execute(
+            'UPDATE idx_songs SET file_rev=?, mtime=?, meta_read=0 '
+            'WHERE source_key=? AND ref=?',
+            [fileRev, fileRev ~/ 1000, key, ref]);
+      }
+    }
+  }
   _opApplySongSnapshot(db, {
     'songRef': ref,
     'source': a['source'],
@@ -1669,7 +1688,8 @@ void _opUpdateSongUserMeta(Database db, Map<String, dynamic> a) {
       album=CASE WHEN ? IS NULL THEN album ELSE NULLIF(?, '') END,
       album_artist=CASE WHEN ? IS NULL THEN album_artist ELSE NULLIF(?, '') END,
       year=CASE WHEN ? THEN NULL WHEN ? IS NULL THEN year ELSE ? END,
-      user_edited=1
+      user_edited=1,
+      meta_edited_at=CAST(strftime('%s','now') AS INTEGER) * 1000
     WHERE source_key=? AND ref=?
   ''', [
     title,

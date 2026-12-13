@@ -463,7 +463,38 @@ class LocalIndex {
       String? genre,
       int? trackNo,
       int? year,
-      String? coverPath}) {
+      String? coverPath,
+      bool forceText = false}) {
+    if (forceText) {
+      return _writer!.exec('''
+    UPDATE idx_songs SET
+      title=COALESCE(NULLIF(?, ''), title),
+      artist=NULLIF(?, ''),
+      album=NULLIF(?, ''),
+      album_artist=NULLIF(?, ''),
+      year=?,
+      duration=COALESCE(?, duration),
+      genre=COALESCE(?, genre),
+      track_no=COALESCE(?, track_no),
+      cover_path=COALESCE(?, cover_path),
+      user_edited=0,
+      meta_edited_at=NULL,
+      meta_read=1
+    WHERE source_key=? AND ref=?
+  ''', [
+        title,
+        artist,
+        album,
+        albumArtist,
+        year,
+        duration,
+        genre,
+        trackNo,
+        coverPath,
+        sourceKey,
+        songRef,
+      ]);
+    }
     return _writer!.exec('''
     UPDATE idx_songs SET
       title=CASE WHEN user_edited=1 THEN title ELSE COALESCE(NULLIF(?, ''), title) END,
@@ -614,8 +645,19 @@ class LocalIndex {
   }
 
   /// 已有同尺寸**且完整**的封面可幂等跳过（启动期免去大量无谓写盘）。
-  bool _coverUpToDate(File f, int size) =>
-      f.existsSync() && f.lengthSync() == size && _existingCoverComplete(f);
+  bool _coverUpToDate(File f, Uint8List cover) {
+    if (!f.existsSync() ||
+        f.lengthSync() != cover.length ||
+        !_existingCoverComplete(f)) {
+      return false;
+    }
+    try {
+      return md5.convert(f.readAsBytesSync()).toString() ==
+          md5.convert(cover).toString();
+    } catch (_) {
+      return false;
+    }
+  }
 
   static void _deleteTmpQuietly(File tmp) {
     try {
@@ -633,7 +675,7 @@ class LocalIndex {
     try {
       final filePath = _coverFilePath(ref);
       final f = File(filePath);
-      if (_coverUpToDate(f, cover.length)) return filePath;
+      if (_coverUpToDate(f, cover)) return filePath;
       // 覆盖写新封面：旧缩略图作废删除，随后由 ensureCoverThumb 重新生成。
       deleteCoverThumb(filePath);
       final tmp = File('$filePath.tmp');
@@ -661,7 +703,7 @@ class LocalIndex {
     try {
       final filePath = _coverFilePath(ref);
       final f = File(filePath);
-      if (_coverUpToDate(f, cover.length)) return filePath;
+      if (_coverUpToDate(f, cover)) return filePath;
       // 覆盖写新封面：旧缩略图作废删除，随后由 ensureCoverThumb 重新生成。
       deleteCoverThumb(filePath);
       final tmp = File('$filePath.tmp');

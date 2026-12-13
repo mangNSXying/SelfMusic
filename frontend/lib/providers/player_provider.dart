@@ -34,6 +34,7 @@ import '../utils/enum_parse.dart';
 import '../utils/log_throttle.dart';
 import '../utils/lrc_parser.dart';
 import '../utils/song_key.dart';
+import '../utils/cover_thumb.dart';
 import '../utils/source_ref.dart';
 import '../utils/perf_log.dart';
 import '../utils/play_progress.dart';
@@ -4028,9 +4029,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_enriching.contains(k)) return;
     _enriching.add(k);
     try {
+      final coverBefore = coverStampOf(s.coverPath);
       await enrichSongMeta(idx, src, s);
       final updated = idx.songByRef(s.sourceKey, s.sourceRef);
       if (updated != null) {
+        final coverChanged =
+            coverStampOf(updated.coverPath) != coverBefore;
         final changed = updated.title != s.title ||
             updated.artist != s.artist ||
             updated.albumName != s.albumName ||
@@ -4039,17 +4043,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             updated.genre != s.genre ||
             updated.trackNo != s.trackNo ||
             updated.year != s.year ||
-            updated.coverPath != s.coverPath;
-        final coverChanged = updated.coverPath != s.coverPath;
+            updated.coverPath != s.coverPath ||
+            coverChanged;
         // 晚到封面是当前曲才推系统媒体（通知栏/OHOS 播控卡），
         // refreshSongMeta 内部按「是否当前曲」判断；封面原地重写靠 forceMedia。
         refreshSongMeta(updated, forceMedia: coverChanged);
+        if (coverChanged) {
+          // 同路径封面被重写：FileImage/ResizeImage 的缓存 key 都只认路径，
+          // 直接清 ImageCache，保证下一次绘制重新解码。
+          PaintingBinding.instance.imageCache
+            ..clear()
+            ..clearLiveImages();
+        }
         if (changed) {
-          final cover = updated.coverPath;
-          if (cover != null) {
-            // 同一路径封面被重写时 Flutter 图像缓存会留旧图，主动失效。
-            unawaited(FileImage(File(cover)).evict());
-          }
           _onSongMetaRefreshed?.call(updated);
         }
       }

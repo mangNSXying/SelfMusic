@@ -42,13 +42,24 @@ Future<bool> enrichSongMeta(
     LocalIndex index, MusicSource src, Song song) async {
   perfPhase('meta.enrich'); // TEMP-PROBE
   final sw = Stopwatch()..start(); // TEMP-PROBE
+  final mtimeMs = index.songMtime(song.sourceKey, song.sourceRef) * 1000;
+  // 文件比本机“用户未嵌入的编辑”新：文件里的文本元数据胜出。
+  final forceText = index.isUserEdited(song.sourceKey, song.sourceRef) &&
+      mtimeMs > 0 &&
+      mtimeMs > index.metaEditedAt(song.sourceKey, song.sourceRef);
+  // 旧歌词不再只填空：文件比歌词记录新就允许覆盖。
+  final forceLyrics = mtimeMs > 0 &&
+      mtimeMs > index.lyricsUpdatedAt(song.sourceKey, song.sourceRef);
   // ohos：标签解析/封面提取下沉原生任务池（主线程不再跑纯 Dart 解析重活，
   // 见 spec/ohos-meta-enrich-native）。原生不可用/失败时回退既有 Dart 路径。
-  if (isOhos && await _enrichViaNative(index, src, song)) {
+  if (isOhos &&
+      await _enrichViaNative(index, src, song,
+          forceText: forceText, forceLyrics: forceLyrics)) {
     _logEnrich(song, sw); // TEMP-PROBE
     return true;
   }
-  final ok = await _enrichViaDart(index, src, song);
+  final ok = await _enrichViaDart(index, src, song,
+      forceText: forceText, forceLyrics: forceLyrics);
   _logEnrich(song, sw); // TEMP-PROBE
   return ok;
 }
@@ -61,7 +72,8 @@ Future<bool> enrichSongMeta(
 ///
 /// 返回 false 表示「原生不适用或解析失败」——由 [enrichSongMeta] 回退既有 Dart
 /// 路径（保字段覆盖与补读收敛，绝不劣化）。任何失败都不在此标已读（重试语义）。
-Future<bool> _enrichViaNative(LocalIndex index, MusicSource src, Song song) async {
+Future<bool> _enrichViaNative(LocalIndex index, MusicSource src, Song song,
+    {required bool forceText, required bool forceLyrics}) async {
   // R-2：以「是否存在可打开的本地沙箱真路径」判定原生可用性——本地源本体即本地
   // 文件（无需离线缓存登记），远端源需已缓存。不得因 `cachedFilePath == null`
   // 对本地源误判为不可用而错失原生解析（主线程长同步块治理 FR-004）。
@@ -91,13 +103,14 @@ Future<bool> _enrichViaNative(LocalIndex index, MusicSource src, Song song) asyn
       genre: res.genreOrNull,
       trackNo: res.trackNoOrNull,
       year: res.yearOrNull,
-      coverPath: cover);
+      coverPath: cover,
+      forceText: forceText);
   // 内嵌歌词：原生 AVMetadata 当前不提供（[res.lyric] 恒空），仅在非空时按既有
   // 口径写入，避免覆盖同名 .lrc/用户内容；不写即保持既有记录不变（不劣化）。
   final lyrics = res.lyricOrNull;
   if (lyrics != null) {
     final existing = index.lyricsOf(song.sourceKey, song.sourceRef);
-    if (existing == null || existing.isEmpty) {
+    if (existing == null || existing.isEmpty || forceLyrics) {
       await index.setLyrics(song.sourceKey, song.sourceRef, lyrics);
     }
   }
@@ -114,7 +127,8 @@ Future<bool> _enrichViaNative(LocalIndex index, MusicSource src, Song song) asyn
 /// - [readAudioMeta] 传 [ChunkYield]，阶段/阶梯轮次之间让出；解析内部把大内嵌
 ///   封面从解析热路径挪出去（零拷贝视图 + base64 分片解码）；
 /// - 封面落盘改走 [LocalIndex.persistCoverChunked]（哈希/写盘分片让出）。
-Future<bool> _enrichViaDart(LocalIndex index, MusicSource src, Song song) async {
+Future<bool> _enrichViaDart(LocalIndex index, MusicSource src, Song song,
+    {required bool forceText, required bool forceLyrics}) async {
   perfPhase('meta.dart.read'); // TEMP-PROBE
   final meta = await readAudioMeta(
     readRange: (start, length) => _readRange(src, song, start, length),
@@ -159,14 +173,15 @@ Future<bool> _enrichViaDart(LocalIndex index, MusicSource src, Song song) async 
       genre: meta.genre,
       trackNo: meta.trackNo,
       year: meta.year,
-      coverPath: coverPath);
+      coverPath: coverPath,
+      forceText: forceText);
   // 内嵌歌词：仅在尚无歌词记录（或仅有「无歌词」标记）时写入，避免覆盖同名 .lrc/用户内容。
   final lyrics = meta.lyrics?.trim();
   if (lyrics != null && lyrics.isNotEmpty) {
     await yieldToEventLoop();
     perfPhase('meta.dart.lyrics'); // TEMP-PROBE
     final existing = index.lyricsOf(song.sourceKey, song.sourceRef);
-    if (existing == null || existing.isEmpty) {
+    if (existing == null || existing.isEmpty || forceLyrics) {
       await index.setLyrics(song.sourceKey, song.sourceRef, lyrics);
     }
   }

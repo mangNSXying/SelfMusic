@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/painting.dart' show PaintingBinding;
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:path/path.dart' as p;
 
@@ -2119,6 +2120,11 @@ class DirectSourceManager extends ChangeNotifier {
         _metaVersion++;
         _reconcileArtists();
       }
+      if (summary.updated > 0) {
+        // 快速扫描只更新指纹；变动行已标 meta_read=0，立即排队重读，
+        // 不再等下一次切歌/播放。
+        enrichUnreadInBackground();
+      }
       return ScanSummary(
         added: summary.added,
         removed: summary.removed,
@@ -2799,10 +2805,17 @@ class DirectSourceManager extends ChangeNotifier {
     if (row.sourceKey == _playingSourceKey && row.sourceRef == _playingRef) {
       return;
     }
+    final coverBefore = coverStampOf(row.coverPath);
     try {
       await enrichSongMeta(index, src, row);
     } catch (_) {
       return; // 失败不标已读：下次切到它时再试。
+    }
+    final updated = index.songByRef(row.sourceKey, row.sourceRef);
+    if (coverStampOf(updated?.coverPath) != coverBefore) {
+      PaintingBinding.instance.imageCache
+        ..clear()
+        ..clearLiveImages();
     }
     _metaVersion++;
     notifyListeners();
@@ -2825,8 +2838,13 @@ class DirectSourceManager extends ChangeNotifier {
   /// 每一首都是一个独立的 [DirectTaskPriority.background] 任务：整批先排队，
   /// 再等这一批跑完才取下一批。这样切歌插进来的当前曲/下一首任务总能插到两首之间，
   /// 而不会等全库读完（原先是一个长循环，中途插进来的东西只能等它跑完整库）。
+  bool _enrichAgain = false;
+
   void enrichUnreadInBackground() {
-    if (_enrichRunning) return;
+    if (_enrichRunning) {
+      _enrichAgain = true;
+      return;
+    }
     _enrichRunning = true;
     unawaited(_pumpUnread());
   }
@@ -2880,6 +2898,9 @@ class DirectSourceManager extends ChangeNotifier {
           await _awaitInteractionIdle();
           // 每批通知一次（不是每首一次）：一批 100 首逐首通知会让整库页重建 100 次。
           if (enriched > 0) {
+            PaintingBinding.instance.imageCache
+              ..clear()
+              ..clearLiveImages();
             _metaVersion++;
             notifyListeners();
           }
@@ -2889,6 +2910,10 @@ class DirectSourceManager extends ChangeNotifier {
       }
     } finally {
       _enrichRunning = false;
+      if (_enrichAgain) {
+        _enrichAgain = false;
+        enrichUnreadInBackground();
+      }
     }
   }
 

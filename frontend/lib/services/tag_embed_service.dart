@@ -20,6 +20,7 @@ import '../data/local/cache_manager.dart';
 import '../data/local/audio_metadata.dart';
 import '../data/local/audio_tag_writer.dart';
 import '../data/local/local_index.dart';
+import '../data/local/sync_event_types.dart';
 import '../data/sources/music_source.dart';
 import '../models/song.dart';
 import '../utils/media_kinds.dart';
@@ -323,6 +324,7 @@ class TagEmbedService {
             await File(tmpOut).length(),
             DateTime.now().millisecondsSinceEpoch ~/ 1000);
       }
+      await _notifyFileChanged(song);
     } finally {
       for (final t in [tmpIn, tmpOut]) {
         try {
@@ -331,6 +333,25 @@ class TagEmbedService {
         } catch (_) {}
       }
     }
+  }
+
+  /// 内嵌成功后给其它设备一个轻量通知：song.state.file_rev 单调递增，
+  /// 接收端据此把该曲标为待重读（不传歌词/封面字节）。
+  Future<void> _notifyFileChanged(Song song) async {
+    if (!settings.syncEnabled || api == null) return;
+    if (api!.dio.options.baseUrl.isEmpty) return;
+    final row = index.getSource(song.sourceKey);
+    if (row == null || row.kind == 'local') return;
+    final sid = index.sourceUuidOf(song.sourceKey);
+    if (sid == null || sid.isEmpty) return;
+    try {
+      await index.enqueueOutbox(SyncEventTypes.songState, {
+        'source': row.kind,
+        'source_ref': song.sourceRef,
+        'source_id': sid,
+        'file_rev': DateTime.now().millisecondsSinceEpoch,
+      });
+    } catch (_) {}
   }
 
   /// 当前文件已含同样歌词/封面时直接跳过，避免整首下载与写回。
@@ -507,7 +528,8 @@ class TagEmbedService {
         try {
           await cache?.deleteSongCache(src, song);
         } catch (_) {}
-          return;
+        await _notifyFileChanged(song);
+        return;
       }
       if (state == 'failed') {
         final err = (job['error'] as Map?)?['message']?.toString();
