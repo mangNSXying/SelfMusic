@@ -130,7 +130,6 @@ class _SyncSectionState extends State<SyncSection> {
               '同步开关',
               SettingsTile.toggle(
                 title: '同步开关',
-                description: '收藏、权重、歌单和播放进度',
                 value: settings.syncEnabled,
                 onChanged: (v) {
                   settings.syncEnabled = v;
@@ -220,13 +219,14 @@ class _SettingsSyncDialogState extends State<SettingsSyncDialog> {
                   ),
                 SettingsTile.toggle(
                   title: '同步设置',
-                  description: '选择哪些设置跟随账号同步',
+                  description: '选择哪些设置同步',
                   value: _settings.syncSettingsEnabled,
                   onChanged: (v) =>
                       setState(() => _settings.syncSettingsEnabled = v),
                 ),
                 SettingsTile.toggle(
                   title: '播放偏好',
+                  description: '默认播放模式、续播、预载、定时、追焦、随机权重、淡入淡出',
                   value: _settings.syncSettingsPlayback,
                   onChanged: enabled
                       ? (v) =>
@@ -235,6 +235,7 @@ class _SettingsSyncDialogState extends State<SettingsSyncDialog> {
                 ),
                 SettingsTile.toggle(
                   title: '媒体库规则',
+                  description: '扫描过滤、歌词/封面来源、元数据保存、服务端内嵌、歌词步长、歌手解析、备用源补歌',
                   value: _settings.syncSettingsLibrary,
                   onChanged: enabled
                       ? (v) => setState(() => _settings.syncSettingsLibrary = v)
@@ -242,6 +243,7 @@ class _SettingsSyncDialogState extends State<SettingsSyncDialog> {
                 ),
                 SettingsTile.toggle(
                   title: '界面偏好',
+                  description: '标题格式、简繁、切换动画、播放页/歌词页显示项、长按组头',
                   value: _settings.syncSettingsInterface,
                   onChanged: enabled
                       ? (v) =>
@@ -250,6 +252,7 @@ class _SettingsSyncDialogState extends State<SettingsSyncDialog> {
                 ),
                 SettingsTile.toggle(
                   title: '主题外观',
+                  description: '明暗模式、强调色、背景色',
                   value: _settings.syncSettingsTheme,
                   onChanged: enabled
                       ? (v) => setState(() => _settings.syncSettingsTheme = v)
