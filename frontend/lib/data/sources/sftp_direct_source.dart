@@ -5,6 +5,7 @@ import 'package:dartssh2/dartssh2.dart';
 import '../../models/song.dart';
 import '../../utils/media_kinds.dart';
 import 'cache_stream.dart';
+import '../../services/origin_envelope.dart';
 import 'music_source.dart';
 import 'scan_commit.dart';
 import 'scan_worker.dart';
@@ -65,6 +66,9 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
   final String keyPassphrase;
   final LocalIndex index;
 
+  /// 源凭据 v2 信封（null=测试/直连构建，始终 v1）。
+  final OriginEnvelope? envelope;
+
   /// 远端根目录（绝对或家目录相对；空串=登录目录）。构造时去尾斜杠。
   final String rootPath;
 
@@ -82,6 +86,7 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
     this.keyPem = '',
     this.keyPassphrase = '',
     required this.index,
+    this.envelope,
     String rootPath = '',
     this.route = SourceRoute.direct,
   }) : rootPath = rootPath.trim().replaceAll(RegExp(r'/+$'), '');
@@ -365,15 +370,19 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
     if (fp == null || fp.isEmpty) {
       throw StateError('未知 SSH 主机，请先测试连接并确认主机指纹');
     }
-    return {
-      'X-Origin-Ssh': buildSshEnvelope(
-        username: username,
-        password: authMethod == SftpAuthMethod.password ? password : null,
-        keyPem: authMethod == SftpAuthMethod.key ? keyPem : null,
-        passphrase: authMethod == SftpAuthMethod.key ? keyPassphrase : null,
-        fingerprint: fp,
-      ),
-    };
+    final raw = buildSshEnvelope(
+      username: username,
+      password: authMethod == SftpAuthMethod.password ? password : null,
+      keyPem: authMethod == SftpAuthMethod.key ? keyPem : null,
+      passphrase: authMethod == SftpAuthMethod.key ? keyPassphrase : null,
+      fingerprint: fp,
+    );
+    final origin = proxyOrigin(song);
+    if (origin == null) return const {};
+    final value = envelope == null
+        ? raw
+        : await envelope!.wrap(value: raw, method: 'GET', origin: origin);
+    return {'X-Origin-Ssh': value};
   }
 
   /// 预热：小偏移试读——够走完 SSH 握手/鉴权/SFTP，又不下载音频。

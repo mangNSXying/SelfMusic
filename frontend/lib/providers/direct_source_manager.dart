@@ -28,6 +28,7 @@ import '../models/album.dart';
 import '../models/artist.dart';
 import '../services/api_client.dart';
 import '../services/artist_resolver.dart';
+import '../services/origin_envelope.dart';
 import '../services/secret_store.dart';
 import '../services/online_meta/online_meta_service.dart';
 import '../services/tag_embed_service.dart';
@@ -199,6 +200,15 @@ class DirectSourceManager extends ChangeNotifier {
 
   /// 敏感凭据统一存储（WebDAV 密码 / 配对密钥，问题.md B1/B2 收敛）。
   SecretStore secrets = SecretStore();
+
+  /// 源凭据 v2 信封：能力/配对密钥/设备身份均运行时读取，源实例共享同一份。
+  late final OriginEnvelope originEnvelope = OriginEnvelope(
+    pairingToken: () => secrets.pairingKey(),
+    clientId: () async => await _api?.getClientId(),
+    serverMeta: () async => await _api?.fetchServerMeta(),
+    baseUrl: () => _api?.dio.options.baseUrl ?? '',
+    allowInsecureHttp: () => settings.allowInsecureHttp,
+  );
 
   /// 各源 WebDAV 密码的内存镜像（编辑预填 / 源重建用；持久化在 [SecretStore]）。
   final Map<String, String> _webdavPwds = {};
@@ -1062,6 +1072,7 @@ class DirectSourceManager extends ChangeNotifier {
         keyPem: m?.keyPem ?? '',
         keyPassphrase: m?.passphrase ?? '',
         index: index,
+        envelope: originEnvelope,
         rootPath: cfg['path'] as String? ?? '',
         route: parseSourceRoute(cfg['route']),
       );
@@ -1074,6 +1085,7 @@ class DirectSourceManager extends ChangeNotifier {
         username: cfg['username'] as String? ?? '',
         password: _smbPwds[key] ?? '',
         index: index,
+        envelope: originEnvelope,
         rootPath: cfg['path'] as String? ?? '',
         useSmbConnect: false,
         route: parseSourceRoute(cfg['route']),
@@ -1085,6 +1097,7 @@ class DirectSourceManager extends ChangeNotifier {
       username: cfg['username'] as String? ?? '',
       password: _webdavPwds[key] ?? (cfg['password'] as String? ?? ''),
       index: index,
+      envelope: originEnvelope,
       allowSelfSigned: settings.allowSelfSigned,
       route: parseSourceRoute(cfg['route']),
     );
@@ -1181,6 +1194,7 @@ class DirectSourceManager extends ChangeNotifier {
         username: fb['username'] as String? ?? '',
         password: pwd,
         index: index,
+        envelope: originEnvelope,
         allowSelfSigned: settings.allowSelfSigned,
         route: parseSourceRoute(fb['route']),
       );
@@ -1197,6 +1211,7 @@ class DirectSourceManager extends ChangeNotifier {
         keyPem: m?.keyPem ?? '',
         keyPassphrase: m?.passphrase ?? '',
         index: index,
+        envelope: originEnvelope,
         rootPath: fb['path'] as String? ?? '',
         route: parseSourceRoute(fb['route']),
       );
@@ -1210,6 +1225,7 @@ class DirectSourceManager extends ChangeNotifier {
         username: fb['username'] as String? ?? '',
         password: pwd,
         index: index,
+        envelope: originEnvelope,
         rootPath: fb['path'] as String? ?? '',
         useSmbConnect: false,
         route: parseSourceRoute(fb['route']),

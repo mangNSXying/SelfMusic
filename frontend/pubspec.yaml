@@ -33,6 +33,8 @@ dependencies:
   sqlite3: ^2.4.6
   sqlite3_flutter_libs: ^0.5.24
   crypto: ^3.0.6
+  # 源凭据 v2 信封：HKDF-SHA256 + AES-256-GCM（dartssh2 已传递依赖，显式声明以便直接 import）。
+  pointycastle: ^4.0.0
   # audio_service vendored fork：补丁 Android 端把自定义动作（播放模式/退出软件）
   # 也渲染成通知栏按钮（原生插件只渲染原生动作，手机通知出不来 5 键），见下方
   # dependency_overrides。升级时需手动合并补丁（third_party/audio_service/PATCHES.md）。

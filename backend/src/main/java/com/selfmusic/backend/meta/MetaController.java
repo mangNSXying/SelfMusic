@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -42,6 +43,7 @@ public class MetaController {
         data.put("commit", buildInfo.commit());
         data.put("builtAt", buildInfo.builtAt());
         data.put("apiLevel", buildInfo.apiLevel());
+        data.put("originEnvelope", List.of("v1", "v2"));
         data.put("ffmpegAvailable", transcodeService.isFfmpegAvailable());
         data.put("transcodeMaxConcurrency", transcodeService.getMaxConcurrency());
         data.put("transcodeActive", transcodeService.activeCount());

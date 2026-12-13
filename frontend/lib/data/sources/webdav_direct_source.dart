@@ -9,6 +9,7 @@ import '../../models/song.dart';
 import '../../utils/media_kinds.dart';
 import '../../utils/url_display.dart';
 import 'cache_stream.dart';
+import '../../services/origin_envelope.dart';
 import 'music_source.dart';
 import 'scan_commit.dart';
 import 'scan_worker.dart';
@@ -35,6 +36,9 @@ class WebdavDirectSource extends MusicSource {
   final String password;
   final LocalIndex index;
 
+  /// 源凭据 v2 信封（null=测试/直连构建，始终 v1）。
+  final OriginEnvelope? envelope;
+
   /// 信任自签名证书（settings.md §3.3 服务端）：扫描/播放/缓存的 dart:io 请求
   /// 跳过证书校验；播放器层（ExoPlayer/mpv 原生起流）不受此开关影响。
   final bool allowSelfSigned;
@@ -49,6 +53,7 @@ class WebdavDirectSource extends MusicSource {
     this.username = '',
     this.password = '',
     required this.index,
+    this.envelope,
     this.allowSelfSigned = false,
     this.route = SourceRoute.direct,
   }) : _base = webdavNormalizeBase(baseUrl);
@@ -287,7 +292,12 @@ class WebdavDirectSource extends MusicSource {
   Future<Map<String, String>> proxyAuthHeaders(Song song) async {
     final basic = _basicAuthHeaders()?['Authorization'];
     if (basic == null || basic.isEmpty) return const {};
-    return {'X-Origin-Auth': basic};
+    final origin = proxyOrigin(song);
+    if (origin == null) return const {};
+    final value = envelope == null
+        ? basic
+        : await envelope!.wrap(value: basic, method: 'GET', origin: origin);
+    return {'X-Origin-Auth': value};
   }
 
   // ---------- 离线缓存（DEVELOPER.md「客户端同步与缓存批处理」） ----------

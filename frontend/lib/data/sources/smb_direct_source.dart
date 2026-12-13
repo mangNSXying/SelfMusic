@@ -7,6 +7,7 @@ import '../../models/song.dart';
 import '../local/audio_metadata.dart';
 import '../local/local_index.dart';
 import 'cache_stream.dart';
+import '../../services/origin_envelope.dart';
 import 'music_source.dart';
 import 'scan_commit.dart';
 import 'scan_worker.dart';
@@ -38,6 +39,9 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
   final String password;
   final LocalIndex index;
 
+  /// 源凭据 v2 信封（null=测试/直连构建，始终 v1）。
+  final OriginEnvelope? envelope;
+
   /// 共享内根目录（`/` 分隔；空串=共享根）。构造时去首尾斜杠。
   final String rootPath;
 
@@ -56,6 +60,7 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
     this.username = '',
     this.password = '',
     required this.index,
+    this.envelope,
     String rootPath = '',
     this.useSmbConnect = false,
     this.route = SourceRoute.direct,
@@ -280,10 +285,15 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
 
   /// 代理鉴权头（`X-Origin-Smb` 信封；匿名源用户与密码双空）。
   @override
-  Future<Map<String, String>> proxyAuthHeaders(Song song) async => {
-        'X-Origin-Smb':
-            buildSmbEnvelope(username: username, password: password),
-      };
+  Future<Map<String, String>> proxyAuthHeaders(Song song) async {
+    final raw = buildSmbEnvelope(username: username, password: password);
+    final origin = proxyOrigin(song);
+    if (origin == null) return const {};
+    final value = envelope == null
+        ? raw
+        : await envelope!.wrap(value: raw, method: 'GET', origin: origin);
+    return {'X-Origin-Smb': value};
+  }
 
   /// 预热：1 字节范围读——够走完建连/鉴权，又不下载音频。
   @override
