@@ -148,7 +148,7 @@ void main() {
       await tester.tap(find.text('专辑'));
       await tester.pumpAndSettle();
 
-      final cards = find.byType(AlbumCard);
+      expect(find.byType(AlbumCard), findsNWidgets(3));
       // 卡宽走专辑页同一口径（宽屏左右留白 32）：两处封面一样大。
       expect(tester.getSize(find.byType(AlbumCard).at(0)).width,
           closeTo(SquareCardGrid.itemWidthFor(1280, 32), 0.01));
