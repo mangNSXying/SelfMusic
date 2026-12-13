@@ -2336,8 +2336,8 @@ class DirectSourceManager extends ChangeNotifier {
       return;
     }
 
-    if (_shouldPreloadTranscode(src)) {
-      final vkey = _transcodeKeyOf(src, s);
+    if (await _shouldPreloadTranscode(src)) {
+      final vkey = await _transcodeKeyOf(src, s);
       if (vkey != null) {
         try {
           final existing = index.cachedPath(vkey);
@@ -2461,19 +2461,36 @@ class DirectSourceManager extends ChangeNotifier {
   }
 
   /// 该源当前是否应走转码变体预载（与播放侧 [shouldUseTranscode] 同口径）。
-  bool _shouldPreloadTranscode(MusicSource src) {
+  Future<bool> _shouldPreloadTranscode(MusicSource src) async {
     final api = _api;
     if (api == null) return false;
     return shouldUseTranscode(
-      enabled: settings.transcodeEnabled,
+      enabled: await settings.resolveTranscodeEnabled(),
       apiBaseUrl: api.baseUrl,
       src: src,
     );
   }
 
   /// 当前设置下该歌的转码变体缓存 key（条件不满足返回 null）。
-  String? _transcodeKeyOf(MusicSource src, Song s) {
-    if (!_shouldPreloadTranscode(src)) return null;
+  Future<String?> _transcodeKeyOf(MusicSource src, Song s) async {
+    if (!await _shouldPreloadTranscode(src)) return null;
+    return cache.transcodeCacheKeyOf(src, s,
+        bitrate: settings.transcodeBitrate,
+        loudnorm: settings.transcodeLoudnorm);
+  }
+
+  /// 仅按开关/源类型算变体 key（不看实时 Wi-Fi 状态）：同步路径（[onTrackPlaying]）
+  /// 判断当前播放是否可能是转码变体，用于缓存保护。
+  String? _transcodeVariantKeyStatic(MusicSource src, Song s) {
+    final api = _api;
+    if (api == null) return null;
+    if (!shouldUseTranscode(
+      enabled: settings.transcodeEnabled,
+      apiBaseUrl: api.baseUrl,
+      src: src,
+    )) {
+      return null;
+    }
     return cache.transcodeCacheKeyOf(src, s,
         bitrate: settings.transcodeBitrate,
         loudnorm: settings.transcodeLoudnorm);
@@ -2481,7 +2498,7 @@ class DirectSourceManager extends ChangeNotifier {
 
   /// 与当前转码设置一致的变体缓存路径（无则 null，供播放侧装载秒开）。
   Future<String?> cachedTranscodePath(MusicSource src, Song s) async {
-    final k = _transcodeKeyOf(src, s);
+    final k = await _transcodeKeyOf(src, s);
     if (k == null) return null;
     return index.cachedPath(k);
   }
@@ -2717,11 +2734,11 @@ class DirectSourceManager extends ChangeNotifier {
     final userPath = baseKey == null
         ? null
         : index.cachedPath(baseKey, kind: CacheEntryKind.user);
-    final vk = _transcodeKeyOf(src, s);
+    final vk = _transcodeVariantKeyStatic(src, s);
     final variantPath = vk == null ? null : index.cachedPath(vk);
     final playingKey = userPath != null
         ? baseKey
-        : (_shouldPreloadTranscode(src) && variantPath != null ? vk : baseKey);
+        : (variantPath != null ? vk : baseKey);
     cache.currentCacheKey = playingKey;
     // 预载曲开始播放：解除预载保护（它现在由 currentCacheKey 保护）。
     final pk = cache.preloadCacheKey;

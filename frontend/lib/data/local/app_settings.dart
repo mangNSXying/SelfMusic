@@ -5,6 +5,7 @@ import '../../services/equalizer/equalizer_types.dart';
 import '../../platform/desktop_lyrics/lyrics_style.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/enum_parse.dart';
+import '../../utils/network_info.dart';
 import '../../utils/song_groups.dart';
 import '../../utils/weight_curve.dart';
 import '../../utils/zh_variant.dart';
@@ -154,6 +155,21 @@ enum UpdateSource {
 
   static UpdateSource parse(String? v) =>
       enumByNameOr(UpdateSource.values, v, UpdateSource.gitea);
+}
+
+/// 转码时机（设置→网络→转码代理）。
+///
+/// 取代原来的布尔「转码省流」开关：关 / 开 / 非WiFi时开启。
+enum TranscodeMode {
+  off('关'),
+  always('开'),
+  mobileOnly('非WiFi时开启');
+
+  const TranscodeMode(this.label);
+  final String label;
+
+  static TranscodeMode parse(String? v) =>
+      enumByNameOr(TranscodeMode.values, v, TranscodeMode.off);
 }
 
 /// 服务端镜像源（设置→网络→服务端→镜像源）。
@@ -1179,17 +1195,47 @@ class AppSettings {
 
   // ---------- 无状态转码（阶段6，服务端代理，不建库） ----------
 
-  /// 转码总开关（默认关）：开 + 服务端 ffmpeg 可用时，WebDAV 播放走
-  /// GET /transcode/stream?origin=..&bitrate=..，失败回落直连原文件。
+  /// 转码时机（关 / 开 / 非WiFi时开启）。旧键 `transcode_enabled` 只区分
+  /// 开/关，保留用于读取迁移与旧版本兼容。
+  static const String kTranscodeMode = 'transcode_mode';
+
+  /// 旧布尔总开关（兼容键）：写 `transcode_mode` 时同步维护。
   static const String kTranscodeEnabled = 'transcode_enabled';
 
   /// 转码码率（kbps，仅 192/256/320，默认 192；MP3 无 512 档，不开放）。
   static const String kTranscodeBitrate = 'transcode_bitrate';
 
-  bool get transcodeEnabled =>
-      (index.settingsGet(kTranscodeEnabled) ?? '0') == '1';
+  /// 转码时机。旧数据只有 `transcode_enabled`：读到 `1` 视为「开」。
+  TranscodeMode get transcodeMode {
+    final raw = index.settingsGet(kTranscodeMode);
+    if (raw != null) return TranscodeMode.parse(raw);
+    return (index.settingsGet(kTranscodeEnabled) ?? '0') == '1'
+        ? TranscodeMode.always
+        : TranscodeMode.off;
+  }
+
+  set transcodeMode(TranscodeMode v) {
+    index.settingsSet(kTranscodeMode, v.name);
+    // 旧版本/旧逻辑只认布尔：保持同步，非「关」一律视为开。
+    index.settingsSet(kTranscodeEnabled, v == TranscodeMode.off ? '0' : '1');
+  }
+
+  /// 转码是否开启（不区分「开」与「非WiFi时开启」）。
+  bool get transcodeEnabled => transcodeMode != TranscodeMode.off;
   set transcodeEnabled(bool v) =>
-      index.settingsSet(kTranscodeEnabled, v ? '1' : '0');
+      transcodeMode = v ? TranscodeMode.always : TranscodeMode.off;
+
+  /// 当前网络下是否实际走转码：「非WiFi时开启」按实时 Wi-Fi 状态判定。
+  Future<bool> resolveTranscodeEnabled() async {
+    switch (transcodeMode) {
+      case TranscodeMode.off:
+        return false;
+      case TranscodeMode.always:
+        return true;
+      case TranscodeMode.mobileOnly:
+        return !await NetworkInfo.isOnWifi();
+    }
+  }
 
   int get transcodeBitrate {
     final v = int.tryParse(index.settingsGet(kTranscodeBitrate) ?? '') ?? 192;
@@ -1938,6 +1984,7 @@ class AppSettings {
     kCacheMaxBytes,
     kCacheSongLimit,
     kCacheConfigMode,
+    kTranscodeMode,
     kTranscodeEnabled,
     kTranscodeBitrate,
     kTranscodeLoudnorm,

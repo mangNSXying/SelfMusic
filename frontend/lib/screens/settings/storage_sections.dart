@@ -177,20 +177,28 @@ class _TranscodeSectionState extends State<TranscodeSection> {
         SettingsGroupNote(
           unknown || canUse ? '在播放源中选择代理后生效' : '服务端暂不可用，将直接播放原文件',
         ),
+        const SettingsSubgroupHeader('转码省流'),
+        const SettingsGroupNote('省流量；失败时自动播放原文件'),
         _anchor(
           '转码省流',
-          SettingsTile.toggle(
-            title: '转码省流',
-            description: '省流量；失败时自动播放原文件',
-            value: settings.transcodeEnabled && canUse,
-            onChanged: !canUse
-                ? null
-                : (v) {
-                    setState(() => settings.transcodeEnabled = v);
-                    // 转码总开关即时生效：重载当前曲（保位置/保播放态），无需重启；
-                    // 已缓存歌曲仍播本地原文件，内部自动跳过。
-                    _applyTranscodeNow();
-                  },
+          SettingsControlBlock(
+            child: SingleChoiceGroup<TranscodeMode>(
+              options: const [
+                SingleChoiceOption(value: TranscodeMode.off, label: '关'),
+                SingleChoiceOption(value: TranscodeMode.always, label: '开'),
+                SingleChoiceOption(
+                    value: TranscodeMode.mobileOnly, label: '非WiFi时开启'),
+              ],
+              value: settings.transcodeMode,
+              onChanged: !canUse
+                  ? null
+                  : (v) {
+                      setState(() => settings.transcodeMode = v);
+                      // 转码总开关即时生效：重载当前曲（保位置/保播放态），无需重启；
+                      // 已缓存歌曲仍播本地原文件，内部自动跳过。
+                      _applyTranscodeNow();
+                    },
+            ),
           ),
         ),
         const SettingsSubgroupHeader('码率'),

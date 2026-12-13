@@ -593,7 +593,7 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.network,
     group: '转码代理',
     label: '转码省流',
-    aliases: ['转码', '代理', '省流'],
+    aliases: ['转码', '代理', '省流', '非WiFi', '移动网络', '流量'],
   ),
   SettingsSearchEntry(
     section: SettingsItem.network,

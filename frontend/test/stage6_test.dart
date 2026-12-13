@@ -117,11 +117,24 @@ void main() {
       await index.open();
       final s = AppSettings(index);
       expect(s.transcodeEnabled, isFalse);
+      expect(s.transcodeMode, TranscodeMode.off);
       expect(s.transcodeBitrate, 192);
       s.transcodeEnabled = true;
       s.transcodeBitrate = 320;
       expect(s.transcodeEnabled, isTrue);
+      expect(s.transcodeMode, TranscodeMode.always);
       expect(s.transcodeBitrate, 320);
+      // 三态：关 / 开 / 非WiFi时开启。
+      s.transcodeMode = TranscodeMode.mobileOnly;
+      expect(s.transcodeMode, TranscodeMode.mobileOnly);
+      expect(s.transcodeEnabled, isTrue);
+      expect(AppSettings(index).transcodeMode, TranscodeMode.mobileOnly);
+      // 旧数据只有布尔键：读到 1 视为「开」，读到 0/缺失视为「关」。
+      await index.settingsDelete(AppSettings.kTranscodeMode);
+      index.settingsSet(AppSettings.kTranscodeEnabled, '1');
+      expect(AppSettings(index).transcodeMode, TranscodeMode.always);
+      index.settingsSet(AppSettings.kTranscodeEnabled, '0');
+      expect(AppSettings(index).transcodeMode, TranscodeMode.off);
       // 非法档位（含已下架的 128 与不存在的 512）回退。
       index.settingsSet(AppSettings.kTranscodeBitrate, '128');
       expect(AppSettings(index).transcodeBitrate, 192);

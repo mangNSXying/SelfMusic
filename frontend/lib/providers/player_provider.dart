@@ -598,7 +598,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     // 转码开时：变体缓存是本地的；没有变体则 _loadOnce 会先试后端 HTTP，
     // 失败也只会走到 preloadOnly 的安全中止，不会回落 Dart 字节流。
-    if (!_transcodeUsableFor(src)) return false;
+    if (!await _transcodeUsableFor(src)) return false;
     try {
       final variant = await _resolveTranscodeCache?.call(src, s);
       if (variant != null && await File(variant).exists()) return true;
@@ -645,13 +645,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 后端代理/转码链路是否可用：实际媒体地址是 HTTP，走 mpv 原生请求头。
-  bool _transcodeUsableFor(MusicSource src) {
+  Future<bool> _transcodeUsableFor(MusicSource src) async {
     final settings = _appSettings;
     final api = _transcodeApi;
     return settings != null &&
         api != null &&
         shouldUseTranscode(
-          enabled: settings.transcodeEnabled,
+          enabled: await settings.resolveTranscodeEnabled(),
           apiBaseUrl: (api.baseUrl as String?) ?? '',
           src: src,
         );
@@ -3747,7 +3747,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final api = _transcodeApi;
       if (settings == null || api == null) return false;
       if (!shouldUseTranscode(
-        enabled: settings.transcodeEnabled,
+        enabled: await settings.resolveTranscodeEnabled(),
         apiBaseUrl: (api.baseUrl as String?) ?? '',
         src: src,
       )) {
@@ -3822,7 +3822,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final transcodeOn = settings != null &&
         api != null &&
         shouldUseTranscode(
-          enabled: settings.transcodeEnabled,
+          enabled: await settings.resolveTranscodeEnabled(),
           apiBaseUrl: (api.baseUrl as String?) ?? '',
           src: src,
         );
