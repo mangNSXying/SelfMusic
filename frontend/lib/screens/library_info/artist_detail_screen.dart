@@ -14,9 +14,12 @@ import '../../widgets/table_mode_toggle.dart';
 import 'detail_shared.dart';
 import '../../theme/app_spacing.dart';
 
-/// 歌曲信息 → 歌手详情：解析状态 + 关系/展开进度（与总览同口径）。
+/// 歌曲信息 → 歌手详情：解析概览 + 逐个歌手身份的解析状态。
 ///
-/// 宽屏走表格（每个歌手身份一行），窄屏保留原有两张汇总卡。
+/// 两种形态展示**同一组信息**，只换排布：
+/// - 摘要（解析状态分布 / 歌曲映射 / 关系与展开）在两个形态都显示；
+/// - 逐歌手数据：宽屏表格（表头排序），窄屏卡片列表（工具栏排序）；
+/// - 搜索、筛选、排序在两态都生效（此前卡片态把 rows 丢弃，控件是死的）。
 class ArtistDetailScreen extends StatefulWidget {
   const ArtistDetailScreen({super.key});
 
@@ -31,9 +34,21 @@ class _ArtistDetailScreenState extends State<ArtistDetailScreen>
   String _query = '';
   final _searchCtrl = TextEditingController();
 
+  /// 状态筛选：all / issue（待处理）/ 四个具体状态。
+  String _statusFilter = 'all';
+
   /// 0=曲目数，1=歌手名，2=状态
   int _sortMode = 0;
   bool _ascending = false;
+
+  static const _filters = <(String, String)>[
+    ('all', '全部'),
+    ('issue', '待处理'),
+    ('resolved', '已解析'),
+    ('ambiguous', '待确认'),
+    ('local', '未命中'),
+    ('pending', '待解析'),
+  ];
 
   static const List<TableColumnSpec> _columns = [
     TableColumnSpec(
@@ -185,7 +200,7 @@ class _ArtistDetailScreenState extends State<ArtistDetailScreen>
     final wide = ScreenMetrics.of(context).isWide;
     final showTable = wide && tableEnabled;
 
-    // 汇总卡用汇总统计（与总览同口径），逐行表格用明细查询。
+    // 摘要用汇总统计（与总览同口径），逐行用明细查询。
     final index = context.watch<DirectSourceManager>().index;
     final stats = index.artistStats();
     final total = stats['total'] ?? 0;
@@ -194,10 +209,70 @@ class _ArtistDetailScreenState extends State<ArtistDetailScreen>
       return const Center(child: Text('暂无歌手数据'));
     }
 
+    final rows = _visibleRows(all);
+    final summary = _summaryCard(stats, total);
+
+    return LibraryInfoPane(
+      maxWidth: showTable ? null : kInfoContentMaxWidth,
+      toolbar: LibraryDetailToolbar(
+        search: SearchInput(
+          controller: _searchCtrl,
+          hintText: '按歌手名过滤',
+          onChanged: (v) => setState(() => _query = v),
+        ),
+        actions: [
+          LibraryFilterButton<String>(
+            label: '筛选',
+            value: _statusFilter,
+            options: _filters,
+            active: _statusFilter != 'all',
+            onChanged: (v) => setState(() => _statusFilter = v),
+          ),
+          // 排序入口互斥：表格态点表头，卡片态用下拉。
+          if (!showTable)
+            LibrarySortMenu(
+              label: '排序',
+              value: _sortMode,
+              ascending: _ascending,
+              options: _sortOptions,
+              onSelected: _onSortSelected,
+            ),
+        ],
+        countLabel: '${rows.length} / ${all.length} 个身份',
+      ),
+      // 摘要卡与逐歌手数据两态都有：此前表格态没有汇总、卡片态没有明细。
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                kSpace16, kSpace8, kSpace16, kSpace8),
+            child: summary,
+          ),
+          Expanded(
+            child: rows.isEmpty
+                ? const Center(child: Text('无匹配歌手'))
+                : showTable
+                    ? _table(rows)
+                    : _cards(rows),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 搜索 + 状态筛选 + 排序，两态共用。
+  List<ArtistDetailRow> _visibleRows(List<ArtistDetailRow> all) {
     final q = zhSearchFold(_query.trim()).toLowerCase();
-    var rows = all.where((r) {
-      if (q.isEmpty) return true;
-      return zhSearchFold(r.displayName).toLowerCase().contains(q);
+    final rows = all.where((r) {
+      final hit = q.isEmpty ||
+          zhSearchFold(r.displayName).toLowerCase().contains(q);
+      if (!hit) return false;
+      return switch (_statusFilter) {
+        'all' => true,
+        // 「待处理」= 任何还没解析成 resolved 的身份。
+        'issue' => r.status != 'resolved',
+        _ => r.status == _statusFilter,
+      };
     }).toList();
 
     rows.sort((a, b) {
@@ -219,29 +294,55 @@ class _ArtistDetailScreenState extends State<ArtistDetailScreen>
           .toLowerCase()
           .compareTo(zhDisplay(b.displayName).toLowerCase());
     });
+    return rows;
+  }
 
-    return LibraryInfoPane(
-      maxWidth: showTable ? null : kInfoContentMaxWidth,
-      toolbar: LibraryDetailToolbar(
-        search: SearchInput(
-          controller: _searchCtrl,
-          hintText: '按歌手名过滤',
-          onChanged: (v) => setState(() => _query = v),
-        ),
-        actions: [
-          // 排序入口互斥：表格态点表头，卡片态用下拉。
-          if (!showTable)
-            LibrarySortMenu(
-              label: '排序',
-              value: _sortMode,
-              ascending: _ascending,
-              options: _sortOptions,
-              onSelected: _onSortSelected,
-            ),
+  /// 摘要卡：解析状态分布 + 歌曲映射 + 关系与展开（两态共用）。
+  Widget _summaryCard(Map<String, int> stats, int total) {
+    final mapped = stats['mapped'] ?? 0;
+    final withArtist = stats['withArtist'] ?? 0;
+    final statusItems = [
+      CoverageItem('已解析', stats['resolved'] ?? 0,
+          valueLabel: infoCountLabel(stats['resolved'] ?? 0, total, '个')),
+      CoverageItem('待确认', stats['ambiguous'] ?? 0,
+          valueLabel: infoCountLabel(stats['ambiguous'] ?? 0, total, '个')),
+      CoverageItem('未命中', stats['local'] ?? 0,
+          valueLabel: infoCountLabel(stats['local'] ?? 0, total, '个')),
+      CoverageItem('待解析', stats['pending'] ?? 0,
+          valueLabel: infoCountLabel(stats['pending'] ?? 0, total, '个')),
+    ];
+
+    return InfoCard(
+      title: '解析概览',
+      subtitle: '共 $total 个歌手身份',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CoverageGrid(items: statusItems, total: total, lowIsBad: false),
+          const SizedBox(height: kSpace12),
+          CoverageCell(
+            label: '歌曲映射',
+            got: mapped,
+            total: withArtist,
+            valueLabel: '$mapped / $withArtist 首 · '
+                '${infoPercent(mapped, withArtist)}',
+          ),
+          const Divider(height: 20),
+          // 关系与展开三项横向排布，窄屏自动换行。
+          Wrap(
+            spacing: kSpace24,
+            runSpacing: kSpace8,
+            children: [
+              _MetricInline(
+                  label: '成员关系', value: '${stats['members'] ?? 0} 条'),
+              _MetricInline(
+                  label: '已展开组合', value: '${stats['expanded'] ?? 0} 个'),
+              _MetricInline(
+                  label: '回落组合', value: '${stats['fallback'] ?? 0} 个'),
+            ],
+          ),
         ],
-        countLabel: '${rows.length} / ${all.length} 个身份',
       ),
-      child: showTable ? _table(rows) : _cards(stats, total),
     );
   }
 
@@ -297,84 +398,103 @@ class _ArtistDetailScreenState extends State<ArtistDetailScreen>
         '${two(dt.hour)}:${two(dt.minute)}';
   }
 
-  /// 窄屏保留原有汇总卡（解析状态 + 关系与展开），与总览同一口径。
-  Widget _cards(Map<String, int> stats, int total) {
-    final mapped = stats['mapped'] ?? 0;
-    final withArtist = stats['withArtist'] ?? 0;
-    final statusItems = [
-      CoverageItem('已解析', stats['resolved'] ?? 0,
-          valueLabel: infoCountLabel(stats['resolved'] ?? 0, total, '个')),
-      CoverageItem('待确认', stats['ambiguous'] ?? 0,
-          valueLabel: infoCountLabel(stats['ambiguous'] ?? 0, total, '个')),
-      CoverageItem('未命中', stats['local'] ?? 0,
-          valueLabel: infoCountLabel(stats['local'] ?? 0, total, '个')),
-      CoverageItem('待解析', stats['pending'] ?? 0,
-          valueLabel: infoCountLabel(stats['pending'] ?? 0, total, '个')),
-    ];
-
-    final statusCard = InfoCard(
-      title: '解析状态',
-      subtitle: '共 $total 个歌手身份',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          CoverageGrid(items: statusItems, total: total, lowIsBad: false),
-          const SizedBox(height: kSpace12),
-          CoverageCell(
-            label: '歌曲映射',
-            got: mapped,
-            total: withArtist,
-            valueLabel: '$mapped / $withArtist 首 · '
-                '${infoPercent(mapped, withArtist)}',
-          ),
-        ],
-      ),
-    );
-
-    final relationCard = InfoCard(
-      title: '关系与展开',
-      child: Column(
-        children: [
-          _MetricRow(label: '成员关系', value: '${stats['members'] ?? 0} 条'),
-          const Divider(height: 20),
-          _MetricRow(
-              label: '已展开组合', value: '${stats['expanded'] ?? 0} 个'),
-          const Divider(height: 20),
-          _MetricRow(
-            label: '回落组合',
-            value: '${stats['fallback'] ?? 0} 个',
-            hint: '展开后没有成员，歌手页显示组合本身',
-          ),
-        ],
-      ),
-    );
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final available = infoContentWidthOf(context, constraints.maxWidth);
-        final twoCol = available >= kInfoTwoColumnMinWidth;
-        final half = (available - kInfoCardGap) / 2;
-        return SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(
-              kSpace16, kSpace12, kSpace16, kSpace24),
-          child: twoCol
-              ? Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+  /// 窄屏逐歌手卡片：与表格同一组字段（歌手 / 类型 / 状态 / 曲目 / 最近解析）。
+  Widget _cards(List<ArtistDetailRow> rows) {
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(
+          kSpace16, 0, kSpace16, kSpace24),
+      itemCount: rows.length,
+      itemBuilder: (context, i) {
+        final r = rows[i];
+        final cs = Theme.of(context).colorScheme;
+        final type = _typeLabel(r.type);
+        final resolved = _formatEpoch(r.resolvedAtEpoch);
+        return Card(
+          margin: const EdgeInsets.symmetric(vertical: kSpace4),
+          child: Padding(
+            padding: const EdgeInsets.all(kSpace12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    SizedBox(width: half, child: statusCard),
-                    const SizedBox(width: kInfoCardGap),
-                    SizedBox(width: half, child: relationCard),
-                  ],
-                )
-              : Column(
-                  children: [
-                    statusCard,
-                    const SizedBox(height: kInfoCardGap),
-                    relationCard,
+                    Expanded(
+                      child: Text(
+                        zhDisplay(r.displayName),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodyLarge
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    const SizedBox(width: kSpace8),
+                    _StatusBadge(
+                      status: r.status,
+                      label: statusLabel(r.status),
+                      cs: cs,
+                    ),
                   ],
                 ),
+                const SizedBox(height: kSpace4),
+                Text(
+                  '$type · ${r.songCount} 首',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: cs.onSurface.withValues(alpha: 0.7),
+                      ),
+                ),
+                if (resolved != '—') ...[
+                  const SizedBox(height: kSpace4),
+                  Text(
+                    '最近解析 $resolved',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: cs.onSurface.withValues(alpha: 0.55),
+                        ),
+                  ),
+                ],
+              ],
+            ),
+          ),
         );
       },
+    );
+  }
+}
+
+/// 摘要卡里的「标签 + 值」内联项（关系与展开三项横排）。
+class _MetricInline extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _MetricInline({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final cs = Theme.of(context).colorScheme;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: text.bodySmall?.copyWith(
+            color: cs.onSurface.withValues(alpha: 0.6),
+          ),
+        ),
+        const SizedBox(width: kSpace8),
+        Text(
+          value,
+          style: text.bodyMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -418,50 +538,3 @@ class _StatusBadge extends StatelessWidget {
   }
 }
 
-class _MetricRow extends StatelessWidget {
-  final String label;
-  final String value;
-  final String? hint;
-
-  const _MetricRow({
-    required this.label,
-    required this.value,
-    this.hint,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
-    final cs = Theme.of(context).colorScheme;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label, style: text.bodyMedium),
-              if (hint != null) ...[
-                const SizedBox(height: kSpace4),
-                Text(
-                  hint!,
-                  style: text.bodySmall?.copyWith(
-                    color: cs.onSurface.withValues(alpha: 0.55),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(width: kSpace12),
-        Text(
-          value,
-          style: text.titleMedium?.copyWith(
-            fontWeight: FontWeight.w600,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-      ],
-    );
-  }
-}

@@ -213,7 +213,7 @@ void main() {
     expect(mgr.settings.tableColumnWeights('library_meta_detail'), isNotNull);
   });
 
-  testWidgets('歌手详情：状态与映射用条状展示', (tester) async {
+  testWidgets('歌手详情：窄屏也同时有摘要与逐身份卡片', (tester) async {
     // 写隔离的 Future 要在真实异步环境里等，否则 widget test 会挂住。
     await tester.runAsync(() async {
       for (final (key, status) in [
@@ -239,11 +239,15 @@ void main() {
     await tester.pumpWidget(_wrap(mgr, const ArtistDetailScreen()));
     await tester.pumpAndSettle();
 
-    expect(find.text('解析状态'), findsOneWidget);
-    // 四个状态各 1 个，映射 0 / 250；四条状态条 + 一条映射条。
+    // 摘要：解析概览 + 四个状态条 + 一条映射条。
+    expect(find.text('解析概览'), findsOneWidget);
     expect(find.text('1 个 · 25%'), findsNWidgets(4));
     expect(find.text('0 / 250 首 · 0%'), findsOneWidget);
     expect(find.byType(LinearProgressIndicator), findsNWidgets(5));
+    // 逐身份卡片：四个身份各一张，此前窄屏只有汇总、看不到具体是谁。
+    for (final name in ['a1', 'a2', 'a3', 'a4']) {
+      expect(find.text(name), findsOneWidget, reason: '应有 $name 的卡片');
+    }
   });
 
   testWidgets('格式详情：与总览/歌手同一套条状展示与卡片', (tester) async {
@@ -323,19 +327,80 @@ void main() {
     await tester.pumpWidget(_wrap(mgr, const ArtistDetailScreen()));
     await tester.pumpAndSettle();
 
+    // 表格态同样带摘要卡（此前只有卡片态有汇总）。
+    expect(find.text('解析概览'), findsOneWidget);
     expect(find.byKey(const Key('artist-detail-table')), findsOneWidget);
     // 默认按「曲目」降序，该列表头带方向箭头，故单独断言。
-    for (final h in ['歌手', '类型', '解析状态', '最近解析']) {
+    for (final h in ['歌手', '类型', '最近解析']) {
       expect(find.text(h), findsOneWidget, reason: '表头应含 $h');
     }
+    // 「解析状态」既是表头、也出现在摘要的状态名里，故用 findsWidgets。
+    expect(find.text('解析状态'), findsWidgets);
     expect(find.textContaining('曲目'), findsWidgets);
-    // 四个身份各一行，状态徽标文字齐全。
+    // 四个身份各一行；状态徽标在表格行与摘要中各出现一次。
     expect(find.text('a1'), findsOneWidget);
-    expect(find.text('已解析'), findsOneWidget);
-    expect(find.text('待确认'), findsOneWidget);
-    expect(find.text('待解析'), findsOneWidget);
-    expect(find.text('未命中'), findsOneWidget);
+    for (final label in ['已解析', '待确认', '待解析', '未命中']) {
+      expect(find.text(label), findsNWidgets(2),
+          reason: '$label 应在表格徽标与摘要分布各出现一次');
+    }
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('歌手详情：状态筛选用同一套 rows，两态都生效', (tester) async {
+    await tester.runAsync(() async {
+      for (final (key, status) in [
+        ('r1', 'resolved'),
+        ('m1', 'ambiguous'),
+        ('l1', 'local'),
+        ('p1', 'pending'),
+      ]) {
+        await mgr.index.artistUpsert(
+          artistKey: key,
+          canonicalKey: key,
+          displayName: key,
+          status: status,
+          errorCount: 0,
+          nextAt: 0,
+        );
+      }
+    });
+    tester.view.physicalSize = const Size(800, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_wrap(mgr, const ArtistDetailScreen()));
+    await tester.pumpAndSettle();
+
+    // 菜单项文本与摘要/徽标重名（如「未命中」），必须限定在 PopupMenuItem 内点。
+    Future<void> pickFilter(String from, String to) async {
+      await tester.tap(find.text('筛选：$from'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(
+        of: find.byType(PopupMenuItem<String>),
+        matching: find.text(to),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    // 默认全部：四个身份都在。
+    expect(find.text('r1'), findsOneWidget);
+    expect(find.text('p1'), findsOneWidget);
+    expect(find.text('4 / 4 个身份'), findsOneWidget);
+
+    // 切「待处理」：只剩未解析成功的三个。
+    await pickFilter('全部', '待处理');
+    expect(find.text('筛选：待处理'), findsOneWidget);
+    expect(find.text('r1'), findsNothing, reason: '已解析不在待处理里');
+    expect(find.text('m1'), findsOneWidget);
+    expect(find.text('l1'), findsOneWidget);
+    expect(find.text('p1'), findsOneWidget);
+    expect(find.text('3 / 4 个身份'), findsOneWidget);
+
+    // 具体状态：只剩未命中。
+    await pickFilter('待处理', '未命中');
+    expect(find.text('l1'), findsOneWidget);
+    expect(find.text('m1'), findsNothing);
+    expect(find.text('1 / 4 个身份'), findsOneWidget);
   });
 
   testWidgets('元数据表格态铺满内容区，卡片态仍 1080 居中', (tester) async {
