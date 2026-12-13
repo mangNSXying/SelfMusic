@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'row_list.dart' show rowListInsetOf;
 import 'settings_section_header.dart';
 
 /// 设置页容器：六个分区共用同一张滚动页，纵向节奏只在这里定。
@@ -19,11 +20,14 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 左右让开侧栏/队列的接缝阴影（见 [rowListInsetOf]）：分区的底色带因此
+    // 只比内容宽一档，行文字仍落在 32 的内容基线上。
+    final side = rowListInsetOf(context);
     return SingleChildScrollView(
       controller: controller,
       // 上下不对称是有意的：页面顶部紧接标题栏，底部需要与滚动区留白。
       // `settings_layout_test` 断言了这个组合。
-      padding: const EdgeInsets.only(top: kSpace12, bottom: kSpace16),
+      padding: EdgeInsets.fromLTRB(side, kSpace12, side, kSpace16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: children,

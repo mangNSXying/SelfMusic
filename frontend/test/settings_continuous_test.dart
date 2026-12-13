@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/theme/app_spacing.dart';
+import 'package:selfmusic/widgets/row_list.dart' show rowListInsetOf;
 import 'package:selfmusic/theme/app_theme.dart';
 import 'package:selfmusic/widgets/settings_scroll_page.dart';
 import 'package:selfmusic/widgets/settings_section_header.dart';
@@ -107,10 +108,13 @@ void main() {
     final nav = NavigationProvider();
     await pumpPage(tester, nav);
 
-    // 满宽：色带必须横向铺满整页，不能按内容宽度收窄。
+    // 色带横向铺满「整页内容区」：只让出页面级留白（宽屏 16，见
+    // [rowListInsetOf]），不能按内容宽度收窄。
+    final gutter =
+        rowListInsetOf(tester.element(find.byType(SettingsSectionTitle).first));
     final band = tester.getRect(find.byType(SettingsSectionTitle).first);
-    expect(band.left, 0);
-    expect(band.width, 800);
+    expect(band.left, gutter);
+    expect(band.width, 800 - gutter * 2);
 
     // 层级：分区标题要比组标题大一级且更粗，否则读不出「换段」
     // （相邻的分组标题也是加粗主色，只差字号的话几乎分不出）。

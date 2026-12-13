@@ -19,6 +19,7 @@ import '../widgets/app_dialog_actions.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/row_action_button.dart';
 import '../theme/app_spacing.dart';
+import '../widgets/row_list.dart' show rowListInsetOf;
 
 /// 反馈收信人。
 const String kFeedbackEmail = 'kon@shamiko.site';
@@ -36,8 +37,13 @@ class AboutScreen extends StatelessWidget {
     // 更新源标签：进页时读取一次即可（本页非响应式，切换源后重进即更新）。
     final source = context.read<DirectSourceManager>().settings.updateSource;
     return ListView(
-      padding:
-          const EdgeInsets.fromLTRB(kSpace16, kSpace24, kSpace16, kSpace24),
+      // 左右在 16 之外再让开接缝阴影（宽屏 16）：文字左缘落在 32 的内容基线。
+      padding: EdgeInsets.fromLTRB(
+        kSpace16 + rowListInsetOf(context),
+        kSpace24,
+        kSpace16 + rowListInsetOf(context),
+        kSpace24,
+      ),
       children: [
         Center(
           child: Column(

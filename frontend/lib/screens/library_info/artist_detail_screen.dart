@@ -1,4 +1,3 @@
-﻿import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -352,10 +351,7 @@ class _ArtistDetailScreenState extends State<ArtistDetailScreen>
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final available = math.max(
-          0.0,
-          math.min(constraints.maxWidth, kInfoContentMaxWidth) - 32,
-        );
+        final available = infoContentWidthOf(context, constraints.maxWidth);
         final twoCol = available >= kInfoTwoColumnMinWidth;
         final half = (available - kInfoCardGap) / 2;
         return SingleChildScrollView(

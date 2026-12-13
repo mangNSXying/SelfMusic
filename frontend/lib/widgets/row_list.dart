@@ -63,9 +63,16 @@ double contentInsetLeft(BuildContext context) =>
         ? kSpace16 + kSpace16
         : kSpace16;
 
-/// 列表行相对内容左缘的额外内缩（= [contentInsetLeft] 减去 `ListTile` 的 16）。
+/// 内容相对边缘的额外内缩（= [contentInsetLeft] 减去自身 16 的内边距）。
 ///
 /// 宽屏 16、窄屏 0；`RowList` 的分隔线缩进同步按它扣减。
+///
+/// 两种页面共用同一档：
+/// - **列表行**：`RowList` 把它加到滚动区两侧，行内的 hover/选中高亮因此不贴
+///   滚动区边缘；
+/// - **整页内容**（设置页、歌曲信息、关于软件、设置子页）：页面自身只有 16
+///   内边距时，最左侧的文字正好压在侧栏/右队列那条 16 宽的接缝阴影里，观感
+///   像「页面被阴影压住」；让出这一档后内容左缘落在 32，与列表行同一基线。
 double rowListInsetOf(BuildContext context) =>
     contentInsetLeft(context) - kSpace16;
 

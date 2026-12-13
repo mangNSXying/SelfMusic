@@ -10,6 +10,7 @@ import '../../widgets/context_menu.dart';
 import '../../widgets/row_action_button.dart';
 import '../../widgets/text_input_dialog.dart';
 import '../../theme/app_spacing.dart';
+import '../../widgets/row_list.dart' show rowListInsetOf;
 
 /// 已配对设备管理（阶段5）：按状态分组（本机 / 正常设备 / 已吊销）的卡片列表。
 ///
@@ -329,7 +330,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
     final revokedDevices = _group(revoked: true);
 
     return ListView(
-      padding: const EdgeInsets.only(bottom: kSpace24),
+      // 左右让开侧栏/队列的接缝阴影（宽屏 16）：卡片左缘落在内容基线。
+      padding: EdgeInsets.fromLTRB(rowListInsetOf(context), 0,
+          rowListInsetOf(context), kSpace24),
       children: [
         if (selfDevices.isNotEmpty)
           _Group(

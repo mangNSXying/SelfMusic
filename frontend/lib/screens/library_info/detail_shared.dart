@@ -1,16 +1,32 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../../services/haptics.dart';
 import '../../theme/app_spacing.dart';
+import '../../widgets/row_list.dart' show rowListInsetOf;
 import '../../widgets/app_panel.dart';
 
-/// 歌曲信息页统一的宽度/断点口径。
+/// 歌曲信息各子页的统一宽度/断点口径。
 const double kInfoContentMaxWidth = 1080;
 const double kInfoTwoColumnMinWidth = 680;
 const double kInfoCardGap = 16;
 const double kInfoTableMinWidth = 800;
+
+/// 信息页「真正能放内容」的宽度：外框宽度扣掉左右留白。
+///
+/// 留白有两层，页内的 `LayoutBuilder` 在外框上，必须自己扣掉：
+/// 1. 页面级接缝留白（[rowListInsetOf]，宽屏 16）——由 `LibraryInfoPane` 施加；
+/// 2. 页面自身的 16（各页 ListView 的 `EdgeInsets`）。
+///
+/// 之前这里写死 `- 32`，加上第一层后就会多扣/少扣 32，宽屏直接 Overflow。
+double infoContentWidthOf(BuildContext context, double outerWidth) =>
+    math.max(
+      0,
+      math.min(outerWidth, kInfoContentMaxWidth) -
+          (kSpace16 + rowListInsetOf(context)) * 2,
+    );
 
 /// 占比文案；分母为 0 时显示 `—`。
 String infoPercent(int got, int total) =>
@@ -35,6 +51,8 @@ class LibraryInfoPane extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 左右让开侧栏/队列的接缝阴影：信息页的左缘与内容页列表行同一基线。
+    final side = rowListInsetOf(context);
     final column = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -43,11 +61,15 @@ class LibraryInfoPane extends StatelessWidget {
         Expanded(child: child),
       ],
     );
-    if (maxWidth == null) return column;
+    final inset = Padding(
+      padding: EdgeInsets.symmetric(horizontal: side),
+      child: column,
+    );
+    if (maxWidth == null) return inset;
     return Center(
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth!),
-        child: column,
+        child: inset,
       ),
     );
   }

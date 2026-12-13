@@ -9,6 +9,7 @@ import '../../shortcuts/shortcut_settings.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/shortcut_recorder_dialog.dart';
 import '../../theme/app_spacing.dart';
+import '../../widgets/row_list.dart' show rowListInsetOf;
 
 class ShortcutScopeScreen extends StatelessWidget {
   const ShortcutScopeScreen({super.key, required this.scope});
@@ -44,7 +45,13 @@ class ShortcutScopeScreen extends StatelessWidget {
             ],
           ),
           body: ListView(
-            padding: const EdgeInsets.symmetric(vertical: kSpace12),
+            // 左右让开侧栏/队列的接缝阴影（宽屏 16）：文字左缘落在内容基线。
+            padding: EdgeInsets.fromLTRB(
+              rowListInsetOf(context),
+              kSpace12,
+              rowListInsetOf(context),
+              kSpace12,
+            ),
             children: [
               Padding(
                 padding:
