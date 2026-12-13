@@ -257,13 +257,18 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
     // 宽屏（含横屏手机）+ 用户选择表格 → 表格；其余一律卡片。
     final showTable = ScreenMetrics.of(context).isWide && tableEnabled;
 
+    // 总览播放数据放在动作行的右侧（原先独占一行左上角）；有搜索/筛选时
+    // 前置「过滤后 / 全部」，这样计数信息不会因为合并而丢失。
+    final totals = '累计 ${totalCount.toStringAsFixed(1)} 次 · '
+        '${playSecLabel(totalSec)}';
+    final countLabel = rows.length == all.length
+        ? '共 ${all.length} 首 · $totals'
+        : '${rows.length} / ${all.length} 首 · $totals';
+
     return LibraryInfoPane(
       // 表格态铺满内容区；卡片态仍按 1080 居中。
       maxWidth: showTable ? null : kInfoContentMaxWidth,
       toolbar: LibraryDetailToolbar(
-        summary: '共 ${all.length} 首 · '
-            '累计 ${totalCount.toStringAsFixed(1)} 次 · '
-            '${playSecLabel(totalSec)}',
         search: SearchInput(
           controller: _searchCtrl,
           hintText: '按歌曲名 / 歌手过滤',
@@ -286,7 +291,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
               onSelected: _onSortSelected,
             ),
         ],
-        countLabel: '${rows.length} 首',
+        countLabel: countLabel,
       ),
       child: rows.isEmpty
           ? const Center(child: Text('无匹配歌曲'))

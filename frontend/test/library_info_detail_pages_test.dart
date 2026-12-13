@@ -101,14 +101,15 @@ void main() {
     expect(find.text('歌曲 249'), findsOneWidget);
     expect(find.text('24.9 次'), findsOneWidget);
     expect(find.byKey(const Key('play-detail-table')), findsNothing);
-    expect(find.textContaining('共 250 首'), findsOneWidget);
+    // 总览播放数据在筛选行右侧，与曲数合并成一条（不再独占左上角一行）。
+    expect(find.textContaining('共 250 首 · 累计'), findsOneWidget);
 
     // 扁平开关：仅看有播放（song_0 没有播放记录）。
     expect(find.text('仅看有播放'), findsOneWidget);
-    expect(find.text('250 首'), findsOneWidget);
     await tester.tap(find.text('仅看有播放'));
     await tester.pumpAndSettle();
-    expect(find.text('249 首'), findsOneWidget);
+    // 过滤后显示「过滤后 / 全部」，总量与累计仍在同一行。
+    expect(find.textContaining('249 / 250 首 · 累计'), findsOneWidget);
 
     // 展开卡片看明细行。
     await tester.tap(find.text('歌曲 249'));
@@ -131,7 +132,9 @@ void main() {
 
     expect(find.byKey(const Key('play-detail-table')), findsOneWidget);
     expect(find.text('歌曲 249'), findsOneWidget);
-    expect(find.textContaining('/ 250'), findsOneWidget);
+    // 总量与累计在同一行（右侧），分页条另有 1–25 / 250。
+    expect(find.textContaining('共 250 首 · 累计'), findsOneWidget);
+    expect(find.text('1–25 / 250'), findsOneWidget);
     expect(find.text('长期中位进度'), findsOneWidget);
     expect(find.text('100%'), findsOneWidget);
     // 第 26 名不在当前页，未被构建。
