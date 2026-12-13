@@ -221,9 +221,16 @@ class _ContentStackState extends State<ContentStack>
         ),
       ));
     }
-    return IgnorePointer(
-      ignoring: _flying,
-      child: Stack(fit: StackFit.expand, children: children),
+    // `ClipRect` 是必需的：`Stack` 的 `clipBehavior` 只在**布局**阶段发现溢出
+    // （`_hasVisualOverflow`）时才真的裁剪，而进出栈/同层换页靠 `SlideTransition`
+    // 在**绘制**阶段平移，布局尺寸并未超出——所以外层 Stack 一律不裁。没有这一层，
+    // 页面往左平移就会画到侧栏上（往右也一样，只是右侧队列面板后绘制把它盖住了，
+    // 看起来"只有侧栏被覆盖"）。歌曲信息页内换页签的横滑同样靠它兜底。
+    return ClipRect(
+      child: IgnorePointer(
+        ignoring: _flying,
+        child: Stack(fit: StackFit.expand, children: children),
+      ),
     );
   }
 }
