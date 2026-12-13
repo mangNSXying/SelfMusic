@@ -1,6 +1,7 @@
 package com.selfmusic.backend.embed;
 
 import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -27,6 +28,7 @@ public class EmbedConfig {
     private final int jobTtlSeconds;
     private final boolean originTlsInsecure;
 
+    @Autowired
     public EmbedConfig() {
         this(parseInt(env("EMBED_MAX_CONCURRENCY"), 1, 1, 8),
                 parseLong(env("EMBED_MAX_MIB"), 1024, 1, 64 * 1024) * 1024 * 1024,
