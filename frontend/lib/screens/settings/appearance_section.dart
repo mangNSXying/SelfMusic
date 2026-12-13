@@ -345,7 +345,7 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
           '切换动画',
           SettingsTile.value(
             title: '切换动画',
-            description: '播放页与歌词页之间的过渡效果',
+            description: '内容页、歌曲信息、关于软件与播放页的进入/切换过渡',
             value: _settings.playerTransition.label,
             onTap: () => _pickTransition(context),
           ),

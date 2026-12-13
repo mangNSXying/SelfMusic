@@ -12,6 +12,8 @@ import 'page_transition.dart';
 /// - 内容页懒构建：只有真正进入栈的层才构建，出栈动画结束后立即销毁；
 /// - 被盖住的层 `Offstage` + `TickerMode(false)`：不绘制、不跑动画、不进语义树；
 /// - 进/出沿用全局「页面切换」设置（[pageTransition]），静止时只保留最上层；
+/// - **同层换页**（歌曲信息换页签、歌曲信息 ↔ 关于软件）同样按设置过渡：旧页
+///   留在新页下面当衬底，动画结束才销毁；
 /// - 设置分区同层替换时用固定 Key，交给页面内部的切换器做分区动画。
 class ContentStack extends StatefulWidget {
   const ContentStack({
@@ -56,15 +58,24 @@ class _ContentStackState extends State<ContentStack>
   /// 正在退场的层（已从栈里移除；退场动画结束后销毁）。
   ContentRoute? _exiting;
   int? _exitingIndex;
+
+  /// 退场层画在**栈顶之上**（出栈：顶层往外走）还是**之下**（同层换页：
+  /// 新页盖在旧页上面滑入/淡入，旧页当衬底）。
+  bool _exitingAbove = true;
+
   bool _flying = false;
 
   static const Offset _offset = Offset(1, 0);
   static const Key _baseKey = ValueKey<String>('content-stack-base');
 
-  /// 设置分区之间是同层替换：同一栈位的 Key 固定，分区动画由页面内部处理。
-  Key _layerKey(ContentRoute route, int index) => route is SettingsRoute
-      ? ValueKey<String>('content-settings-$index')
-      : ObjectKey(route);
+  /// 同层换页里**页面自己负责过渡**的两种：设置分区（同层替换，靠页内分区
+  /// 切换器）与歌曲信息页签（页签栏不动，只切内容区）。它们给固定 Key，
+  /// 内容栈就当「没换页」，不播整页动画。
+  Key _layerKey(ContentRoute route, int index) => switch (route) {
+        SettingsRoute() => ValueKey<String>('content-settings-$index'),
+        LibraryInfoRoute() => const ValueKey<String>('content-info'),
+        _ => ObjectKey(route),
+      };
 
   @override
   void initState() {
@@ -89,6 +100,7 @@ class _ContentStackState extends State<ContentStack>
       _flying = false;
       _exiting = null;
       _exitingIndex = null;
+      _exitingAbove = true;
     });
   }
 
@@ -97,32 +109,57 @@ class _ContentStackState extends State<ContentStack>
     super.didUpdateWidget(oldWidget);
     final oldLen = oldWidget.routes.length;
     final newLen = widget.routes.length;
-    if (newLen == oldLen && widget.baseKey == oldWidget.baseKey) return;
+    if (newLen == oldLen &&
+        widget.baseKey == oldWidget.baseKey &&
+        !_topReplaced(oldWidget, newLen)) {
+      return;
+    }
 
-    // 单步进出才做动画；区域切换/连点/同深度替换直接定格。
+    // 单步进出**和同层换页**才做动画；区域切换/连点/设置分区替换直接定格。
+    final pushed = newLen == oldLen + 1;
+    final popped = newLen == oldLen - 1;
+    final replaced = _topReplaced(oldWidget, newLen);
     final canAnimate = !_flying &&
         widget.baseKey == oldWidget.baseKey &&
         widget.transition != PlayerTransition.none &&
-        (newLen == oldLen + 1 || newLen == oldLen - 1);
+        (pushed || popped || replaced);
     _ctrl.stop();
     if (!canAnimate) {
       _flying = false;
       _exiting = null;
       _exitingIndex = null;
+      _exitingAbove = true;
       _ctrl.value = 1;
       return;
     }
-    if (newLen > oldLen) {
-      _exiting = null;
-      _exitingIndex = null;
-      _flying = true;
-      _ctrl.forward(from: 0);
-    } else {
+    if (popped) {
       _exiting = oldWidget.routes.last;
-      _exitingIndex = oldWidget.routes.length - 1;
+      _exitingIndex = oldLen - 1;
+      _exitingAbove = true;
+      // 先把播放头归位，再置 `_flying`：`forward(from:)` / `reverse(from:)` 会
+      // 先改 value，那一瞬的状态变化会被 `_onStatus` 当成「动画结束」，把刚设好
+      // 的退场层立刻清掉（同层换页因此完全不动）。
+      _ctrl.value = 1;
       _flying = true;
-      _ctrl.reverse(from: 1);
+      _ctrl.reverse();
+    } else {
+      // 进栈与同层换页都是「新页进场」：换页时旧页留在下面当衬底。
+      _exiting = replaced ? oldWidget.routes.last : null;
+      _exitingIndex = replaced ? oldLen - 1 : null;
+      _exitingAbove = false;
+      _ctrl.value = 0;
+      _flying = true;
+      _ctrl.forward();
     }
+  }
+
+  /// 长度不变，但栈顶这一层的身份变了（页面换了）。
+  ///
+  /// 设置分区之间算「没换」：它们用固定 Key 同层替换，动画由页内负责。
+  bool _topReplaced(ContentStack oldWidget, int len) {
+    if (len == 0 || len != oldWidget.routes.length) return false;
+    return _layerKey(widget.routes.last, len - 1) !=
+        _layerKey(oldWidget.routes.last, len - 1);
   }
 
   Widget _layer(BuildContext context, ContentRoute route) {
@@ -135,16 +172,29 @@ class _ContentStackState extends State<ContentStack>
   @override
   Widget build(BuildContext context) {
     final exiting = _exiting;
-    final entries = <(Key, Widget)>[
-      (_baseKey, widget.base),
-      for (var i = 0; i < widget.routes.length; i++)
-        (_layerKey(widget.routes[i], i), _layer(context, widget.routes[i])),
-      if (exiting != null)
-        (
-          _layerKey(exiting, _exitingIndex ?? widget.routes.length),
-          _layer(context, exiting)
-        ),
-    ];
+    final entries = <(Key, Widget)>[(_baseKey, widget.base)];
+    for (var i = 0; i < widget.routes.length; i++) {
+      // 同层换页：旧页垫在新页下面，新页滑入/淡入时它还在原处。
+      if (!_exitingAbove &&
+          exiting != null &&
+          i == widget.routes.length - 1) {
+        entries.add((
+          _layerKey(exiting, _exitingIndex ?? i),
+          _layer(context, exiting),
+        ));
+      }
+      entries.add((
+        _layerKey(widget.routes[i], i),
+        _layer(context, widget.routes[i]),
+      ));
+    }
+    // 出栈：退场层在最上面（顶层往外走，把下层露出来）。
+    if (_exitingAbove && exiting != null) {
+      entries.add((
+        _layerKey(exiting, _exitingIndex ?? widget.routes.length),
+        _layer(context, exiting),
+      ));
+    }
     final top = entries.length - 1;
     final children = <Widget>[];
     for (var i = 0; i < entries.length; i++) {
