@@ -13,7 +13,6 @@ public final class EmbedJob {
 
     private final String id;
     private final String ownerClientId;
-    private final String idempotencyKey;
     private final long createdAt;
     private final Path workDir;
     private volatile long updatedAt;
@@ -30,11 +29,9 @@ public final class EmbedJob {
     private volatile boolean lyricsEmbedded;
     private volatile boolean coverEmbedded;
 
-    public EmbedJob(String id, String ownerClientId, String idempotencyKey,
-                    Path workDir) {
+    public EmbedJob(String id, String ownerClientId, Path workDir) {
         this.id = id;
         this.ownerClientId = ownerClientId;
-        this.idempotencyKey = idempotencyKey;
         this.workDir = workDir;
         this.createdAt = System.currentTimeMillis();
         this.updatedAt = createdAt;
@@ -42,7 +39,6 @@ public final class EmbedJob {
 
     public String id() { return id; }
     public String ownerClientId() { return ownerClientId; }
-    public String idempotencyKey() { return idempotencyKey; }
     public long createdAt() { return createdAt; }
     public long updatedAt() { return updatedAt; }
     public Path workDir() { return workDir; }
@@ -101,6 +97,7 @@ public final class EmbedJob {
     }
 
     public synchronized void fail(String code, String message) {
+        if (state == State.SUCCEEDED) return;
         state = State.FAILED;
         errorCode = code;
         errorMessage = message;

@@ -9,7 +9,7 @@ import java.nio.file.Path;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** 作业注册表：并发配额、幂等键复用、终态 TTL。全内存。 */
+/** 作业注册表：并发配额、终态 TTL。全内存。 */
 @Component
 public class EmbedJobRegistry {
 
@@ -17,23 +17,13 @@ public class EmbedJobRegistry {
 
     private final EmbedConfig config;
     private final ConcurrentHashMap<String, EmbedJob> jobs = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, String> idempotency = new ConcurrentHashMap<>();
 
     public EmbedJobRegistry(EmbedConfig config) {
         this.config = config;
     }
 
-    public synchronized EmbedJob create(String owner, String idempotencyKey) {
+    public synchronized EmbedJob create(String owner) {
         cleanup();
-        String key = owner + "|" + (idempotencyKey == null ? "" : idempotencyKey);
-        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-            String existingId = idempotency.get(key);
-            if (existingId != null) {
-                EmbedJob existing = jobs.get(existingId);
-                if (existing != null) return existing;
-                idempotency.remove(key);
-            }
-        }
         long active = jobs.values().stream()
                 .filter(j -> j.ownerClientId().equals(owner) && !j.terminal())
                 .count();
@@ -47,11 +37,8 @@ public class EmbedJobRegistry {
         } catch (IOException e) {
             throw new BizException(50002, "临时目录创建失败");
         }
-        EmbedJob job = new EmbedJob(id, owner, idempotencyKey, dir);
+        EmbedJob job = new EmbedJob(id, owner, dir);
         jobs.put(id, job);
-        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-            idempotency.put(key, id);
-        }
         return job;
     }
 
@@ -73,8 +60,6 @@ public class EmbedJobRegistry {
         jobs.forEach((id, job) -> {
             if (job.terminal() && job.updatedAt() < cutoff) {
                 jobs.remove(id, job);
-                idempotency.remove(job.ownerClientId() + "|"
-                        + (job.idempotencyKey() == null ? "" : job.idempotencyKey()), id);
                 EmbedConfig.deleteTree(job.workDir());
             }
         });

@@ -43,8 +43,7 @@ public class EmbedController {
             @RequestBody CreateRequest body,
             @RequestHeader(value = "X-Origin-Auth", required = false) String auth,
             @RequestHeader(value = "X-Origin-Ssh", required = false) String ssh,
-            @RequestHeader(value = "X-Origin-Smb", required = false) String smb,
-            @RequestHeader(value = "Idempotency-Key", required = false) String idem) {
+            @RequestHeader(value = "X-Origin-Smb", required = false) String smb) {
         if (body == null || body.origin() == null) {
             throw new BizException(40001, "origin 不能为空");
         }
@@ -67,7 +66,7 @@ public class EmbedController {
         EmbedService.Request req = embedService.request(
                 origin, body.format(), body.expected_size(), body.lyrics(),
                 coverData, coverMime, meta, authValue, sshValue, smbValue);
-        EmbedJob job = registry.create(clientId, idem);
+        EmbedJob job = registry.create(clientId);
         embedService.submit(job, req);
         return ResponseEntity.status(HttpStatus.ACCEPTED)
                 .body(ApiResponse.ok(job.snapshot()));

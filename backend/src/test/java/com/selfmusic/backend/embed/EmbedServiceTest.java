@@ -66,7 +66,7 @@ class EmbedServiceTest {
                 new JaudiotaggerTagEngine(), new JaudiotaggerVerifier(),
                 new WebdavWriter(cfg), new SftpWriter(), new SmbWriter());
         EmbedJobRegistry registry = new EmbedJobRegistry(cfg);
-        EmbedJob job = registry.create("dev", "k");
+        EmbedJob job = registry.create("dev");
         EmbedService.Request req = service.request(
                 URI.create("http://127.0.0.1:" + port + "/music/a.mp3"),
                 "mp3", (long) original.length, LYRICS,
