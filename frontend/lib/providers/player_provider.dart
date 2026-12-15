@@ -28,6 +28,7 @@ import '../services/equalizer/equalizer_types.dart';
 import '../services/playback_guard.dart';
 import 'playback_fault.dart';
 import 'playback_recovery.dart';
+import 'line_probe.dart';
 import '../services/selfmusic_audio_handler.dart';
 import '../utils/duration_format.dart';
 import '../utils/enum_parse.dart';
@@ -1182,6 +1183,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         // 0ms（真机日志 07:05:54 `bp.enqueue pos=0ms`，服务端时间线被污染成
         // 204186 → 0 → 226400）。这里把「明显低于已确认位置」的值挡在门外。
         final recovering = _recovery.freezesBreakpointWrites ||
+            _waiting != null ||
             _pendingSeekTarget != null;
         final isRollback = _verifiedPos > Duration.zero &&
             abs + const Duration(seconds: 1) < _verifiedPos;
@@ -1194,7 +1196,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 位置在前进即视为未卡死：看门狗幂等，锚点在 [_checkStall] 里推进。
       if (p.playing) _armStallWatchdog();
       // 恢复期间的短暂位置不值得写进断点：等阶梯验证成功后再落。
-      if (!_recovery.freezesBreakpointWrites) _maybeSaveState(abs);
+      if (!_recovery.freezesBreakpointWrites && _waiting == null) {
+        _maybeSaveState(abs);
+      }
       _playSecReconcile(playing: p.playing);
     });
     // just_audio 0.9.x 没有 errorStream：平台侧错误只从 playbackEventStream 的
@@ -1224,8 +1228,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 播放错误（ExoPlayer 源错误/网络中断）统一入口。
   ///
-  /// 只做三件事：归类故障、过滤迟到的旧音源错误、交给恢复协调器。
-  /// 具体的重试阶梯/截止期/预算都在 [RecoveryCoordinator] 里。
+  /// 只做三件事：归类故障、过滤迟到的旧音源错误、交给统一失败处置。
+  /// 探测分诊、换线、缓存、挂起、跳歌都在 [_handleFailure] 决策。
   void _onPlaybackError(dynamic e) {
     final fault = classifyFault(e);
     debugPrint('[play] 播放错误: ${fault.kind.name} ${fault.message}');
@@ -1243,10 +1247,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 播中错误意味着当前音源已失效：点播放要走重新装载，而不是对空源 play()。
     _sourceInvalid = true;
     final at = _recoverAnchor(cur);
-    unawaited(_runRecovery(
-      trigger: RecoveryTrigger.platformError,
-      fault: fault,
+    unawaited(_handleFailure(
+      song: cur,
+      error: e,
       at: at,
+      allowSkip: !_startedManual,
+      skipCheapSteps: false,
     ));
   }
 
@@ -1260,38 +1266,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_verifiedPos > Duration.zero) return _verifiedPos;
     if (_lastKnownPos > Duration.zero) return _lastKnownPos;
     return position;
-  }
-
-  /// 统一恢复入口：前置校验 + 交棒协调器 + 收尾副作用。
-  Future<void> _runRecovery({
-    required RecoveryTrigger trigger,
-    required PlaybackFault fault,
-    required Duration at,
-  }) async {
-    if (_shuttingDown || _disposed) return;
-    final cur = _current;
-    if (cur == null) return;
-    // 用「曲目身份」而不是 play token 判定是否已切歌：恢复内部会调用 _play，
-    // 它自己会领新 token，用 token 判会把恢复的成功结果误判成「已切歌」丢弃。
-    final key = _positionKeyOf(cur);
-    _recovery.resetTrackBudget(key);
-    final outcome = await _recovery.trigger(
-      trigger: trigger,
-      fault: fault,
-      at: at,
-    );
-    if (_shuttingDown || _disposed) return;
-    final now = _current;
-    if (now == null || _positionKeyOf(now) != key) {
-      debugPrint('[play] 恢复结果丢弃：已切歌到《${now?.title}》');
-      return;
-    }
-    if (outcome.success) {
-      _sourceInvalid = false;
-      _recovery.noteLoadSuccess();
-      _armStallWatchdog();
-      notifyListeners();
-    }
   }
 
   // ---------- 停滞看门狗（playing 但位置不前进 = 卡死） ----------
@@ -1335,7 +1309,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _loadingToken != null ||
         _hasDeferredRestore ||
         _recovery.inFlight ||
-        _recovery.stage == RecoveryStage.suspended) {
+        _waiting != null) {
       _stallAnchorAt = null;
       return;
     }
@@ -1378,29 +1352,20 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final at = _stallAnchorPlayPos > Duration.zero
         ? _stallAnchorPlayPos
         : _recoverAnchor(cur);
-    debugPrint('[play] 检测到播放停滞（${at.inMilliseconds}ms），交给恢复协调器');
+    debugPrint('[play] 检测到播放停滞（${at.inMilliseconds}ms），交给统一失败处置');
     // 锚点前移，避免恢复飞行期间反复触发。
     _stallAnchorAt = DateTime.now();
-    unawaited(_runRecovery(
-      trigger: RecoveryTrigger.stall,
-      // 停滞没有结构化错误码：按 transient 处理，阶梯走完仍不可达则挂起等待。
-      fault: const PlaybackFault(
+    unawaited(_handleFailure(
+      song: cur,
+      // 停滞没有结构化错误码：按 transient 处理，探测决定后续动作。
+      error: const PlaybackFault(
         kind: PlaybackFaultKind.transient,
         message: '位置停滞（平台未上报错误）',
       ),
       at: at,
+      allowSkip: !_startedManual,
+      skipCheapSteps: true,
     ));
-  }
-
-  /// 对真实音源发 1 字节 Range 探测可达性（默认实现为空则视为可达）。
-  Future<bool> _probeReachable(MusicSource src, Song s) async {
-    try {
-      await src.probe(s).timeout(netProbeTimeout);
-      return true;
-    } catch (e) {
-      debugPrint('[play] 探针失败: $e');
-      return false;
-    }
   }
 
   // ---------- 恢复原语（RecoveryHost 的实际执行体） ----------
@@ -1465,9 +1430,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// [forceRecreate] 为真时先 dispose 播放器实例：错误的连接/原生状态只有换实例
   /// 才能清掉（本次事故就是第一次 seek 挂在旧连接上，reset 后秒好）。
   Future<bool> _reopenAt(Duration at, {required bool forceRecreate}) async {
+    if (_shuttingDown || _disposed) return false;
     final s = _current;
     final src = _curSource;
-    if (s == null || src == null || _shuttingDown) return false;
+    if (s == null || src == null) return false;
     final dur = duration;
     // 临近结尾：重载会立刻 completed 再跳歌，直接推进更自然。
     if (dur != null &&
@@ -1517,101 +1483,395 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugPrint('[rec] 播放器实例已重建');
   }
 
-  // ---------- 网络挂起与自动续播 ----------
+  // ---------- 失败处置：探测分诊 → 重连 / 换线 / 缓存 / 等待 / 跳歌 ----------
 
-  /// 断网（探测不可达/网络类装载失败）：暂停在原位置，周期探针等待恢复；
-  /// 恢复后 [_resumeFromNetworkSuspension] 自动从原进度续播。
-  Future<void> _suspendForNetwork(Song s, MusicSource src, Duration pos,
-      {Object? reason, bool probeImmediately = true}) async {
+  /// 候选线路：优先用 main 注入的 lineCandidates（auto: 主→备，锁定: 该路），
+  /// 缺失时回落到当前源单线路。
+  List<(MusicSource, int)> _candidateLines(Song s) {
+    List<(MusicSource, int)> cands;
+    try {
+      cands = _candidates?.call(s.sourceKey) ?? const [];
+    } catch (_) {
+      cands = const [];
+    }
+    if (cands.isNotEmpty) return cands;
+    final src = _curSource;
+    if (src != null) return [(src, _curLine)];
+    return const [];
+  }
+
+  /// 并行探测全部候选线路，结果按候选优先级排序（auto 下主源在前）。
+  Future<List<LineProbeResult>> _diagnoseLines(Song s) {
+    final cands = _candidateLines(s);
+    if (cands.isEmpty) return Future.value(const []);
+    return probeCandidates(cands, s, timeout: netProbeTimeout);
+  }
+
+  /// 统一失败处置入口（唯一策略决策点）。
+  ///
+  /// 流程：探测全部候选 → decideFailureScope → 分派：
+  /// - mechanism：可达线路恢复阶梯 / 直接切到其它可达线路；耗尽后缓存→跳过
+  /// - credentials：缓存兜底；无缓存 → 暂停 + 提示改凭据（不跳歌）
+  /// - missing：缓存兜底；无缓存 → 跳过此歌（仅 allowSkip）
+  /// - environment：缓存兜底；无缓存 → 挂起等待 + 周期探测
+  Future<void> _handleFailure({
+    required Song song,
+    required Object error,
+    required Duration at,
+    bool allowSkip = false,
+    bool skipCheapSteps = false,
+    bool notifyError = true,
+  }) async {
     if (_shuttingDown || _disposed) return;
-    // 本地源没有“网络中断”语义，交回既有失败路径。
-    if (src.kind == SourceKind.local) return;
-    final song = resolveLiveSong(s);
-    final at = pos > Duration.zero ? pos : _lastKnownPos;
-    // 已经在挂起同一首：只更新进度，不重复 pause/toast。
-    final already = _netSuspended &&
-        _netSuspendSong != null &&
-        _positionKeyOf(_netSuspendSong!) == _positionKeyOf(song);
-    _netSuspended = true;
-    _netSuspendSong = song;
-    _netSuspendSource = src;
-    _netSuspendPos = at;
-    _lastKnownPos = at;
+    if (_recovery.inFlight) return;
+    final cur = resolveLiveSong(song);
+    final fault = classifyFault(error);
+    if (fault.kind == PlaybackFaultKind.aborted) return;
     _sourceInvalid = true;
-    _disarmStallWatchdog();
-    final p = _player;
-    if (p != null) {
-      try {
-        await p.pause();
-      } catch (_) {}
+
+    final probes = await _diagnoseLines(cur);
+    if (_shuttingDown || _disposed) return;
+    final now = _current;
+    if (now == null || _positionKeyOf(now) != _positionKeyOf(cur)) return;
+
+    _recovery.resetTrackBudget(_positionKeyOf(cur));
+    final scope = decideFailureScope(fault: fault, probes: probes);
+    debugPrint('[play:failure] 《${cur.title}》 scope=${scope.name} '
+        'fault=${fault.kind.name} '
+        'probes=[${probes.map((p) => '$p').join(', ')}]');
+
+    switch (scope) {
+      case FailureScope.aborted:
+        return;
+      case FailureScope.mechanism:
+        await _recoverMechanism(cur, probes, at,
+            allowSkip: allowSkip,
+            skipCheapSteps: skipCheapSteps,
+            notifyError: notifyError);
+      case FailureScope.credentials:
+        await _recoverCredentials(cur, error, at, allowSkip: allowSkip);
+      case FailureScope.missing:
+        await _recoverMissing(cur, error, at,
+            allowSkip: allowSkip, notifyError: notifyError);
+      case FailureScope.environment:
+        await _recoverEnvironment(cur, error, at, allowSkip: allowSkip);
     }
-    debugPrint('[play] 网络挂起《${song.title}》'
-        ' pos=${at.inMilliseconds}ms$reason=${reason ?? ''}');
-    if (!already) {
-      AppToast.show('网络已断开，恢复后将自动继续播放');
-    }
-    notifyListeners();
-    _syncSystemMedia();
-    _startNetworkProbe(immediate: probeImmediately);
   }
 
-  void _startNetworkProbe({bool immediate = true}) {
-    _netProbeTimer?.cancel();
-    _netProbeTimer =
-        Timer.periodic(netProbeInterval, (_) => _probeForRecovery());
-    if (immediate) unawaited(_probeForRecovery());
-  }
-
-  Future<void> _probeForRecovery() async {
-    if (_netProbeInFlight ||
-        !_netSuspended ||
-        _shuttingDown ||
-        _disposed) {
+  /// mechanism：线路可达，播放器/流本身出问题。
+  Future<void> _recoverMechanism(
+    Song song,
+    List<LineProbeResult> probes,
+    Duration at, {
+    required bool allowSkip,
+    required bool skipCheapSteps,
+    required bool notifyError,
+  }) async {
+    final ok = probes.where((p) => p.status == LineProbeStatus.ok).toList();
+    if (ok.isEmpty) {
+      await _recoverEnvironment(song, StateError('无可达线路'), at,
+          allowSkip: allowSkip);
       return;
     }
-    final s = _netSuspendSong;
-    final src = _netSuspendSource;
-    if (s == null || src == null) return;
-    _netProbeInFlight = true;
-    var ok = false;
-    try {
-      ok = await _probeReachable(src, s);
-    } finally {
-      _netProbeInFlight = false;
+    final chosen = ok.first;
+    // 可达线路不是当前线路：直接切过去重开（不在坏线路上做无谓阶梯）。
+    if (chosen.line != _curLine) {
+      for (final alt in ok) {
+        if (alt.line == _curLine) continue;
+        if (_shuttingDown || _disposed) return;
+        _preferredLine = alt.line;
+        final switched = await _reopenAt(at, forceRecreate: true);
+        if (_shuttingDown || _disposed) return;
+        if (switched) {
+          _onRecoverySuccess(song);
+          return;
+        }
+      }
+      await _fallbackOrSkip(song, _lastPlayError ?? StateError('线路重开失败'), at,
+          allowSkip: allowSkip, notifyError: notifyError);
+      return;
     }
-    if (!ok || !_netSuspended || _shuttingDown || _disposed) return;
-    // 网络已可达：先明确退出挂起态，再交给协调器重走阶梯。
-    // 挂起态的探针循环到此结束，后续失败会重新进入 suspend（不立即再探，
-    // 避免「探测成功 → 装载失败 → 立即探测成功」空转）。
-    _netProbeTimer?.cancel();
-    _netProbeTimer = null;
-    _netSuspended = false;
-    _recovery.clearSuspension();
-    final pos = _netSuspendPos;
-    _netSuspendSong = null;
-    _netSuspendSource = null;
-    _netSuspendPos = Duration.zero;
+    // 当前线路可达：走机制阶梯。
+    final outcome = await _recovery.runLadder(
+      at: at,
+      skipCheapSteps: skipCheapSteps,
+    );
+    if (_shuttingDown || _disposed) return;
+    if (outcome.success) {
+      _onRecoverySuccess(song);
+      return;
+    }
+    // 被中止（切歌接管/退出）不是失败，不得触发后备或跳歌。
+    if (outcome.stage != RecoveryStage.exhausted) return;
+    // 当前线路阶梯耗尽：再试其它可达线路。
+    for (final alt in ok.skip(1)) {
+      if (_shuttingDown || _disposed) return;
+      _preferredLine = alt.line;
+      final switched = await _reopenAt(at, forceRecreate: true);
+      if (_shuttingDown || _disposed) return;
+      if (switched) {
+        _onRecoverySuccess(song);
+        return;
+      }
+    }
+    await _fallbackOrSkip(song, StateError('恢复阶梯耗尽'), at,
+        allowSkip: allowSkip, notifyError: notifyError);
+  }
+
+  void _onRecoverySuccess(Song song) {
+    if (_shuttingDown || _disposed) return;
+    _sourceInvalid = false;
+    _armStallWatchdog();
+    _announceAfterRecovery(song);
+    notifyListeners();
+    _syncSystemMedia();
+  }
+
+  /// 恢复成功后的线路变化提示（恢复装载本身不弹，这里补上）。
+  void _announceAfterRecovery(Song s) {
+    final src = _curSource;
+    if (src == null) return;
+    final cands = _candidateLines(s);
+    final auto = cands.length > 1;
+    _announceLineChange(s, (
+      source: src,
+      line: _curLine,
+      failover: auto && _curLine != 0,
+      auto: auto,
+    ));
+  }
+
+  /// credentials：源级凭据失效 —— 冻结在当前曲并明确提示，绝不跳歌。
+  Future<void> _recoverCredentials(
+      Song song, Object error, Duration at,
+      {required bool allowSkip}) async {
+    if (_shuttingDown || _disposed) return;
+    if (await _tryEnterCacheFallback(song, at, reason: '源凭据失效')) return;
+    await _pauseSafe();
+    if (_shuttingDown || _disposed) return;
+    _sourceInvalid = true;
+    debugPrint('[play:failure] 源凭据失效，暂停等待用户处理《${song.title}》');
+    AppToast.error(error, '源鉴权失败，请在「源管理」更新');
+    notifyListeners();
+    _syncSystemMedia();
+  }
+
+  /// missing：歌曲级缺失（所有候选都确认不存在）。
+  Future<void> _recoverMissing(Song song, Object error, Duration at,
+      {required bool allowSkip, required bool notifyError}) async {
+    if (_shuttingDown || _disposed) return;
+    if (await _tryEnterCacheFallback(song, at, reason: '源文件不存在')) return;
+    if (_shuttingDown || _disposed) return;
+    if (allowSkip) {
+      await _skipSong(error);
+      return;
+    }
+    await _pauseSafe();
+    if (_shuttingDown || _disposed) return;
+    _sourceInvalid = true;
+    if (notifyError) AppToast.error(error, '播放失败');
+    notifyListeners();
+    _syncSystemMedia();
+  }
+
+  /// environment：网络不可达/服务端临时故障 —— 缓存兜底或挂起等待，不跳歌。
+  Future<void> _recoverEnvironment(Song song, Object error, Duration at,
+      {required bool allowSkip}) async {
+    if (_shuttingDown || _disposed) return;
+    if (await _tryEnterCacheFallback(song, at, reason: '网络不可用')) return;
+    if (_shuttingDown || _disposed) return;
+    await _enterWaiting(_WaitingState(
+      song: song,
+      position: at,
+      reason: '网络不可达',
+      allowSkip: allowSkip,
+    ));
+  }
+
+  Future<void> _fallbackOrSkip(Song song, Object error, Duration at,
+      {required bool allowSkip, required bool notifyError}) async {
+    if (_shuttingDown || _disposed) return;
+    if (await _tryEnterCacheFallback(song, at, reason: '恢复失败')) return;
+    if (_shuttingDown || _disposed) return;
+    if (allowSkip) {
+      await _skipSong(error);
+      return;
+    }
+    await _pauseSafe();
+    if (_shuttingDown || _disposed) return;
+    _sourceInvalid = true;
+    if (notifyError) AppToast.error(error, '播放失败');
+    notifyListeners();
+    _syncSystemMedia();
+  }
+
+  /// 唯一的跳歌实现：只统计歌曲级失败（缺歌 / 机制耗尽且无缓存）。
+  Future<void> _skipSong(Object? reason, {bool play = true}) async {
+    if (_shuttingDown || _disposed) return;
+    _loadFailStreak++;
+    debugPrint('[play] 歌曲级失败 $_loadFailStreak 次: $reason');
+    if (_loadFailStreak >= _loadFailSkipLimit) {
+      _loadFailStreak = 0;
+      await _finishQueue();
+      AppToast.show('连续 $_loadFailSkipLimit 首无法加载，已停止播放');
+      return;
+    }
+    if (_loadFailStreak == 1) {
+      final hint = reason is TimeoutException ? '（网络超时）' : '';
+      AppToast.show('无法加载，正在尝试下一首$hint');
+    }
+    await _advance(autoAdvanceOnFailure: true, play: play);
+  }
+
+  // ---------- 等待态（无缓存挂起 / 缓存兜底）与周期探测 ----------
+
+  Future<void> _enterWaiting(_WaitingState st) async {
+    if (_shuttingDown || _disposed) return;
+    final song = resolveLiveSong(st.song);
+    final at = st.position > Duration.zero ? st.position : _lastKnownPos;
+    final already = _waiting != null &&
+        _positionKeyOf(_waiting!.song) == _positionKeyOf(song) &&
+        _waiting!.cachePlaying == st.cachePlaying;
+    _clearWaitTimer();
+    _waiting = _WaitingState(
+      song: song,
+      position: at,
+      reason: st.reason,
+      cachePlaying: st.cachePlaying,
+      allowSkip: st.allowSkip,
+    );
+    _lastKnownPos = at;
+    _sourceInvalid = !st.cachePlaying;
+    _disarmStallWatchdog();
+    if (!st.cachePlaying) {
+      final p = _player;
+      if (p != null) {
+        try {
+          await p.pause();
+        } catch (_) {}
+      }
+      if (!already) AppToast.show('网络已断开，恢复后将自动继续播放');
+      _startWaitProbe();
+    }
+    debugPrint('[play] 进入等待态《${song.title}》'
+        ' pos=${at.inMilliseconds}ms cache=${st.cachePlaying} reason=${st.reason}');
+    notifyListeners();
+    _syncSystemMedia();
+  }
+
+  void _startWaitProbe({bool immediate = true}) {
+    _waitTimer?.cancel();
+    _waitTimer = Timer.periodic(netProbeInterval, (_) => _probeWhileWaiting());
+    if (immediate) unawaited(_probeWhileWaiting());
+  }
+
+  void _clearWaitTimer() {
+    _waitTimer?.cancel();
+    _waitTimer = null;
+    _waitProbeInFlight = false;
+  }
+
+  void _clearWaiting() {
+    _clearWaitTimer();
+    _waiting = null;
+  }
+
+  /// 等待态周期探测：探到任一候选可达就保位置重开并切回线路。
+  Future<void> _probeWhileWaiting() async {
+    if (_waitProbeInFlight || _waiting == null || _shuttingDown || _disposed) {
+      return;
+    }
+    final st = _waiting!;
+    // 缓存兜底态：不曲中切回（按约定「下次装载再切回」）。
+    if (st.cachePlaying) return;
+    _waitProbeInFlight = true;
+    List<LineProbeResult> probes;
+    try {
+      probes = await _diagnoseLines(st.song);
+    } finally {
+      _waitProbeInFlight = false;
+    }
+    if (_waiting == null || _shuttingDown || _disposed) return;
+    final ok = probes.where((p) => p.status == LineProbeStatus.ok).toList();
+    if (ok.isEmpty) return;
+    final chosen = ok.first;
+    final cur = _current;
+    if (cur == null || _positionKeyOf(cur) != _positionKeyOf(st.song)) return;
+    debugPrint('[play] 探测到线路可达，退出等待并重开: $chosen');
+    _preferredLine = chosen.line;
+    final pos = st.position;
+    _clearWaiting();
     _sourceInvalid = true;
     notifyListeners();
     _syncSystemMedia();
-    await _runRecovery(
-      trigger: RecoveryTrigger.netRecovered,
-      fault: const PlaybackFault(
-        kind: PlaybackFaultKind.transient,
-        message: '网络恢复后续播',
-      ),
-      at: pos,
-    );
+    final okLoad = await _reopenAt(pos, forceRecreate: true);
+    if (!okLoad) {
+      if (_shuttingDown || _disposed || _waiting != null) return;
+      await _handleFailure(
+        song: cur,
+        error: _lastPlayError ?? StateError('等待恢复重开失败'),
+        at: pos,
+        allowSkip: st.allowSkip,
+        skipCheapSteps: true,
+      );
+      return;
+    }
+    _onRecoverySuccess(cur);
   }
 
-  void _clearNetworkSuspension() {
-    _netProbeTimer?.cancel();
-    _netProbeTimer = null;
-    _netSuspended = false;
-    _netProbeInFlight = false;
-    _netSuspendSong = null;
-    _netSuspendSource = null;
-    _netSuspendPos = Duration.zero;
+  /// 网络不可用时切到本地缓存兜底播放（降级态）。
+  ///
+  /// 成功返回 true。缓存态不启动周期探测：按约定「下次装载再切回」——
+  /// 播放期间不中途打断，下次装载时先探一次网络再决定（见 [_loadOnce]）。
+  Future<bool> _tryEnterCacheFallback(Song s, Duration at,
+      {String? reason}) async {
+    if (_shuttingDown || _disposed) return false;
+    final src = _curSource;
+    if (src == null || src.kind == SourceKind.local) return false;
+    final song = resolveLiveSong(s);
+    if (_waiting != null &&
+        _waiting!.cachePlaying &&
+        _positionKeyOf(_waiting!.song) == _positionKeyOf(song)) {
+      return true;
+    }
+    String? path;
+    try {
+      path = await src.userCachedFilePath(song) ??
+          await src.cachedFilePath(song);
+    } catch (_) {}
+    if (path == null) return false;
+    try {
+      if (!await File(path).exists()) return false;
+    } catch (_) {
+      return false;
+    }
+    try {
+      final tag = mediaItemOf(song, title: displayTitle(song));
+      await player.setFilePath(path, tag: tag);
+      if (at > Duration.zero) {
+        try {
+          await player.seek(at);
+        } catch (_) {}
+      }
+      unawaited(player.play().catchError((Object e) {
+        debugPrint('[play] 缓存兜底 play 异常: $e');
+      }));
+    } catch (e) {
+      debugPrint('[play] 缓存兜底装载失败: $e');
+      return false;
+    }
+    _cacheFallbackKey = _positionKeyOf(song);
+    _loadFailStreak = 0;
+    debugPrint('[play] 已切本地缓存兜底《${song.title}》 '
+        'pos=${at.inMilliseconds}ms reason=${reason ?? '-'}');
+    AppToast.show('网络不可用，已切换本地缓存播放');
+    await _enterWaiting(_WaitingState(
+      song: song,
+      position: at,
+      reason: reason ?? '网络不可用',
+      cachePlaying: true,
+    ));
+    return true;
   }
 
   // ---------- 同步/SSE 断网信号 → 直播转码流续播 ----------
@@ -1820,8 +2080,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 原生播放器断流后常停在 BUFFERING 且不报错（ExoPlayer/mpv/AVPlayer 都
   /// 可能如此），只有错误事件监听时永远等不到恢复。仅测试可改。
   ///
-  /// 这是**最慢**的探测器：只在平台不上报错误时兜底。平台报错走
-  /// [RecoveryTrigger.platformError] 立即恢复，不等这个超时。
+  /// 这是**最慢**的探测器：只在平台不上报错误时兜底。平台报错走统一失败处置，
+  /// 停滞也按 transient 交给同一入口，由探测结果决定后续。
   @visibleForTesting
   static Duration stallTimeout = const Duration(seconds: 12);
 
@@ -1866,12 +2126,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 可能是残留 true，点播放必须重新装载，不能对空播放器裸 `play()`。
   bool _sourceInvalid = false;
 
-  Timer? _netProbeTimer;
-  bool _netSuspended = false;
-  bool _netProbeInFlight = false;
-  Song? _netSuspendSong;
-  MusicSource? _netSuspendSource;
-  Duration _netSuspendPos = Duration.zero;
+  /// 等待态（无缓存挂起，或本地缓存兜底播放中）。
+  _WaitingState? _waiting;
+  Timer? _waitTimer;
+  bool _waitProbeInFlight = false;
+
+  /// 线路探测选出的可达线路槽位：下一次装载把它排到候选首位。
+  int? _preferredLine;
+
+  /// 上次缓存兜底的曲目身份：下次装载优先尝试网络（可达才切回，否则继续用缓存）。
+  String? _cacheFallbackKey;
+
+  /// 最近一次 [_play] 装载失败的异常（等待恢复重开失败时用于重新诊断）。
+  Object? _lastPlayError;
 
   /// 恢复协调器：错误/停滞/网络恢复/手动播放四个入口收敛到这里，
   /// 阶梯、截止期、每曲预算、位置验证都在其中（见 playback_recovery.dart）。
@@ -1882,11 +2149,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   );
 
   RecoveryConfig _recoveryConfig() => RecoveryConfig(
-        probeInterval: netProbeInterval,
-        probeTimeout: netProbeTimeout,
-        stallTimeout: stallTimeout,
-        stallCheckInterval: stallCheckInterval,
-        skipLimit: _loadFailSkipLimit,
         // 测试可调：真机默认值由 RecoveryConfig 提供，这里只跟随可调配项。
         reseekDeadline: recoveryReseekDeadline,
         reopenLoadDeadline: recoveryReopenLoadDeadline,
@@ -1907,7 +2169,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _recLog(String line) => debugPrint(line);
 
   /// 网络中断挂起中（播放页展示“恢复后自动继续播放”）。
-  bool get reconnecting => _netSuspended;
+  bool get reconnecting => _waiting != null && !_waiting!.cachePlaying;
 
   /// 退出中：不再重试/恢复（避免与 dispose 竞争）。
   bool _shuttingDown = false;
@@ -1919,6 +2181,32 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 测试入口：模拟平台上报播放错误（生产经 playbackEventStream.onError）。
   @visibleForTesting
   void debugPlaybackError(Object e) => _onPlaybackError(e);
+
+  /// 测试入口：直接走统一失败处置（可指定 allowSkip / skipCheapSteps）。
+  @visibleForTesting
+  Future<void> debugHandleFailure(
+    Song s,
+    Object error, {
+    Duration at = Duration.zero,
+    bool allowSkip = false,
+    bool skipCheapSteps = false,
+  }) =>
+      _handleFailure(
+        song: s,
+        error: error,
+        at: at,
+        allowSkip: allowSkip,
+        skipCheapSteps: skipCheapSteps,
+      );
+
+  /// 测试入口：并行探测全部候选线路（诊断）。
+  @visibleForTesting
+  Future<List<LineProbeResult>> debugDiagnoseLines(Song s) =>
+      _diagnoseLines(s);
+
+  /// 测试入口：当前是否处于缓存兜底播放。
+  @visibleForTesting
+  bool get debugCacheFallback => _waiting?.cachePlaying ?? false;
 
   /// 测试入口：只跑装载重试（不碰队列/UI）。
   @visibleForTesting
@@ -3298,7 +3586,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// （替换深层末尾，不增长）。调用方约定：playAt / playQueue 手动路径一律
   /// false；_advance / _playRandom / 删当前曲续播 / 断点恢复一律 true。
   /// [autoAdvanceOnFailure]：自动续播链路（自然播完/失败跳歌）专用——装载彻底失败
-  /// 时不逐首弹 toast，直接跳下一首（见 [_autoSkipAfterFailure]）。
+  /// 时不逐首弹 toast，统一交给失败处置（[_handleFailure]）决策。
   /// [manual]：本曲是否用户主动选择（playAt/playQueue/「下一首播放」）——自然完播时
   /// 额外走 `complete_manual` 权重 +0.1 一档（改进.txt 功能7）；next/prev/自动/失败重试
   /// 均非手动。
@@ -3313,6 +3601,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       bool preloadOnly = false,
       bool fromRecovery = false,
       Duration? startAt}) async {
+    if (_shuttingDown || _disposed) return false;
     // 别机 local 占位条不可装载：显式操作给提示；自动/恢复路径静默放弃，
     // 由 _advance/prev 先跳过占位。
     if (isForeignLocalSong(s)) {
@@ -3338,7 +3627,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 恢复自身的重载（fromRecovery）不能中止它自己：那会把本轮阶梯判成
     // aborted，白白耗尽一次预算。
     if (!fromRecovery) _recovery.abort();
-    if (_netSuspended) _clearNetworkSuspension();
+    if (_waiting != null) _clearWaiting();
     // 新起播/切歌：先停旧 MediaProxy session；消息有序，_loadOnce 里的 start
     // 会排在 stop 之后。失败回退路径不会误用旧 session。
     if (_mediaProxyClient != null) unawaited(_mediaProxyClient!.stop());
@@ -3471,11 +3760,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         unawaited(player.play().catchError((Object e) {
           if (!alive() || _shuttingDown) return;
           debugPrint('[play] play 调用异常《${cur.title}》: $e');
-          if (!autoAdvanceOnFailure) {
-            AppToast.error(e, '播放失败');
-          } else {
-            unawaited(_autoSkipAfterFailure(e, play));
-          }
+          unawaited(_handleFailure(
+            song: cur,
+            error: e,
+            at: _lastKnownPos,
+            allowSkip: autoAdvanceOnFailure,
+          ));
         }));
         _fadeIn();
       } else if (player.playing) {
@@ -3521,12 +3811,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         unawaited(_loadLyrics(cur, enrichSrc));
       }
       _sourceInvalid = false;
+      _lastPlayError = null;
       if (play) _armStallWatchdog();
       notifyListeners();
       _syncSystemMedia();
       return true;
     } catch (e) {
       if (!alive()) return false; // 旧切歌被接管后的 abort：静默丢弃
+      _lastPlayError = e;
       // 装载失败：当前曲没有有效音源，点播放必须重新装载（见 [_sourceInvalid]）。
       _sourceInvalid = true;
       if (startAt != null) {
@@ -3550,14 +3842,25 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 直接暂停让两者一致：界面显示新曲但暂停，点播放走重新装载。
       // `play: false`（睡眠预切/启动预载）本来就不该出声，不在此收口。
       if (play && _player != null) unawaited(_pauseSafe());
-      // 自动续播链路：后台切歌失败不逐首弹 toast（人不在屏幕前），跳下一首；
-      // 连败到上限才提示。手动点播仍逐次提示；启动预载失败保持静默（停在
-      // 断点等待用户点播放，届时按正常链路重试并提示）。
+      notifyListeners();
       if (!autoAdvanceOnFailure && !silentErrorToast) {
         AppToast.error(e, '播放失败');
       }
-      notifyListeners();
-      if (autoAdvanceOnFailure) unawaited(_autoSkipAfterFailure(e, play));
+      // 预载/恢复内部调用（silentErrorToast）不在这里决策：上层（协调器/等待恢复）
+      // 负责；其余（手动点播、自动续播）统一交给失败处置。
+      if (!silentErrorToast) {
+        unawaited(_handleFailure(
+          song: s,
+          error: e,
+          at: startAt ?? _lastKnownPos,
+          allowSkip: autoAdvanceOnFailure,
+          // 装载失败时播放器里可能还是旧曲音频：只能重建重开，不能在旧实例上
+          // nudge/reseek（那会把旧曲又播起来）。
+          skipCheapSteps: true,
+          // 手动点播已在上面同步弹过「播放失败」，处置阶段不重复弹。
+          notifyError: autoAdvanceOnFailure,
+        ));
+      }
       return false;
     }
   }
@@ -3631,6 +3934,16 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       cands = [(src, 0)];
     }
     if (cands.isEmpty) cands = [(src, 0)];
+    // 探测选出的可达线路优先（避免重开时又先撞一遍已确认不可达的线路）。
+    final prefLine = _preferredLine;
+    _preferredLine = null;
+    if (prefLine != null) {
+      final idx = cands.indexWhere((c) => c.$2 == prefLine);
+      if (idx > 0) {
+        final chosen = cands.removeAt(idx);
+        cands.insert(0, chosen);
+      }
+    }
     // 多候选 = 自动线路（主→备故障转移）；锁定线路只有单个候选，落到备用是
     // 用户自选结果，不能当成 failover 提示。
     final auto = cands.length > 1;
@@ -3830,13 +4143,23 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 先按非直播态复位：各成功分支按实际链路重记（转码分支记 true）。
     _liveTranscode = false;
     _transcodeStartSec = 0;
+    // 「下次装载再切回」：上次用过缓存兜底的曲目，本次装载先探一次线路；
+    // 任一可达就优先走网络路径（跳过缓存优先），全不可达才继续用缓存。
+    var preferNetwork = false;
+    if (_cacheFallbackKey != null && _cacheFallbackKey == _positionKeyOf(s)) {
+      _cacheFallbackKey = null;
+      final probes = await _diagnoseLines(s);
+      _ensureLoadAlive(alive);
+      preferNetwork = probes.any((p) => p.status == LineProbeStatus.ok);
+      debugPrint('[play] 缓存兜底后再装载《${s.title}》网络可达=$preferNetwork');
+    }
     // 缓存优先：用户缓存（手动/收藏自动缓存）无条件先播，转码设置不改变它。
     final userCached = await src.userCachedFilePath(s);
     _ensureLoadAlive(alive);
-    if (userCached != null) {
+    if (!preferNetwork && userCached != null) {
       if (await _playCachedFile(userCached, src, tag, alive: alive)) return;
     }
-    if (transcodeOn && !skipTranscode) {
+    if (!preferNetwork && transcodeOn && !skipTranscode) {
       // 与当前设置一致的预载转码产物：本地文件，原生 seek、无需重建请求。
       try {
         final variant = await _resolveTranscodeCache?.call(src, s);
@@ -3883,7 +4206,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 避免重复播放同一个失败文件。转码失败或直连设置下都能用。
     final fallbackCached = await src.cachedFilePath(s);
     _ensureLoadAlive(alive);
-    if (fallbackCached != null && fallbackCached != userCached) {
+    if (!preferNetwork &&
+        fallbackCached != null &&
+        fallbackCached != userCached) {
       if (await _playCachedFile(fallbackCached, src, tag, alive: alive)) return;
     }
     _ensureLoadAlive(alive);
@@ -4601,7 +4926,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _idx = (located >= 0 ? located : _nextUpOffset)
             .clamp(0, _queue.length - 1);
         final target = located >= 0 ? _queue[located] : queued;
-        // 先出队再播：装载失败时 [_autoSkipAfterFailure] 会重入 [_advance]，
+        // 先出队再播：装载失败时 [_skipSong] 会重入 [_advance]，
         // 槽位若还在就会一直重播同一首。播成后由 [_rebuildFusedQueue] 让基座补位。
         _nextUp = null;
         await _play(target,
@@ -4690,44 +5015,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
     notifyListeners();
     _syncSystemMedia();
-  }
-
-  /// 装载失败后自动跳下一首：连败到 [_loadFailSkipLimit] 首才停，
-  /// 既不让个别坏歌卡住整条队列，也避免整队不可播时无限跳歌。
-  /// [play] 透传给 [_advance]：睡眠定时曲末预切的跳歌仍保持暂停不发声。
-  ///
-  /// 网络类失败不跳歌：切歌同样会失败且会丢掉用户正在听的曲目；直接挂起
-  /// 在原进度等待网络恢复（[_suspendForNetwork]），恢复后自动续播。
-  Future<void> _autoSkipAfterFailure([Object? reason, bool play = true]) async {
-    final cur = _current;
-    final src = _curSource;
-    // 网络类故障：挂起等待而不是跳过整首歌（等网络回来还能续播）。
-    if (cur != null &&
-        src != null &&
-        src.kind != SourceKind.local &&
-        classifyFault(reason).waitForNetwork) {
-      _loadFailStreak = 0;
-      debugPrint('[play] 网络类装载失败，挂起等待恢复: $reason');
-      await _suspendForNetwork(cur, src, _recoverAnchor(cur), reason: reason);
-      return;
-    }
-    _loadFailStreak++;
-    debugPrint('[play] 装载连续失败 $_loadFailStreak 次: $reason');
-    if (_loadFailStreak >= _loadFailSkipLimit) {
-      _loadFailStreak = 0;
-      await _finishQueue();
-      AppToast.show('连续 $_loadFailSkipLimit 首无法加载，已停止播放');
-      return;
-    }
-    // 自动续播链路每首都弹 toast 会在后台连刷屏，故只在开始跳歌时说明一次：
-    // 原先从第一次失败到最终「已停止」之间完全无反馈，而这段最坏要几十秒
-    // （每首 3 次尝试 × 探针/装载超时 + 退避），人不在屏幕前时看着像程序死了。
-    if (_loadFailStreak == 1) {
-      final hint =
-          reason is TimeoutException ? '（网络超时）' : '';
-      AppToast.show('无法加载，正在尝试下一首$hint');
-    }
-    await _advance(autoAdvanceOnFailure: true, play: play);
   }
 
   Future<void> prev() => _requestSwitch(() {
@@ -5323,32 +5610,26 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         'playing=${_player?.playing ?? false} '
         'state=${_player?.processingState.name ?? '-'} '
         'restore=$_restorePositionMs deferred=$_hasDeferredRestore '
-        'netSuspend=$_netSuspended');
-    // 网络挂起中：用户点播放/通知栏播放 → 立即尝试重连续播（探针仍在后台跑）。
-    if (_netSuspended) {
-      debugPrint('[play] 续播分支：网络挂起→重连续播');
-      final s = _netSuspendSong;
-      final pos = _netSuspendPos;
-      final src = _netSuspendSource;
-      if (s != null && src != null) {
-        _netProbeTimer?.cancel();
-        _netProbeTimer = null;
-        _netSuspended = false;
-        _netSuspendSong = null;
-        _netSuspendSource = null;
-        _netSuspendPos = Duration.zero;
-        _recovery.clearSuspension();
-        notifyListeners();
-        _syncSystemMedia();
-        await _runRecovery(
-          trigger: RecoveryTrigger.manualPlay,
-          fault: const PlaybackFault(
-            kind: PlaybackFaultKind.transient,
-            message: '用户点播放（挂起态）',
-          ),
-          at: pos,
-        );
-      }
+        'waiting=${_waiting != null}');
+    // 等待态（无缓存挂起）：用户点播放/通知栏播放 → 立即走统一失败处置（探测→恢复）。
+    final wait = _waiting;
+    if (wait != null && !wait.cachePlaying) {
+      debugPrint('[play] 续播分支：等待态→立即重连');
+      final pos = wait.position;
+      final allowSkip = wait.allowSkip;
+      _clearWaiting();
+      _sourceInvalid = true;
+      notifyListeners();
+      _syncSystemMedia();
+      await _handleFailure(
+        song: wait.song,
+        error: const PlaybackFault(
+          kind: PlaybackFaultKind.transient,
+          message: '用户点播放（等待态）',
+        ),
+        at: pos,
+        allowSkip: allowSkip,
+      );
       return;
     }
     final p = _player;
@@ -5494,7 +5775,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> stopFromNotifier({bool clearResume = true}) async {
     ++_playToken;
     // 显式停止：取消网络挂起与停滞看门狗，避免恢复探针在停止后又把播放拉起来。
-    _clearNetworkSuspension();
+    _clearWaiting();
     _disarmStallWatchdog();
     // 停止后播放器无有效音源：再次点播放要重新装载。
     _sourceInvalid = true;
@@ -5524,14 +5805,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         'playing=${_player?.playing ?? false} '
         'state=${_player?.processingState.name ?? '-'} '
         'deferred=$_hasDeferredRestore live=$_liveTranscode');
-    // 网络挂起中：只用目标位置更新挂起进度，等探针/用户播放时从那续播。
-    if (_netSuspended) {
+    // 等待态（无缓存挂起）：只用目标位置更新等待进度，等探针/用户播放时从那续播。
+    final wait = _waiting;
+    if (wait != null && !wait.cachePlaying) {
       var ms = d.inMilliseconds;
       if (ms < 0) ms = 0;
       final dur = duration;
       if (dur != null && ms > dur.inMilliseconds) ms = dur.inMilliseconds;
-      _netSuspendPos = Duration(milliseconds: ms);
-      _lastKnownPos = _netSuspendPos;
+      wait.position = Duration(milliseconds: ms);
+      _lastKnownPos = wait.position;
       _lastBpPosMs = ms;
       notifyListeners();
       _syncSystemMedia();
@@ -7710,7 +7992,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 中止在途恢复：否则 _verify/_probe 的轮询会在退出后继续跑。
     _recovery.abort();
     _disarmStallWatchdog();
-    _clearNetworkSuspension();
+    _clearWaiting();
     _playbackGuard?.dispose();
     _playbackGuard = null;
     // 清理路径：取消渐变 + 收口挂起的淡出 Future（不暂停）+ 复位意图位。
@@ -7769,7 +8051,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 下一次访问 player 会重新建实例（测试里表现为跨用例的状态泄漏）。
     _recovery.abort();
     _disarmStallWatchdog();
-    _clearNetworkSuspension();
+    _clearWaiting();
     _restoreResumeTarget = null;
     // 清理路径：取消渐变 + 收口挂起的淡出 Future（不暂停）+ 复位意图位。
     _cancelFadeAndComplete();
@@ -7831,38 +8113,26 @@ class _RecoveryBridge implements RecoveryHost {
   @override
   Future<bool> reopen(Duration at, {required bool forceRecreate}) =>
       _p._reopenAt(at, forceRecreate: forceRecreate);
+}
 
-  @override
-  Future<bool> probe() async {
-    final s = _p._current;
-    final src = _p._curSource;
-    if (s == null || src == null) return false;
-    return _p._probeReachable(src, s);
-  }
+/// 等待态：网络不可达时停在原位置等恢复（无缓存），或正在用本地缓存兜底。
+class _WaitingState {
+  _WaitingState({
+    required this.song,
+    required this.position,
+    required this.reason,
+    this.cachePlaying = false,
+    this.allowSkip = false,
+  });
 
-  @override
-  Future<void> suspend(Duration at, String reason) async {
-    final s = _p._current;
-    final src = _p._curSource;
-    if (s == null || src == null) return;
-    await _p._suspendForNetwork(s, src, at, reason: reason);
-  }
+  final Song song;
+  Duration position;
+  final String reason;
 
-  @override
-  Future<void> skip(String reason) async {
-    // 走到这里说明音源可达但播不了（不可达的已在协调器入口挂起），
-    // 不能再走 _autoSkipAfterFailure 的网络分支（否则又挂起、来回打转）。
-    // 直接按「本首不可播」跳下一首，连败上限仍由 _loadFailStreak 把守。
-    _p._loadFailStreak++;
-    if (_p._loadFailStreak >= PlayerProvider._loadFailSkipLimit) {
-      _p._loadFailStreak = 0;
-      await _p._finishQueue();
-      AppToast.show('连续 ${PlayerProvider._loadFailSkipLimit} 首无法加载，已停止播放');
-      return;
-    }
-    if (_p._loadFailStreak == 1) AppToast.show('无法加载，正在尝试下一首');
-    debugPrint('[rec] skip reason=$reason streak=${_p._loadFailStreak}');
-    await _p._advance(autoAdvanceOnFailure: true);
-  }
+  /// 正在播本地缓存（降级态）：不曲中切回，下次装载再试网络。
+  final bool cachePlaying;
+
+  /// 恢复失败后是否允许自动跳下一首（手动点播为 false）。
+  final bool allowSkip;
 }
 

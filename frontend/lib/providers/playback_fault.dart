@@ -109,6 +109,7 @@ PlaybackFault classifyFault(Object? e) {
       message: '未知播放故障',
     );
   }
+  if (e is PlaybackFault) return e;
 
   // 1) 结构性类型优先：这些异常自带明确语义，不必依赖文本。
   if (e is PlayerInterruptedException || e is PreloadAbortedException) {
@@ -210,6 +211,129 @@ int? _codeOf(Object e) {
   } catch (_) {}
   return null;
 }
+
+/// 单条线路探测的诊断结论。
+enum LineProbeStatus {
+  /// 可达且文件可读（探测 200/206）→ 机制/流问题。
+  ok,
+
+  /// 鉴权被拒（401/403）→ 源级问题，换线路/缓存/暂停提示。
+  auth,
+
+  /// 文件不存在/格式不支持（404/410 等）→ 歌曲级问题。
+  missing,
+
+  /// 服务端临时繁忙（429/5xx）→ 按环境问题等待重试。
+  busy,
+
+  /// 网络不可达（超时/连接失败/DNS）→ 环境问题。
+  unreachable,
+
+  /// 无法判定 → 保守按环境处理。
+  unknown,
+}
+
+/// 一次失败经“异常语义 + 线路探测”后的处置范围（按“谁能修好它”分）。
+///
+/// 与异常类型解耦：同样的 transient 异常，探测到 404 是 [missing]，
+/// 探测到超时是 [environment]，探测到可达是 [mechanism]。
+enum FailureScope {
+  /// 用户打断（切歌接管），不是故障。
+  aborted,
+
+  /// 线路可达，播放器/流本身出问题 → 走恢复阶梯。
+  mechanism,
+
+  /// 源级凭据失效 → 换线路/缓存/暂停提示，**不跳歌**。
+  credentials,
+
+  /// 歌曲级缺失（所有候选都确认没有）→ 缓存/跳过此歌。
+  missing,
+
+  /// 环境不可达/服务端临时故障 → 缓存兜底/等待，**不跳歌**。
+  environment,
+}
+
+/// 一条候选线路的探测结果。
+class LineProbeResult {
+  const LineProbeResult({
+    required this.source,
+    required this.line,
+    required this.status,
+    this.error,
+  });
+
+  final MusicSource source;
+
+  /// 线路槽位：0=主源，1=备用1，2=备用2。
+  final int line;
+
+  final LineProbeStatus status;
+  final Object? error;
+
+  @override
+  String toString() =>
+      '${source.key}#$line ${status.name}${error == null ? '' : ' ($error)'}';
+}
+
+/// 探测异常 → 诊断状态。
+LineProbeStatus classifyProbeFailure(Object? e) {
+  if (e == null) return LineProbeStatus.unknown;
+  final kind = classifyFault(e).kind;
+  switch (kind) {
+    case PlaybackFaultKind.auth:
+      return LineProbeStatus.auth;
+    case PlaybackFaultKind.gone:
+      return LineProbeStatus.missing;
+    case PlaybackFaultKind.transient:
+      final text = e.toString().toLowerCase();
+      // HTTP 429（限流）/ 5xx（服务端临时故障）→ 按环境问题处理。
+      if (text.contains('429') || text.contains('http 5')) {
+        return LineProbeStatus.busy;
+      }
+      return LineProbeStatus.unreachable;
+    case PlaybackFaultKind.protocol:
+    case PlaybackFaultKind.aborted:
+      return LineProbeStatus.unknown;
+  }
+}
+
+/// 由异常语义 + 候选线路探测结果推导处置范围。
+///
+/// 顺序（与流程图一致）：
+/// 1. 用户打断 → aborted；
+/// 2. 任一线路可达 → mechanism（机制/流问题，走恢复阶梯）；
+/// 3. 无可达且有鉴权失败 → credentials；
+/// 4. **全部**候选都确认缺失 → missing；
+/// 5. 其余（不可达/5xx/未知/缺失与不可达混合）→ environment。
+///
+/// 第 4 条是刻意保守的：主源 404、备用超时，不能把歌判死跳过——备用可能
+/// 只是暂时不可达，等它恢复后仍有歌。
+FailureScope decideFailureScope({
+  required PlaybackFault fault,
+  required List<LineProbeResult> probes,
+}) {
+  if (fault.kind == PlaybackFaultKind.aborted) return FailureScope.aborted;
+  if (probes.any((p) => p.status == LineProbeStatus.ok)) {
+    return FailureScope.mechanism;
+  }
+  if (probes.any((p) => p.status == LineProbeStatus.auth)) {
+    return FailureScope.credentials;
+  }
+  // 没有候选线路（例如源未配置）：按异常自身语义判定，不臆断成网络问题。
+  // 否则「找不到该歌曲的播放源」会被当成断网进入等待态并弹错提示。
+  if (probes.isEmpty) {
+    if (fault.kind == PlaybackFaultKind.gone) return FailureScope.missing;
+    if (fault.kind == PlaybackFaultKind.auth) return FailureScope.credentials;
+    return FailureScope.environment;
+  }
+  if (probes.isNotEmpty &&
+      probes.every((p) => p.status == LineProbeStatus.missing)) {
+    return FailureScope.missing;
+  }
+  return FailureScope.environment;
+}
+
 
 String _messageOf(Object e) {
   if (e is PlatformException) return e.message ?? e.code;

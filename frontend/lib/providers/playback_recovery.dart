@@ -1,10 +1,5 @@
 import 'dart:async';
 
-import 'playback_fault.dart';
-
-/// 恢复流程的触发来源。仅用于日志归因，不改变阶梯行为。
-enum RecoveryTrigger { platformError, stall, netRecovered, manualPlay }
-
 /// 恢复流程当前所处阶段。
 enum RecoveryStage {
   /// 没有恢复在跑。
@@ -13,10 +8,7 @@ enum RecoveryStage {
   /// 阶梯推进中（nudge / reseek / reopen）。
   recovering,
 
-  /// 音源不可达，暂停在原位等网络恢复。
-  suspended,
-
-  /// 本曲恢复预算耗尽，已交棒给跳歌。
+  /// 本曲恢复预算耗尽，交棒给上层策略（缓存/跳过）。
   exhausted,
 }
 
@@ -41,12 +33,7 @@ class RecoveryConfig {
     this.reopenSeekDeadline = const Duration(seconds: 5),
     this.verifyWindow = const Duration(seconds: 3),
     this.verifyAdvance = const Duration(seconds: 1),
-    this.probeInterval = const Duration(seconds: 4),
-    this.probeTimeout = const Duration(seconds: 5),
-    this.stallTimeout = const Duration(seconds: 12),
-    this.stallCheckInterval = const Duration(seconds: 2),
     this.cyclesPerTrack = 2,
-    this.skipLimit = 3,
   });
 
   /// nudge（裸 play）后等待位置前进的时长。播放器被暂停时恢复几乎瞬时，
@@ -71,29 +58,11 @@ class RecoveryConfig {
   /// 可能仍等于目标值。
   final Duration verifyAdvance;
 
-  /// 挂起后探针间隔（1 字节 Range 可达性判定）。
-  final Duration probeInterval;
-
-  /// 单次探针超时。
-  final Duration probeTimeout;
-
-  /// 停滞判定阈值：位置连续该时长不前进即认为卡死。
-  ///
-  /// 这是**最慢**的探测器，只在平台不上报错误时兜底；正常错误应走
-  /// [RecoveryTrigger.platformError] 立即恢复，不等这个超时。
-  final Duration stallTimeout;
-
-  /// 停滞检查周期。
-  final Duration stallCheckInterval;
-
-  /// 同一首允许的完整阶梯轮数。超过即判本曲不可播，交棒跳歌。
+  /// 同一首允许的完整阶梯轮数。超过即判本曲机制恢复失败，交棒上层。
   ///
   /// 2 轮 = 最多两次 reopen。慢流上反复重载只会丢弃已缓冲数据、位置原地打转，
   /// 必须有个硬上限。
   final int cyclesPerTrack;
-
-  /// 连续多少首恢复失败后停止播放（避免无限跳歌）。
-  final int skipLimit;
 
   RecoveryConfig copyWith({
     Duration? nudgeDeadline,
@@ -102,12 +71,7 @@ class RecoveryConfig {
     Duration? reopenSeekDeadline,
     Duration? verifyWindow,
     Duration? verifyAdvance,
-    Duration? probeInterval,
-    Duration? probeTimeout,
-    Duration? stallTimeout,
-    Duration? stallCheckInterval,
     int? cyclesPerTrack,
-    int? skipLimit,
   }) {
     return RecoveryConfig(
       nudgeDeadline: nudgeDeadline ?? this.nudgeDeadline,
@@ -116,20 +80,15 @@ class RecoveryConfig {
       reopenSeekDeadline: reopenSeekDeadline ?? this.reopenSeekDeadline,
       verifyWindow: verifyWindow ?? this.verifyWindow,
       verifyAdvance: verifyAdvance ?? this.verifyAdvance,
-      probeInterval: probeInterval ?? this.probeInterval,
-      probeTimeout: probeTimeout ?? this.probeTimeout,
-      stallTimeout: stallTimeout ?? this.stallTimeout,
-      stallCheckInterval: stallCheckInterval ?? this.stallCheckInterval,
       cyclesPerTrack: cyclesPerTrack ?? this.cyclesPerTrack,
-      skipLimit: skipLimit ?? this.skipLimit,
     );
   }
 }
 
 /// 恢复流程需要宿主（[PlayerProvider]）提供的能力。
 ///
-/// 刻意只暴露 6 个方法：协调器只管「何时做哪一步、做完怎么判」，
-/// 不碰队列、断点、UI 通知等播放器内部状态。
+/// 只保留机制恢复原语：协调器只管「何时做哪一步、做完怎么判」；
+/// 探测分诊、换线、缓存、挂起、跳歌等策略由上层统一决策。
 abstract class RecoveryHost {
   /// 只下发 play()，不重新装载。返回是否成功发出。
   Future<bool> nudge();
@@ -139,15 +98,6 @@ abstract class RecoveryHost {
 
   /// 重建原生实例并重新装载，落到 [at]。成功仅代表装载+seek 已发出。
   Future<bool> reopen(Duration at, {required bool forceRecreate});
-
-  /// 1 字节 Range 可达性探测。异常视为不可达。
-  Future<bool> probe();
-
-  /// 网络不可达：暂停在原位并进入挂起等待（由探针驱动恢复）。
-  Future<void> suspend(Duration at, String reason);
-
-  /// 本曲预算耗尽：跳下一首；连败到 [RecoveryConfig.skipLimit] 则停播。
-  Future<void> skip(String reason);
 
   /// 当前是否仍在播放（用于 nudge 前判断是否真的需要 play）。
   bool get isPlaying;
@@ -176,16 +126,17 @@ class RecoveryOutcome {
       'step=${step?.name}, pos=${position.inMilliseconds}ms)';
 }
 
-/// 播放恢复协调器：把「错误 / 停滞 / 网络恢复 / 手动播放」四个入口
-/// 收敛成一条有截止期的阶梯。
+/// 播放恢复协调器：只负责「机制/流问题」的恢复阶梯。
 ///
 /// 设计要点：
 /// - **single-flight**：任何时候至多一个恢复流程在跑，重复触发只会更新目标位置。
 /// - **每步都有截止期**：超时即升级到下一步，不依赖外部定时器二次判定。
 /// - **成功由位置验证定义**：`onProgress` 观察到位置越过 `目标 + verifyAdvance`
-///   才判成功，而不是「装载函数返回 true」。这样「恢复中」与「恢复卡死」
-///   才可区分（真机事故：seek 挂 16s 无人察觉，触发第二次重载）。
-/// - **每曲预算**：同一首最多 [RecoveryConfig.cyclesPerTrack] 轮，耗尽即跳歌。
+///   才判成功，而不是「装载函数返回 true」。
+/// - **每曲预算**：同一首最多 [RecoveryConfig.cyclesPerTrack] 轮，耗尽即交棒。
+///
+/// 失败后是重试、换线、缓存还是跳过，由调用方（PlayerProvider）基于探测
+/// 诊断统一决策，不在这里分支。
 class RecoveryCoordinator {
   RecoveryCoordinator({
     required this.config,
@@ -216,26 +167,21 @@ class RecoveryCoordinator {
   /// 每曲预算。key = 曲目身份；换曲时由 [resetTrackBudget] 清理。
   String? _budgetKey;
   int _cycles = 0;
-  int _skipStreak = 0;
 
   RecoveryStage get stage => _stage;
   RecoveryStep? get currentStep => _step;
   Duration get target => _target;
   bool get inFlight => _inFlight != null;
 
-  /// 恢复流程是否应冻结断点写入：挂起中或阶梯在跑都算。
-  bool get freezesBreakpointWrites =>
-      _stage == RecoveryStage.recovering || _stage == RecoveryStage.suspended;
+  /// 恢复流程是否应冻结断点写入：阶梯在跑都算。
+  bool get freezesBreakpointWrites => _stage == RecoveryStage.recovering;
 
-  /// 切换曲目时重置本曲预算（连败计数不重置，它跨曲累计）。
+  /// 切换曲目时重置本曲预算。
   void resetTrackBudget(String trackKey) {
     if (_budgetKey == trackKey) return;
     _budgetKey = trackKey;
     _cycles = 0;
   }
-
-  /// 装载成功后清零连败计数。
-  void noteLoadSuccess() => _skipStreak = 0;
 
   /// 位置前进通知：用于验证「恢复真的成功了」。
   void onProgress(Duration pos) {
@@ -252,7 +198,7 @@ class RecoveryCoordinator {
   /// 切歌接管/退出：静默中止当前恢复，不产生任何副作用。
   ///
   /// 只置标记，不等待：在途阶梯会在下一个检查点自行退出，避免 abort 本身
-  /// 被 await 卡住。新一次 [trigger] 会清掉标记。
+  /// 被 await 卡住。新一次 [runLadder] 会清掉标记。
   void abort() {
     if (_inFlight == null && _stage == RecoveryStage.idle) return;
     _log('abort');
@@ -266,62 +212,42 @@ class RecoveryCoordinator {
   /// 是否仍在恢复中且未被中止。
   bool get _alive => !_aborted;
 
-  /// 清除挂起态（手动切歌/停止时）。
-  void clearSuspension() {
-    if (_stage == RecoveryStage.suspended) _stage = RecoveryStage.idle;
-  }
-
-  /// 触发一次恢复。重复调用复用同一个 in-flight 流程（只更新目标位置）。
-  Future<RecoveryOutcome> trigger({
-    required RecoveryTrigger trigger,
-    required PlaybackFault fault,
+  /// 对当前音源执行一次机制恢复阶梯。
+  ///
+  /// [skipCheapSteps] 为 true 时跳过 nudge / reseek 直接 reopen：
+  /// 位置停滞或网络刚恢复时旧连接已死，在旧连接上做廉价动作没有意义。
+  Future<RecoveryOutcome> runLadder({
     required Duration at,
+    bool skipCheapSteps = false,
   }) {
     final running = _inFlight;
     if (running != null) {
       // 已有恢复在跑：更新落点即可，不叠加第二条阶梯。
       if (at > _target) _target = at;
-      _log('join trigger=${trigger.name} at=${at.inMilliseconds}ms');
+      _log('join at=${at.inMilliseconds}ms');
       return running;
     }
-    final f = _run(trigger: trigger, fault: fault, at: at);
+    final f = _run(at: at, skipCheapSteps: skipCheapSteps);
     _inFlight = f;
     return f.whenComplete(() => _inFlight = null);
   }
 
   Future<RecoveryOutcome> _run({
-    required RecoveryTrigger trigger,
-    required PlaybackFault fault,
     required Duration at,
+    required bool skipCheapSteps,
   }) async {
     _aborted = false;
     _abortReason = null;
     _target = at;
     _stage = RecoveryStage.recovering;
-    _log('start trigger=${trigger.name} fault=${fault.kind.name}'
-        '${fault.code == null ? '' : ' code=${fault.code}'}'
-        ' at=${at.inMilliseconds}ms budget=${_cycles + 1}/${config.cyclesPerTrack}');
+    _log('start at=${at.inMilliseconds}ms '
+        'budget=${_cycles + 1}/${config.cyclesPerTrack}');
 
-    // 不可重试的故障（鉴权/资源不存在）径直跳歌，不进阶梯。
-    if (!fault.retryable) {
-      _log('unrecoverable fault=${fault.kind.name} action=skip');
-      _stage = RecoveryStage.exhausted;
-      _step = null;
-      await host.skip(fault.message);
-      return RecoveryOutcome(
-        stage: RecoveryStage.exhausted,
-        success: false,
-        position: at,
-        message: fault.message,
-      );
-    }
-
-    // 预算耗尽：不再重载，保持原位交棒跳歌。
+    // 预算耗尽：不再重载，交棒上层策略。
     if (_cycles >= config.cyclesPerTrack) {
-      _log('budget exhausted cycles=$_cycles action=skip');
+      _log('budget exhausted cycles=$_cycles');
       _stage = RecoveryStage.exhausted;
       _step = null;
-      await host.skip('恢复预算耗尽');
       return RecoveryOutcome(
         stage: RecoveryStage.exhausted,
         success: false,
@@ -334,46 +260,20 @@ class RecoveryCoordinator {
     // 中止检查：前面可能有 await，切歌可能已发生。
     if (!_alive) return _abortedOutcome(at);
 
-    // ---- 先探可达性（仅瞬态故障）----
-    // 网络真断时，seek/reopen 都要等满各自截止期才失败，用户会先经历几十秒
-    // 无反应。探针是 1 字节 Range，几秒内就能给出结论：
-    //   - 不可达 → 直接挂起，一个动作都不试（试也必然失败，还掩盖真实原因）
-    //   - 可达   → 才值得走阶梯（说明是连接/原生状态坏了，不是网络没了）
-    if (fault.waitForNetwork && !await _probeSafe()) {
-      _log('suspend reason=probeUnreachable at=${at.inMilliseconds}ms');
-      _stage = RecoveryStage.suspended;
-      _step = null;
-      await host.suspend(at, '音源不可达');
-      return RecoveryOutcome(
-        stage: RecoveryStage.suspended,
-        success: false,
-        position: at,
-        message: '音源不可达，已挂起等待恢复',
-      );
-    }
-
-    // ---- 阶梯 ----
-    // 触发源决定起步方式：
-    // - 停滞（位置冻住）/ 网络恢复后：旧连接已死，对同一连接再 seek 或裸 play
-    //   都没有意义（真机事故里首次恢复正是 seek 挂了 16s）。直接 reopen。
-    // - 平台错误：音源可能只是被打断（如暂停/瞬时 IO），先试便宜的 nudge/reseek。
-    final cheapStepsOk =
-        trigger != RecoveryTrigger.stall && trigger != RecoveryTrigger.netRecovered;
-
     // 1) nudge：仅当播放器处于「暂停但音源还在」时才值得试，最便宜。
-    if (cheapStepsOk && !host.isPlaying) {
+    if (!skipCheapSteps && !host.isPlaying) {
       final ok = await _attempt(RecoveryStep.nudge, () async {
         final sent = await host.nudge();
         if (!sent) return false;
         return _verify(at);
       });
       if (ok != null) return ok;
-    } else if (cheapStepsOk) {
+    } else if (!skipCheapSteps) {
       _log('step=nudge skip reason=alreadyPlaying');
     }
 
     // 2) reseek：音源仍在，就当前连接重新定位。
-    if (cheapStepsOk) {
+    if (!skipCheapSteps) {
       final reseekOk = await _attempt(RecoveryStep.reseek, () async {
         final ok = await host.seekAndConfirm(at, config.reseekDeadline);
         if (!ok) return false;
@@ -381,6 +281,7 @@ class RecoveryCoordinator {
       });
       if (reseekOk != null) return reseekOk;
     }
+
     // 3) reopen：重建实例 + 新连接（唯一能治「连接本身坏了」的手段）。
     final reopenOk = await _attempt(RecoveryStep.reopen, () async {
       final ok = await host.reopen(at, forceRecreate: true);
@@ -389,13 +290,10 @@ class RecoveryCoordinator {
     });
     if (reopenOk != null) return reopenOk;
 
-    // 阶梯走完仍失败：到这里说明音源**可达但播不了**（不可达的已在入口处
-    // 挂起了）。这不是网络问题，再挂起只会无限期卡住，直接交棒跳歌。
+    // 阶梯走完仍失败：机制恢复耗尽，交棒上层（换线/缓存/跳过）。
     _step = null;
     _stage = RecoveryStage.exhausted;
-    _skipStreak++;
-    _log('exhaust attempts=$_cycles streak=$_skipStreak action=skip');
-    await host.skip('恢复阶梯耗尽');
+    _log('exhaust attempts=$_cycles');
     return RecoveryOutcome(
       stage: RecoveryStage.exhausted,
       success: false,
@@ -475,24 +373,6 @@ class RecoveryCoordinator {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     return _verified;
-  }
-
-  Future<bool> _probeSafe() async {
-    try {
-      return await host.probe().timeout(config.probeTimeout);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// 挂起态下探针成功：重新从挂起位置走阶梯。
-  Future<RecoveryOutcome> resumeFromSuspension({
-    required PlaybackFault fault,
-    required Duration at,
-  }) async {
-    _log('resume probeOk at=${at.inMilliseconds}ms');
-    _stage = RecoveryStage.idle;
-    return trigger(trigger: RecoveryTrigger.netRecovered, fault: fault, at: at);
   }
 
   void _log(String line) => log?.call('[rec] $line');
