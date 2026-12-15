@@ -31,18 +31,32 @@ const double kMiniPlayerBarHeight = 72;
 ///
 /// 卡片必须与边缘脱开：贴边时四角会被裁掉，阴影也没有落点，读不出"浮起"。
 /// 底部留白计入条高之外（条总高 = [kMiniPlayerBarHeight] + 此处 + 上边距），
+/// 实际底部还要叠加设备底部安全区（见 [miniBarBottomMarginOf]）。
 /// 内容列的内部几何（48 内容列、上下 12）完全不变。
 const double kMiniCardMargin = kSpace8;
 
 /// 卡片顶边与内容区的间距只留一点点：顶部阴影本来就要压在内容上。
 const double kMiniCardMarginTop = kSpace4;
 
-/// 迷你条浮在内容之上时，内容区底部需要让出的高度。
+/// 迷你条浮在内容之上时的基准占高（不含设备底部安全区）。
 ///
 /// 条本体不再占布局高度（内容延伸到底），滚动内容要在底部留出这一档，
 /// 最后一项才能滚到条上方。= 上留白 + 条高 + 下留白。
+/// 实际占高随设备底部安全区变化，取 [miniBarOverlayHeightOf]。
 const double kMiniBarOverlayHeight =
     kMiniPlayerBarHeight + kMiniCardMarginTop + kMiniCardMargin;
+
+/// 迷你条卡片到底边的留白：卡片留白 + 设备底部安全区。
+///
+/// 与 `SafeArea` 同口径取 [MediaQuery.paddingOf]：平时是 home indicator /
+/// 手势导航条的安全区（手机圆角区域随它一起避开）；键盘弹起时归零——
+/// `Scaffold` 已把 body 缩到键盘上方，避免键盘上方再多空出一段。
+double miniBarBottomMarginOf(BuildContext context) =>
+    kMiniCardMargin + MediaQuery.paddingOf(context).bottom;
+
+/// 迷你条浮在内容之上时的实际占高（基准 + 设备底部安全区）。
+double miniBarOverlayHeightOf(BuildContext context) =>
+    kMiniBarOverlayHeight + MediaQuery.paddingOf(context).bottom;
 
 /// 迷你条上沿装饰：圆角卡片 + 上沿 hairline + 朝上的阴影。
 ///
@@ -246,7 +260,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     // 队列为空（初次进入）时显示占位条：点按进入播放源页添加歌曲，
     // 保证内容页底部始终有迷你条（改进 B6-U9）。
     if (player.queue.isEmpty) {
-      return _buildEmpty(nav, cs);
+      return _buildEmpty(context, nav, cs);
     }
     final song = player.current ?? player.queue.first;
 
@@ -254,8 +268,9 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     // 外面），否则底部几像素的留白会挡住下面内容列表的点击/滚动。
     return Padding(
       // 卡片与内容区脱开：左右/底部留白，四角与阴影才看得见。
-      padding: const EdgeInsets.fromLTRB(kMiniCardMargin, kMiniCardMarginTop,
-          kMiniCardMargin, kMiniCardMargin),
+      // 底部叠加设备底部安全区，避免卡片压在手机圆角/手势条上。
+      padding: EdgeInsets.fromLTRB(kMiniCardMargin, kMiniCardMarginTop,
+          kMiniCardMargin, miniBarBottomMarginOf(context)),
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         // 上滑跟手进入播放页（点按左侧信息同样进入）。
@@ -291,11 +306,12 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     );
   }
 
-  Widget _buildEmpty(NavigationProvider nav, ColorScheme cs) {
+  Widget _buildEmpty(
+      BuildContext context, NavigationProvider nav, ColorScheme cs) {
     return Padding(
       // 与有队列时同一套卡片留白：切到空态卡片不会突然贴边。
-      padding: const EdgeInsets.fromLTRB(kMiniCardMargin, kMiniCardMarginTop,
-          kMiniCardMargin, kMiniCardMargin),
+      padding: EdgeInsets.fromLTRB(kMiniCardMargin, kMiniCardMarginTop,
+          kMiniCardMargin, miniBarBottomMarginOf(context)),
       child: Material(
         color: Colors.transparent,
         child: InkWell(

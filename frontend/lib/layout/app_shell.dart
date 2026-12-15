@@ -277,7 +277,9 @@ class _AppShellState extends State<AppShell> {
                           child: ScreenMetrics(
                             windowSize: size,
                             contentWidth: contentWidth,
-                            bottomInset: kMiniBarOverlayHeight,
+                            // 悬浮迷你条的占高含设备底部安全区（动态）；内容末尾
+                            // 留白、底部按钮上移都从这里取。
+                            bottomInset: miniBarOverlayHeightOf(context),
                             child: widget.content,
                           ),
                         ),
