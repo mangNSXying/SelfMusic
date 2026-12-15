@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../layout/screen_metrics.dart' show contentBottomInsetOf;
 import '../services/haptics.dart';
 import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
@@ -134,7 +135,8 @@ class _CornerFabLayerState extends State<CornerFabLayer> {
           widget.content,
           Positioned(
             right: 16,
-            bottom: 16,
+            // 底部让出悬浮迷你条：内容已延伸到底，按钮要浮在条上方。
+            bottom: 16 + contentBottomInsetOf(context),
             child: IgnorePointer(
               ignoring: _hidden,
               child: ExcludeFocus(

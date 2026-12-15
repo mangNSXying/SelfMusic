@@ -258,28 +258,40 @@ class _AppShellState extends State<AppShell> {
                 ),
               ),
               Expanded(
-                // 顶栏已用 SafeArea 消费过状态栏；内容区不能再叠加一次系统安全区。
-                // Flutter 的 ListView/GridView 在 padding==null 时会把 MediaQuery.padding
-                //（状态栏+手势条）自动加为滚动内边距——这正是 UI4「列表均多一条空白」的根因。
-                child: MediaQuery.removePadding(
-                  context: context,
-                  removeTop: true,
-                  removeBottom: true,
-                  // 内容区滚动通知统一冒泡到门控（不影响原层级与栅格化隔离）。
-                  child: RepaintBoundary(
-                    child: NotificationListener<ScrollNotification>(
-                      onNotification: _onScrollNotification,
-                      // 判屏口径下发给内容页：窄屏/横屏/大横屏的唯一出口。
-                      child: ScreenMetrics(
-                        windowSize: size,
-                        contentWidth: contentWidth,
-                        child: widget.content,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // 内容延伸到底：迷你条浮在内容之上，不再占布局高度。
+                    // 顶栏已用 SafeArea 消费过状态栏；内容区不能再叠加一次系统安全区。
+                    // Flutter 的 ListView/GridView 在 padding==null 时会把 MediaQuery.padding
+                    //（状态栏+手势条）自动加为滚动内边距——这正是 UI4「列表均多一条空白」的根因。
+                    MediaQuery.removePadding(
+                      context: context,
+                      removeTop: true,
+                      removeBottom: true,
+                      // 内容区滚动通知统一冒泡到门控（不影响原层级与栅格化隔离）。
+                      child: RepaintBoundary(
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: _onScrollNotification,
+                          // 判屏口径下发给内容页：窄屏/横屏/大横屏的唯一出口。
+                          child: ScreenMetrics(
+                            windowSize: size,
+                            contentWidth: contentWidth,
+                            bottomInset: kMiniBarOverlayHeight,
+                            child: widget.content,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: const RepaintBoundary(child: MiniPlayerBar()),
+                    ),
+                  ],
                 ),
               ),
-              const RepaintBoundary(child: MiniPlayerBar()),
             ],
           ),
         ),

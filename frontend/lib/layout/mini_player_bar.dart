@@ -37,6 +37,13 @@ const double kMiniCardMargin = kSpace8;
 /// 卡片顶边与内容区的间距只留一点点：顶部阴影本来就要压在内容上。
 const double kMiniCardMarginTop = kSpace4;
 
+/// 迷你条浮在内容之上时，内容区底部需要让出的高度。
+///
+/// 条本体不再占布局高度（内容延伸到底），滚动内容要在底部留出这一档，
+/// 最后一项才能滚到条上方。= 上留白 + 条高 + 下留白。
+const double kMiniBarOverlayHeight =
+    kMiniPlayerBarHeight + kMiniCardMarginTop + kMiniCardMargin;
+
 /// 迷你条上沿装饰：圆角卡片 + 上沿 hairline + 朝上的阴影。
 ///
 /// 空态 / 单行回退 / 宽屏三列三种形态共用一份，不再各抄一条 `Border(top)`。
@@ -243,16 +250,18 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     }
     final song = player.current ?? player.queue.first;
 
-    return GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      // 上滑跟手进入播放页（点按左侧信息同样进入）。
-      onVerticalDragStart: _onDragStart,
-      onVerticalDragUpdate: _onDragUpdate,
-      onVerticalDragEnd: _onDragEnd,
-      child: Padding(
-        // 卡片与内容区脱开：左右/底部留白，四角与阴影才看得见。
-        padding: const EdgeInsets.fromLTRB(kMiniCardMargin, kMiniCardMarginTop,
-            kMiniCardMargin, kMiniCardMargin),
+    // 迷你条叠在内容之上：**卡片外留白不接手势**（Padding 在 GestureDetector
+    // 外面），否则底部几像素的留白会挡住下面内容列表的点击/滚动。
+    return Padding(
+      // 卡片与内容区脱开：左右/底部留白，四角与阴影才看得见。
+      padding: const EdgeInsets.fromLTRB(kMiniCardMargin, kMiniCardMarginTop,
+          kMiniCardMargin, kMiniCardMargin),
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        // 上滑跟手进入播放页（点按左侧信息同样进入）。
+        onVerticalDragStart: _onDragStart,
+        onVerticalDragUpdate: _onDragUpdate,
+        onVerticalDragEnd: _onDragEnd,
         child: Material(
           // 底色与圆角都由内层 [miniBarEdgeDecoration] 画（悬浮卡片）。
           // 这里必须透明：否则这层方形填充会把内层的圆角盖掉。

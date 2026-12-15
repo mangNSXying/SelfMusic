@@ -279,8 +279,8 @@ class _FormatDetailScreenState extends State<FormatDetailScreen>
 
   Widget _cards(List<FormatDetailRow> rows, int total) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(
-          kSpace16, kSpace12, kSpace16, kSpace24),
+      padding: EdgeInsets.fromLTRB(kSpace16, kSpace12, kSpace16,
+          kSpace24 + contentBottomInsetOf(context)),
       children: [
         InfoCard(
           title: '格式分布',

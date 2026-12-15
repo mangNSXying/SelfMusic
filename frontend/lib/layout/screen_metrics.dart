@@ -59,6 +59,7 @@ class ScreenMetrics extends InheritedWidget {
     super.key,
     required this.windowSize,
     required this.contentWidth,
+    this.bottomInset = 0,
     required super.child,
   });
 
@@ -71,6 +72,13 @@ class ScreenMetrics extends InheritedWidget {
   /// 连续几何（卡片卡宽补间等）一律用当前 `constraints`，两者不要混用——
   /// 拿它逐帧驱动卡片列数正是「开关队列时卡片疯狂变大小」的历史根因。
   final double contentWidth;
+
+  /// 内容区底部被悬浮迷你条盖住的高度（由 `AppShell` 下发）。
+  ///
+  /// 内容延伸到底之后，滚动内容要在底部让出这一档，最后一项才能滚到条上方；
+  /// 浮在底部的按钮（如右下角新建按钮）也要据此上移。未挂 ScreenMetrics
+  /// （弹层、独立页面、单测）时为 0。
+  final double bottomInset;
 
   bool get isWide => isWideWindow(windowSize);
 
@@ -113,8 +121,13 @@ class ScreenMetrics extends InheritedWidget {
   @override
   bool updateShouldNotify(ScreenMetrics oldWidget) =>
       oldWidget.windowSize != windowSize ||
-      oldWidget.contentWidth != contentWidth;
+      oldWidget.contentWidth != contentWidth ||
+      oldWidget.bottomInset != bottomInset;
 }
+
+/// 内容区底部被悬浮迷你条盖住的高度（未挂 [ScreenMetrics] 时为 0）。
+double contentBottomInsetOf(BuildContext context) =>
+    ScreenMetrics.maybeOf(context)?.bottomInset ?? 0;
 
 /// 当前分组是否以「左列表 / 右详情」分栏呈现。
 ///

@@ -293,8 +293,8 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
 
         return LibraryInfoPane(
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(
-                kSpace16, kSpace12, kSpace16, kSpace24),
+            padding: EdgeInsets.fromLTRB(kSpace16, kSpace12, kSpace16,
+                kSpace24 + contentBottomInsetOf(context)),
             children: [
               _OverviewHero(
                 total: total,

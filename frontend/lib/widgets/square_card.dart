@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../services/haptics.dart';
+import '../layout/screen_metrics.dart' show contentBottomInsetOf;
 import '../utils/cover_thumb.dart';
 import '../utils/motion.dart';
 import 'row_list.dart' show contentInsetLeft;
@@ -432,7 +433,9 @@ class _SquareCardGridState extends State<SquareCardGrid>
                     itemW, MediaQuery.devicePixelRatioOf(context)),
                 child: GridView.builder(
                   controller: widget.controller,
-                  padding: EdgeInsets.fromLTRB(_side, 0, _side, kSpace16),
+                  // 末行底部让出悬浮迷你条的占高，最后一行卡片才能滚到条上方。
+                  padding: EdgeInsets.fromLTRB(
+                      _side, 0, _side, kSpace16 + contentBottomInsetOf(context)),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: cols,
                     mainAxisSpacing: SquareCardGrid.gap,

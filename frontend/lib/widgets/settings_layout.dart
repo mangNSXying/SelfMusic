@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../layout/screen_metrics.dart' show contentBottomInsetOf;
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
 import 'row_list.dart' show rowListInsetOf;
@@ -27,7 +28,9 @@ class SettingsPage extends StatelessWidget {
       controller: controller,
       // 上下不对称是有意的：页面顶部紧接标题栏，底部需要与滚动区留白。
       // `settings_layout_test` 断言了这个组合。
-      padding: EdgeInsets.fromLTRB(side, kSpace12, side, kSpace16),
+      // 底部再让出悬浮迷你条的占高，最后一项才能滚到条上方。
+      padding: EdgeInsets.fromLTRB(
+          side, kSpace12, side, kSpace16 + contentBottomInsetOf(context)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: children,

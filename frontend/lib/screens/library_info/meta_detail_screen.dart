@@ -330,7 +330,8 @@ class _MetaDetailScreenState extends State<MetaDetailScreen>
   Widget _narrowCards(List<MetaDetailRow> rows) {
     final cs = Theme.of(context).colorScheme;
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace24),
+      padding: EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16,
+          kSpace24 + contentBottomInsetOf(context)),
       itemCount: rows.length,
       itemBuilder: (context, i) {
         final r = rows[i];

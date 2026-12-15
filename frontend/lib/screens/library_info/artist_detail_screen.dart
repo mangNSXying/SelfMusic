@@ -401,8 +401,8 @@ class _ArtistDetailScreenState extends State<ArtistDetailScreen>
   /// 窄屏逐歌手卡片：与表格同一组字段（歌手 / 类型 / 状态 / 曲目 / 最近解析）。
   Widget _cards(List<ArtistDetailRow> rows) {
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(
-          kSpace16, 0, kSpace16, kSpace24),
+      padding: EdgeInsets.fromLTRB(
+          kSpace16, 0, kSpace16, kSpace24 + contentBottomInsetOf(context)),
       itemCount: rows.length,
       itemBuilder: (context, i) {
         final r = rows[i];

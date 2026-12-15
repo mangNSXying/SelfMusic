@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:selfmusic/theme/app_spacing.dart';
 import 'package:selfmusic/widgets/row_list.dart' show rowListInsetOf;
 import 'package:selfmusic/widgets/settings_layout.dart';
 import 'package:selfmusic/widgets/settings_section_header.dart';

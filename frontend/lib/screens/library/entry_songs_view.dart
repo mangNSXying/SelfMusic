@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../layout/screen_metrics.dart' show contentBottomInsetOf;
 import '../../models/song.dart';
 import '../../providers/library_provider.dart';
 import '../../providers/navigation_provider.dart';
@@ -89,6 +90,8 @@ class _EntrySongsViewState extends State<EntrySongsView> {
     final player = context.read<PlayerProvider>();
     final lib = context.read<LibraryProvider>();
     final nav = context.read<NavigationProvider>();
+    // 迷你条浮在底部：列表末尾让出占高，最后一行才能滚到条上方。
+    final bottomInset = contentBottomInsetOf(context);
     return LayoutBuilder(builder: (context, constraints) {
       final table = SongTableLayout.fit(constraints.maxWidth);
       _tableHeader = table != null;
@@ -144,6 +147,8 @@ class _EntrySongsViewState extends State<EntrySongsView> {
                   nav.openPlayer();
                 },
               ),
+            if (!widget.loading && bottomInset > 0)
+              SliverToBoxAdapter(child: SizedBox(height: bottomInset)),
           ],
         ),
       );

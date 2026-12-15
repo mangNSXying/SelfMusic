@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../platform/email_share.dart';
+import '../layout/screen_metrics.dart' show contentBottomInsetOf;
 import '../platform/harmonyos/ohos_bootstrap.dart' show isOhos;
 import '../platform/harmonyos/ohos_platform_bridge.dart';
 import '../providers/direct_source_manager.dart';
@@ -38,11 +39,12 @@ class AboutScreen extends StatelessWidget {
     final source = context.read<DirectSourceManager>().settings.updateSource;
     return ListView(
       // 左右在 16 之外再让开接缝阴影（宽屏 16）：文字左缘落在 32 的内容基线。
+      // 底部让出悬浮迷你条的占高，最后一项才能滚到条上方。
       padding: EdgeInsets.fromLTRB(
         kSpace16 + rowListInsetOf(context),
         kSpace24,
         kSpace16 + rowListInsetOf(context),
-        kSpace24,
+        kSpace24 + contentBottomInsetOf(context),
       ),
       children: [
         Center(

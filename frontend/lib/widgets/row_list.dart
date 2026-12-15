@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../layout/screen_metrics.dart' show isWideWindow;
+import '../layout/screen_metrics.dart'
+    show contentBottomInsetOf, isWideWindow;
 import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_surfaces.dart';
@@ -143,8 +144,11 @@ class RowList extends StatelessWidget {
     final last = count - 1;
     final inset = this.inset ?? rowListPaddingOf(context);
     final pad = inset.horizontal / 2;
+    final bottomInset = contentBottomInsetOf(context);
     final list = ListView.builder(
       controller: controller,
+      // 迷你条浮在底部：滚动内容要在末尾让出一档，最后一项才能滚到条上方。
+      padding: bottomInset > 0 ? EdgeInsets.only(bottom: bottomInset) : null,
       itemExtent: rowHeight + kRowSeparatorHeight,
       itemCount: count,
       itemBuilder: (c, i) => Column(
@@ -207,8 +211,11 @@ class VariableRowList extends StatelessWidget {
     final inset = this.inset ?? rowListPaddingOf(context);
     final pad = inset.horizontal / 2;
     bool divider(int i) => showDividerOf?.call(i) ?? i != last;
+    final bottomInset = contentBottomInsetOf(context);
     final list = ListView.builder(
       controller: controller,
+      // 迷你条浮在底部：滚动内容要在末尾让出一档，最后一项才能滚到条上方。
+      padding: bottomInset > 0 ? EdgeInsets.only(bottom: bottomInset) : null,
       itemCount: count,
       itemExtentBuilder: (i, _) =>
           rowHeightOf(i) + (divider(i) ? kRowSeparatorHeight : 0),

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../data/local/table_column_weights.dart';
+import '../layout/screen_metrics.dart' show contentBottomInsetOf;
 import '../providers/direct_source_manager.dart';
 import 'resizable_table_header.dart';
 import 'table_columns.dart';
@@ -175,11 +176,15 @@ class _ResizablePaginatedTableState<T>
     final pageRows = start < total ? widget.rows.sublist(start, end) : <T>[];
     final freeze = widget.freezeFirstColumn && widget.columns.length > 1;
 
-    return Column(
-      children: [
-        Expanded(child: _body(pageRows, freeze)),
-        if (widget.paginated) _pager(total, page, maxPage, start, end),
-      ],
+    // 底部让出悬浮迷你条的占高：分页条（或末行）要浮在条上方，不被盖住。
+    return Padding(
+      padding: EdgeInsets.only(bottom: contentBottomInsetOf(context)),
+      child: Column(
+        children: [
+          Expanded(child: _body(pageRows, freeze)),
+          if (widget.paginated) _pager(total, page, maxPage, start, end),
+        ],
+      ),
     );
   }
 
