@@ -493,6 +493,36 @@ void main() {
       expect(m.dislikeStreak, 0);
     });
 
+    test('下一首播放中途同曲重载后自然完播仍升一档', () async {
+      final (index, player, uuid, _) = await setup();
+      addTearDown(index.close);
+      addTearDown(player.dispose);
+
+      final target = _song('s6');
+      for (var i = 0; i < 3; i++) {
+        await index.recordProgress('webdav:test', 's6', 100);
+      }
+
+      await tap(player, uuid, 0);
+      expect(player.playNext(target), isTrue);
+      fake.players.values.last.emitCompleted();
+      await pumpUntil(() =>
+          player.current?.sourceRef == 's6' &&
+          fake.players.values.last.loads >= 2);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // 同曲重载（音频配置变更重建播放器）：不得把手动起播标记清掉。
+      await player.applyAudioConfig();
+      await pumpUntil(() => fake.players.values.last.loads >= 1);
+
+      player.debugSetRoundPlayedSec(180);
+      fake.players.values.last.emitCompleted();
+      await pumpUntil(() => index.playMetaOf('webdav:test', 's6').factor > 1.0);
+
+      final m = index.playMetaOf('webdav:test', 's6');
+      expect(m.factor, closeTo(1.1, 1e-9));
+    });
+
     test('刷新元数据后添加下一首播放：当前曲封面不回退', () async {
       final (index, player, uuid, _) = await setup();
       addTearDown(index.close);

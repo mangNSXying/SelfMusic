@@ -1458,6 +1458,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       autoAdvanceOnFailure: false,
       silentErrorToast: true,
       fromRecovery: true,
+      preserveManual: true,
     );
   }
 
@@ -2349,7 +2350,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _fadingPause = false;
     await _disposePlayer();
     _buildAndWire();
-    await _play(current, source: source, play: wasPlaying);
+    await _play(current,
+        source: source, play: wasPlaying, preserveManual: true);
     // 直播转码态走分支 seek（带偏移重载），其余原生 seek。
     try {
       await seek(pos);
@@ -3590,12 +3592,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// [manual]：本曲是否用户主动选择（playAt/playQueue/「下一首播放」）——自然完播时
   /// 额外走 `complete_manual` 权重 +0.1 一档（改进.txt 功能7）；next/prev/自动/失败重试
   /// 均非手动。
+  /// [preserveManual]：同曲重载（恢复重开/音频配置重建/音源无效续播）沿用本轮已有的
+  /// 手动标记，不因重新装载被重置为非手动。
   Future<bool> _play(Song s,
       {MusicSource? source,
       bool play = true,
       bool fromPlaylist = true,
       bool autoAdvanceOnFailure = false,
       bool manual = false,
+      bool preserveManual = false,
       bool emitBreakpoint = true,
       bool silentErrorToast = false,
       bool preloadOnly = false,
@@ -3684,7 +3689,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _liveTranscode = false;
       _transcodeStartSec = 0;
       // 记录本次起始是否用户手动点播（改进.txt 功能7 完播判定用；任何新起始都会覆盖）。
-      _startedManual = manual;
+      if (!preserveManual) _startedManual = manual;
       _departureSampled = false;
       // 同曲（冷启动恢复/错误重载/切歌单但歌没变）保留本轮；换歌才清零。
       if (_roundSongKey != _positionKeyOf(cur)) _resetRound(cur);
@@ -5658,7 +5663,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           fromPlaylist: false,
           emitBreakpoint: false,
           startAt: startAt,
-          autoAdvanceOnFailure: true);
+          autoAdvanceOnFailure: true,
+          preserveManual: true);
       if (!ok || _shuttingDown || _disposed) return;
       _saveForcedAndPoke(intent: 'resume');
       return;
@@ -5676,6 +5682,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         fromPlaylist: false,
         emitBreakpoint: false,
         startAt: Duration(milliseconds: _restorePositionMs!),
+        preserveManual: true,
       );
       if (!ok || _restoreResumeTarget == false) {
         _restoreResumeTarget = null;
@@ -5847,7 +5854,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           fromPlaylist: false,
           emitBreakpoint: false,
           startAt: d,
-          autoAdvanceOnFailure: true);
+          autoAdvanceOnFailure: true,
+          preserveManual: true);
       if (ok && !_shuttingDown && !_disposed) {
         _saveForcedAndPoke(intent: 'seek');
       }
