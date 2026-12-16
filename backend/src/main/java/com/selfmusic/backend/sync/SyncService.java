@@ -156,15 +156,13 @@ public class SyncService {
             return;
         }
         // tracked：本事件来自带进度采样的新客户端。complete/skip 由 progress_pct
-        // 判定；complete_manual 不采样，用显式 tracked 标记（前一条 complete 已记样本）。
+        // 判定；complete_manual 不采样，也不按 tracked 过中位闸门。
         boolean tracked = PlayProgress.hasSample(payload);
         boolean sampled = false;
         if (SyncEventTypes.SONG_COMPLETE.equals(type)
                 || SyncEventTypes.SONG_SKIP.equals(type)) {
             PlayProgress.recordSample(song, payload);
             sampled = tracked;
-        } else if (SyncEventTypes.SONG_COMPLETE_MANUAL.equals(type)) {
-            tracked = payload != null && payload.path("tracked").asBoolean(false);
         }
         switch (type) {
             case SyncEventTypes.SONG_COMPLETE -> {
@@ -193,18 +191,13 @@ public class SyncService {
                 }
             }
             case SyncEventTypes.SONG_COMPLETE_MANUAL -> {
-                // 手动点播自然完播：阶梯升权 + 清空双 streak；tracked 时同样过中位闸门。
-                // 闸门失败保持权重与刚累计的 streak；「不喜欢」锁定态不动权重。
+                // 手动点播 / 「下一首播放」自然完播：强制升一档 + 清空双 streak，
+                // 不走长期中位/样本闸门；「不喜欢」锁定态只清 streak、不动权重。
                 BigDecimal current = factor(song);
                 BigDecimal target = current.add(FACTOR_STEP).min(FACTOR_MAX);
-                boolean canRaise = target.compareTo(current) > 0;
-                boolean gateOk = !tracked || song.isFrozen() || !canRaise
-                        || PlayProgress.allowsUpgrade(song.getProgressHist(), target.doubleValue());
-                if (gateOk) {
-                    song.setLikeStreak(0);
-                    song.setDislikeStreak(0);
-                    if (!song.isFrozen()) song.setWeight(target);
-                }
+                song.setLikeStreak(0);
+                song.setDislikeStreak(0);
+                if (!song.isFrozen()) song.setWeight(target);
             }
             case SyncEventTypes.SONG_LIKED -> {
                 song.setFavorite(true);

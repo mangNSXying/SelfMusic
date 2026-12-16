@@ -355,19 +355,22 @@ class SyncServiceTest {
     }
 
     @Test
-    void completeManualTrackedGateFailureKeepsStreak() {
+    void completeManualIgnoresTrackedGateAndRaises() {
         SongState s = freshState();
         s.setLikeStreak(2);
         ObjectNode tracked = mapper.createObjectNode();
         tracked.put("tracked", true);
         SyncService.applySongEvent(s, SyncEventTypes.SONG_COMPLETE_MANUAL, tracked);
-        assertEquals(0, BigDecimal.ONE.compareTo(s.getWeight()));
-        assertEquals(2, s.getLikeStreak());
-
-        s.setProgressHist(hist(100, 100, 100));
-        SyncService.applySongEvent(s, SyncEventTypes.SONG_COMPLETE_MANUAL, tracked);
         assertEquals(0, new BigDecimal("1.1").compareTo(s.getWeight()));
         assertEquals(0, s.getLikeStreak());
+        assertEquals(0, s.getDislikeStreak());
+
+        SongState low = freshState();
+        low.setProgressHist(hist(40, 40, 40, 40, 40, 40, 40, 40, 40, 40));
+        SyncService.applySongEvent(low, SyncEventTypes.SONG_COMPLETE_MANUAL, tracked);
+        assertEquals(0, new BigDecimal("1.1").compareTo(low.getWeight()));
+        assertEquals(0, low.getLikeStreak());
+        assertEquals(0, low.getDislikeStreak());
     }
 
     @Test

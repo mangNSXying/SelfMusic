@@ -267,20 +267,23 @@ void main() {
       expect(w.metaOf(s).factor, closeTo(0.9, 1e-9));
     });
 
-    test('手动完播 tracked：闸门失败保留 streak，补样本后 +0.1 并清零', () async {
+    test('手动完播 tracked：无样本且中位低也强制 +0.1 并清零 streak', () async {
       final (_, w) = await _openWeightStore();
       final s = _song('p6.mp3');
       await w.onCompleted(s);
-      await w.onCompleted(s); // 旧式 streak=2
-      await w.onCompletedManual(s, tracked: true); // 无样本，闸门失败
-      var m = w.metaOf(s);
-      expect(m.factor, SongWeightStore.defaultFactor);
-      expect(m.likeStreak, 2);
-      for (var i = 0; i < 3; i++) {
-        await w.recordProgress(s, 100);
-      }
+      await w.onCompleted(s); // 旧式 streak=2，且没有进度样本
       await w.onCompletedManual(s, tracked: true);
-      m = w.metaOf(s);
+      var m = w.metaOf(s);
+      expect(m.factor, closeTo(1.1, 1e-9));
+      expect(m.likeStreak, 0);
+      expect(m.dislikeStreak, 0);
+
+      final s2 = _song('p6b.mp3');
+      for (var i = 0; i < 10; i++) {
+        await w.recordProgress(s2, 40); // 中位进度 40%，低于升权门槛
+      }
+      await w.onCompletedManual(s2, tracked: true);
+      m = w.metaOf(s2);
       expect(m.factor, closeTo(1.1, 1e-9));
       expect(m.likeStreak, 0);
       expect(m.dislikeStreak, 0);

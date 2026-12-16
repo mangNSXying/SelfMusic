@@ -994,17 +994,12 @@ void _opApplyWeightEvent(Database db, Map<String, dynamic> a) {
       }
       break;
     case 'complete_manual':
-      // 手动点播自然完播：阶梯升权 + 清空双 streak；tracked 时同样要过中位闸门。
-      // 闸门失败保持权重与刚累计的 streak；「不喜欢」锁定态不动权重。
+      // 手动点播 / 「下一首播放」自然完播：强制 +0.1 一档并清空双 streak，
+      // 不走长期中位/样本闸门；「不喜欢」锁定态只清 streak、不动权重。
       final target = _clampDb(cur.factor + step, minF, maxF);
-      final canRaise = target > cur.factor + 1e-9;
-      final gateOk =
-          !tracked || cur.frozen || !canRaise || allowsUpgrade(hist, target);
-      if (gateOk) {
-        ls = 0;
-        ds = 0;
-        if (!cur.frozen) f = target;
-      }
+      ls = 0;
+      ds = 0;
+      if (!cur.frozen) f = target;
       break;
     case 'liked':
       ls = 0;

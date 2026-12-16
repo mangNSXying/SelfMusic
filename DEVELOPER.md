@@ -1218,7 +1218,7 @@ frozen=true                 → 权重锁定 0.1，跳过自动调权与时长�
 
 门槛公式 `50 + (目标 factor − 1.1) × 100`（离群档位线性外推）。资格档是该公式的反向映射：长期中位进度 50%~59.99% → 1.1，60%~69.99% → 1.2，…，≥90% → 1.5，低于 50% 只支撑 1.0。**每次产生新样本后**（complete/skip 带 `progress_pct`、非 baseline 的 `song.progress`），若权重 >1.0、非 favorite（手动喜欢豁免）、非 frozen、样本 ≥3 且高于资格档，则**一次到位**降到资格档；资格档高于当前权重时不做任何事（只降不升），权重 ≤1.0 不受影响。
 
-tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）在样本 <3 条时视为闸门不满足；旧客户端事件没有进度字段 → 不启用闸门/资格线，沿用旧单线规则。闸门未过时**保留 streak 不清零**，后续每次完播继续评比，中位进度达标时立即 +0.1 并清零；`complete_manual` 同样过闸门，失败保留权重与刚累计的 streak（通过才清零）。三连跳降权（`dislike_streak≥3`）不变，且同样会触发资格线钳制；长期降权不是三连跳的替代。
+tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）在样本 <3 条时视为闸门不满足；旧客户端事件没有进度字段 → 不启用闸门/资格线，沿用旧单线规则。闸门未过时**保留 streak 不清零**，后续每次完播继续评比，中位进度达标时立即 +0.1 并清零；`complete_manual`（手动点播 /「下一首播放」完播）**强制执行**，不受该闸门限制（`tracked` 字段保留但不参与判定）。三连跳降权（`dislike_streak≥3`）不变，且同样会触发资格线钳制；长期降权不是三连跳的替代。
 
 选歌（加权随机模式）：**并非无放回抽取**——每步从队列**全量**（排除上一首，n≥2 时对剩余归一化）按 factor 采样，喜欢的歌可在一轮中多次、不喜欢的歌可能要若干轮才播一次，无固定「单轮」长度，每步独立随机采样。
 
@@ -1247,7 +1247,7 @@ tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）
 | 事件 | 触发 | 效果 |
 |------|------|------|
 | complete | 自然结束且本轮进度 >95% | 先记一条进度样本；like_streak++，dislike_streak=0；非锁定态连续完播≥3 且资格线通过 → factor=min(1.5, +0.1)、streak 清零；闸门未过保留 streak（后续完播继续评比）；锁定态只记 streak 不调权；随后按资格线钳制权重（只降不升） |
-| complete_manual | **用户手动点播 / 「下一首播放」**（`_play(manual:true)` 起始）且自然完播 | 不重复采样（前一条 complete 已记）；tracked 时同样过资格线；通过 → like_streak=0、dislike_streak=0、factor=min(1.5, +0.1)；失败保留权重与 streak；锁定态不动权重 |
+| complete_manual | **用户手动点播 / 「下一首播放」**（`_play(manual:true)` 起始）且自然完播 | 不重复采样（前一条 complete 已记）；强制执行、不过长期中位/样本闸门：非锁定态 like_streak=0、dislike_streak=0、factor=min(1.5, +0.1)；锁定态只清 streak 不动权重（`tracked` 字段保留但忽略） |
 | skip | 被 next/prev/换歌打断且本轮进度 <30% | 先记一条进度样本；dislike_streak++，like_streak=0；非锁定态 dislike_streak≥3 → factor=max(0.5, −0.1)、streak 清零；锁定态只记 streak；降权不看长期中位进度，但随后按资格线钳制权重 |
 | progress | 本轮进度 30%~95% 中性离开 / 补推基线 | `song.progress`：普通样本 progress_pct（本轮进度）+1 桶、like_streak=0（dislike_streak 不变）、按资格线钳制权重；`baseline:true` 的 progress_hist 按桶 max，不改 streak/权重 |
 | liked | 手动喜欢 / 收藏 | favorite=true，factor=1.5，解除「不喜欢」锁定（frozen=false） |

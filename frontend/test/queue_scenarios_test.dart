@@ -466,10 +466,6 @@ void main() {
       addTearDown(player.dispose);
 
       final target = _song('s6');
-      // 预置 3 条 100% 样本：tracked 升权闸门放行（首播样本不足 3 条时不升权）。
-      for (var i = 0; i < 3; i++) {
-        await index.recordProgress('webdav:test', 's6', 100);
-      }
 
       await tap(player, uuid, 0); // 手动点播 s1
       expect(player.playNext(target), isTrue);
@@ -481,7 +477,7 @@ void main() {
           fake.players.values.last.loads >= 2);
       await Future<void>.delayed(const Duration(milliseconds: 30));
 
-      // s6 自然播完：complete_manual 直接 +0.1，不走三次完播门槛。
+      // s6 自然播完：complete_manual 强制 +0.1（无进度样本也直接升权）。
       // fake 播放器不会推进位置流，这里直接注入“已听满整首”的本轮秒数。
       player.debugSetRoundPlayedSec(180);
       fake.players.values.last.emitCompleted();
@@ -499,9 +495,6 @@ void main() {
       addTearDown(player.dispose);
 
       final target = _song('s6');
-      for (var i = 0; i < 3; i++) {
-        await index.recordProgress('webdav:test', 's6', 100);
-      }
 
       await tap(player, uuid, 0);
       expect(player.playNext(target), isTrue);
