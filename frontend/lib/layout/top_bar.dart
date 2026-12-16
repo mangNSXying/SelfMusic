@@ -9,6 +9,7 @@ import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_surfaces.dart';
 import '../widgets/search_input.dart';
+import '../widgets/top_tab_bar.dart';
 
 /// 顶栏搜索框右侧的镜像占位宽（左侧汉堡按钮为 IconButton 默认 48 命中区）。
 ///
@@ -309,87 +310,27 @@ class _NavBarState extends State<_NavBar> with SingleTickerProviderStateMixin {
   Widget build(BuildContext context) {
     // 订阅收窄（T004）：高亮只依赖 `section`；拖拽期跟手条带/高亮由
     // pageOffset（ValueNotifier）独立逐帧驱动，避免每次区段变更牵连整树。
-    final section =
-        context.select<NavigationProvider, NavSection>((n) => n.section);
-    // 窄屏下导航项横排可横向滑动；宽屏下居中分布。
-    final colorScheme = Theme.of(context).colorScheme;
-    return SizedBox(
-      height: 48,
-      child: ValueListenableBuilder<double>(
-        valueListenable: _shownPage,
-        builder: (c, page, _) {
-          _followStrip(page);
-          return ListView.separated(
-            controller: _scroll,
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: kSpace12),
-            itemCount: NavSection.values.length,
-            separatorBuilder: (_, __) => const SizedBox(width: kSpace4),
-            itemBuilder: (c, i) {
-              final s = NavSection.values[i];
-              // 跟手高亮：按与实时页码的距离在相邻两项间插值。
-              final w = (1 - (page - i).abs()).clamp(0.0, 1.0);
-              final selected = section == s && w > 0.5;
-              final color = Color.lerp(
-                  colorScheme.onSurface.withValues(alpha: 0.75),
-                  colorScheme.primary,
-                  w)!;
-              return InkWell(
-                borderRadius: BorderRadius.circular(kRadius8),
+    context.select<NavigationProvider, NavSection>((n) => n.section);
+    return ValueListenableBuilder<double>(
+      valueListenable: _shownPage,
+      builder: (context, page, _) {
+        _followStrip(page);
+        return TopTabBar(
+          activePage: page,
+          controller: _scroll,
+          tabs: [
+            for (final s in NavSection.values)
+              TopTab(
+                label: s.label,
+                icon: s.icon,
                 onTap: () {
                   Haptics.fire(HapticStrength.selection);
                   widget.nav.select(s);
                 },
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: kSpace16),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(s.icon,
-                              size: 18,
-                              color: Color.lerp(
-                                  colorScheme.onSurface.withValues(alpha: 0.6),
-                                  colorScheme.primary,
-                                  w)),
-                          const SizedBox(width: kSpace8),
-                          Text(
-                            s.label,
-                            style: TextStyle(
-                              color: color,
-                              fontWeight: selected
-                                  ? FontWeight.w600
-                                  : FontWeight.normal,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    // 选中下划线：与文字同色、跟手淡入淡出，宽度贴合图标+文字。
-                    Positioned(
-                      left: 16,
-                      right: 16,
-                      bottom: 5,
-                      child: Opacity(
-                        opacity: w,
-                        child: Container(
-                          height: 3,
-                          decoration: BoxDecoration(
-                            color: colorScheme.primary,
-                            borderRadius: BorderRadius.circular(kRadius4),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            },
-          );
-        },
-      ),
+              ),
+          ],
+        );
+      },
     );
   }
 }
