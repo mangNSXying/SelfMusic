@@ -10,7 +10,6 @@ import 'package:selfmusic/layout/top_bar.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
-import 'package:selfmusic/theme/app_metrics.dart';
 import 'package:selfmusic/widgets/count_header.dart';
 import 'package:selfmusic/widgets/row_list.dart';
 import 'package:selfmusic/widgets/selection_badge.dart';
@@ -211,8 +210,8 @@ void main() {
     expect(barH, closeTo(headerH, 0.01));
   });
 
-  testWidgets('计数头/多选栏与工具条图标随窗口一起缩放', (tester) async {
-    tester.view.physicalSize = const Size(3840, 2160);
+  testWidgets('计数头/多选栏与工具条图标在大屏保持固定尺寸，不随窗口缩放', (tester) async {
+    tester.view.physicalSize = const Size(1920, 1080);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
@@ -242,22 +241,19 @@ void main() {
     );
     await tester.pump();
 
-    final scale = landscapeUiScale(const Size(3840, 2160));
-    expect(scale, closeTo(2.0, 0.001));
+    final button = find.widgetWithIcon(IconButton, Icons.sort);
+    final baseButtonSize = tester.getSize(button);
+    final baseIconSize = tester.getSize(find.byIcon(Icons.sort));
+
+    // 放大到 4K：尺寸保持不变。
+    tester.view.physicalSize = const Size(3840, 2160);
+    await tester.pump();
 
     final headerH = tester.getSize(find.byType(CountHeader)).height;
     final barH = tester.getSize(find.byType(SelectionBar)).height;
-    expect(headerH, closeTo(kListHeaderHeight * scale, 0.01));
+    expect(headerH, closeTo(kListHeaderHeight, 0.01));
     expect(barH, closeTo(headerH, 0.01));
-
-    // compact 视觉密度会从约束上再收掉固定 8px，缩放后同样生效。
-    final buttonSide = kToolbarButtonSize * scale +
-        VisualDensity.compact.baseSizeAdjustment.dx;
-    final button = find.widgetWithIcon(IconButton, Icons.sort);
-    expect(tester.getSize(button), Size(buttonSide, buttonSide));
-    expect(
-      tester.getSize(find.byIcon(Icons.sort)),
-      Size(kToolbarIconSize * scale, kToolbarIconSize * scale),
-    );
+    expect(tester.getSize(button), baseButtonSize);
+    expect(tester.getSize(find.byIcon(Icons.sort)), baseIconSize);
   });
 }

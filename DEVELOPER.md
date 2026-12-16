@@ -815,8 +815,7 @@ abstract class MusicSource {
 - **名字即数值**。`kSpace12` 必须等于 12，`test/app_spacing_test.dart` 断言这一点。
 - **不新增中间值**。用不下 8px 就论证是不是布局本身有问题，而不是加一个 `kSpace6`。
   确有必须（如与固定行高、精确几何绑定的位置），留在调用点并写注释说明原因。
-- **保留乘法结构**。`16 * scale` 写成 `kSpace16 * scale`，绝不折叠成常数——
-  否则大窗口下间距与 `appUiScaleOf` 脱钩。
+- **固定尺寸不再随窗口缩放**。内容页工具条/计数栏/多选栏保持 1.0 基准尺寸；播放页仍按 `PlayerMetrics` 的 `scale` 缩放。
 - `test/spacing_literals_test.dart` 扫描 `lib/`，发现网格外字面量即失败。
   该测试带一份「允许清单」，新增项必须有理由。
 
@@ -845,7 +844,7 @@ abstract class MusicSource {
 
 几何常量（`row_list.dart`，改动须同步 `playlists_view_test` 的 `itemExtent` 断言）：`kRowHeight=72`、`kRowSeparatorHeight=1`、`kRowExtent=73`、`kRowDividerIndent=72`、`kListHeaderHeight=48`。
 
-`kListHeaderHeight` 只是 1.0 基准：计数栏/多选栏的实际高度取 `listHeaderHeightOf(context)`（= 48 × 窗口缩放系数），`ToolbarIconButton` 的图标与命中区同步缩放；缩放口径与播放页共用 `theme/app_metrics.dart` 的 `appUiScaleOf`（横屏 1920×1080、竖屏 400×800 为 1.0，封顶 2.2 / 2.4）。
+`kListHeaderHeight`（48）就是计数栏/多选栏的实际高度；`ToolbarIconButton` 的图标（`kToolbarIconSize`）与命中区（`kToolbarButtonSize`）同为固定尺寸，均不随窗口缩放。
 
 **为什么 `itemExtent` 不能省**：没有它时 Sliver 为定位深处目标需从第 0 行逐行排到目标行——千首歌单一帧构建 700+ 行与封面，进入必卡（实测 712 项 vs 16 项，`playlists_view_test` 有回归用例）。
 

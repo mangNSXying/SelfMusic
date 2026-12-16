@@ -62,19 +62,15 @@ class CountHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
-    final scale = appUiScaleOf(context);
     final textTheme = Theme.of(context).textTheme;
-    final labelStyle = textTheme.bodyMedium?.copyWith(
-      color: muted,
-      fontSize: (textTheme.bodyMedium?.fontSize ?? 14) * scale,
-    );
-    // 总高与多选栏一致（listHeaderHeightOf）：上下内边距 + 工具条按钮。
-    final inner = kToolbarButtonSize * scale;
+    final labelStyle = textTheme.bodyMedium?.copyWith(color: muted);
+    // 总高与多选栏一致（[kListHeaderHeight]）：上下内边距 + 工具条按钮。
+    const inner = kToolbarButtonSize;
     final ctrl = scrollCtrl;
     Widget leading = Row(
       children: [
-        Icon(_icon, size: 17 * scale, color: muted),
-        SizedBox(width: kSpace8 * scale),
+        Icon(_icon, size: 17, color: muted),
+        const SizedBox(width: kSpace8),
         Expanded(
           child: Text(
             _label,
@@ -100,10 +96,10 @@ class CountHeader extends StatelessWidget {
       // 左边与列表行/卡片共用同一个内容左缘（[contentInsetLeft]），
       // 否则切换列表/卡片视图时，表头会比内容多缩进一截。
       padding: EdgeInsets.fromLTRB(
-        contentInsetLeft(context) * scale,
-        6 * scale,
-        trailing == null ? kSpace16 * scale : kSpace8 * scale,
-        6 * scale,
+        contentInsetLeft(context),
+        6,
+        trailing == null ? kSpace16 : kSpace8,
+        6,
       ),
       child: SizedBox(
         height: inner,

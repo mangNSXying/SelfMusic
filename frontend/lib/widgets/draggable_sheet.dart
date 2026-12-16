@@ -315,7 +315,7 @@ class AppSheetTitleBar extends StatelessWidget {
       8 +
       math.max(kMinInteractiveDimension, _lineHeight(context)) +
       4 +
-      listHeaderHeightOf(context) +
+      kListHeaderHeight +
       kRowSeparatorHeight;
 
   static double _lineHeight(BuildContext context) {

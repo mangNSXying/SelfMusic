@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../services/haptics.dart';
-import '../theme/app_metrics.dart';
 import '../utils/toggle_cycle.dart';
 import 'row_list.dart';
 import 'toolbar_icon_button.dart';
@@ -53,7 +52,6 @@ class SelectionBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scale = appUiScaleOf(context);
     final textTheme = Theme.of(context).textTheme;
     // 全选/全不选单按钮：已全选 → 全不选；否则 → 全选。
     final selectAll = nextInCycle(_allSelected, const [true, false]);
@@ -63,13 +61,13 @@ class SelectionBar extends StatelessWidget {
     return Material(
       color: Theme.of(context).colorScheme.secondaryContainer,
       child: SizedBox(
-        // 与计数头等高（[listHeaderHeightOf]）：进出多选模式内容不跳动。
-        height: listHeaderHeightOf(context),
+        // 与计数头等高（[kListHeaderHeight]）：进出多选模式内容不跳动。
+        height: kListHeaderHeight,
         child: Row(
           children: [
             IconButton(
               icon: const Icon(Icons.close),
-              iconSize: kSpace24 * scale,
+              iconSize: kSpace24,
               tooltip: '取消选择',
               onPressed: onCancel == null
                   ? null
@@ -82,7 +80,6 @@ class SelectionBar extends StatelessWidget {
               '已选 $selectedCount',
               style: textTheme.titleSmall?.copyWith(
                 fontWeight: FontWeight.w600,
-                fontSize: (textTheme.titleSmall?.fontSize ?? 14) * scale,
               ),
             ),
             const Spacer(),
@@ -96,7 +93,7 @@ class SelectionBar extends StatelessWidget {
               PopupMenuButton<int>(
                 tooltip: '更多操作',
                 icon: const Icon(Icons.more_vert),
-                iconSize: kSpace24 * scale,
+                iconSize: kSpace24,
                 onOpened: () => Haptics.fire(HapticStrength.light),
                 onSelected: (i) {
                   Haptics.fire(HapticStrength.light);
@@ -118,7 +115,7 @@ class SelectionBar extends StatelessWidget {
                 ],
               )
             else
-              SizedBox(width: kSpace8 * scale),
+              const SizedBox(width: kSpace8),
           ],
         ),
       ),

@@ -26,9 +26,8 @@ class ToolbarIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scale = appUiScaleOf(context);
     return IconButton(
-      icon: Icon(icon, size: kToolbarIconSize * scale),
+      icon: Icon(icon, size: kToolbarIconSize),
       tooltip: tooltip,
       onPressed: onPressed == null
           ? null
@@ -39,9 +38,9 @@ class ToolbarIconButton extends StatelessWidget {
       color: color,
       padding: EdgeInsets.zero,
       visualDensity: VisualDensity.compact,
-      constraints: BoxConstraints.tightFor(
-        width: kToolbarButtonSize * scale,
-        height: kToolbarButtonSize * scale,
+      constraints: const BoxConstraints.tightFor(
+        width: kToolbarButtonSize,
+        height: kToolbarButtonSize,
       ),
     );
   }
@@ -76,17 +75,13 @@ class ToolbarPopupMenuButton<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scale = appUiScaleOf(context);
     return PopupMenuButton<T>(
-      icon: Icon(icon, size: kToolbarIconSize * scale, color: color),
+      icon: Icon(icon, size: kToolbarIconSize, color: color),
       tooltip: tooltip,
-      iconSize: kToolbarIconSize * scale,
+      iconSize: kToolbarIconSize,
       padding: EdgeInsets.zero,
       style: IconButton.styleFrom(
-        fixedSize: Size(
-          kToolbarButtonSize * scale,
-          kToolbarButtonSize * scale,
-        ),
+        fixedSize: const Size(kToolbarButtonSize, kToolbarButtonSize),
         padding: EdgeInsets.zero,
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),

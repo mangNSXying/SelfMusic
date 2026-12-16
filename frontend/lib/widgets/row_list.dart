@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../layout/screen_metrics.dart'
     show contentBottomInsetOf, isWideWindow;
-import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_surfaces.dart';
 
@@ -18,10 +17,6 @@ const double kRowHeight = 72;
 /// 48 = 上下各 6 内边距 + 36 工具条按钮/文字行，给排序/分类/视图图标留出
 /// 统一命中区（旧值 44 会把 36 图标压成 32）。
 const double kListHeaderHeight = 48;
-
-/// 计数栏/多选栏当前高度：随窗口缩放，与工具条按钮同步。
-double listHeaderHeightOf(BuildContext context) =>
-    kListHeaderHeight * appUiScaleOf(context);
 
 /// 行间分隔线高度（计入 [kRowExtent]）。
 const double kRowSeparatorHeight = 1;
