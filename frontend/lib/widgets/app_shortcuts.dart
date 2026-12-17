@@ -319,6 +319,7 @@ class _AppShortcutsState extends State<AppShortcuts> {
 
   Future<void> _runAction(ShortcutAction action) async {
     if (!mounted) return;
+    debugPrint('[shortcut] ${action.name}');
     final nav = context.read<NavigationProvider>();
     final player = context.read<PlayerProvider>();
     switch (action) {
