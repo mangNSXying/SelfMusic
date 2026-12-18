@@ -63,10 +63,17 @@ class SourceBrowseView extends StatefulWidget {
   State<SourceBrowseView> createState() => _SourceBrowseViewState();
 }
 
-class _SourceBrowseViewState extends State<SourceBrowseView> {
+class _SourceBrowseViewState extends State<SourceBrowseView>
+    with SingleTickerProviderStateMixin {
   bool _scanning = false;
   ScanProgress? _progress;
   StreamSubscription<ScanProgress>? _progressSub;
+
+  /// 枚举阶段（总量未知）的扫光动画：标题栏背景上的浅色条循环走过整条。
+  late final AnimationController _scanSweep = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1200),
+  );
 
   /// 源歌曲查询缓存：源/搜索词/元数据/设置/简繁词库版本变化时重查。
   (String, String, int, int, int)? _songsKey;
@@ -116,9 +123,12 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
       _scanning = true;
       _progress = null;
     });
+    _syncScanSweep();
     _progressSub?.cancel();
     _progressSub = manager.scanProgressStream.listen((p) {
-      if (mounted) setState(() => _progress = p);
+      if (!mounted) return;
+      setState(() => _progress = p);
+      _syncScanSweep();
     });
     try {
       final summary = await manager.scanSource(widget.sourceKey);
@@ -142,7 +152,23 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
           _scanning = false;
           _progress = null;
         });
+        _syncScanSweep();
       }
+    }
+  }
+
+  /// 枚举阶段总量未知（`ScanProgress.value` 为 null），扫光才需要循环；
+  /// 一旦有比例就停掉，避免白跑动画。
+  void _syncScanSweep() {
+    final sweep = _scanning && _progress?.value == null;
+    if (sweep) {
+      if (!_scanSweep.isAnimating) {
+        _scanSweep
+          ..value = 0
+          ..repeat();
+      }
+    } else if (_scanSweep.isAnimating) {
+      _scanSweep.stop();
     }
   }
 
@@ -243,7 +269,51 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
   @override
   void dispose() {
     _progressSub?.cancel();
+    _scanSweep.dispose();
     super.dispose();
+  }
+
+  /// 扫描进度以标题栏自己的背景表现：浅色从左往右铺满整条，扫完即无。
+  ///
+  /// 探测阶段有比例按比例铺；枚举阶段总量未知，用一条 30% 宽的扫光循环。
+  Widget _scanFill(BuildContext context) {
+    if (!_scanning) return const SizedBox.shrink();
+    final fill = Theme.of(context).colorScheme.primary.withValues(alpha: 0.10);
+    final value = _progress?.value;
+    if (value != null) {
+      return Align(
+        key: const ValueKey('scan-progress-fill'),
+        alignment: Alignment.centerLeft,
+        child: FractionallySizedBox(
+          widthFactor: value.clamp(0.0, 1.0),
+          heightFactor: 1,
+          child: ColoredBox(color: fill),
+        ),
+      );
+    }
+    return ClipRect(
+      key: const ValueKey('scan-progress-sweep'),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final band = width * 0.3;
+          return AnimatedBuilder(
+            animation: _scanSweep,
+            builder: (context, _) => Stack(
+              children: [
+                Positioned(
+                  left: -band + (width + band) * _scanSweep.value,
+                  top: 0,
+                  bottom: 0,
+                  width: band,
+                  child: ColoredBox(color: fill),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _play(
@@ -371,197 +441,207 @@ class _SourceBrowseViewState extends State<SourceBrowseView> {
     return _wrap(
       Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(kSpace8, kSpace8, kSpace16, 0),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                // 窄屏：上传/新建文件夹收进三点菜单，把宽度留给标题与
-                // 「播放 / 扫描」两个头部动作；宽屏直接平铺工具图标。
-                final compact = constraints.maxWidth < 520;
-                final playable = !searching && songs.isNotEmpty;
-                // 源里还没有歌时，扫描才是这一页唯一的主操作。
-                final scanPrimary = songs.isEmpty && !searching;
-                final scanIcon = _scanning
-                    ? const InlineSpinner(size: 16)
-                    : const Icon(Icons.refresh, size: 18);
-
-                final scanButton = HeaderActionButton(
-                  primary: scanPrimary,
-                  icon: scanIcon,
-                  label: '扫描',
-                  onPressed: _scanning ? null : _scan,
-                );
-
-                // 扫描中上传/新建本来就不可用，顺带隐藏给「取消扫描」腾位。
-                final writeActions = _scanning || !source.supportsWrite
-                    ? const <Widget>[]
-                    : compact
-                        ? <Widget>[
-                            ToolbarPopupMenuButton<String>(
-                              tooltip: '更多操作',
-                              icon: Icons.more_vert,
-                              onSelected: (v) {
-                                if (_scanning) return;
-                                if (v == 'upload') {
-                                  unawaited(_upload(source));
-                                } else if (v == 'mkdir') {
-                                  unawaited(_mkdir(source));
-                                }
-                              },
-                              itemBuilder: (_) => const [
-                                PopupMenuItem(
-                                  value: 'upload',
-                                  child: Row(
-                                    children: [
-                                      Icon(Icons.upload_file_outlined),
-                                      SizedBox(width: kSpace12),
-                                      Text('上传音频到当前文件夹'),
-                                    ],
-                                  ),
-                                ),
-                                PopupMenuItem(
-                                  value: 'mkdir',
-                                  child: Row(
-                                    children: [
-                                      Icon(Icons.create_new_folder_outlined),
-                                      SizedBox(width: kSpace12),
-                                      Text('在当前文件夹新建'),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ]
-                        : <Widget>[
-                            ToolbarIconButton(
-                              icon: Icons.upload_file_outlined,
-                              tooltip: '上传音频到当前文件夹',
-                              onPressed:
-                                  _scanning ? null : () => _upload(source),
-                            ),
-                            ToolbarIconButton(
-                              icon: Icons.create_new_folder_outlined,
-                              tooltip: '在当前文件夹新建',
-                              onPressed:
-                                  _scanning ? null : () => _mkdir(source),
-                            ),
-                          ];
-
-                return Row(
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.arrow_back),
-                      tooltip: inFolder ? '返回上一级' : '返回播放源',
-                      // 分栏右栏的返回只清右栏：左栏（源列表）的过滤词保留。
-                      onPressed: inFolder
-                          ? _up
-                          : widget.presentation == DetailPresentation.pane
-                              ? () => nav.exitSource(keepSearch: true)
-                              : nav.exitSource,
-                    ),
-                    const SizedBox(width: kSpace4),
-                    Icon(Icons.folder_outlined,
-                        size: 20, color: Theme.of(context).colorScheme.primary),
-                    const SizedBox(width: kSpace8),
-                    Expanded(
-                      child: Text(
-                        titleText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                    ),
-                    if (playable) ...[
-                      HeaderActionButton(
-                        primary: true,
-                        icon: const Icon(Icons.play_arrow),
-                        label: '播放',
-                        onPressed: () => _playAll(context, source, songs),
-                      ),
-                      const SizedBox(width: kSpace8),
-                    ],
-                    scanButton,
-                    const SizedBox(width: kSpace4),
-                    ...writeActions,
-                    if (_scanning)
-                      ToolbarIconButton(
-                        icon: Icons.close,
-                        tooltip: '取消扫描',
-                        onPressed: _cancel,
-                      ),
-                  ],
-                );
-              },
-            ),
-          ),
-          // 扫描进度：枚举阶段为不确定进度条；探测阶段显示比例与数字。
-          if (_scanning)
-            Padding(
-              padding:
-                  const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, 0),
-              child: Column(
+          // 扫描进度用标题栏自身的背景表现：浅色从左往右铺满标题栏，
+          // 底边恰好落在下方那条 1px 分隔线上（Divider 高 1，线即边界）；
+          // 扫完不再绘制，即恢复原本的底色。
+          Stack(
+            children: [
+              Positioned.fill(child: _scanFill(context)),
+              Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  LinearProgressIndicator(value: _progress?.value),
-                  if (_progress != null && !_progress!.listing)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                        kSpace8, kSpace8, kSpace16, kSpace8),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        // 窄屏：上传/新建文件夹收进三点菜单，把宽度留给标题与
+                        // 「播放 / 扫描」两个头部动作；宽屏直接平铺工具图标。
+                        final compact = constraints.maxWidth < 520;
+                        final playable = !searching && songs.isNotEmpty;
+                        // 源里还没有歌时，扫描才是这一页唯一的主操作。
+                        final scanPrimary = songs.isEmpty && !searching;
+                        final scanIcon = _scanning
+                            ? const InlineSpinner(size: 16)
+                            : const Icon(Icons.refresh, size: 18);
+
+                        final scanButton = HeaderActionButton(
+                          primary: scanPrimary,
+                          icon: scanIcon,
+                          label: '扫描',
+                          onPressed: _scanning ? null : _scan,
+                        );
+
+                        // 扫描中上传/新建本来就不可用，顺带隐藏给「取消扫描」腾位。
+                        final writeActions = _scanning || !source.supportsWrite
+                            ? const <Widget>[]
+                            : compact
+                                ? <Widget>[
+                                    ToolbarPopupMenuButton<String>(
+                                      tooltip: '更多操作',
+                                      icon: Icons.more_vert,
+                                      onSelected: (v) {
+                                        if (_scanning) return;
+                                        if (v == 'upload') {
+                                          unawaited(_upload(source));
+                                        } else if (v == 'mkdir') {
+                                          unawaited(_mkdir(source));
+                                        }
+                                      },
+                                      itemBuilder: (_) => const [
+                                        PopupMenuItem(
+                                          value: 'upload',
+                                          child: Row(
+                                            children: [
+                                              Icon(Icons.upload_file_outlined),
+                                              SizedBox(width: kSpace12),
+                                              Text('上传音频到当前文件夹'),
+                                            ],
+                                          ),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 'mkdir',
+                                          child: Row(
+                                            children: [
+                                              Icon(Icons
+                                                  .create_new_folder_outlined),
+                                              SizedBox(width: kSpace12),
+                                              Text('在当前文件夹新建'),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ]
+                                : <Widget>[
+                                    ToolbarIconButton(
+                                      icon: Icons.upload_file_outlined,
+                                      tooltip: '上传音频到当前文件夹',
+                                      onPressed: _scanning
+                                          ? null
+                                          : () => _upload(source),
+                                    ),
+                                    ToolbarIconButton(
+                                      icon: Icons.create_new_folder_outlined,
+                                      tooltip: '在当前文件夹新建',
+                                      onPressed: _scanning
+                                          ? null
+                                          : () => _mkdir(source),
+                                    ),
+                                  ];
+
+                        return Row(
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.arrow_back),
+                              tooltip: inFolder ? '返回上一级' : '返回播放源',
+                              // 分栏右栏的返回只清右栏：左栏（源列表）的过滤词保留。
+                              onPressed: inFolder
+                                  ? _up
+                                  : widget.presentation ==
+                                          DetailPresentation.pane
+                                      ? () => nav.exitSource(keepSearch: true)
+                                      : nav.exitSource,
+                            ),
+                            const SizedBox(width: kSpace4),
+                            Icon(Icons.folder_outlined,
+                                size: 20,
+                                color: Theme.of(context).colorScheme.primary),
+                            const SizedBox(width: kSpace8),
+                            Expanded(
+                              child: Text(
+                                titleText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                            ),
+                            if (playable) ...[
+                              HeaderActionButton(
+                                primary: true,
+                                icon: const Icon(Icons.play_arrow),
+                                label: '播放',
+                                onPressed: () =>
+                                    _playAll(context, source, songs),
+                              ),
+                              const SizedBox(width: kSpace8),
+                            ],
+                            scanButton,
+                            const SizedBox(width: kSpace4),
+                            ...writeActions,
+                            if (_scanning)
+                              ToolbarIconButton(
+                                icon: Icons.close,
+                                tooltip: '取消扫描',
+                                onPressed: _cancel,
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                  if (inFolder) ...[
+                    const Divider(height: 1),
                     Padding(
-                      padding: const EdgeInsets.only(top: kSpace4),
-                      child: Text(
-                        '已处理 ${_progress!.done}/${_progress!.total}',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          if (inFolder) ...[
-            const Divider(height: 16),
-            Padding(
-              padding:
-                  const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, 0),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    InkWell(
-                      onTap: () => _go(''),
-                      borderRadius: BorderRadius.circular(kRadius4),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: kSpace4, vertical: kSpace4),
-                        child: Text(source.name,
-                            style: TextStyle(
-                                color: Theme.of(context).colorScheme.primary)),
-                      ),
-                    ),
-                    for (var i = 0; i < splitSourceRef(dir).length; i++) ...[
-                      Text(' / ', style: Theme.of(context).textTheme.bodySmall),
-                      InkWell(
-                        onTap: i == splitSourceRef(dir).length - 1
-                            ? null
-                            : () => _go(splitSourceRef(dir)
-                                .sublist(0, i + 1)
-                                .join('/')),
-                        borderRadius: BorderRadius.circular(kRadius4),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: kSpace4, vertical: kSpace4),
-                          child: Text(
-                            splitSourceRef(dir)[i],
-                            style: i == splitSourceRef(dir).length - 1
-                                ? Theme.of(context).textTheme.bodyMedium
-                                : TextStyle(
-                                    color:
-                                        Theme.of(context).colorScheme.primary),
-                          ),
+                      padding: const EdgeInsets.fromLTRB(
+                          kSpace16, kSpace8, kSpace16, kSpace8),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            InkWell(
+                              onTap: () => _go(''),
+                              borderRadius: BorderRadius.circular(kRadius4),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: kSpace4, vertical: kSpace4),
+                                child: Text(source.name,
+                                    style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary)),
+                              ),
+                            ),
+                            for (var i = 0;
+                                i < splitSourceRef(dir).length;
+                                i++) ...[
+                              Text(' / ',
+                                  style: Theme.of(context).textTheme.bodySmall),
+                              InkWell(
+                                onTap: i == splitSourceRef(dir).length - 1
+                                    ? null
+                                    : () => _go(splitSourceRef(dir)
+                                        .sublist(0, i + 1)
+                                        .join('/')),
+                                borderRadius: BorderRadius.circular(kRadius4),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: kSpace4, vertical: kSpace4),
+                                  child: Text(
+                                    splitSourceRef(dir)[i],
+                                    style: i == splitSourceRef(dir).length - 1
+                                        ? Theme.of(context).textTheme.bodyMedium
+                                        : TextStyle(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
-                    ],
+                    ),
                   ],
-                ),
+                  const Divider(height: 1),
+                ],
               ),
-            ),
-          ],
-          const Divider(height: 16),
+            ],
+          ),
+          // 分隔线原高 16、线居中，线下的那半截留白随高度一起没了；
+          // 这里补回同样的呼吸量（在 Stack 外，不参与扫描填充）。
+          const SizedBox(height: kSpace8),
           if (direct.error != null)
             Padding(
               padding: const EdgeInsets.all(kSpace8),
