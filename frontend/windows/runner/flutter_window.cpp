@@ -1,6 +1,11 @@
 #include "flutter_window.h"
 
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include <imm.h>
+
 #include <optional>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -25,7 +30,40 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  view_window_ = flutter_controller_->view()->GetNativeWindow();
+  SetChildContent(view_window_);
+
+  // IME association switch for Dart-side WindowsImeGuard.
+  //
+  // Flutter's Windows embedder keeps the IME context attached even when no
+  // text input is focused (flutter/flutter#181313), so a Chinese IME in native
+  // mode swallows letter keys as WM_IME_* composition messages and single-key
+  // shortcuts never reach Dart. Dart calls setTextInputActive(false) when focus
+  // is outside text inputs to detach the IME context, and (true) when a text
+  // input gains focus to restore the default context (IACE_DEFAULT preserves
+  // the user's current IME and its conversion mode).
+  ime_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "com.shamiko.selfmusic/ime",
+          &flutter::StandardMethodCodec::GetInstance());
+  ime_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "setTextInputActive") {
+          const flutter::EncodableValue* args = call.arguments();
+          const bool* active =
+              args != nullptr ? std::get_if<bool>(args) : nullptr;
+          bool ok = false;
+          if (active != nullptr) {
+            ok = SetTextInputActive(*active);
+          }
+          result->Success(flutter::EncodableValue(ok));
+          return;
+        }
+        result->NotImplemented();
+      });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -39,7 +77,29 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+bool FlutterWindow::SetTextInputActive(bool active) {
+  if (view_window_ == nullptr || !::IsWindow(view_window_)) {
+    return false;
+  }
+  // active == false: NULL with no flags detaches the IME context entirely.
+  // active == true: IACE_DEFAULT re-associates the window's default context.
+  ::ImmAssociateContextEx(view_window_, nullptr, active ? IACE_DEFAULT : 0);
+  // Verify what actually stuck: ImmGetContext returns null once detached.
+  HIMC context = ::ImmGetContext(view_window_);
+  bool ok = active ? (context != nullptr) : (context == nullptr);
+  if (context != nullptr) {
+    ::ImmReleaseContext(view_window_, context);
+  }
+  return ok;
+}
+
 void FlutterWindow::OnDestroy() {
+  // Never leave the window detached if it is torn down while IME was disabled.
+  if (view_window_ != nullptr && ::IsWindow(view_window_)) {
+    ::ImmAssociateContextEx(view_window_, nullptr, IACE_DEFAULT);
+  }
+  view_window_ = nullptr;
+  ime_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

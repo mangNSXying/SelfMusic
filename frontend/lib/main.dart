@@ -17,6 +17,7 @@ import 'platform/desktop_tray.dart';
 import 'platform/desktop_window_state.dart';
 import 'platform/harmonyos/ohos_bootstrap.dart';
 import 'platform/harmonyos/ohos_media_session.dart';
+import 'platform/windows_ime_guard.dart';
 import 'services/api_client.dart';
 import 'services/audio_focus_monitor.dart';
 import 'services/custom_font_service.dart';
@@ -625,6 +626,10 @@ class _RootState extends State<Root> with TickerProviderStateMixin {
   late final SyncEngine _syncEngine;
   PlayerProvider? _trayPlayer;
 
+  /// Windows 输入法隔离：非文本输入时解绑窗口 IME，让单键快捷键在中文输入法
+  /// 下也能直接触发；文本输入聚焦时恢复默认 IME（见 WindowsImeGuard）。
+  final WindowsImeGuard _imeGuard = WindowsImeGuard();
+
   /// 交互门控：播放页浮层跟手/吸附进行中标记为「交互中」。
   InteractionGate? _gate;
 
@@ -638,6 +643,9 @@ class _RootState extends State<Root> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     perfLog('boot.firstBuild Root.initState');
+    // 尽早接管窗口 IME 关联（非 Windows 内部 no-op）：首帧前先把当前
+    // 「无文本输入」状态同步给原生侧。
+    _imeGuard.attach();
     _nav = context.read<NavigationProvider>();
     _syncEngine = context.read<SyncEngine>();
     // 同步拉到歌单后刷新 Provider 缓存：落库直写 SQLite，
@@ -786,6 +794,9 @@ class _RootState extends State<Root> with TickerProviderStateMixin {
   void _bindDesktopTray() {
     if (!DesktopTray.isSupported) return;
     final tray = DesktopTray.instance;
+    // 窗口重获系统焦点时强制刷新一次 IME 关联：输入框仍聚焦但 TSF/IMM
+    // 关联可能已陈旧（flutter/flutter#190042），重发 IACE_DEFAULT 刷新。
+    tray.setOnWindowFocus(() => _imeGuard.sync(force: true));
     tray.bindPlaybackActions(
       onToggle: _trayPlayer!.toggle,
       onPrevious: _trayPlayer!.prev,
@@ -828,6 +839,7 @@ class _RootState extends State<Root> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    _imeGuard.dispose();
     _trayPlayer?.removeListener(_syncDesktopTray);
     DesktopTray.instance.clearActions();
     _nav.removeListener(_syncPlayerSheet);

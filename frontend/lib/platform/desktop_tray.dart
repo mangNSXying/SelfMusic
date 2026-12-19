@@ -29,6 +29,10 @@ class DesktopTray with TrayListener, WindowListener {
   bool _quitting = false;
   Future<void> Function()? _beforeQuit;
 
+  /// 主窗口重新获得系统焦点时的回调（Windows IME 关联刷新用，见
+  /// WindowsImeGuard）。由 UI 层注入，平台层不反向依赖 Provider。
+  void Function()? _onWindowFocus;
+
   /// 播放控制与窗口级菜单动作由 UI 层（main.dart 的 Root）注入。
   /// 托盘本身不依赖各 Provider，避免平台层反向依赖业务层。
   Future<void> Function()? _onTogglePlayback;
@@ -54,6 +58,11 @@ class DesktopTray with TrayListener, WindowListener {
   /// 退出前的收口（停播放器/落库）；真正退进程由本类统一执行。
   void setBeforeQuit(Future<void> Function() handler) {
     _beforeQuit = handler;
+  }
+
+  /// 主窗口重新获得系统焦点时回调（窗口焦点由 window_manager 事件驱动）。
+  void setOnWindowFocus(void Function()? handler) {
+    _onWindowFocus = handler;
   }
 
   /// 绑定托盘里的播放控制。回调由 UI 层转发到 PlayerProvider。
@@ -83,6 +92,7 @@ class DesktopTray with TrayListener, WindowListener {
     _onNext = null;
     _onAddSongs = null;
     _onOpenSettings = null;
+    _onWindowFocus = null;
   }
 
   /// 同步当前播放状态，供菜单显示曲名与播放/暂停文案、决定控制项是否可用。
@@ -190,6 +200,11 @@ class DesktopTray with TrayListener, WindowListener {
   @override
   void onWindowClose() {
     unawaited(_handleWindowClose());
+  }
+
+  @override
+  void onWindowFocus() {
+    _onWindowFocus?.call();
   }
 
   Future<void> _handleWindowClose() async {
