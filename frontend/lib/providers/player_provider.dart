@@ -6127,6 +6127,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // deep_list，让服务端以自身历史为 base 做安全合并。
       final hasBase = base.isNotEmpty;
       final appendMode = hasBase && deepListStartsWith(base, deepList);
+      // 历史与已确认 base 完全一致且无待剪枝项：v2 不再背整份 deep_list（位置/进度
+      // 心跳绝大多数落在这里）；服务端按「无历史字段」走不改历史，只刷新 head/进度。
+      final historyUnchanged = deepRemoved.isEmpty && sameDeepList(base, deepList);
+      final omitHistory = _breakpointV2 && historyUnchanged;
       final payload = <String, dynamic>{
         'playlist_uuid': uuid,
         'source': cur.source,
@@ -6136,9 +6140,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         'round_played_sec': _roundPlayedSec,
         // 本机锚定歌单长度（含 local）：服务端取各设备最大值作为深层容量。
         'deep_capacity': _deepList?.capacity ?? _fusedBase?.length ?? 0,
-        'deep_list': deepList,
-        if (appendMode) 'deep_added': deepList.sublist(base.length),
-        if (hasBase && !appendMode) 'base_deep_list': base,
+        // 本机该歌单已应用的历史版本：服务端据此在历史未变时省略回执 deep_list。
+        if (_breakpointV2) 'known_history_rev': _appliedHistoryRevFor(idx, uuid),
+        if (!omitHistory) 'deep_list': deepList,
+        if (!omitHistory && appendMode) 'deep_added': deepList.sublist(base.length),
+        if (!omitHistory && hasBase && !appendMode) 'base_deep_list': base,
         if (deepRemoved.isNotEmpty) 'deep_removed': deepRemoved,
       };
       String? pendingOpId;
@@ -6572,7 +6578,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// - head 是服务端裁决出的别家操作：先记录版本，真正套用交给
   ///   [applyNewerMirrorIfAny]（播放中会跳过，暂停/下次同步再切）。
   Future<void> applyV2BreakpointSnapshot(
-      Map<String, dynamic> snapshot, List<dynamic> sentDeepList) async {
+      Map<String, dynamic> snapshot, List<dynamic>? sentDeepList) async {
     final uuid = snapshot['client_uuid'] as String?;
     if (uuid == null || uuid.isEmpty) return;
     _breakpointV2 = true;
@@ -6586,12 +6592,23 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (ownHead) _pendingHeadOpId = null;
       return;
     }
-    final hasDeepList = snapshot['deep_list'] is List;
+    final historyIncluded = snapshot['history_included'] != false;
+    final hasDeepList = historyIncluded && snapshot['deep_list'] is List;
     final historyAdvanced = inHistoryRev > _appliedHistoryRev && hasDeepList;
     if (historyAdvanced) {
-      await applyMergedBreakpointHistory(snapshot, sentDeepList,
+      List<dynamic> sent = sentDeepList ?? const [];
+      if (sentDeepList == null) {
+        // 推送事件未带 deep_list（历史未变的心跳）但回执带回服务端历史变化
+        // （补尾/对端分支合并）：用当时已确认的 base 作为设备分支做三路合并。
+        final baseRaw = _index?.breakpointBaseDeepList(uuid);
+        if (baseRaw != null) sent = parseDeepEntries(baseRaw);
+      }
+      await applyMergedBreakpointHistory(snapshot, sent,
           historyRev: inHistoryRev);
       _appliedHistoryRev = inHistoryRev;
+    } else if (inHistoryRev > _appliedHistoryRev) {
+      perfLog('bp.v2Ack.historyOmitted',
+          'uuid=$uuid history=$inHistoryRev/$_appliedHistoryRev 缺 deep_list，暂不推进');
     }
     final headAdvanced = inHeadRev > _appliedHeadRev;
     if (ownHead) {

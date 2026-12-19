@@ -1370,7 +1370,10 @@ void _opApplyPlaystateMirror(Database db, Map<String, dynamic> a) {
     return;
   }
   final force = a['_force'] == true;
-  final deep = a['deep_list'];
+  // 条件快照：history_included=false 表示服务端省略历史，即使载荷里有空 deep_list
+  // 也不得覆盖本机已有历史（SQL 对 null 保留原值）。
+  final historyIncluded = a['history_included'] != false;
+  final deep = historyIncluded ? a['deep_list'] : null;
   final inUpdatedAt = (a['updated_at'] as String?) ?? DateTime.now().toIso8601String();
   // F4 比较时钟 = 最后操作时间 last_event_at（空则回退 updated_at），
   // 与推送 LWW（occurred_at）/服务端 /playstates/latest 同口径；

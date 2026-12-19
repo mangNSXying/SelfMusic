@@ -2452,6 +2452,18 @@ class LocalIndex {
     return BreakpointMirrorRow.fromMap(rs.first);
   }
 
+  /// 已落镜像且确有历史内容的歌单版本（条件快照 known 参数用）。
+  /// 只报告 `deep_list_json` 非空的行：服务端据此省略 deep_list 才不会丢数据。
+  Map<String, int> mirrorHistoryRevs() {
+    final rs = _db!.select(
+        'SELECT playlist_uuid, history_rev FROM breakpoint_mirror '
+        'WHERE deep_list_json IS NOT NULL AND history_rev > 0');
+    return {
+      for (final r in rs)
+        r['playlist_uuid'] as String: r['history_rev'] as int? ?? 0,
+    };
+  }
+
   /// 本机已采用且与服务端确认过的深层列表（身份 JSON）；null=从未确认。
   String? breakpointBaseDeepList(String playlistUuid) {
     final rs = _db!.select(

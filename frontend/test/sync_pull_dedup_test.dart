@@ -91,7 +91,11 @@ class _PagedApi extends ApiClient {
   }
 
   @override
-  Future<Map<String, dynamic>?> syncPull(int cursor) async {
+  Future<Map<String, dynamic>?> syncPull(
+      int cursor,
+      {Map<String, int>? historyRevs,
+      bool settingsDelta = false,
+      bool settingsFull = false}) async {
     pulls++;
     if (cursor == 0) {
       return {
@@ -130,7 +134,11 @@ class _PageGateApi extends ApiClient {
   }
 
   @override
-  Future<Map<String, dynamic>?> syncPull(int cursor) async {
+  Future<Map<String, dynamic>?> syncPull(
+      int cursor,
+      {Map<String, int>? historyRevs,
+      bool settingsDelta = false,
+      bool settingsFull = false}) async {
     pulls++;
     if (cursor == 0) {
       return {

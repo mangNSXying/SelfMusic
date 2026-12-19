@@ -132,7 +132,8 @@ class SyncEngine {
       onBreakpointMerged;
 
   /// v2 push 回执：按 playlist 返回权威 head+history 快照。
-  Future<void> Function(Map<String, dynamic> snapshot, List<dynamic> sent)?
+  /// 事件未携带历史且历史版本已对齐时，服务端省略 `deep_list`（sent 为 null）。
+  Future<void> Function(Map<String, dynamic> snapshot, List<dynamic>? sent)?
       onBreakpointSnapshot;
 
   /// 服务端协议声明（v2=true；旧服务端不回调/回调 false）。
@@ -582,7 +583,8 @@ class SyncEngine {
         perfLog('fastPath.skip', '未配对');
         return null;
       }
-      final snap = await api.fetchLatestBreakpoint();
+      final snap =
+          await api.fetchLatestBreakpoint(historyRevs: index.mirrorHistoryRevs());
       if (snap == null) {
         perfLog('fastPath.skip', '${sw.elapsedMilliseconds}ms 服务端无断点/端点不可用');
         return null;
@@ -1028,13 +1030,13 @@ class SyncEngine {
         final cb = _draining ? null : onBreakpointSnapshot;
         if (cb != null) {
           try {
-            await cb(snap, sent is List ? sent : const []);
+            await cb(snap, sent is List ? sent : null);
           } catch (e) {
             debugPrint('SyncEngine v2 断点快照应用失败：$e');
           }
         }
         perfLog('push.breakpointsV2.apply',
-            'playlist=$uuid head=${snap['head_rev']} history=${snap['history_rev']} headOp=${snap['head_op_id']}');
+            'playlist=$uuid head=${snap['head_rev']} history=${snap['history_rev']} headOp=${snap['head_op_id']} historyIncluded=${snap['history_included']}');
       }
       // v2 的快照含权威历史分支，不再走下面的旧 base 盲推进；base 由播放器
       // 在合并历史/采用快照后按服务端分支显式对齐。
@@ -1196,6 +1198,8 @@ class SyncEngine {
     final serverSettingKeys = <String>{};
     // 本机优先 guard：本轮 push 已先执行，其 ack 的实体不在此集内；
     // 仍有未推事件的实体跳过 pull 快照（等下一轮收敛）。
+    final knownHistoryRevs = index.mirrorHistoryRevs();
+    var settingsFullSeen = false;
     final guard = await _pendingGuardKeys();
     var guardedSongs = 0;
     var guardedPlaylists = 0;
@@ -1206,13 +1210,25 @@ class SyncEngine {
     var selfStates = 0;
     while (true) {
       final swFetch = Stopwatch()..start();
-      final data = await api.syncPull(cursor);
+      // 首轮（cursor=0）或设置补种轮请求全量设置；后续页走增量（事件里的变更键）。
+      final requestSettingsFull =
+          pages == 0 && (_seedSettingsOnNextPull || cursor == 0);
+      final data = await api.syncPull(
+        cursor,
+        historyRevs: knownHistoryRevs,
+        settingsDelta: true,
+        settingsFull: requestSettingsFull,
+      );
       final fetchMs = swFetch.elapsedMilliseconds;
       if (data == null) throw Exception('pull 无响应');
       _noteServerTime(data['server_time']);
       await _noteBreakpointProtocol(data);
       _notePushProtocol(data);
       final pullV2 = (data['breakpoint_protocol'] as num?)?.toInt() == 2;
+      final settingsProtocol = (data['settings_protocol'] as num?)?.toInt() ?? 0;
+      final settingsRespFull =
+          settingsProtocol < 2 || data['settings_full'] == true;
+      if (settingsRespFull) settingsFullSeen = true;
       final rawSongs =
           data['songs'] is List ? (data['songs'] as List).length : 0;
       final rawSources =
@@ -1332,8 +1348,8 @@ class SyncEngine {
           final key = m['setting_key'];
           final value = m['setting_value'];
           if (key is! String || value is! String || key.isEmpty) continue;
-          // 服务端本次返回的全部键（含本机类目关闭的键）：首次开启同步时
-          // 只用本机值补种服务端没有的键，不覆盖已有值。
+          // 记录回包出现的服务端键（全量=全部键；增量=本页变更键）：补种时只认
+          // 服务端已有键，避免本机值覆盖远端（含跨页期间新增的键）。
           serverSettingKeys.add(key);
           if (!seenSettings.add(key)) continue;
           if (!SyncableSettings.isSyncable(key)) continue;
@@ -1361,7 +1377,7 @@ class SyncEngine {
       pages++;
       if (data['has_more'] != true || pages >= _maxPullPages) break;
     }
-    if (_seedSettingsOnNextPull) {
+    if (_seedSettingsOnNextPull && settingsFullSeen) {
       final seeded =
           await _seedMissingSettings(serverSettingKeys, guard.settings);
       _seedSettingsOnNextPull = false;

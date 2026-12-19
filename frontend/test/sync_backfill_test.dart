@@ -68,7 +68,11 @@ class _FakeApi extends ApiClient {
   }
 
   @override
-  Future<Map<String, dynamic>?> syncPull(int cursor) async => pullData;
+  Future<Map<String, dynamic>?> syncPull(int cursor,
+          {Map<String, int>? historyRevs,
+          bool settingsDelta = false,
+          bool settingsFull = false}) async =>
+      pullData;
 }
 
 void main() {

@@ -293,6 +293,41 @@ class SyncServiceTest {
     }
 
     @Test
+    void playstateSnapshotConditionallyIncludesDeepList() {
+        PlayState st = new PlayState();
+        st.setPlaylistId(7L);
+        st.setHistoryRev(3L);
+        st.setDeepListJson("[{\"source\":\"webdav\",\"source_ref\":\"/m/a.mp3\"}]");
+
+        Map<String, Object> full = SyncService.playstateSnapshot(st, "pl-uuid");
+        assertEquals(true, full.get("history_included"));
+        assertNotNull(full.get("deep_list"));
+
+        Map<String, Object> headOnly = SyncService.playstateSnapshot(st, "pl-uuid", false);
+        assertEquals(false, headOnly.get("history_included"));
+        assertFalse(headOnly.containsKey("deep_list"));
+        assertEquals(3L, headOnly.get("history_rev"));
+    }
+
+    @Test
+    void parseHistoryRevsIgnoresMalformedEntries() {
+        Map<String, Long> parsed = SyncController.parseHistoryRevs(
+                "pl-1:5, bad, pl-2:7, x:oops, :3, pl-3:");
+        assertEquals(Map.of("pl-1", 5L, "pl-2", 7L), parsed);
+        assertTrue(SyncController.parseHistoryRevs(null).isEmpty());
+    }
+
+    @Test
+    void collectPullsGathersSettingKeys() {
+        SyncEvent set = event(SyncEventTypes.SETTING_SET, "dev-b",
+                "{\"key\":\"player_transition\",\"value\":\"fade\"}");
+        SyncEvent badSet = event(SyncEventTypes.SETTING_SET, "dev-b", "{}");
+        SyncService.PullCollections c = SyncService.collectPulls(
+                List.of(set, badSet), "dev-a", this::parse);
+        assertEquals(Set.of("player_transition"), c.settingKeys());
+    }
+
+    @Test
     void mergePlaySecTakesMaxAndTreatsNullAsZero() {
         // 旧快照晚到不把累计值写小（与客户端 max 口径一致）。
         assertEquals(600, SyncService.mergePlaySec(600, 120));
@@ -576,6 +611,7 @@ class SyncServiceTest {
         assertEquals(Set.of("pl-1", "pl-2"), c.playstateUuids());
         assertTrue(c.songPayloads().isEmpty());
         assertTrue(c.sourceUuids().isEmpty());
+        assertTrue(c.settingKeys().isEmpty());
     }
 
     @Test

@@ -359,6 +359,51 @@ void main() {
     index.close();
   });
 
+  test('断点镜像条件快照：history_included=false 省略 deep_list 时保留已有历史', () async {
+    final index = await _openIndex();
+    final id = await index.createPlaylist('条件快照歌单');
+    final uuid = index.playlistUuidOf(id)!;
+    await index.applyPlaystateMirror({
+      'client_uuid': uuid,
+      'source': 'webdav',
+      'source_ref': '/a.mp3',
+      'position_ms': 1000,
+      'updated_at': '2026-01-01T00:00:00',
+      'head_rev': 1,
+      'history_rev': 3,
+      'head_clock': '1000-0',
+      'head_op_id': 'op-1',
+      'head_session': 's-1',
+      'history_included': true,
+      'deep_list': [
+        {'source': 'webdav', 'source_ref': '/a.mp3'},
+        {'source': 'webdav', 'source_ref': '/b.mp3'},
+      ],
+    });
+    expect(index.breakpointMirrorOf(uuid)!.deepListJson, contains('/b.mp3'));
+
+    await index.applyPlaystateMirror({
+      'client_uuid': uuid,
+      'source': 'webdav',
+      'source_ref': '/a.mp3',
+      'position_ms': 2000,
+      'updated_at': '2026-01-01T00:00:05',
+      'head_rev': 2,
+      'history_rev': 3,
+      'head_clock': '1000-0',
+      'head_op_id': 'op-1',
+      'head_session': 's-1',
+      'history_included': false,
+    });
+    final m = index.breakpointMirrorOf(uuid)!;
+    expect(m.positionMs, 2000);
+    expect(m.historyRev, 3);
+    expect(m.deepListJson, contains('/b.mp3'),
+        reason: '省略历史时保留原镜像 deep_list，并保留版本');
+    expect(index.mirrorHistoryRevs(), {uuid: 3});
+    index.close();
+  });
+
   test('AppSettings 同步三键：默认值、持久化、白名单', () async {    final index = await _openIndex();
     final s = AppSettings(index);
     expect(s.syncCursor, 0);

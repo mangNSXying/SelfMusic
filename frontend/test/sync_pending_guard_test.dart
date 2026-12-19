@@ -56,7 +56,11 @@ class _GuardApi extends ApiClient {
   }
 
   @override
-  Future<Map<String, dynamic>?> syncPull(int cursor) async {
+  Future<Map<String, dynamic>?> syncPull(
+      int cursor,
+      {Map<String, int>? historyRevs,
+      bool settingsDelta = false,
+      bool settingsFull = false}) async {
     pulls++;
     return {
       'cursor': cursor + 1,

@@ -78,6 +78,9 @@ public class SyncService {
     /** SSE 唤醒通道能力声明：客户端看到该字段才建立 /sync/stream 长连接。 */
     public static final int PUSH_PROTOCOL = 1;
 
+    /** 设置增量能力声明：客户端看到该字段才按 settings_delta/settings_full 语义解读回包。 */
+    public static final int SETTINGS_PROTOCOL = 2;
+
     /** 旧数据/旧客户端协议级身份的 source_id 前缀。 */
     public static final String LEGACY_PREFIX = "legacy:";
 
@@ -503,7 +506,22 @@ public class SyncService {
         if (pl == null) return;
         PlayState st = playStateRepository.findById(pl.getId()).orElse(null);
         if (st == null) return;
-        out.put(uuid, playstateSnapshot(st, uuid));
+        // 条件快照：事件携带历史字段（可能改了历史）或客户端已知版本与服务端不一致时才回全量
+        // deep_list；位置/进度心跳且历史版本已对齐时只回 head/position，避免每条 25s 心跳重下整份历史。
+        boolean sentHistory = p.has("deep_list") || p.has("base_deep_list")
+                || p.has("deep_added") || p.has("deep_removed");
+        Long knownRev = knownHistoryRev(p);
+        boolean includeDeepList = sentHistory || knownRev == null
+                || knownRev.longValue() != nvlLong(st.getHistoryRev());
+        out.put(uuid, playstateSnapshot(st, uuid, includeDeepList));
+    }
+
+    private static Long knownHistoryRev(JsonNode p) {
+        if (p == null || !p.has("known_history_rev") || p.path("known_history_rev").isNull()) {
+            return null;
+        }
+        JsonNode n = p.path("known_history_rev");
+        return n.isNumber() ? n.asLong() : null;
     }
 
     /** 单事件应用结果：correction=判输快照，merged=深层列表合并后的快照，
@@ -1445,7 +1463,8 @@ public class SyncService {
     public record PullCollections(List<JsonNode> songPayloads,
                                   Set<String> sourceUuids,
                                   Set<String> playlistUuids,
-                                  Set<String> playstateUuids) {}
+                                  Set<String> playstateUuids,
+                                  Set<String> settingKeys) {}
 
     /**
      * 把一页事件分类为待回快照的目标（本设备事件跳过，cursor 照常推进）。
@@ -1462,6 +1481,7 @@ public class SyncService {
         Set<String> sourceUuids = new LinkedHashSet<>();
         Set<String> playlistUuids = new LinkedHashSet<>();
         Set<String> playstateUuids = new LinkedHashSet<>();
+        Set<String> settingKeys = new LinkedHashSet<>();
         for (SyncEvent e : page) {
             // 本设备事件不再回灌（push 已即时应用并同步返回 corrections）：
             // 避免拉取自己的歌单/权重快照重建本地条目（丢失本机快照字段）。
@@ -1483,13 +1503,29 @@ public class SyncService {
             } else if (SyncEventTypes.BREAKPOINT_SET.equals(e.getType())) {
                 String uuid = p.path("playlist_uuid").asText(null);
                 if (uuid != null) playstateUuids.add(uuid);
+            } else if (SyncEventTypes.SETTING_SET.equals(e.getType())) {
+                String key = p.path("key").asText(null);
+                if (key != null && !key.isBlank()) settingKeys.add(key);
             }
         }
-        return new PullCollections(songPayloads, sourceUuids, playlistUuids, playstateUuids);
+        return new PullCollections(songPayloads, sourceUuids, playlistUuids, playstateUuids,
+                settingKeys);
     }
 
     @Transactional
     public Map<String, Object> pull(String authClientId, long sinceCursor) {
+        return pull(authClientId, sinceCursor, Map.of(), false, false);
+    }
+
+    /**
+     * 增量拉取。[playstateHistoryRevs] 为客户端已持有的各歌单 history_rev（缺失=不知道→回全量）；
+     * [settingsDelta] 时只回本页 setting.set 事件涉及的白名单键；[settingsFull] 或
+     * since_cursor=0 时仍回全量白名单（新设备/新开类目首拉）。
+     */
+    @Transactional
+    public Map<String, Object> pull(String authClientId, long sinceCursor,
+                                    Map<String, Long> playstateHistoryRevs,
+                                    boolean settingsDelta, boolean settingsFull) {
         List<SyncEvent> page = syncEventRepository.findTop2000BySeqGreaterThanOrderBySeqAsc(sinceCursor);
         PullCollections collected = collectPulls(page, authClientId, this::parsePayload);
         Set<Long> songStateIds = new LinkedHashSet<>();
@@ -1510,15 +1546,29 @@ public class SyncService {
         List<Map<String, Object>> playstates = new ArrayList<>();
         for (String uuid : collected.playstateUuids()) {
             playlistRepository.findByClientUuid(uuid).ifPresent(pl ->
-                    playStateRepository.findById(pl.getId()).ifPresent(st ->
-                            playstates.add(playstateSnapshot(st, pl.getClientUuid()))));
+                    playStateRepository.findById(pl.getId()).ifPresent(st -> {
+                        Long known = playstateHistoryRevs == null ? null
+                                : playstateHistoryRevs.get(uuid);
+                        boolean includeDeep = known == null
+                                || known.longValue() != nvlLong(st.getHistoryRev());
+                        playstates.add(playstateSnapshot(st, pl.getClientUuid(), includeDeep));
+                    }));
         }
-        // 设置同步：每次 pull 都回全量白名单当前值（约 21 行），
-        // 新设备/刚开启类目的设备无需等 cursor 事件即可完成首拉。
+        // 设置同步：默认回全量白名单当前值（旧客户端/新设备/新开类目无需等 cursor）；
+        // 新客户端声明 settings_delta 且非全量请求时，只回本页 setting.set 事件涉及的行。
+        boolean fullSettings = !settingsDelta || settingsFull || sinceCursor <= 0;
         List<Map<String, Object>> syncedSettings = new ArrayList<>();
-        for (ClientSetting cs : clientSettingRepository.findAllByOrderBySettingKeyAsc()) {
-            if (SyncableSettings.isSyncable(cs.getSettingKey())) {
-                syncedSettings.add(settingSnapshot(cs));
+        if (fullSettings) {
+            for (ClientSetting cs : clientSettingRepository.findAllByOrderBySettingKeyAsc()) {
+                if (SyncableSettings.isSyncable(cs.getSettingKey())) {
+                    syncedSettings.add(settingSnapshot(cs));
+                }
+            }
+        } else {
+            for (String key : collected.settingKeys()) {
+                if (!SyncableSettings.isSyncable(key)) continue;
+                clientSettingRepository.findById(key).ifPresent(cs ->
+                        syncedSettings.add(settingSnapshot(cs)));
             }
         }
         long cursor;
@@ -1540,6 +1590,9 @@ public class SyncService {
         out.put("playlists", playlists);
         out.put("playstates", playstates);
         out.put("settings", syncedSettings);
+        // 设置增量能力声明与本次是否全量（旧客户端忽略）。
+        out.put("settings_protocol", SETTINGS_PROTOCOL);
+        out.put("settings_full", fullSettings);
         // v2：客户端据此切换到「head_rev/history_rev」路径；旧服务端无此字段。
         out.put("breakpoint_protocol", 2);
         // SSE 唤醒通道能力声明：客户端看到该字段才建立 /sync/stream。
@@ -1547,10 +1600,10 @@ public class SyncService {
         out.put("server_epoch", serverEpoch());
         // 时钟校准：客户端据此修正出队时间戳，治设备墙钟偏移导致的 LWW 误判。
         out.put("server_time", serverTimeNow());
-        log.info("sync.pull device={} since={} page={} cursor={} has_more={} songs={} sources={} playlists={} playstates={} settings={}",
+        log.info("sync.pull device={} since={} page={} cursor={} has_more={} songs={} sources={} playlists={} playstates={} settings={} settingsFull={}",
                 authClientId, sinceCursor, page.size(), cursor, out.get("has_more"),
                 songs.size(), sources.size(), playlists.size(), playstates.size(),
-                syncedSettings.size());
+                syncedSettings.size(), fullSettings);
         return out;
     }
 
@@ -1635,6 +1688,11 @@ public class SyncService {
     }
 
     public static Map<String, Object> playstateSnapshot(PlayState st, String clientUuid) {
+        return playstateSnapshot(st, clientUuid, true);
+    }
+
+    public static Map<String, Object> playstateSnapshot(PlayState st, String clientUuid,
+                                                        boolean includeDeepList) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("playlist_id", st.getPlaylistId());
         m.put("client_uuid", clientUuid);
@@ -1661,8 +1719,11 @@ public class SyncService {
                 st.getLastEventAt() == null ? null : st.getLastEventAt().toString());
         m.put("updated_at", st.getUpdatedAt() == null ? null : st.getUpdatedAt().toString());
         m.put("deep_capacity", st.getDeepCapacity());
-        m.put("deep_list", st.getDeepListJson() == null ? null
-                : parseDeepList(st.getDeepListJson()));
+        m.put("history_included", includeDeepList);
+        if (includeDeepList) {
+            m.put("deep_list", st.getDeepListJson() == null ? null
+                    : parseDeepList(st.getDeepListJson()));
+        }
         return m;
     }
 

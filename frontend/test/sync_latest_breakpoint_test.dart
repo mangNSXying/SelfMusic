@@ -74,14 +74,17 @@ class _FastPathApi extends ApiClient {
   Map<String, dynamic>? snapshot;
   bool throwOnFetch;
   int fetches = 0;
+  Map<String, int>? lastHistoryRevs;
 
   @override
   String get baseUrl => 'https://sync.example';
   @override
   Future<String?> getClientId() async => 'test-client';
   @override
-  Future<Map<String, dynamic>?> fetchLatestBreakpoint() async {
+  Future<Map<String, dynamic>?> fetchLatestBreakpoint(
+      {Map<String, int>? historyRevs}) async {
     fetches++;
+    lastHistoryRevs = historyRevs;
     if (throwOnFetch) throw Exception('network down');
     return snapshot;
   }
@@ -93,7 +96,10 @@ class _FastPathApi extends ApiClient {
   }
 
   @override
-  Future<Map<String, dynamic>?> syncPull(int cursor) async =>
+  Future<Map<String, dynamic>?> syncPull(int cursor,
+          {Map<String, int>? historyRevs,
+          bool settingsDelta = false,
+          bool settingsFull = false}) async =>
       {'cursor': cursor + 1, 'has_more': false, 'songs': []};
 }
 
@@ -189,6 +195,51 @@ void main() {
     expect(fired, 0, reason: '自写回声不该惊动播放器（本机状态不旧于它）');
     expect(index.breakpointMirrorOf('pl-1'), isNull,
         reason: '本设备推上去的断点再拉回来：不入镜像（回退旧曲回路的一环）');
+
+    engine.stop();
+    index.close();
+  });
+
+  test('快路径：带上镜像已知历史版本，省略 deep_list 的回包保留原历史', () async {
+    final index = await _openIndex();
+    await index.applyPlaylistSnapshots([_playlist()]);
+    await index.applyPlaystateMirror({
+      'client_uuid': 'pl-1',
+      'source': 'webdav',
+      'source_ref': 'dav:/a.mp3',
+      'position_ms': 1000,
+      'updated_at': '2026-01-01T00:00:00',
+      'head_rev': 1,
+      'history_rev': 5,
+      'head_clock': '1000-0',
+      'head_op_id': 'op-1',
+      'head_session': 's-1',
+      'history_included': true,
+      'deep_list': [
+        {'source': 'webdav', 'source_ref': 'dav:/a.mp3'},
+        {'source': 'webdav', 'source_ref': 'dav:/b.mp3'},
+      ],
+    });
+    final api = _FastPathApi(snapshot: {
+      ..._playstate(),
+      'history_included': false,
+      'head_rev': 2,
+      'history_rev': 5,
+      'head_clock': '1000-0',
+      'head_op_id': 'op-1',
+      'head_session': 's-1',
+      'updated_at': '2026-01-01T00:00:05',
+    });
+    final engine = _engine(index, api);
+
+    await engine.pullLatestBreakpoint();
+
+    expect(api.lastHistoryRevs, {'pl-1': 5});
+    final mirror = index.breakpointMirrorOf('pl-1')!;
+    expect(mirror.headRev, 2);
+    expect(mirror.deepListJson, contains('dav:/b.mp3'),
+        reason: '回包省略 deep_list 时镜像保留已有历史');
+    expect(mirror.historyRev, 5);
 
     engine.stop();
     index.close();

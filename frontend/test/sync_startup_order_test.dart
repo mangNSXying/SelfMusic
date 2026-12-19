@@ -57,7 +57,11 @@ class _CountingApi extends ApiClient {
   }
 
   @override
-  Future<Map<String, dynamic>?> syncPull(int cursor) async {
+  Future<Map<String, dynamic>?> syncPull(
+      int cursor,
+      {Map<String, int>? historyRevs,
+      bool settingsDelta = false,
+      bool settingsFull = false}) async {
     pulls++;
     final gate = pullGate;
     if (gate != null) await gate.future;
@@ -199,7 +203,11 @@ class _OrderApi extends ApiClient {
   }
 
   @override
-  Future<Map<String, dynamic>?> syncPull(int cursor) async {
+  Future<Map<String, dynamic>?> syncPull(
+      int cursor,
+      {Map<String, int>? historyRevs,
+      bool settingsDelta = false,
+      bool settingsFull = false}) async {
     order.add('pull');
     return {'cursor': cursor + 1, 'has_more': false, 'songs': []};
   }

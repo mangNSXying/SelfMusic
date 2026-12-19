@@ -325,11 +325,31 @@ class ApiClient {
   }
 
   /// 增量拉取（since_cursor）。返回 data（cursor/has_more/songs/playlists/playstates）。
-  Future<Map<String, dynamic>?> syncPull(int cursor) async {
+  ///
+  /// [historyRevs]：本机已落镜像的历史版本（`uuid -> history_rev`），服务端据此在
+  /// 历史未变时省略 `deep_list`；[settingsDelta] 声明按增量回设置（只回本页变更键）；
+  /// [settingsFull] 强制回全量白名单（新设备/新开类目首拉）。
+  Future<Map<String, dynamic>?> syncPull(
+    int cursor, {
+    Map<String, int>? historyRevs,
+    bool settingsDelta = false,
+    bool settingsFull = false,
+  }) async {
     if (dio.options.baseUrl.isEmpty) return null;
-    final resp = await dio.get('/api/v1/sync/pull',
-        queryParameters: {'since_cursor': cursor});
+    final query = <String, dynamic>{'since_cursor': cursor};
+    _attachHistoryRevs(query, historyRevs);
+    if (settingsDelta) query['settings_delta'] = true;
+    if (settingsFull) query['settings_full'] = true;
+    final resp = await dio.get('/api/v1/sync/pull', queryParameters: query);
     return resp.data['data'] as Map<String, dynamic>?;
+  }
+
+  void _attachHistoryRevs(
+      Map<String, dynamic> query, Map<String, int>? historyRevs) {
+    if (historyRevs == null || historyRevs.isEmpty) return;
+    query['history_revs'] = historyRevs.entries
+        .map((e) => '${e.key}:${e.value}')
+        .join(',');
   }
 
   /// SSE 长连接（服务端 -> 客户端断点唤醒）。
@@ -350,10 +370,14 @@ class ApiClient {
   /// 断点快路径：直接取服务端全局最新断点快照（1 RTT，不受 pull 的
   /// cursor backlog 分页影响）。data 为空/歌单不可同步 → null；
   /// 旧服务端无此端点（404）→ null，调用方回退到 pull 路径。
-  Future<Map<String, dynamic>?> fetchLatestBreakpoint() async {
+  Future<Map<String, dynamic>?> fetchLatestBreakpoint(
+      {Map<String, int>? historyRevs}) async {
     if (dio.options.baseUrl.isEmpty) return null;
+    final query = <String, dynamic>{};
+    _attachHistoryRevs(query, historyRevs);
     try {
-      final resp = await dio.get('/api/v1/playstates/latest');
+      final resp = await dio.get('/api/v1/playstates/latest',
+          queryParameters: query.isEmpty ? null : query);
       return resp.data['data'] as Map<String, dynamic>?;
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) return null;

@@ -272,6 +272,70 @@ void main() {
         reason: 'seek 是同一播放会话内的真实操作');
   });
 
+  test('v2 历史与 base 一致时断点载荷省略 deep_list 并带 known_history_rev', () async {
+    final (index, player, uuid) = await setup(['/x/a.flac', '/x/b.flac']);
+    addTearDown(index.close);
+    addTearDown(player.dispose);
+    player.setBreakpointProtocolV2(true, serverEpoch: 'epoch-1');
+    player.attachSyncHooks(onSyncPoke: () {});
+
+    await player.playQueue(
+      [_song('/x/a.flac'), _song('/x/b.flac')],
+      index: 0,
+      source: _FakeSource(),
+      playlistUuid: uuid,
+      contextKey: 'playlist:$uuid',
+      resetAnchor: true,
+      resumeFromBreakpoint: false,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    var bps = (await index.pendingOutbox())
+        .where((e) => e.type == 'breakpoint.set')
+        .toList();
+    expect(bps, isNotEmpty);
+    expect(bps.last.payload.containsKey('deep_list'), isTrue,
+        reason: '首次 play_track 尚无已确认 base，必须带全量历史');
+    expect(bps.last.payload['known_history_rev'], 0);
+    await index.deleteOutbox(bps.map((e) => e.eventUuid));
+
+    // 模拟服务端已确认历史版本 3（内容就是当前 [a]）。
+    final base = <dynamic>[
+      {'source': 'webdav', 'source_ref': '/x/a.flac'},
+    ];
+    await player.applyV2BreakpointSnapshot({
+      'client_uuid': uuid,
+      'head_rev': 1,
+      'history_rev': 3,
+      'head_op_id': 'op-remote-1',
+      'head_session': 's-remote',
+      'head_device': 'me-device',
+      'head_clock': '1000-0',
+      'source': 'webdav',
+      'source_ref': '/x/a.flac',
+      'position_ms': 0,
+      'history_included': true,
+      'deep_list': base,
+      'last_event_at': DateTime.now().toIso8601String(),
+      'updated_at': DateTime.now().toIso8601String(),
+    }, base);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    await player.seek(const Duration(seconds: 42));
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    bps = (await index.pendingOutbox())
+        .where((e) => e.type == 'breakpoint.set')
+        .toList();
+    expect(bps, hasLength(1));
+    final payload = bps.single.payload;
+    expect(payload['intent'], 'seek');
+    expect(payload['known_history_rev'], 3);
+    expect(payload.containsKey('deep_list'), isFalse,
+        reason: '历史未变时省略整份 deep_list');
+    expect(payload.containsKey('base_deep_list'), isFalse);
+    expect(payload.containsKey('deep_added'), isFalse);
+    expect(payload['deep_capacity'], 2);
+  });
+
   test('v2 head 未变时只合并对端历史，不 seek 不打断', () async {
     final (index, player, uuid) =
         await setup(['/x/a.flac', '/x/b.flac', '/x/s.flac']);

@@ -26,8 +26,34 @@ public class SyncController {
 
     @GetMapping("/pull")
     public ApiResponse<Map<String, Object>> pull(
-            @RequestParam(name = "since_cursor", defaultValue = "0") long sinceCursor) {
-        return ApiResponse.ok(syncService.pull(clientId(), sinceCursor));
+            @RequestParam(name = "since_cursor", defaultValue = "0") long sinceCursor,
+            @RequestParam(name = "history_revs", required = false) String historyRevs,
+            @RequestParam(name = "settings_delta", defaultValue = "false") boolean settingsDelta,
+            @RequestParam(name = "settings_full", defaultValue = "false") boolean settingsFull) {
+        return ApiResponse.ok(syncService.pull(clientId(), sinceCursor,
+                parseHistoryRevs(historyRevs), settingsDelta, settingsFull));
+    }
+
+    /**
+     * 解析紧凑的已知历史版本参数 `uuid:rev,uuid:rev`（客户端 pull/latest 条件快照用）。
+     * 格式错误项忽略——缺失等价于「客户端不知道」，服务端回全量 deep_list。
+     */
+    public static Map<String, Long> parseHistoryRevs(String raw) {
+        Map<String, Long> out = new java.util.LinkedHashMap<>();
+        if (raw == null || raw.isBlank()) return out;
+        for (String part : raw.split(",")) {
+            int sep = part.lastIndexOf(':');
+            if (sep <= 0 || sep >= part.length() - 1) continue;
+            String uuid = part.substring(0, sep).trim();
+            String rev = part.substring(sep + 1).trim();
+            if (uuid.isEmpty()) continue;
+            try {
+                out.put(uuid, Long.parseLong(rev));
+            } catch (NumberFormatException ignored) {
+                // 坏项忽略：保守回全量
+            }
+        }
+        return out;
     }
 
     @PostMapping("/push")

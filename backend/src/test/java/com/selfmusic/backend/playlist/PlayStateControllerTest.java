@@ -54,7 +54,12 @@ class PlayStateControllerTest {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> latest() {
-        ApiResponse<Map<String, Object>> resp = controller().latest();
+        return latest(null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> latest(String historyRevs) {
+        ApiResponse<Map<String, Object>> resp = controller().latest(historyRevs);
         return resp.getData();
     }
 
@@ -121,5 +126,30 @@ class PlayStateControllerTest {
         when(playlistRepository.findById(7L))
                 .thenReturn(Optional.of(playlist(null, false)));
         assertNull(latest());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void conditionalSnapshotOmitsDeepListWhenKnownHistoryRevMatches() {
+        PlayState st = state(7, 42000);
+        st.setHistoryRev(5L);
+        st.setDeepListJson("[{\"source\":\"webdav\",\"source_ref\":\"dav:/a.mp3\"}]");
+        when(playStateRepository.findLatestOne()).thenReturn(st);
+        when(playlistRepository.findById(7L))
+                .thenReturn(Optional.of(playlist("pl-uuid", false)));
+
+        Map<String, Object> headOnly = latest("pl-uuid:5");
+        assertNotNull(headOnly);
+        assertEquals(false, headOnly.get("history_included"));
+        assertFalse(headOnly.containsKey("deep_list"), "版本已对齐时省略整份深层列表");
+        assertEquals(42000, headOnly.get("position_ms"));
+
+        Map<String, Object> stale = latest("pl-uuid:4");
+        assertEquals(true, stale.get("history_included"));
+        assertNotNull(stale.get("deep_list"));
+
+        Map<String, Object> legacy = latest(null);
+        assertEquals(true, legacy.get("history_included"), "旧客户端无参数仍回全量");
+        assertNotNull(legacy.get("deep_list"));
     }
 }

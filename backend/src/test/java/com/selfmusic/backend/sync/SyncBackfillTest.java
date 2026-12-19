@@ -3,10 +3,12 @@ package com.selfmusic.backend.sync;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.selfmusic.backend.domain.entity.ClientSetting;
 import com.selfmusic.backend.domain.entity.PlayState;
 import com.selfmusic.backend.domain.entity.Playlist;
 import com.selfmusic.backend.domain.entity.PlaylistItem;
 import com.selfmusic.backend.domain.entity.SongState;
+import com.selfmusic.backend.domain.entity.SyncEvent;
 import com.selfmusic.backend.domain.entity.SyncSource;
 import com.selfmusic.backend.domain.repository.ClientSettingRepository;
 import com.selfmusic.backend.domain.repository.DeviceRepository;
@@ -488,6 +490,8 @@ class SyncBackfillTest {
         Map<String, Object> snap = (Map<String, Object>) bps.get("p-1");
         assertEquals("/c.mp3", snap.get("source_ref"));
         assertEquals(2L, snap.get("head_rev"));
+        assertEquals(true, snap.get("history_included"));
+        assertNotNull(snap.get("deep_list"), "携带历史字段的事件回执必须带权威历史");
     }
 
     @Test
@@ -715,6 +719,130 @@ class SyncBackfillTest {
     private static List<String> deepRefs(String json) {
         return SyncService.parseDeepNodes(json).stream()
                 .map(SyncService::deepRef).toList();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void breakpointV2ProgressWithoutDeepListReturnsHeadOnlySnapshot() {
+        Playlist pl = playlistRow();
+        PlayState st = new PlayState();
+        st.setPlaylistId(7L);
+        st.setSourceRef("/b.mp3");
+        st.setDeviceClientId("dev-a");
+        st.setHeadDevice("dev-a");
+        st.setHeadSession("s-a");
+        st.setHeadClock("1000-0");
+        st.setHeadRev(2L);
+        st.setHistoryRev(2L);
+        st.setPositionMs(1000);
+        st.setDeepListJson(deepJson("/a.mp3", "/b.mp3"));
+        when(playlists.findByClientUuid("p-1")).thenReturn(Optional.of(pl));
+        when(playStates.findById(7L)).thenReturn(Optional.of(st));
+        when(items.countByPlaylistId(7L)).thenReturn(10L);
+        when(playStates.save(any(PlayState.class))).thenAnswer(i -> i.getArgument(0));
+
+        ObjectNode p = v2Payload("/b.mp3", "progress", "5000-0", "s-a", 5000,
+                true, deepArray("/a.mp3", "/b.mp3"),
+                deepArray("/a.mp3", "/b.mp3"));
+        p.remove("deep_list");
+        p.remove("base_deep_list");
+        p.put("known_history_rev", 2L);
+        Map<String, Object> out = service().push("dev-a",
+                List.of(event("e1", SyncEventTypes.BREAKPOINT_SET, T1, p)));
+
+        assertEquals(5000, st.getPositionMs());
+        assertEquals(2L, st.getHistoryRev(), "无历史字段的心跳不改历史");
+        Map<String, Object> snap = (Map<String, Object>)
+                ((Map<String, Object>) out.get("breakpoints")).get("p-1");
+        assertNotNull(snap);
+        assertEquals(false, snap.get("history_included"));
+        assertFalse(snap.containsKey("deep_list"), "历史已对齐时回执省略 deep_list");
+        assertEquals(5000, snap.get("position_ms"));
+
+        // 已知版本与服务端不一致 → 回全量历史。
+        ObjectNode stale = v2Payload("/b.mp3", "progress", "6000-0", "s-a", 6000,
+                true, deepArray("/a.mp3", "/b.mp3"),
+                deepArray("/a.mp3", "/b.mp3"));
+        stale.remove("deep_list");
+        stale.remove("base_deep_list");
+        stale.put("known_history_rev", 1L);
+        Map<String, Object> out2 = service().push("dev-a",
+                List.of(event("e2", SyncEventTypes.BREAKPOINT_SET, T1, stale)));
+        Map<String, Object> snap2 = (Map<String, Object>)
+                ((Map<String, Object>) out2.get("breakpoints")).get("p-1");
+        assertEquals(true, snap2.get("history_included"));
+        assertNotNull(snap2.get("deep_list"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void pullConditionalDeepListAndSettingsDelta() {
+        Playlist pl = playlistRow();
+        PlayState st = new PlayState();
+        st.setPlaylistId(7L);
+        st.setSourceRef("/b.mp3");
+        st.setHeadRev(3L);
+        st.setHistoryRev(5L);
+        st.setDeepListJson(deepJson("/a.mp3", "/b.mp3"));
+        when(playlists.findByClientUuid("p-1")).thenReturn(Optional.of(pl));
+        when(playStates.findById(7L)).thenReturn(Optional.of(st));
+
+        ClientSetting row = settingRow("player_transition", "fade");
+        when(clientSettings.findById("player_transition")).thenReturn(Optional.of(row));
+        when(clientSettings.findAllByOrderBySettingKeyAsc()).thenReturn(List.of(row));
+
+        SyncEvent bp = syncEvent(SyncEventTypes.BREAKPOINT_SET, "dev-b",
+                "{\"playlist_uuid\":\"p-1\",\"source_ref\":\"/b.mp3\"}");
+        SyncEvent set = syncEvent(SyncEventTypes.SETTING_SET, "dev-b",
+                "{\"key\":\"player_transition\",\"value\":\"fade\"}");
+        when(syncEvents.findTop2000BySeqGreaterThanOrderBySeqAsc(any()))
+                .thenReturn(List.of(bp, set));
+        when(syncEvents.maxSeq()).thenReturn(11L);
+
+        Map<String, Object> out = service().pull("dev-a", 10L,
+                Map.of("p-1", 5L), true, false);
+
+        List<Map<String, Object>> states =
+                (List<Map<String, Object>>) out.get("playstates");
+        assertEquals(1, states.size());
+        assertEquals(false, states.get(0).get("history_included"));
+        assertFalse(states.get(0).containsKey("deep_list"));
+        List<Map<String, Object>> settings =
+                (List<Map<String, Object>>) out.get("settings");
+        assertEquals(1, settings.size());
+        assertEquals("player_transition", settings.get(0).get("setting_key"));
+        assertEquals(false, out.get("settings_full"));
+        assertEquals(SyncService.SETTINGS_PROTOCOL, out.get("settings_protocol"));
+
+        // 已知版本不一致 → 回全量 deep_list；settings_full 强制全量。
+        Map<String, Object> staleOut = service().pull("dev-a", 10L,
+                Map.of("p-1", 4L), true, true);
+        List<Map<String, Object>> staleStates =
+                (List<Map<String, Object>>) staleOut.get("playstates");
+        assertEquals(true, staleStates.get(0).get("history_included"));
+        assertNotNull(staleStates.get(0).get("deep_list"));
+        assertEquals(true, staleOut.get("settings_full"));
+        List<Map<String, Object>> fullSettings =
+                (List<Map<String, Object>>) staleOut.get("settings");
+        assertEquals(1, fullSettings.size());
+    }
+
+    private static ClientSetting settingRow(String key, String value) {
+        ClientSetting s = new ClientSetting();
+        s.setSettingKey(key);
+        s.setSettingValue(value);
+        s.setUpdatedAt(T2);
+        s.setLastEventAt(T2);
+        s.setDeviceClientId("dev-b");
+        return s;
+    }
+
+    private static SyncEvent syncEvent(String type, String device, String payload) {
+        SyncEvent e = new SyncEvent();
+        e.setType(type);
+        e.setDeviceClientId(device);
+        e.setPayload(payload);
+        return e;
     }
 
     @Test

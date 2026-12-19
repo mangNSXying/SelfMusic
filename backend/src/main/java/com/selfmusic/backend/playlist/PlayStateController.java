@@ -56,7 +56,8 @@ public class PlayStateController {
      * 歌单缺失/已删/无 client_uuid（不可同步）时返回 data=null。
      */
     @GetMapping("/latest")
-    public ApiResponse<Map<String, Object>> latest() {
+    public ApiResponse<Map<String, Object>> latest(
+            @RequestParam(name = "history_revs", required = false) String historyRevs) {
         PlayState st = playStateRepository.findLatestOne();
         if (st == null) {
             log.debug("playstates.latest 无断点记录");
@@ -77,7 +78,10 @@ public class PlayStateController {
         log.info("playstates.latest 命中 playlist={} device={} pos={}ms headRev={} historyRev={} updated_at={}",
                 uuid, st.getDeviceClientId(), st.getPositionMs(), st.getHeadRev(),
                 st.getHistoryRev(), st.getUpdatedAt());
-        Map<String, Object> snapshot = SyncService.playstateSnapshot(st, uuid);
+        // 条件快照：客户端已持有同版本历史时只回 head/position（省掉每 25s 心跳重下整份 deep_list）。
+        Long known = SyncController.parseHistoryRevs(historyRevs).get(uuid);
+        boolean includeDeep = known == null || known.longValue() != st.getHistoryRev();
+        Map<String, Object> snapshot = SyncService.playstateSnapshot(st, uuid, includeDeep);
         snapshot.put("breakpoint_protocol", 2);
         snapshot.put("push_protocol", SyncService.PUSH_PROTOCOL);
         snapshot.put("server_epoch", syncService.serverEpoch());

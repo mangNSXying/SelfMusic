@@ -46,7 +46,11 @@ class _SseApi extends ApiClient {
   Future<String?> getClientId() async => 'test-client';
 
   @override
-  Future<Map<String, dynamic>?> syncPull(int cursor) async {
+  Future<Map<String, dynamic>?> syncPull(
+      int cursor,
+      {Map<String, int>? historyRevs,
+      bool settingsDelta = false,
+      bool settingsFull = false}) async {
     pulls++;
     return {
       'cursor': cursor + 1,
@@ -75,7 +79,8 @@ class _SseApi extends ApiClient {
   }
 
   @override
-  Future<Map<String, dynamic>?> fetchLatestBreakpoint() async {
+  Future<Map<String, dynamic>?> fetchLatestBreakpoint(
+      {Map<String, int>? historyRevs}) async {
     latestFetches++;
     return {
       'client_uuid': 'pl-1',
