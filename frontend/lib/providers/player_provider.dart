@@ -39,6 +39,7 @@ import '../utils/cover_thumb.dart';
 import '../utils/source_ref.dart';
 import '../utils/perf_log.dart';
 import '../utils/play_progress.dart';
+import '../utils/weight_feedback.dart';
 import '../utils/play_stats.dart';
 import '../utils/song_title_format.dart';
 import '../utils/weight_curve.dart';
@@ -5271,22 +5272,51 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final store = _weight;
     // 整队一次性取回权重行（按 sourceKey 分组批量查询），循环内不再逐首同步查库。
     final rows = store == null
-        ? const <String,
-            Map<String, ({double factor, bool frozen, int playSec})>>{}
+        ? const <
+            String,
+            Map<
+                String,
+                ({
+                  double factor,
+                  bool frozen,
+                  bool favorite,
+                  int playSec,
+                  PlayCounters counters,
+                })>>{}
         : store.weightRowsOf(pool);
     final boost = _appSettings?.unplayedWeightBoost ?? 1.0;
+    final skipTier = _appSettings?.skipFeedbackTier ?? WeightFeedbackTier.off;
+    final completeTier =
+        _appSettings?.completeFeedbackTier ?? WeightFeedbackTier.off;
+    final pointTier =
+        _appSettings?.pointFeedbackTier ?? WeightFeedbackTier.off;
+    final feedbackEnabled = skipTier != WeightFeedbackTier.off ||
+        completeTier != WeightFeedbackTier.off ||
+        pointTier != WeightFeedbackTier.off;
     final weights = <double>[];
     final baseFactors = <double>[];
     for (final i in candidates) {
       final row = rows[pool[i].sourceKey]?[pool[i].sourceRef];
       final f = row?.factor ?? SongWeightStore.defaultFactor;
       baseFactors.add(f);
+      var feedback = feedbackEnabled && row != null
+          ? WeightFeedback.evaluate(
+              row.counters,
+              skipTier: skipTier,
+              completeTier: completeTier,
+              pointTier: pointTier,
+            )
+          : WeightFeedbackResult.neutral;
+      if (row?.favorite ?? false) feedback = feedback.withoutSkip();
       weights.add(PlayerProvider.effectiveWeight(
         factor: f,
         frozen: row?.frozen ?? false,
         curveMultiplier: curve.multiplierFor(pool[i].duration?.toDouble()),
         playSec: row?.playSec,
         unplayedBoost: boost,
+        feedbackPositiveGain: feedback.positiveGain,
+        feedbackSkipGain: feedback.skipGain,
+        feedbackSkipCap: feedback.skipCap,
       ));
     }
     // 规则1 拒绝采样：已播过的歌（计数非空）按档位抛弃前 N 次抽中。
@@ -5330,15 +5360,26 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     required double curveMultiplier,
     int? playSec,
     double unplayedBoost = 1.0,
-  }) =>
-      frozen
-          ? SongWeightStore.dislikedFactor
-          : (PlayerProvider.boostedBaseFactor(
-                  factor: factor,
-                  playSec: playSec,
-                  unplayedBoost: unplayedBoost) *
-              curveMultiplier)
-              .clamp(SongWeightStore.minFactor, SongWeightStore.maxFactor);
+    double feedbackPositiveGain = 1.0,
+    double feedbackSkipGain = 1.0,
+    double? feedbackSkipCap,
+  }) {
+    if (frozen) return SongWeightStore.dislikedFactor;
+    var w = (PlayerProvider.boostedBaseFactor(
+              factor: factor,
+              playSec: playSec,
+              unplayedBoost: unplayedBoost,
+            ) *
+            curveMultiplier *
+            feedbackPositiveGain *
+            feedbackSkipGain)
+        .clamp(SongWeightStore.minFactor, SongWeightStore.maxFactor)
+        .toDouble();
+    if (feedbackSkipCap != null && w > feedbackSkipCap) {
+      w = feedbackSkipCap;
+    }
+    return w;
+  }
 
   /// 未播增益折算（纯函数，便于直接单测）：**仅当**基础权重恰为
   /// [SongWeightStore.defaultFactor]（1.0）**且**全库从未播放（`playSec` 为

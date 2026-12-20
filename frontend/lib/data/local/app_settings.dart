@@ -8,6 +8,7 @@ import '../../utils/enum_parse.dart';
 import '../../utils/network_info.dart';
 import '../../utils/song_groups.dart';
 import '../../utils/weight_curve.dart';
+import '../../utils/weight_feedback.dart';
 import '../../utils/zh_variant.dart';
 import 'local_index.dart';
 import 'syncable_settings.dart';
@@ -393,6 +394,11 @@ class AppSettings {
   static const String kWeightedCountCooldownRatio =
       'weighted_count_cooldown_ratio';
 
+  /// 表现调权（设置→播放·随机权重）：跳过惩罚 / 完播增益 / 点播增益三档。
+  static const String kSkipFeedbackTier = 'skip_feedback_tier';
+  static const String kCompleteFeedbackTier = 'complete_feedback_tier';
+  static const String kPointFeedbackTier = 'point_feedback_tier';
+
   /// 集合页展示形式（列表/卡片）：歌单 / 播放源 / 专辑 / 歌手。
   static const String kViewModePlaylists = 'view_mode_playlists';
   static const String kViewModeSources = 'view_mode_sources';
@@ -660,6 +666,18 @@ class AppSettings {
         final v = double.tryParse(value);
         if (v == null) return false;
         weightedCountCooldownRatio = v;
+      } else if (key == kSkipFeedbackTier) {
+        final v = _enumByName(WeightFeedbackTier.values, value);
+        if (v == null) return false;
+        skipFeedbackTier = v;
+      } else if (key == kCompleteFeedbackTier) {
+        final v = _enumByName(WeightFeedbackTier.values, value);
+        if (v == null) return false;
+        completeFeedbackTier = v;
+      } else if (key == kPointFeedbackTier) {
+        final v = _enumByName(WeightFeedbackTier.values, value);
+        if (v == null) return false;
+        pointFeedbackTier = v;
       } else if (key == kCurveWeightEnabled) {
         weightCurveEnabled = value == '1';
       } else if (key == kUnplayedWeightBoost) {
@@ -1524,6 +1542,22 @@ class AppSettings {
   set weightedCountCooldownRatio(double v) =>
       _syncedSet(kWeightedCountCooldownRatio, v.clamp(0.0, 1.0).toString());
 
+  /// 表现调权档位（默认关）：三套规则各自独立调力度。
+  WeightFeedbackTier get skipFeedbackTier =>
+      WeightFeedbackTier.parse(index.settingsGet(kSkipFeedbackTier));
+  set skipFeedbackTier(WeightFeedbackTier v) =>
+      _syncedSet(kSkipFeedbackTier, v.name);
+
+  WeightFeedbackTier get completeFeedbackTier =>
+      WeightFeedbackTier.parse(index.settingsGet(kCompleteFeedbackTier));
+  set completeFeedbackTier(WeightFeedbackTier v) =>
+      _syncedSet(kCompleteFeedbackTier, v.name);
+
+  WeightFeedbackTier get pointFeedbackTier =>
+      WeightFeedbackTier.parse(index.settingsGet(kPointFeedbackTier));
+  set pointFeedbackTier(WeightFeedbackTier v) =>
+      _syncedSet(kPointFeedbackTier, v.name);
+
   // ---------- 存储分区·封面缓存（settings.md §3.7） ----------
 
   /// 压缩画质（默认关）：开时列表/卡片/迷你条用缩略图（省解码），
@@ -2041,6 +2075,9 @@ class AppSettings {
     kUnplayedWeightBoost,
     kWeightedDrawCooldown,
     kWeightedCountCooldownRatio,
+    kSkipFeedbackTier,
+    kCompleteFeedbackTier,
+    kPointFeedbackTier,
     kAudioFocusEnabled,
     kNotificationControls,
     kPauseOnZeroVolume,

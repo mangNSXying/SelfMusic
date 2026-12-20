@@ -339,6 +339,24 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   ),
   SettingsSearchEntry(
     section: SettingsItem.playback,
+    group: '随机权重',
+    label: '跳过惩罚',
+    aliases: ['跳过率', '跳过率惩罚', '权重上限', '表现调权'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.playback,
+    group: '随机权重',
+    label: '完播增益',
+    aliases: ['完播率', '净完播率', '表现调权'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.playback,
+    group: '随机权重',
+    label: '点播增益',
+    aliases: ['点播率', '表现调权'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.playback,
     group: '音效',
     label: '淡入淡出',
     aliases: ['淡入', '淡出', '渐变'],

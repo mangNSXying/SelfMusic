@@ -265,28 +265,51 @@ Map<String, ({double factor, bool frozen})> playWeightRowsOfDb(
   return result;
 }
 
-/// 未播增益用：抽样权重行 + `play_sec`（判定「全库从未播放」）。
+/// 抽样权重行 + `play_sec` / 收藏 / 播放统计计数（未播增益 + 表现调权共用）。
 ///
-/// 与 [playWeightRowsOfDb] 同一条 SQL，仅多取一列——未播判定若另起一次
-/// `playSecsOf` 查询，等于每次抽样多一轮 IN，故合并在这里。
-Map<String, ({double factor, bool frozen, int playSec})>
-    playWeightStateRowsOfDb(
-        Database db, String sourceKey, Iterable<String> refs) {
+/// 与 [playWeightRowsOfDb] 同一条 SQL，仅多取统计列——判定若另起一次查询，
+/// 等于每次抽样多一轮 IN，故合并在这里。
+Map<
+    String,
+    ({
+      double factor,
+      bool frozen,
+      bool favorite,
+      int playSec,
+      PlayCounters counters,
+    })> playWeightStateRowsOfDb(
+    Database db, String sourceKey, Iterable<String> refs) {
   final refsList = refs.toSet().toList();
   if (refsList.isEmpty) return const {};
-  final result = <String, ({double factor, bool frozen, int playSec})>{};
+  final result = <
+      String,
+      ({
+        double factor,
+        bool frozen,
+        bool favorite,
+        int playSec,
+        PlayCounters counters,
+      })>{};
   final rows = sql_util.selectInChunks(
     db,
     refsList,
     leadingArgs: [sourceKey],
-    sql: (ph) => 'SELECT song_ref, factor, frozen, play_sec FROM play_meta '
-        'WHERE source_key=? AND song_ref IN ($ph)',
+    sql: (ph) => 'SELECT song_ref, factor, frozen, is_favorite, play_sec, '
+        'start_count, skip_count, complete_count, manual_complete_count '
+        'FROM play_meta WHERE source_key=? AND song_ref IN ($ph)',
   );
   for (final r in rows) {
     result[r['song_ref'] as String] = (
       factor: (r['factor'] as num).toDouble(),
       frozen: (r['frozen'] as int) == 1,
+      favorite: (r['is_favorite'] as int) == 1,
       playSec: (r['play_sec'] as int?) ?? 0,
+      counters: PlayCounters(
+        startCount: (r['start_count'] as int?) ?? 0,
+        skipCount: (r['skip_count'] as int?) ?? 0,
+        completeCount: (r['complete_count'] as int?) ?? 0,
+        manualCompleteCount: (r['manual_complete_count'] as int?) ?? 0,
+      ),
     );
   }
   return result;

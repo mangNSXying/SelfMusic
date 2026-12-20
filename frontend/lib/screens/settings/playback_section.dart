@@ -12,6 +12,7 @@ import '../../services/equalizer/equalizer_types.dart';
 import '../../services/haptics.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/weight_curve.dart';
+import '../../utils/weight_feedback.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/app_volume_control.dart';
 import '../../widgets/eq_curve_editor.dart';
@@ -183,6 +184,42 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
                 enabled: _settings.weightedRandomEnabled,
                 onTap:
                     _settings.weightedRandomEnabled ? _pickUnplayedBoost : null,
+              ),
+            ),
+            _anchor(
+              '跳过惩罚',
+              SettingsTile.value(
+                title: '跳过惩罚',
+                description: '跳过率高时压低权重并限制上限',
+                value: _feedbackTierValue(_settings.skipFeedbackTier),
+                enabled: _settings.weightedRandomEnabled,
+                onTap: _settings.weightedRandomEnabled
+                    ? _pickSkipFeedbackTier
+                    : null,
+              ),
+            ),
+            _anchor(
+              '完播增益',
+              SettingsTile.value(
+                title: '完播增益',
+                description: '完播率和净完播率都高时提高权重',
+                value: _feedbackTierValue(_settings.completeFeedbackTier),
+                enabled: _settings.weightedRandomEnabled,
+                onTap: _settings.weightedRandomEnabled
+                    ? _pickCompleteFeedbackTier
+                    : null,
+              ),
+            ),
+            _anchor(
+              '点播增益',
+              SettingsTile.value(
+                title: '点播增益',
+                description: '点播率高时提高权重',
+                value: _feedbackTierValue(_settings.pointFeedbackTier),
+                enabled: _settings.weightedRandomEnabled,
+                onTap: _settings.weightedRandomEnabled
+                    ? _pickPointFeedbackTier
+                    : null,
               ),
             ),
           ],
@@ -571,6 +608,64 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
 
   static String _drawCooldownValue(WeightedDrawCooldown cd) =>
       cd == WeightedDrawCooldown.off ? '关' : cd.label;
+
+  static String _feedbackTierValue(WeightFeedbackTier t) =>
+      t == WeightFeedbackTier.off ? '关' : t.label;
+
+  static String _skipFeedbackSummary(WeightFeedbackTier t) =>
+      t == WeightFeedbackTier.off
+          ? '关（不启用跳过惩罚）'
+          : '${t.label}（负增益 ${WeightFeedback.skipGains[t]!.join('/')}，上限 ${WeightFeedback.skipCaps[t]!.join('/')}）';
+
+  static String _completeFeedbackSummary(WeightFeedbackTier t) =>
+      t == WeightFeedbackTier.off
+          ? '关（不启用完播增益）'
+          : '${t.label}（1/2/3 阶 ×${WeightFeedback.completeGains[t]!.join(' / ×')}）';
+
+  static String _pointFeedbackSummary(WeightFeedbackTier t) =>
+      t == WeightFeedbackTier.off
+          ? '关（不启用点播增益）'
+          : '${t.label}（1/2/3 阶 ×${WeightFeedback.pointGains[t]!.join(' / ×')}）';
+
+  Future<void> _pickFeedbackTier({
+    required String title,
+    required WeightFeedbackTier current,
+    required String Function(WeightFeedbackTier) summaryOf,
+    required ValueChanged<WeightFeedbackTier> onPicked,
+  }) async {
+    final picked = await showSingleChoiceDialog<WeightFeedbackTier>(
+      context: context,
+      title: title,
+      values: WeightFeedbackTier.values,
+      current: current,
+      labelOf: (t) => t.label,
+      subtitleOf: summaryOf,
+      asRadio: true,
+    );
+    if (picked == null || picked == current || !mounted) return;
+    setState(() => onPicked(picked));
+  }
+
+  Future<void> _pickSkipFeedbackTier() => _pickFeedbackTier(
+        title: '跳过惩罚',
+        current: _settings.skipFeedbackTier,
+        summaryOf: _skipFeedbackSummary,
+        onPicked: (v) => _settings.skipFeedbackTier = v,
+      );
+
+  Future<void> _pickCompleteFeedbackTier() => _pickFeedbackTier(
+        title: '完播增益',
+        current: _settings.completeFeedbackTier,
+        summaryOf: _completeFeedbackSummary,
+        onPicked: (v) => _settings.completeFeedbackTier = v,
+      );
+
+  Future<void> _pickPointFeedbackTier() => _pickFeedbackTier(
+        title: '点播增益',
+        current: _settings.pointFeedbackTier,
+        summaryOf: _pointFeedbackSummary,
+        onPicked: (v) => _settings.pointFeedbackTier = v,
+      );
 
   static String _drawCooldownSummary(WeightedDrawCooldown cd) => cd ==
           WeightedDrawCooldown.off

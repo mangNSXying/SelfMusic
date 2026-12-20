@@ -55,8 +55,15 @@ class SongWeightStore {
 
   /// 长期中位进度缓存；`containsKey && value == null` 表示「查过但没有样本」。
   final Map<String, double?> _progressCache = {};
-  final Map<String, ({double factor, bool frozen, int playSec})>
-      _weightRowCache = {};
+  final Map<
+      String,
+      ({
+        double factor,
+        bool frozen,
+        bool favorite,
+        int playSec,
+        PlayCounters counters,
+      })> _weightRowCache = {};
 
   /// 播放统计计数缓存（开播/跳过/完播/点播完播）。
   final Map<String, PlayCounters> _counterCache = {};
@@ -105,8 +112,18 @@ class SongWeightStore {
     _playSecCache[k] = row.playSec;
     _progressCache[k] =
         PlayProgressHistogram.fromJson(row.progressHist).medianPercent;
-    _weightRowCache[k] =
-        (factor: row.factor, frozen: row.frozen, playSec: row.playSec);
+    _weightRowCache[k] = (
+      factor: row.factor,
+      frozen: row.frozen,
+      favorite: row.favorite,
+      playSec: row.playSec,
+      counters: PlayCounters(
+        startCount: row.startCount,
+        skipCount: row.skipCount,
+        completeCount: row.completeCount,
+        manualCompleteCount: row.manualCompleteCount,
+      ),
+    );
     _counterCache[k] = PlayCounters(
       startCount: row.startCount,
       skipCount: row.skipCount,
@@ -321,16 +338,42 @@ class SongWeightStore {
 
   /// 批量读整队抽样权重行（加权抽样用）：缓存优先，缺失才同步回退。
   /// 行内自带 `playSec`（未播增益判定「全库从未播放」用，无需额外一次查询）。
-  Map<String, Map<String, ({double factor, bool frozen, int playSec})>>
-      weightRowsOf(List<Song> songs) {
+  Map<
+      String,
+      Map<
+          String,
+          ({
+            double factor,
+            bool frozen,
+            bool favorite,
+            int playSec,
+            PlayCounters counters,
+          })>> weightRowsOf(List<Song> songs) {
     // 顺带后台预热，下一次切歌/重建即可命中缓存（测试内联时不调度）。
     if (index.supportsBackgroundReads) {
       unawaited(warmWeightRowsOf(songs));
     }
-    final result =
-        <String, Map<String, ({double factor, bool frozen, int playSec})>>{};
+    final result = <
+        String,
+        Map<
+            String,
+            ({
+              double factor,
+              bool frozen,
+              bool favorite,
+              int playSec,
+              PlayCounters counters,
+            })>>{};
     _groupRefs(songs).forEach((key, refs) {
-      final values = <String, ({double factor, bool frozen, int playSec})>{};
+      final values = <
+          String,
+          ({
+            double factor,
+            bool frozen,
+            bool favorite,
+            int playSec,
+            PlayCounters counters,
+          })>{};
       final missing = <String>[];
       for (final ref in refs) {
         final k = _metaKey(key, ref);

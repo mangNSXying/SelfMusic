@@ -242,13 +242,22 @@ void main() {
       expect(cooldown('次数冷却').onTap, isNotNull);
       expect(cooldown('曲数冷却').enabled, isTrue);
       expect(cooldown('曲数冷却').onTap, isNotNull);
+      expect(cooldown('跳过惩罚').enabled, isTrue);
+      expect(cooldown('完播增益').enabled, isTrue);
+      expect(cooldown('点播增益').enabled, isTrue);
 
       await tester.tap(sw);
       await tester.pump();
 
       expect(settings.weightedRandomEnabled, isFalse);
       expect(find.text('随机（不放回）'), findsOneWidget);
-      for (final title in ['次数冷却', '曲数冷却']) {
+      for (final title in [
+        '次数冷却',
+        '曲数冷却',
+        '跳过惩罚',
+        '完播增益',
+        '点播增益',
+      ]) {
         final tile = cooldown(title);
         expect(tile.enabled, isFalse, reason: '$title 应置灰');
         expect(tile.onTap, isNull, reason: '$title 不可点击');

@@ -1687,14 +1687,29 @@ class LocalIndex {
     }
   }
 
-  /// 抽样权重行 + `play_sec`（未播增益判定用）：与 [playWeightRowsOf] 同一条 SQL
-  /// 多取一列，一次 IN 拿到「factor / frozen / 是否从未播放」。
-  Map<String, ({double factor, bool frozen, int playSec})>
-      playWeightStateRowsOf(String sourceKey, Iterable<String> refs) =>
-          playWeightStateRowsOfDb(_db!, sourceKey, refs);
+  /// 抽样权重行 + `play_sec` / 收藏 / 播放统计计数（未播增益 + 表现调权共用）。
+  Map<
+      String,
+      ({
+        double factor,
+        bool frozen,
+        bool favorite,
+        int playSec,
+        PlayCounters counters,
+      })> playWeightStateRowsOf(
+          String sourceKey, Iterable<String> refs) =>
+      playWeightStateRowsOfDb(_db!, sourceKey, refs);
 
-  Future<Map<String, ({double factor, bool frozen, int playSec})>>
-      playWeightStateRowsOfAsync(
+  Future<
+      Map<
+          String,
+          ({
+            double factor,
+            bool frozen,
+            bool favorite,
+            int playSec,
+            PlayCounters counters,
+          })>> playWeightStateRowsOfAsync(
           String sourceKey, Iterable<String> refs) async {
     final list = refs.toSet().toList();
     final path = _dbPath;
@@ -3056,8 +3071,17 @@ class LocalIndex {
         for (final s in songs) {
           (refsBySource[s.sourceKey] ??= <String>[]).add(s.sourceRef);
         }
-        final playStates =
-            <String, Map<String, ({double factor, bool frozen, int playSec})>>{
+        final playStates = <
+            String,
+            Map<
+                String,
+                ({
+                  double factor,
+                  bool frozen,
+                  bool favorite,
+                  int playSec,
+                  PlayCounters counters,
+                })>>{
           for (final e in refsBySource.entries)
             e.key: playWeightStateRowsOfDb(db, e.key, e.value),
         };

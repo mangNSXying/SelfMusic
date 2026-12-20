@@ -70,13 +70,29 @@ class IndexReadWorker {
       await _request(path, 'playWeightRows', sourceKey, refs.toSet().toList())
           as Map<String, ({double factor, bool frozen})>;
 
-  /// 抽样权重行 + `play_sec`（未播增益判定用）。
-  Future<Map<String, ({double factor, bool frozen, int playSec})>>
-      playWeightStateRows(
-              String path, String sourceKey, Iterable<String> refs) async =>
-          await _request(
-                  path, 'playWeightStateRows', sourceKey, refs.toSet().toList())
-              as Map<String, ({double factor, bool frozen, int playSec})>;
+  /// 抽样权重行 + `play_sec` / 收藏 / 播放统计计数（未播增益 + 表现调权共用）。
+  Future<
+      Map<
+          String,
+          ({
+            double factor,
+            bool frozen,
+            bool favorite,
+            int playSec,
+            PlayCounters counters,
+          })>> playWeightStateRows(
+          String path, String sourceKey, Iterable<String> refs) async =>
+      await _request(
+              path, 'playWeightStateRows', sourceKey, refs.toSet().toList())
+          as Map<
+              String,
+              ({
+                double factor,
+                bool frozen,
+                bool favorite,
+                int playSec,
+                PlayCounters counters,
+              })>;
 
   Future<Object?> _request(
       String path, String op, String sourceKey, List<String> refs) async {

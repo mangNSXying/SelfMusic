@@ -1244,6 +1244,14 @@ tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）
 
 实现要点：`play_sec` 随抽样权重行一起批量取回（`playWeightStateRowsOf`，与 `playWeightRowsOf` 同一条 SQL 多取一列），**不要**再另起一次 `playSecsOf` 查询——那是每步抽样多一轮 IN。同样只在抽样侧即时计算：不落库、不改 `play_meta`、服务端零改动、列表「权重」排序不受影响。
 
+**表现调权**（设置 → 播放·随机权重：`skip_feedback_tier` / `complete_feedback_tier` / `point_feedback_tier`，各自 `关/弱/正常/强`，默认全关；纯函数 `WeightFeedback.evaluate`）：
+- 样本闸门 `start_count ≥ 5`，不足视为中性；`frozen` 恒 0.1 跳过；`favorite` 豁免跳过惩罚/上限锁（保留正增益）。
+- 每条规则内部固定三阶阈值，档位只改该阶梯的力度（不移动阈值），同一规则取最高命中阶：
+  - 跳过：`skipRate ≥ 40/60/80%` → 正常档负增益 `0.90/0.75/0.60` + 上限锁 `1.00/0.80/0.60`（弱 `0.95/0.85/0.75` + `1.10/0.90/0.70`，强 `0.85/0.65/0.50` + `0.90/0.70/0.50`）。
+  - 完播：`completeRate` 与 `netCompleteRate` 同时达 `70+60% / 80+75% / 90+90%` → 正常档 `1.10/1.15/1.20`（弱 `1.05/1.10/1.15`，强 `1.15/1.25/1.30`）。
+  - 点播：`pointRate ≥ 30/50/80%` → 正常档 `1.10/1.20/1.30`（弱 `1.05/1.15/1.20`，强 `1.15/1.25/1.40`）。
+- 正增益 = `min(1.40, 完播增益 × 点播增益)`；`effective = clamp(boost(factor) × 时长曲线 × 正增益 × 跳过负增益, 0.5, 1.5)`，命中跳过阶梯最后再 `min(effective, 跳过上限锁)`。权重行同时带 `favorite` 与四项计数（`playWeightStateRowsOf` 同一条 SQL 取回，不新增轮次查询）；冷却仍按原存储 `factor` 分档，不受表现调权影响。
+
 事件规则（后端 `SyncService` 与本地 `db_writer` 严格镜像同一语义，事件经 `song.complete_manual` 等同步）：
 
 | 事件 | 触发 | 效果 |
