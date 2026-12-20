@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/local/local_index.dart';
 import '../../layout/screen_metrics.dart';
+import '../../models/play_stat_metric.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../utils/play_progress.dart';
 import '../../utils/play_stats.dart';
@@ -14,12 +15,18 @@ import '../../widgets/table_mode_toggle.dart';
 import 'detail_shared.dart';
 import '../../theme/app_spacing.dart';
 
-/// 歌曲信息 → 播放数据详情：全部有效歌曲的播放次数、播放时长与长期中位进度。
-///
-/// 口径：次数 = play_sec / 歌曲时长（见 [playCountOf]），未知时长按 0 次；
-/// 长期中位进度为全历史本轮进度直方图的中位数（见 [PlayProgressHistogram]）。
-/// 数据入场走后台 isolate（[DetailDataLoader]），宽屏用可拖拽列宽的分页表格
-/// （[ResizablePaginatedTable]），窄屏用卡片。
+/// 播放数据详情展示的指标（按统一顺序剔除不在此页的权重/歌曲时长）。
+final List<PlayStatMetric> _detailMetrics = [
+  for (final m in PlayStatMetric.values)
+    if (m != PlayStatMetric.weight && m != PlayStatMetric.duration) m,
+];
+const int _detailStatsStart = 2;
+final int _detailSourceColumn = _detailStatsStart + _detailMetrics.length;
+int _detailColumnOf(PlayStatMetric m) =>
+    _detailStatsStart + _detailMetrics.indexOf(m);
+
+/// 歌曲信息 → 播放数据详情：全部有效歌曲的播放统计、排序与筛选。
+
 class PlayDetailScreen extends StatefulWidget {
   const PlayDetailScreen({super.key});
 
@@ -34,30 +41,48 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
   String _query = '';
   bool _onlyWithPlay = false;
 
-  /// 0=歌曲名，1=歌手，2=播放次数，3=播放时长，4=长期中位进度，5=开播次数，
-  /// 6=跳过率，7=完播率，8=点播率，9=净完播率，10=播放源。
-  int _sortColumn = 2;
+  /// 0=歌曲名，1=歌手，中间按 [_detailMetrics] 统一顺序，末尾为播放源。
+  int _sortColumn = _detailColumnOf(PlayStatMetric.playCount);
   bool _ascending = false;
   final _searchCtrl = TextEditingController();
 
-  static bool _numericColumn(int column) => column >= 2 && column <= 9;
+  static bool _numericColumn(int column) =>
+      column >= _detailStatsStart && column < _detailSourceColumn;
 
-  static const _sortOptions = <(int, String)>[
+  static final List<(int, String)> _sortOptions = [
     (0, '歌曲名'),
     (1, '歌手'),
-    (2, '次数'),
-    (3, '时长'),
-    (4, '长期中位进度'),
-    (5, '开播次数'),
-    (6, '跳过率'),
-    (7, '完播率'),
-    (8, '点播率'),
-    (9, '净完播率'),
-    (10, '源'),
+    for (var i = 0; i < _detailMetrics.length; i++)
+      (_detailStatsStart + i, _detailMetrics[i].shortLabel),
+    (_detailSourceColumn, '源'),
   ];
 
-  static const List<TableColumnSpec> _columns = [
-    TableColumnSpec(
+  static TableColumnSpec _statColumn(PlayStatMetric m) {
+    final (id, defaultWeight, minWeight, minWidth) = switch (m) {
+      PlayStatMetric.startCount => ('start_count', 95.0, 46.0, 86.0),
+      PlayStatMetric.playCount => ('count', 110.0, 50.0, 88.0),
+      PlayStatMetric.playTime => ('play_time', 110.0, 50.0, 96.0),
+      PlayStatMetric.progress => ('median', 120.0, 50.0, 110.0),
+      PlayStatMetric.skipRate => ('skip_rate', 88.0, 44.0, 76.0),
+      PlayStatMetric.completeRate => ('complete_rate', 88.0, 44.0, 76.0),
+      PlayStatMetric.pointRate => ('point_rate', 88.0, 44.0, 76.0),
+      PlayStatMetric.netCompleteRate => ('net_complete_rate', 96.0, 46.0, 82.0),
+      _ => ('stat', 100.0, 50.0, 80.0),
+    };
+    return TableColumnSpec(
+      id: id,
+      label: m.detailLabel,
+      defaultWeight: defaultWeight,
+      minWeight: minWeight,
+      minWidth: minWidth,
+      rightPadding: 16,
+      align: TextAlign.right,
+      sortable: true,
+    );
+  }
+
+  static final List<TableColumnSpec> _columns = [
+    const TableColumnSpec(
         id: 'title',
         label: '歌曲名',
         defaultWeight: 220,
@@ -65,7 +90,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
         minWidth: 160,
         rightPadding: 16,
         sortable: true),
-    TableColumnSpec(
+    const TableColumnSpec(
         id: 'artist',
         label: '歌手',
         defaultWeight: 160,
@@ -73,79 +98,8 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
         minWidth: 100,
         rightPadding: 16,
         sortable: true),
-    TableColumnSpec(
-        id: 'count',
-        label: '播放次数',
-        defaultWeight: 110,
-        minWeight: 50,
-        minWidth: 88,
-        rightPadding: 16,
-        align: TextAlign.right,
-        sortable: true),
-    TableColumnSpec(
-        id: 'play_time',
-        label: '播放时长',
-        defaultWeight: 110,
-        minWeight: 50,
-        minWidth: 96,
-        rightPadding: 16,
-        align: TextAlign.right,
-        sortable: true),
-    TableColumnSpec(
-        id: 'median',
-        label: '长期中位进度',
-        defaultWeight: 120,
-        minWeight: 50,
-        minWidth: 110,
-        rightPadding: 16,
-        align: TextAlign.right,
-        sortable: true),
-    TableColumnSpec(
-        id: 'start_count',
-        label: '开播次数',
-        defaultWeight: 95,
-        minWeight: 46,
-        minWidth: 86,
-        rightPadding: 16,
-        align: TextAlign.right,
-        sortable: true),
-    TableColumnSpec(
-        id: 'skip_rate',
-        label: '跳过率',
-        defaultWeight: 88,
-        minWeight: 44,
-        minWidth: 76,
-        rightPadding: 16,
-        align: TextAlign.right,
-        sortable: true),
-    TableColumnSpec(
-        id: 'complete_rate',
-        label: '完播率',
-        defaultWeight: 88,
-        minWeight: 44,
-        minWidth: 76,
-        rightPadding: 16,
-        align: TextAlign.right,
-        sortable: true),
-    TableColumnSpec(
-        id: 'point_rate',
-        label: '点播率',
-        defaultWeight: 88,
-        minWeight: 44,
-        minWidth: 76,
-        rightPadding: 16,
-        align: TextAlign.right,
-        sortable: true),
-    TableColumnSpec(
-        id: 'net_complete_rate',
-        label: '净完播率',
-        defaultWeight: 96,
-        minWeight: 46,
-        minWidth: 82,
-        rightPadding: 16,
-        align: TextAlign.right,
-        sortable: true),
-    TableColumnSpec(
+    for (final m in _detailMetrics) _statColumn(m),
+    const TableColumnSpec(
         id: 'source',
         label: '播放源',
         defaultWeight: 160,
@@ -224,6 +178,38 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
     return r.playSec / d;
   }
 
+  static String _metricText(PlayDetailRow r, PlayStatMetric m) =>
+      switch (m) {
+        PlayStatMetric.startCount => startCountLabel(r.startCount),
+        PlayStatMetric.playCount => playCountLabel(r.playSec, r.duration),
+        PlayStatMetric.playTime => playSecLabel(r.playSec),
+        PlayStatMetric.progress => formatMedianProgress(r.medianPercent),
+        PlayStatMetric.skipRate => playRateLabel(r.counters.skipRate),
+        PlayStatMetric.completeRate => playRateLabel(r.counters.completeRate),
+        PlayStatMetric.pointRate => playRateLabel(r.counters.pointRate),
+        PlayStatMetric.netCompleteRate =>
+          playRateLabel(r.counters.netCompleteRate),
+        _ => '—',
+      };
+
+  static num _metricSortValue(PlayDetailRow r, PlayStatMetric m) =>
+      switch (m) {
+        PlayStatMetric.startCount => r.startCount,
+        PlayStatMetric.playCount => _countOf(r),
+        PlayStatMetric.playTime => r.playSec,
+        PlayStatMetric.progress =>
+          r.medianPercent ?? double.negativeInfinity,
+        PlayStatMetric.skipRate =>
+          r.counters.skipRate ?? double.negativeInfinity,
+        PlayStatMetric.completeRate =>
+          r.counters.completeRate ?? double.negativeInfinity,
+        PlayStatMetric.pointRate =>
+          r.counters.pointRate ?? double.negativeInfinity,
+        PlayStatMetric.netCompleteRate =>
+          r.counters.netCompleteRate ?? double.negativeInfinity,
+        _ => 0,
+      };
+
   @override
   Widget build(BuildContext context) {
     final all = _loader.data;
@@ -251,86 +237,24 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
 
     int cmp(PlayDetailRow a, PlayDetailRow b) {
       int c;
-      switch (_sortColumn) {
-        case 0:
-          c = zhDisplay(a.title)
-              .toLowerCase()
-              .compareTo(zhDisplay(b.title).toLowerCase());
-          break;
-        case 1:
-          c = zhDisplay(a.artist ?? '')
-              .toLowerCase()
-              .compareTo(zhDisplay(b.artist ?? '').toLowerCase());
-          if (c == 0) {
-            c = zhDisplay(a.title)
-                .toLowerCase()
-                .compareTo(zhDisplay(b.title).toLowerCase());
-          }
-          break;
-        case 2:
-          c = _countOf(a).compareTo(_countOf(b));
-          if (c == 0) c = a.playSec.compareTo(b.playSec);
-          if (c == 0) {
-            c = zhDisplay(a.title)
-                .toLowerCase()
-                .compareTo(zhDisplay(b.title).toLowerCase());
-          }
-          break;
-        case 3:
-          c = a.playSec.compareTo(b.playSec);
-          if (c == 0) c = _countOf(a).compareTo(_countOf(b));
-          if (c == 0) {
-            c = zhDisplay(a.title)
-                .toLowerCase()
-                .compareTo(zhDisplay(b.title).toLowerCase());
-          }
-          break;
-        case 4:
-          c = (a.medianPercent ?? -1).compareTo(b.medianPercent ?? -1);
-          if (c == 0) {
-            c = zhDisplay(a.title)
-                .toLowerCase()
-                .compareTo(zhDisplay(b.title).toLowerCase());
-          }
-          break;
-        case 5:
-          c = a.startCount.compareTo(b.startCount);
-          if (c == 0) {
-            c = zhDisplay(a.title)
-                .toLowerCase()
-                .compareTo(zhDisplay(b.title).toLowerCase());
-          }
-          break;
-        case 6:
-        case 7:
-        case 8:
-        case 9:
-          num valueOf(PlayDetailRow r) {
-            final c = r.counters;
-            return switch (_sortColumn) {
-              6 => c.skipRate ?? double.negativeInfinity,
-              7 => c.completeRate ?? double.negativeInfinity,
-              8 => c.pointRate ?? double.negativeInfinity,
-              _ => c.netCompleteRate ?? double.negativeInfinity,
-            };
-          }
-
-          c = valueOf(a).compareTo(valueOf(b));
-          if (c == 0) {
-            c = zhDisplay(a.title)
-                .toLowerCase()
-                .compareTo(zhDisplay(b.title).toLowerCase());
-          }
-          break;
-        case 10:
-        default:
-          c = a.sourceKey.toLowerCase().compareTo(b.sourceKey.toLowerCase());
-          if (c == 0) {
-            c = zhDisplay(a.title)
-                .toLowerCase()
-                .compareTo(zhDisplay(b.title).toLowerCase());
-          }
-          break;
+      if (_sortColumn == 0) {
+        c = zhDisplay(a.title)
+            .toLowerCase()
+            .compareTo(zhDisplay(b.title).toLowerCase());
+      } else if (_sortColumn == 1) {
+        c = zhDisplay(a.artist ?? '')
+            .toLowerCase()
+            .compareTo(zhDisplay(b.artist ?? '').toLowerCase());
+      } else if (_sortColumn == _detailSourceColumn) {
+        c = a.sourceKey.toLowerCase().compareTo(b.sourceKey.toLowerCase());
+      } else {
+        final m = _detailMetrics[_sortColumn - _detailStatsStart];
+        c = _metricSortValue(a, m).compareTo(_metricSortValue(b, m));
+      }
+      if (c == 0 && _sortColumn != 0) {
+        c = zhDisplay(a.title)
+            .toLowerCase()
+            .compareTo(zhDisplay(b.title).toLowerCase());
       }
       return _ascending ? c : -c;
     }
@@ -383,7 +307,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
     );
   }
 
-  /// 宽屏分页表格：列序 歌名、歌手、播放次数、播放时长、长期中位进度、播放源。
+  /// 宽屏分页表格：列序 歌名/歌手 → 统一播放指标顺序 → 播放源。
   ///
   /// 只构建当前页若干行；表头列宽可拖拽（与歌曲表共用同一套表头核心）。
   Widget _wideTable(List<PlayDetailRow> rows) {
@@ -412,20 +336,11 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
           textAlign: align,
           style: base,
         );
-    return switch (column) {
-      0 => text(zhDisplay(r.title)),
-      1 => text(zhDisplay(r.artist ?? '')),
-      2 => text(playCountLabel(r.playSec, r.duration), align: TextAlign.right),
-      3 => text(playSecLabel(r.playSec), align: TextAlign.right),
-      4 => text(formatMedianProgress(r.medianPercent), align: TextAlign.right),
-      5 => text(startCountLabel(r.startCount), align: TextAlign.right),
-      6 => text(playRateLabel(r.counters.skipRate), align: TextAlign.right),
-      7 => text(playRateLabel(r.counters.completeRate), align: TextAlign.right),
-      8 => text(playRateLabel(r.counters.pointRate), align: TextAlign.right),
-      9 => text(playRateLabel(r.counters.netCompleteRate),
-          align: TextAlign.right),
-      _ => text(r.sourceKey),
-    };
+    if (column == 0) return text(zhDisplay(r.title));
+    if (column == 1) return text(zhDisplay(r.artist ?? ''));
+    if (column == _detailSourceColumn) return text(r.sourceKey);
+    final metric = _detailMetrics[column - _detailStatsStart];
+    return text(_metricText(r, metric), align: TextAlign.right);
   }
 
   /// 窄屏卡片：复用元数据详情页的 `Card + ExpansionTile` 样式。
@@ -469,14 +384,8 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
               ),
             ),
             children: [
-              _infoLine('播放次数', playCountLabel(r.playSec, r.duration)),
-              _infoLine('播放时长', playSecLabel(r.playSec)),
-              _infoLine('长期中位进度', formatMedianProgress(r.medianPercent)),
-              _infoLine('开播次数', startCountLabel(r.startCount)),
-              _infoLine('跳过率', playRateLabel(r.counters.skipRate)),
-              _infoLine('完播率', playRateLabel(r.counters.completeRate)),
-              _infoLine('点播率', playRateLabel(r.counters.pointRate)),
-              _infoLine('净完播率', playRateLabel(r.counters.netCompleteRate)),
+              for (final m in _detailMetrics)
+                _infoLine(m.detailLabel, _metricText(r, m)),
               _infoLine('播放源', r.sourceKey),
               _infoLine(
                   '歌曲时长',

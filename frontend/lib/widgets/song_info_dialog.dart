@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../data/local/app_settings.dart';
+import '../models/play_stat_metric.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
@@ -415,18 +416,26 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
         _ro('大小', SongRowView.sizeTextOf(song)!),
     ];
 
+    String statText(PlayStatMetric m) => switch (m) {
+          PlayStatMetric.weight =>
+            direct.weight.effectiveFactorOf(song).toStringAsFixed(1),
+          PlayStatMetric.startCount => startCountLabel(counters.startCount),
+          PlayStatMetric.playCount => playCountLabel(playSec, song.duration),
+          PlayStatMetric.playTime => playSecLabel(playSec),
+          PlayStatMetric.progress => formatMedianProgress(
+              direct.weight.medianProgressPercentOf(song)),
+          PlayStatMetric.skipRate => playRateLabel(counters.skipRate),
+          PlayStatMetric.completeRate => playRateLabel(counters.completeRate),
+          PlayStatMetric.pointRate => playRateLabel(counters.pointRate),
+          PlayStatMetric.netCompleteRate =>
+            playRateLabel(counters.netCompleteRate),
+          PlayStatMetric.duration => '—',
+        };
     final stats = <Widget>[
-      if (song.isDirect)
-        _ro('权重', direct.weight.effectiveFactorOf(song).toStringAsFixed(1)),
-      _ro('播放次数', playCountLabel(playSec, song.duration)),
-      _ro('播放时长', playSecLabel(playSec)),
-      _ro('中位进度',
-          formatMedianProgress(direct.weight.medianProgressPercentOf(song))),
-      _ro('开播次数', startCountLabel(counters.startCount)),
-      _ro('跳过率', playRateLabel(counters.skipRate)),
-      _ro('完播率', playRateLabel(counters.completeRate)),
-      _ro('点播率', playRateLabel(counters.pointRate)),
-      _ro('净完播率', playRateLabel(counters.netCompleteRate)),
+      for (final metric in PlayStatMetric.values)
+        if (metric != PlayStatMetric.duration &&
+            (metric != PlayStatMetric.weight || song.isDirect))
+          _ro(metric.label, statText(metric)),
     ];
 
     final source = <Widget>[

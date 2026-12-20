@@ -57,7 +57,7 @@ class CollectionFilterButton extends StatelessWidget {
       menuPosition: PopupMenuPosition.under,
       onSelected: (action) => _selected(context, action),
       itemBuilder: (context) => [
-        for (final metric in CollectionFilterMetric.values)
+        for (final metric in orderedFilterMetrics)
           PopupMenuItem<_FilterAction>(
             value: _FilterAction.of(metric),
             height: 46,

@@ -1,4 +1,5 @@
 import '../models/collection_stats.dart';
+import '../models/play_stat_metric.dart';
 import '../models/song.dart';
 import 'enum_parse.dart';
 import 'play_stats.dart';
@@ -23,27 +24,48 @@ enum CollectionSort {
   albumDesc,
   weightAsc,
   weightDesc,
-  playTimeAsc,
-  playTimeDesc,
-  playCountAsc,
-  playCountDesc,
   durationAsc,
   durationDesc,
-  progressAsc,
-  progressDesc,
   startCountAsc,
   startCountDesc,
+  playCountAsc,
+  playCountDesc,
+  playTimeAsc,
+  playTimeDesc,
   skipRateAsc,
   skipRateDesc,
   completeRateAsc,
   completeRateDesc,
-  pointRateAsc,
-  pointRateDesc,
   netCompleteRateAsc,
   netCompleteRateDesc,
+  progressAsc,
+  progressDesc,
+  pointRateAsc,
+  pointRateDesc,
   countAsc,
   countDesc,
 }
+
+/// 统一播放指标顺序 → 升序排序字段。
+extension PlayStatMetricSort on PlayStatMetric {
+  CollectionSort get sortAsc => switch (this) {
+        PlayStatMetric.weight => CollectionSort.weightAsc,
+        PlayStatMetric.startCount => CollectionSort.startCountAsc,
+        PlayStatMetric.playCount => CollectionSort.playCountAsc,
+        PlayStatMetric.playTime => CollectionSort.playTimeAsc,
+        PlayStatMetric.progress => CollectionSort.progressAsc,
+        PlayStatMetric.skipRate => CollectionSort.skipRateAsc,
+        PlayStatMetric.completeRate => CollectionSort.completeRateAsc,
+        PlayStatMetric.pointRate => CollectionSort.pointRateAsc,
+        PlayStatMetric.netCompleteRate => CollectionSort.netCompleteRateAsc,
+        PlayStatMetric.duration => CollectionSort.durationAsc,
+      };
+}
+
+/// 播放指标统一排序字段（升序代表项），排序菜单直接按此顺序生成。
+final List<CollectionSort> playStatSortFieldsAsc = [
+  for (final m in PlayStatMetric.values) m.sortAsc,
+];
 
 /// 排序菜单的可用范围（不同内容页能排的字段不同）。
 enum SortScope {

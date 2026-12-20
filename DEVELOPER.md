@@ -1276,6 +1276,8 @@ tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）
 
 **播放统计计数与比率**：`start_count`（正常开播）、`skip_count`（`<30%` 离开；加载失败跳歌不记）、`complete_count`（`>95%` 自然完播）、`manual_complete_count`（点播/「下一首播放」自然完播）四项原始计数落 `play_meta` / `song_states`；派生比率不落库：跳过率=`skip_count/start_count`、完播率=`complete_count/start_count`、点播率=`manual_complete_count/start_count`、净完播率=`(complete_count-skip_count)/start_count`（百分比 0~100；净完播率可为负；`start_count=0` 时均为 null）。开播只在加载成功且真正起播时记一次（同轮暂停恢复/恢复重载/预载不计，失败跳歌不记）；排序/筛选/专辑歌手组内中位与「播放时长/中位进度」同口径接入。权重影响留待后续版本。
 
+**播放指标统一顺序**：展示/筛选/排序顺序的唯一来源是 `frontend/lib/models/play_stat_metric.dart` 的 `PlayStatMetric`：`时长 → 权重 → 开播次数 → 播放次数 → 播放时长 → 跳过率 → 完播率 → 净完播率 → 中位进度 → 点播率`。筛选菜单/并列顺序（`orderedFilterMetrics`）、排序菜单字段（`playStatSortFieldsAsc`）、播放数据详情列/卡片与歌曲信息统计行都直接按该枚举派生，不再各页手写顺序。
+
 **深层列表**（`data/deep_list.dart`，隐藏能力）：锚定列表的「仅可修改末尾值」有界历史栈，容量 = 该列表歌曲总数。手动点播一律替换末尾（不增长）；自动推进（自然播完 / 失败跳歌 / 随机抽样）才推入末尾（超容量视为播完一轮，清空后从当前曲重来）；「上一首」弹出末尾。队列面板形态恒为「深层 ‖ 基座续播段」。不影响「下一首」语义——未来播放顺序仍由队列与随机算法决定；普通随机直接把深层列表当作本轮已播集合（池 = 基座 - 深层）。顺序模式播到队尾则深层清零、从头播放；非锚定普通队列仍收尾停止。
 
 > **写路径**：调权 / 收藏不是「先算再存」，而是由 `applyWeightEvent` 等 op 在**写连接的单个事务内**完成读改写并同时入 `weight_outbox`（见「[客户端同步与缓存批处理](#客户端同步与缓存批处理)」）。

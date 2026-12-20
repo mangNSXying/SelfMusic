@@ -116,8 +116,8 @@ void main() {
     // 默认排序行无按钮；其余 13 行各一个升序箭头。
     final up = find.byIcon(Icons.arrow_upward);
     expect(up, findsNWidgets(13));
-    // 「播放时长」是第 5 个字段（下标 4）。
-    await tester.tap(up.at(4));
+    // 统一顺序下「播放时长」是第 8 个字段（下标 7）。
+    await tester.tap(up.at(7));
     await tester.pumpAndSettle();
     expect(picked, CollectionSort.playTimeAsc);
   });

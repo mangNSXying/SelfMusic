@@ -2,21 +2,47 @@ import 'dart:convert';
 
 import '../utils/play_stats.dart';
 import 'collection_stats.dart';
+import 'play_stat_metric.dart';
 import 'song.dart';
 
 /// 专辑 / 歌手页的筛选指标（按组内歌曲统计中位数过滤）。
+///
+/// 声明顺序与 [PlayStatMetric] 统一顺序一致；菜单/范围排序都走
+/// [orderedFilterMetrics]（由统一清单派生），不依赖枚举本身顺序。
 enum CollectionFilterMetric {
-  weight,
-  playTime,
-  playCount,
   duration,
-  progress,
+  weight,
   startCount,
+  playCount,
+  playTime,
   skipRate,
   completeRate,
-  pointRate,
   netCompleteRate,
+  progress,
+  pointRate,
 }
+
+/// 统一播放指标顺序 → 筛选指标的映射。
+extension PlayStatMetricFilter on PlayStatMetric {
+  CollectionFilterMetric get filterMetric => switch (this) {
+        PlayStatMetric.weight => CollectionFilterMetric.weight,
+        PlayStatMetric.startCount => CollectionFilterMetric.startCount,
+        PlayStatMetric.playCount => CollectionFilterMetric.playCount,
+        PlayStatMetric.playTime => CollectionFilterMetric.playTime,
+        PlayStatMetric.progress => CollectionFilterMetric.progress,
+        PlayStatMetric.skipRate => CollectionFilterMetric.skipRate,
+        PlayStatMetric.completeRate => CollectionFilterMetric.completeRate,
+        PlayStatMetric.pointRate => CollectionFilterMetric.pointRate,
+        PlayStatMetric.netCompleteRate =>
+          CollectionFilterMetric.netCompleteRate,
+        PlayStatMetric.duration => CollectionFilterMetric.duration,
+      };
+}
+
+/// 所有筛选指标的固定展示/序列化顺序（直接派生自 [PlayStatMetric]）。
+final List<CollectionFilterMetric> orderedFilterMetrics = [
+  for (final m in PlayStatMetric.values) m.filterMetric,
+];
 
 /// 单个指标的中位统计区间（闭区间）。
 class CollectionFilterRange {
@@ -109,7 +135,7 @@ class CollectionFilter {
       for (final r in ranges) r.metric: r,
     };
     return [
-      for (final m in CollectionFilterMetric.values)
+      for (final m in orderedFilterMetrics)
         if (map[m] != null) map[m]!,
     ];
   }
