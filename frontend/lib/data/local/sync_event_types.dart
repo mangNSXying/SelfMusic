@@ -6,6 +6,8 @@ abstract final class SyncEventTypes {
   // 权重事件（服务端事件重算，两设备并发不互抹）
   static const songComplete = 'song.complete';
   static const songSkipped = 'song.skip';
+  /// 正常开播（加载成功后真正开始播放）：只累加开播次数，不改权重/streak。
+  static const songStart = 'song.start';
 
   /// 手动点播后自然完播（改进.txt 功能7）：权重直接 +0.1 一档并清空双 streak。
   static const songCompleteManual = 'song.complete_manual';

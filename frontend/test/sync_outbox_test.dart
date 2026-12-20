@@ -304,6 +304,96 @@ void main() {
     index.close();
   });
 
+  test('pull 歌曲快照带播放计数；空/旧快照保持本地，单调不回退', () async {
+    final index = await _openIndex();
+    await index.applySongSnapshot(
+      songRef: 'st/c.flac',
+      source: 'webdav',
+      likeStreak: 0,
+      dislikeStreak: 0,
+      factor: 1.0,
+      frozen: false,
+      favorite: false,
+      playSec: 600,
+      startCount: 8,
+      skipCount: 1,
+      completeCount: 6,
+      manualCompleteCount: 4,
+    );
+    var m = index.playMetaOf('server', 'st/c.flac');
+    expect(m.startCount, 8);
+    expect(m.skipCount, 1);
+    expect(m.completeCount, 6);
+    expect(m.manualCompleteCount, 4);
+
+    // 更小的服务端计数不覆盖本地
+    await index.applySongSnapshot(
+      songRef: 'st/c.flac',
+      likeStreak: 0,
+      dislikeStreak: 0,
+      factor: 1.0,
+      frozen: false,
+      favorite: false,
+      startCount: 2,
+      skipCount: 0,
+      completeCount: 1,
+      manualCompleteCount: 0,
+    );
+    m = index.playMetaOf('server', 'st/c.flac');
+    expect(m.startCount, 8);
+    expect(m.completeCount, 6);
+
+    // 旧快照缺这些键 → 本地计数保持
+    await index.applySongSnapshot(
+      songRef: 'st/c.flac',
+      likeStreak: 1,
+      dislikeStreak: 0,
+      factor: 1.0,
+      frozen: false,
+      favorite: false,
+    );
+    m = index.playMetaOf('server', 'st/c.flac');
+    expect(m.startCount, 8);
+    expect(m.manualCompleteCount, 4);
+    expect(m.likeStreak, 1);
+    index.close();
+  });
+
+  test('开播事件 song.start 与计数进入 song.state / 补推', () async {
+    final index = await _openIndex();
+    final w = SongWeightStore(index, serverAvailable: () => true);
+    final s = Song.direct(
+      id: 1,
+      sourceKey: 'webdav:NAS',
+      title: '直连歌',
+      source: 'webdav',
+      sourceRef: '/music/c.mp3',
+      fileSize: 100,
+    );
+    await w.onPlayStarted(s);
+    var pending = await index.pendingOutbox();
+    expect(pending.last.type, SyncEventTypes.songStart);
+    expect(pending.last.payload['source_ref'], s.sourceRef);
+    expect(index.playMetaOf(s.sourceKey, s.sourceRef).startCount, 1);
+
+    await w.addPlaySec(s, 30);
+    expect(await w.syncPlaySec(s, force: true), isTrue);
+    pending = await index.pendingOutbox();
+    final state = pending.lastWhere((e) => e.type == SyncEventTypes.songState);
+    expect(state.payload['start_count'], 1);
+    expect(state.payload['skip_count'], 0);
+    expect(state.payload['complete_count'], 0);
+    expect(state.payload['manual_complete_count'], 0);
+
+    // 仅计数非零的行也进入补推列表。
+    final dirty = index
+        .listDirtyPlayMeta()
+        .where((m) => m.songRef == s.sourceRef)
+        .toList();
+    expect(dirty.single.startCount, 1);
+    index.close();
+  });
+
   test('pull 歌曲快照带 play_sec；累计值只增不减（单调量不被旧值覆盖）', () async {
     final index = await _openIndex();
 

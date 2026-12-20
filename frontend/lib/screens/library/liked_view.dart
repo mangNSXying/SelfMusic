@@ -78,19 +78,22 @@ class _LikedViewState extends State<LikedView>
     final keys = direct.weight.sortKeysOf(searched,
         factors: pref.isWeight || (filter?.usesWeight ?? false),
         playSecs: pref.isPlayStat || (filter?.usesPlaySec ?? false),
-        progresses: pref.isProgress || (filter?.usesProgress ?? false));
+        progresses: pref.isProgress || (filter?.usesProgress ?? false),
+        counters: pref.isCounter || (filter?.usesCounters ?? false));
     final filtered = filter == null
         ? searched
         : searched
             .where((s) => filter.matchesSong(s,
                 factorOf: keys.factorOf,
                 playSecOf: keys.playSecOf,
-                progressOf: keys.progressOf))
+                progressOf: keys.progressOf,
+                countersOf: keys.countersOf))
             .toList();
     final songs = sortSongs(filtered, pref,
         factorOf: keys.factorOf,
         playSecOf: keys.playSecOf,
-        progressOf: keys.progressOf);
+        progressOf: keys.progressOf,
+        countersOf: keys.countersOf);
     _sortedKey = key;
     _sorted = SortedResult(_favAll, songs);
     return _sorted;

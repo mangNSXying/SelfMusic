@@ -174,14 +174,16 @@ class _QueuePageState extends State<QueuePage> {
     final keys = direct.weight.sortKeysOf(queue,
         factors: _sort.isWeight || (filter?.usesWeight ?? false),
         playSecs: _sort.isPlayStat || (filter?.usesPlaySec ?? false),
-        progresses: _sort.isProgress || (filter?.usesProgress ?? false));
+        progresses: _sort.isProgress || (filter?.usesProgress ?? false),
+        counters: _sort.isCounter || (filter?.usesCounters ?? false));
     final matched = <int>[
       for (final i in searched)
         if (filter == null ||
             filter.matchesSong(queue[i],
                 factorOf: keys.factorOf,
                 playSecOf: keys.playSecOf,
-                progressOf: keys.progressOf))
+                progressOf: keys.progressOf,
+                countersOf: keys.countersOf))
           i,
     ];
     if (matched.length < 2 || _sort == CollectionSort.defaultOrder) {
@@ -193,7 +195,8 @@ class _QueuePageState extends State<QueuePage> {
       for (final i in songSortOrder(songs, _sort,
           factorOf: keys.factorOf,
           playSecOf: keys.playSecOf,
-          progressOf: keys.progressOf))
+          progressOf: keys.progressOf,
+          countersOf: keys.countersOf))
         matched[i],
     ];
   }

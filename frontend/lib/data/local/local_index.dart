@@ -1013,7 +1013,7 @@ class LocalIndex {
     });
   }
 
-  /// 权重/收藏事件落库（complete/skip/liked/unfavorite/disliked/reset）。
+  /// 权重/收藏/统计事件落库（start/complete/skip/complete_manual/liked/unfavorite/disliked/reset）。
   ///
   /// 读 streak/factor 与写回必须同在写连接内完成：主连接可能读到尚未提交的旧值，
   /// 连续两次事件（如连续完播）会互相覆盖丢更新。权重上下界由 SongWeightStore
@@ -1062,10 +1062,11 @@ class LocalIndex {
   /// 默认态服务端本就是初值，无需补推。
   List<PlayMetaRow> listDirtyPlayMeta() {
     final rs = _db!.select(
-        'SELECT source_key, song_ref, like_streak, dislike_streak, factor, '
-        'frozen, is_favorite, song_json, play_sec, progress_hist FROM play_meta '
+        'SELECT $kPlayMetaColumns FROM play_meta '
         'WHERE like_streak<>0 OR dislike_streak<>0 OR factor<>1.0 '
-        'OR frozen<>0 OR is_favorite<>0 OR play_sec<>0 OR progress_hist IS NOT NULL');
+        'OR frozen<>0 OR is_favorite<>0 OR play_sec<>0 OR progress_hist IS NOT NULL '
+        'OR start_count<>0 OR skip_count<>0 OR complete_count<>0 '
+        'OR manual_complete_count<>0');
     return [for (final r in rs) playMetaRowFromRow(r)];
   }
 
@@ -1738,6 +1739,27 @@ class LocalIndex {
     }
   }
 
+  /// 批量读播放统计原始计数（开播/跳过/完播/点播完播）；无行歌曲不在结果里。
+  Map<String, PlayCounters> playCountersOf(
+          String sourceKey, Iterable<String> refs) =>
+      playCountersOfDb(_db!, sourceKey, refs);
+
+  Future<Map<String, PlayCounters>> playCountersOfAsync(
+      String sourceKey, Iterable<String> refs) async {
+    final list = refs.toSet().toList();
+    final path = _dbPath;
+    if (list.isEmpty) return const {};
+    if (path == null || IndexReadWorker.instance.inline) {
+      return playCountersOf(sourceKey, list);
+    }
+    try {
+      return await IndexReadWorker.instance
+          .playCounters(path, sourceKey, list);
+    } catch (_) {
+      return playCountersOf(sourceKey, list);
+    }
+  }
+
   /// 批量读长期中位进度（百分比）：解析 `progress_hist`；无样本的歌不在结果里。
   Map<String, double> playProgressPercentsOf(
           String sourceKey, Iterable<String> refs) =>
@@ -1776,7 +1798,11 @@ class LocalIndex {
       bool? frozen,
       bool? favorite,
       String? songJson,
-      int? playSec}) {
+      int? playSec,
+      int? startCount,
+      int? skipCount,
+      int? completeCount,
+      int? manualCompleteCount}) {
     return _writer!.op<void>('upsertPlayMeta', {
       'sourceKey': sourceKey,
       'songRef': songRef,
@@ -1787,6 +1813,10 @@ class LocalIndex {
       'favorite': favorite,
       'songJson': songJson,
       'playSec': playSec,
+      'startCount': startCount,
+      'skipCount': skipCount,
+      'completeCount': completeCount,
+      'manualCompleteCount': manualCompleteCount,
     });
   }
 
@@ -2354,6 +2384,10 @@ class LocalIndex {
     required bool frozen,
     required bool favorite,
     int? playSec,
+    int? startCount,
+    int? skipCount,
+    int? completeCount,
+    int? manualCompleteCount,
   }) {
     return _writer!.op<void>('applySongSnapshot', {
       'songRef': songRef,
@@ -2365,6 +2399,10 @@ class LocalIndex {
       'frozen': frozen,
       'favorite': favorite,
       'playSec': playSec,
+      'startCount': startCount,
+      'skipCount': skipCount,
+      'completeCount': completeCount,
+      'manualCompleteCount': manualCompleteCount,
     });
   }
 
@@ -3027,14 +3065,23 @@ class LocalIndex {
           for (final e in refsBySource.entries)
             e.key: playProgressPercentsOfDb(db, e.key, e.value),
         };
+        final counters = <String, Map<String, PlayCounters>>{
+          for (final e in refsBySource.entries)
+            e.key: playCountersOfDb(db, e.key, e.value),
+        };
         double factorOf(Song s) =>
             playStates[s.sourceKey]?[s.sourceRef]?.factor ?? 1.0;
         int playSecOf(Song s) =>
             playStates[s.sourceKey]?[s.sourceRef]?.playSec ?? 0;
         double? progressOf(Song s) => progress[s.sourceKey]?[s.sourceRef];
+        PlayCounters countersOf(Song s) =>
+            counters[s.sourceKey]?[s.sourceRef] ?? PlayCounters.empty;
         perfPhase('index.snapshot.albumGroups'); // TEMP-PROBE
         final albums = Album.fromSongs(songs,
-            factorOf: factorOf, playSecOf: playSecOf, progressOf: progressOf);
+            factorOf: factorOf,
+            playSecOf: playSecOf,
+            progressOf: progressOf,
+            countersOf: countersOf);
         perfPhase('index.snapshot.artistGroups'); // TEMP-PROBE
         return (
           songs: songs,
@@ -3378,6 +3425,13 @@ class PlayDetailRow {
 
   /// 全历史播放进度中位数；无进度样本为 null。
   final double? medianPercent;
+
+  /// 播放统计原始计数（开播/跳过/完播/点播完播）。
+  final int startCount;
+  final int skipCount;
+  final int completeCount;
+  final int manualCompleteCount;
+
   const PlayDetailRow({
     required this.sourceKey,
     required this.ref,
@@ -3386,7 +3440,18 @@ class PlayDetailRow {
     this.duration,
     required this.playSec,
     this.medianPercent,
+    this.startCount = 0,
+    this.skipCount = 0,
+    this.completeCount = 0,
+    this.manualCompleteCount = 0,
   });
+
+  PlayCounters get counters => PlayCounters(
+        startCount: startCount,
+        skipCount: skipCount,
+        completeCount: completeCount,
+        manualCompleteCount: manualCompleteCount,
+      );
 }
 
 /// 元数据明细行（歌曲信息页用）：见 [LocalIndex.metaDetailRows]。
@@ -3931,7 +3996,11 @@ List<PlayDetailRow> playDetailRowsOf(Database db) {
     SELECT i.source_key AS source_key, i.ref AS ref, i.title AS title,
            i.artist AS artist, i.duration AS duration,
            COALESCE(p.play_sec,0) AS play_sec,
-           p.progress_hist AS progress_hist
+           p.progress_hist AS progress_hist,
+           COALESCE(p.start_count,0) AS start_count,
+           COALESCE(p.skip_count,0) AS skip_count,
+           COALESCE(p.complete_count,0) AS complete_count,
+           COALESCE(p.manual_complete_count,0) AS manual_complete_count
     FROM idx_songs i
     LEFT JOIN play_meta p ON p.source_key=i.source_key AND p.song_ref=i.ref
     WHERE i.missing=0
@@ -3948,6 +4017,11 @@ List<PlayDetailRow> playDetailRowsOf(Database db) {
         playSec: (r['play_sec'] as num?)?.toInt() ?? 0,
         medianPercent:
             PlayProgressHistogram.fromJson(r['progress_hist']).medianPercent,
+        startCount: (r['start_count'] as num?)?.toInt() ?? 0,
+        skipCount: (r['skip_count'] as num?)?.toInt() ?? 0,
+        completeCount: (r['complete_count'] as num?)?.toInt() ?? 0,
+        manualCompleteCount:
+            (r['manual_complete_count'] as num?)?.toInt() ?? 0,
       ),
   ];
 }
@@ -4370,6 +4444,11 @@ Map<String, CollectionStats> identityDisplayMediansOf(Database db,
   final playCounts = <String, List<num>>{};
   final durations = <String, List<num>>{};
   final progresses = <String, List<num>>{};
+  final startCounts = <String, List<num>>{};
+  final skipRates = <String, List<num>>{};
+  final completeRates = <String, List<num>>{};
+  final pointRates = <String, List<num>>{};
+  final netCompleteRates = <String, List<num>>{};
   for (final r in db.select('''
       WITH RECURSIVE up(k, owner) AS (
         SELECT artist_key, artist_key FROM artists
@@ -4380,7 +4459,11 @@ Map<String, CollectionStats> identityDisplayMediansOf(Database db,
              i.duration AS duration,
              COALESCE(p.play_sec, 0) AS play_sec,
              COALESCE(p.factor, 1.0) AS factor,
-             p.progress_hist AS progress_hist
+             p.progress_hist AS progress_hist,
+             COALESCE(p.start_count, 0) AS start_count,
+             COALESCE(p.skip_count, 0) AS skip_count,
+             COALESCE(p.complete_count, 0) AS complete_count,
+             COALESCE(p.manual_complete_count, 0) AS manual_complete_count
       FROM up u
       JOIN artist_song_map m ON m.artist_key=u.owner AND m.role='main'
       JOIN idx_songs i ON i.source_key=m.source_key AND i.ref=m.ref AND i.missing=0
@@ -4397,6 +4480,25 @@ Map<String, CollectionStats> identityDisplayMediansOf(Database db,
     (playCounts[k] ??= <num>[]).add(playCountOf(sec, dur));
     if (dur != null) (durations[k] ??= <num>[]).add(dur);
     if (median != null) (progresses[k] ??= <num>[]).add(median);
+    final counters = PlayCounters(
+      startCount: (r['start_count'] as num).toInt(),
+      skipCount: (r['skip_count'] as num).toInt(),
+      completeCount: (r['complete_count'] as num).toInt(),
+      manualCompleteCount: (r['manual_complete_count'] as num).toInt(),
+    );
+    (startCounts[k] ??= <num>[]).add(counters.startCount);
+    if (counters.skipRate != null) {
+      (skipRates[k] ??= <num>[]).add(counters.skipRate!);
+    }
+    if (counters.completeRate != null) {
+      (completeRates[k] ??= <num>[]).add(counters.completeRate!);
+    }
+    if (counters.pointRate != null) {
+      (pointRates[k] ??= <num>[]).add(counters.pointRate!);
+    }
+    if (counters.netCompleteRate != null) {
+      (netCompleteRates[k] ??= <num>[]).add(counters.netCompleteRate!);
+    }
   }
   return {
     for (final k in weights.keys)
@@ -4406,6 +4508,11 @@ Map<String, CollectionStats> identityDisplayMediansOf(Database db,
         playCounts: playCounts[k],
         durations: durations[k],
         progresses: progresses[k],
+        startCounts: startCounts[k],
+        skipRates: skipRates[k],
+        completeRates: completeRates[k],
+        pointRates: pointRates[k],
+        netCompleteRates: netCompleteRates[k],
       )!,
   };
 }
@@ -4551,11 +4658,20 @@ List<Artist> identityFallbackGroupsOf(Database db,
   final playCounts = <String, List<num>>{};
   final durations = <String, List<num>>{};
   final progresses = <String, List<num>>{};
+  final startCounts = <String, List<num>>{};
+  final skipRates = <String, List<num>>{};
+  final completeRates = <String, List<num>>{};
+  final pointRates = <String, List<num>>{};
+  final netCompleteRates = <String, List<num>>{};
   for (final r in db.select('''
       SELECT s.artist raw, s.duration duration,
              COALESCE(p.play_sec, 0) play_sec,
              COALESCE(p.factor, 1.0) factor,
-             p.progress_hist progress_hist
+             p.progress_hist progress_hist,
+             COALESCE(p.start_count, 0) start_count,
+             COALESCE(p.skip_count, 0) skip_count,
+             COALESCE(p.complete_count, 0) complete_count,
+             COALESCE(p.manual_complete_count, 0) manual_complete_count
       FROM idx_songs s
       LEFT JOIN play_meta p ON p.source_key=s.source_key AND p.song_ref=s.ref
       WHERE s.missing=0 AND s.artist IS NOT NULL AND s.artist<>''
@@ -4573,6 +4689,25 @@ List<Artist> identityFallbackGroupsOf(Database db,
     (playCounts[raw] ??= <num>[]).add(playCountOf(sec, dur));
     if (dur != null) (durations[raw] ??= <num>[]).add(dur);
     if (median != null) (progresses[raw] ??= <num>[]).add(median);
+    final counters = PlayCounters(
+      startCount: (r['start_count'] as num).toInt(),
+      skipCount: (r['skip_count'] as num).toInt(),
+      completeCount: (r['complete_count'] as num).toInt(),
+      manualCompleteCount: (r['manual_complete_count'] as num).toInt(),
+    );
+    (startCounts[raw] ??= <num>[]).add(counters.startCount);
+    if (counters.skipRate != null) {
+      (skipRates[raw] ??= <num>[]).add(counters.skipRate!);
+    }
+    if (counters.completeRate != null) {
+      (completeRates[raw] ??= <num>[]).add(counters.completeRate!);
+    }
+    if (counters.pointRate != null) {
+      (pointRates[raw] ??= <num>[]).add(counters.pointRate!);
+    }
+    if (counters.netCompleteRate != null) {
+      (netCompleteRates[raw] ??= <num>[]).add(counters.netCompleteRate!);
+    }
   }
   return [
     for (final r in rs)
@@ -4587,6 +4722,11 @@ List<Artist> identityFallbackGroupsOf(Database db,
           playCounts: playCounts[r['raw']],
           durations: durations[r['raw']],
           progresses: progresses[r['raw']],
+          startCounts: startCounts[r['raw']],
+          skipRates: skipRates[r['raw']],
+          completeRates: completeRates[r['raw']],
+          pointRates: pointRates[r['raw']],
+          netCompleteRates: netCompleteRates[r['raw']],
         ),
       ),
   ];

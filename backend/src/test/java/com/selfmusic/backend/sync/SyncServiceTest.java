@@ -180,6 +180,28 @@ class SyncServiceTest {
     }
 
     @Test
+    void playCountersAccumulateAndAppearInSnapshot() {
+        SongState s = freshState();
+        ObjectNode empty = mapper.createObjectNode();
+        SyncService.applySongEvent(s, SyncEventTypes.SONG_START, empty);
+        SyncService.applySongEvent(s, SyncEventTypes.SONG_START, empty);
+        SyncService.applySongEvent(s, SyncEventTypes.SONG_SKIP, empty);
+        SyncService.applySongEvent(s, SyncEventTypes.SONG_COMPLETE, empty);
+        SyncService.applySongEvent(s, SyncEventTypes.SONG_COMPLETE_MANUAL, empty);
+        assertEquals(2, s.getStartCount());
+        assertEquals(1, s.getSkipCount());
+        assertEquals(1, s.getCompleteCount());
+        assertEquals(1, s.getManualCompleteCount());
+        Map<String, Object> snap = SyncService.songSnapshot(s);
+        assertEquals(2, snap.get("start_count"));
+        assertEquals(1, snap.get("skip_count"));
+        assertEquals(1, snap.get("complete_count"));
+        assertEquals(1, snap.get("manual_complete_count"));
+        assertEquals(8, SyncService.mergeCount(8, 2));
+        assertEquals(8, SyncService.mergeCount(null, 8));
+    }
+
+    @Test
     void unknownSongEventThrows() {
         SongState s = freshState();
         BizException ex = assertThrows(BizException.class, () ->

@@ -367,4 +367,54 @@ void main() {
       expect(w.metaOf(s).factor, closeTo(1.0, 1e-9));
     });
   });
+
+  group('播放统计计数与比率', () {
+    test('start/skip/complete/complete_manual 累加并派生四项比率', () async {
+      final (index, w) = await _openWeightStore();
+      addTearDown(index.close);
+      final s = _song('cnt.mp3');
+      await w.onPlayStarted(s);
+      await w.onPlayStarted(s);
+      await w.onSkipped(s);
+      await w.onCompleted(s);
+      await w.onCompletedManual(s);
+      final m = index.playMetaOf(s.sourceKey, s.sourceRef);
+      expect(m.startCount, 2);
+      expect(m.skipCount, 1);
+      expect(m.completeCount, 1);
+      expect(m.manualCompleteCount, 1);
+
+      final c = w.playCountersOf(s);
+      expect(c.skipRate, closeTo(50, 1e-9));
+      expect(c.completeRate, closeTo(50, 1e-9));
+      expect(c.pointRate, closeTo(50, 1e-9));
+      expect(c.netCompleteRate, closeTo(0, 1e-9));
+
+      // 无开播：比率为 null。
+      final zero = w.playCountersOf(_song('zero.mp3'));
+      expect(zero.startCount, 0);
+      expect(zero.skipRate, isNull);
+      expect(zero.completeRate, isNull);
+      expect(zero.pointRate, isNull);
+      expect(zero.netCompleteRate, isNull);
+    });
+
+    test('批量计数读取与 sortKeysOf 预取一致', () async {
+      final (index, w) = await _openWeightStore();
+      addTearDown(index.close);
+      final a = _song('a.mp3');
+      final b = _song('b.mp3');
+      await w.onPlayStarted(a);
+      await w.onPlayStarted(a);
+      await w.onSkipped(a);
+      final keys = w.sortKeysOf([a, b], counters: true);
+      expect(keys.startCountOf(a), 2);
+      expect(keys.skipRateOf(a), closeTo(50, 1e-9));
+      expect(keys.startCountOf(b), 0);
+      expect(keys.completeRateOf(b), isNull);
+      final batch = index.playCountersOf(a.sourceKey, ['a.mp3', 'b.mp3']);
+      expect(batch['a.mp3']?.skipCount, 1);
+      expect(batch.containsKey('b.mp3'), isFalse);
+    });
+  });
 }

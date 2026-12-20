@@ -29,7 +29,18 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.filter_alt_outlined));
     await tester.pumpAndSettle();
-    for (final label in ['权重', '播放时长', '播放次数', '时长', '中位进度']) {
+    for (final label in [
+      '权重',
+      '播放时长',
+      '播放次数',
+      '时长',
+      '中位进度',
+      '开播次数',
+      '跳过率',
+      '完播率',
+      '点播率',
+      '净完播率',
+    ]) {
       expect(find.text(label), findsOneWidget, reason: label);
     }
     expect(find.text('1.0–1.2'), findsOneWidget);

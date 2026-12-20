@@ -4,15 +4,17 @@ library;
 import 'package:sqlite3/sqlite3.dart';
 
 import '../../utils/play_progress.dart';
+import '../../utils/play_stats.dart';
 import 'sql_util.dart' as sql_util;
 
 /// 列的**固定顺序**（INSERT 的值顺序与 SELECT 映射共用）。
 const String kPlayMetaColumns =
     'source_key, song_ref, like_streak, dislike_streak, factor, frozen, '
-    'is_favorite, song_json, play_sec, progress_hist';
+    'is_favorite, song_json, play_sec, progress_hist, '
+    'start_count, skip_count, complete_count, manual_complete_count';
 
 const String _kInsertSql =
-    'INSERT INTO play_meta($kPlayMetaColumns) VALUES(?,?,?,?,?,?,?,?,?,?)';
+    'INSERT INTO play_meta($kPlayMetaColumns) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)';
 
 /// 一首歌的播放元数据（权重 / 收藏 / 播放统计）。
 class PlayMetaRow {
@@ -31,6 +33,12 @@ class PlayMetaRow {
   /// 播放进度直方图原始 JSON（至少 101 桶，高进度动态扩展至 1000%）；无样本为 null。
   final String? progressHist;
 
+  /// 播放统计原始计数：开播 / 跳过 / 完播 / 点播完播。
+  final int startCount;
+  final int skipCount;
+  final int completeCount;
+  final int manualCompleteCount;
+
   const PlayMetaRow({
     required this.sourceKey,
     required this.songRef,
@@ -42,6 +50,10 @@ class PlayMetaRow {
     this.songJson,
     this.playSec = 0,
     this.progressHist,
+    this.startCount = 0,
+    this.skipCount = 0,
+    this.completeCount = 0,
+    this.manualCompleteCount = 0,
   });
 
   /// 空行默认值（权重 1.0、无收藏/样本）。
@@ -66,6 +78,10 @@ class PlayMetaRow {
     Object? songJson = _unset,
     int? playSec,
     Object? progressHist = _unset,
+    int? startCount,
+    int? skipCount,
+    int? completeCount,
+    int? manualCompleteCount,
   }) =>
       PlayMetaRow(
         sourceKey: sourceKey,
@@ -81,6 +97,11 @@ class PlayMetaRow {
         progressHist: identical(progressHist, _unset)
             ? this.progressHist
             : progressHist as String?,
+        startCount: startCount ?? this.startCount,
+        skipCount: skipCount ?? this.skipCount,
+        completeCount: completeCount ?? this.completeCount,
+        manualCompleteCount:
+            manualCompleteCount ?? this.manualCompleteCount,
       );
 }
 
@@ -98,6 +119,10 @@ PlayMetaRow playMetaRowFromRow(Row r) => PlayMetaRow(
       songJson: r['song_json'] as String?,
       playSec: (r['play_sec'] as int?) ?? 0,
       progressHist: r['progress_hist'] as String?,
+      startCount: (r['start_count'] as int?) ?? 0,
+      skipCount: (r['skip_count'] as int?) ?? 0,
+      completeCount: (r['complete_count'] as int?) ?? 0,
+      manualCompleteCount: (r['manual_complete_count'] as int?) ?? 0,
     );
 
 /// 读一行；不存在返回默认行（不建行）。
@@ -194,6 +219,31 @@ Map<String, double> playProgressPercentsOfDb(
   return result;
 }
 
+/// 批量读播放统计原始计数（开播/跳过/完播/点播完播）。无行歌曲不出现在结果里。
+Map<String, PlayCounters> playCountersOfDb(
+    Database db, String sourceKey, Iterable<String> refs) {
+  final refsList = refs.toSet().toList();
+  if (refsList.isEmpty) return const {};
+  final result = <String, PlayCounters>{};
+  final rows = sql_util.selectInChunks(
+    db,
+    refsList,
+    leadingArgs: [sourceKey],
+    sql: (ph) => 'SELECT song_ref, start_count, skip_count, complete_count, '
+        'manual_complete_count FROM play_meta '
+        'WHERE source_key=? AND song_ref IN ($ph)',
+  );
+  for (final r in rows) {
+    result[r['song_ref'] as String] = PlayCounters(
+      startCount: (r['start_count'] as int?) ?? 0,
+      skipCount: (r['skip_count'] as int?) ?? 0,
+      completeCount: (r['complete_count'] as int?) ?? 0,
+      manualCompleteCount: (r['manual_complete_count'] as int?) ?? 0,
+    );
+  }
+  return result;
+}
+
 Map<String, ({double factor, bool frozen})> playWeightRowsOfDb(
     Database db, String sourceKey, Iterable<String> refs) {
   final refsList = refs.toSet().toList();
@@ -252,9 +302,13 @@ enum PlayMetaField {
   songJson,
   playSec,
   progressHist,
+  startCount,
+  skipCount,
+  completeCount,
+  manualCompleteCount,
 }
 
-/// Upsert：INSERT 始终写全 10 列（新行与旧默认值一致），冲突时只覆盖
+/// Upsert：INSERT 始终写全 14 列（新行与旧默认值一致），冲突时只覆盖
 /// [update] 指定的列。`songJson` 恒用 COALESCE（null 不覆盖旧值）。
 ///
 /// [addPlaySec] 非空时 `play_sec` 改为增量：`COALESCE(play_meta.play_sec,0)+?`。
@@ -290,6 +344,14 @@ void upsertPlayMetaRow(
         }
       case PlayMetaField.progressHist:
         sets.add('progress_hist=excluded.progress_hist');
+      case PlayMetaField.startCount:
+        sets.add('start_count=excluded.start_count');
+      case PlayMetaField.skipCount:
+        sets.add('skip_count=excluded.skip_count');
+      case PlayMetaField.completeCount:
+        sets.add('complete_count=excluded.complete_count');
+      case PlayMetaField.manualCompleteCount:
+        sets.add('manual_complete_count=excluded.manual_complete_count');
     }
   }
   final conflict = sets.isEmpty
@@ -307,6 +369,10 @@ void upsertPlayMetaRow(
     // 增量模式下新行也要落本次增量（冲突时走 SET 的「旧值 + ?」）。
     addPlaySec ?? row.playSec,
     row.progressHist,
+    row.startCount,
+    row.skipCount,
+    row.completeCount,
+    row.manualCompleteCount,
     ...extraArgs,
   ]);
 }

@@ -35,6 +35,46 @@ String playCountLabel(int playSec, int? durationSec) {
   return c == c.roundToDouble() ? '${c.round()} 次' : '$c 次';
 }
 
+/// 开播 / 跳过 / 完播 / 点播完播四项原始计数（`play_meta` / `song_states` 落库）。
+class PlayCounters {
+  final int startCount;
+  final int skipCount;
+  final int completeCount;
+  final int manualCompleteCount;
+
+  const PlayCounters({
+    this.startCount = 0,
+    this.skipCount = 0,
+    this.completeCount = 0,
+    this.manualCompleteCount = 0,
+  });
+
+  static const empty = PlayCounters();
+
+  /// 比率（百分比 0~100）；开播次数 0 时无分母返回 null。
+  double? _percent(int numerator) =>
+      startCount <= 0 ? null : numerator * 100.0 / startCount;
+
+  double? get skipRate => _percent(skipCount);
+  double? get completeRate => _percent(completeCount);
+  double? get pointRate => _percent(manualCompleteCount);
+
+  /// 净完播率 = 完播率 − 跳过率，可能为负。
+  double? get netCompleteRate =>
+      startCount <= 0 ? null : (completeCount - skipCount) * 100.0 / startCount;
+}
+
+/// 比率展示：整数不带小数点，否则保留 1 位；无数据 `—`。
+String playRateLabel(double? percent) {
+  if (percent == null) return '—';
+  final rounded = (percent * 10).round() / 10;
+  if (rounded == rounded.roundToDouble()) return '${rounded.toInt()}%';
+  return '${rounded.toStringAsFixed(1)}%';
+}
+
+/// 开播次数展示。
+String startCountLabel(int count) => count <= 0 ? '0 次' : '$count 次';
+
 /// 位置流播放中约 200ms 一次 tick。超过该间隔说明采集断档（设备休眠、进程被
 /// 系统挂起/冻结、主线程长时间阻塞）：这段时间的挂钟不可信——设备睡着时
 /// 声音早就停了，定时器也停了，整段挂起时间不能算成播放。

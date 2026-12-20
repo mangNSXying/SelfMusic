@@ -267,6 +267,36 @@ void main() {
     });
   });
 
+  group('播放计数与比率派生', () {
+    test('PlayCounters 四项比率与空分母', () {
+      const c = PlayCounters(
+        startCount: 8,
+        skipCount: 1,
+        completeCount: 6,
+        manualCompleteCount: 4,
+      );
+      expect(c.skipRate, closeTo(12.5, 1e-9));
+      expect(c.completeRate, closeTo(75, 1e-9));
+      expect(c.pointRate, closeTo(50, 1e-9));
+      expect(c.netCompleteRate, closeTo(62.5, 1e-9));
+
+      const zero = PlayCounters();
+      expect(zero.skipRate, isNull);
+      expect(zero.completeRate, isNull);
+      expect(zero.pointRate, isNull);
+      expect(zero.netCompleteRate, isNull);
+    });
+
+    test('比率与开播次数展示', () {
+      expect(playRateLabel(null), '—');
+      expect(playRateLabel(50), '50%');
+      expect(playRateLabel(33.333), '33.3%');
+      expect(playRateLabel(-12.5), '-12.5%');
+      expect(startCountLabel(0), '0 次');
+      expect(startCountLabel(7), '7 次');
+    });
+  });
+
   group('play_state 本轮实播秒数', () {
     test('savePlayState/getPlayState 往返', () async {
       final (index, _) = await _openStore();

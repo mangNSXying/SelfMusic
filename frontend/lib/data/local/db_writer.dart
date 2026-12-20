@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:sqlite3/open.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -836,14 +837,21 @@ void _migrateRef(Database db, String sourceKey, String songRef) {
       (((r['song_json'] as String?)?.isNotEmpty ?? false) ? 2 : 0) +
       (((r['factor'] as num).toDouble() - 1.0).abs() > 0.01 ? 1 : 0);
   var hist = PlayProgressHistogram.empty();
+  var startCount = 0, skipCount = 0, completeCount = 0, manualCompleteCount = 0;
   for (final r in rows) {
     hist = hist.mergeMax(PlayProgressHistogram.fromJson(r['progress_hist']));
     if (score(r) > score(best)) best = r;
+    startCount = math.max(startCount, (r['start_count'] as int?) ?? 0);
+    skipCount = math.max(skipCount, (r['skip_count'] as int?) ?? 0);
+    completeCount = math.max(completeCount, (r['complete_count'] as int?) ?? 0);
+    manualCompleteCount = math.max(
+        manualCompleteCount, (r['manual_complete_count'] as int?) ?? 0);
   }
   db.execute('DELETE FROM play_meta WHERE source_key=? AND song_ref IN ($ph)',
       [sourceKey, ...alts]);
   db.execute(
-      'INSERT OR IGNORE INTO play_meta($kPlayMetaColumns) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      'INSERT OR IGNORE INTO play_meta($kPlayMetaColumns) '
+      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       [
         sourceKey,
         songRef,
@@ -855,6 +863,10 @@ void _migrateRef(Database db, String sourceKey, String songRef) {
         best['song_json'],
         (best['play_sec'] as int?) ?? 0,
         hist.toJsonOrNull(),
+        startCount,
+        skipCount,
+        completeCount,
+        manualCompleteCount,
       ]);
 }
 
@@ -871,6 +883,10 @@ void _opUpsertPlayMeta(Database db, Map<String, dynamic> a) {
   final sj = a['songJson'] as String?;
   final ps = a['playSec'] as int?;
   final ph = a['progressHist'] as String?;
+  final startCount = a['startCount'] as int?;
+  final skipCount = a['skipCount'] as int?;
+  final completeCount = a['completeCount'] as int?;
+  final manualCompleteCount = a['manualCompleteCount'] as int?;
   _migrateRef(db, sourceKey, songRef);
   final cur = _curMeta(db, sourceKey, songRef);
   upsertPlayMetaRow(
@@ -886,6 +902,10 @@ void _opUpsertPlayMeta(Database db, Map<String, dynamic> a) {
       songJson: sj ?? cur.songJson,
       playSec: ps ?? cur.playSec,
       progressHist: ph ?? cur.progressHist,
+      startCount: startCount ?? cur.startCount,
+      skipCount: skipCount ?? cur.skipCount,
+      completeCount: completeCount ?? cur.completeCount,
+      manualCompleteCount: manualCompleteCount ?? cur.manualCompleteCount,
     ),
     update: PlayMetaField.values.toSet(),
   );
@@ -969,8 +989,16 @@ void _opApplyWeightEvent(Database db, Map<String, dynamic> a) {
   var f = cur.factor;
   var frozen = cur.frozen;
   var fav = cur.favorite;
+  var startCount = cur.startCount;
+  var skipCount = cur.skipCount;
+  var completeCount = cur.completeCount;
+  var manualCompleteCount = cur.manualCompleteCount;
   switch (event) {
+    case 'start':
+      startCount = cur.startCount + 1;
+      break;
     case 'complete':
+      completeCount = cur.completeCount + 1;
       ls = cur.likeStreak + 1;
       ds = 0;
       if (!cur.frozen && ls >= 3) {
@@ -986,6 +1014,7 @@ void _opApplyWeightEvent(Database db, Map<String, dynamic> a) {
       }
       break;
     case 'skip':
+      skipCount = cur.skipCount + 1;
       ds = cur.dislikeStreak + 1;
       ls = 0;
       if (!cur.frozen && ds >= 3) {
@@ -996,6 +1025,7 @@ void _opApplyWeightEvent(Database db, Map<String, dynamic> a) {
     case 'complete_manual':
       // 手动点播 / 「下一首播放」自然完播：强制 +0.1 一档并清空双 streak，
       // 不走长期中位/样本闸门；「不喜欢」锁定态只清 streak、不动权重。
+      manualCompleteCount = cur.manualCompleteCount + 1;
       final target = _clampDb(cur.factor + step, minF, maxF);
       ls = 0;
       ds = 0;
@@ -1046,6 +1076,10 @@ void _opApplyWeightEvent(Database db, Map<String, dynamic> a) {
       favorite: fav,
       songJson: songJson ?? cur.songJson,
       progressHist: hist.toJsonOrNull(),
+      startCount: startCount,
+      skipCount: skipCount,
+      completeCount: completeCount,
+      manualCompleteCount: manualCompleteCount,
     ),
     update: {
       PlayMetaField.likeStreak,
@@ -1055,6 +1089,10 @@ void _opApplyWeightEvent(Database db, Map<String, dynamic> a) {
       PlayMetaField.favorite,
       PlayMetaField.songJson,
       PlayMetaField.progressHist,
+      PlayMetaField.startCount,
+      PlayMetaField.skipCount,
+      PlayMetaField.completeCount,
+      PlayMetaField.manualCompleteCount,
     },
   );
 }
@@ -1096,15 +1134,22 @@ void _opApplySongSnapshot(Database db, Map<String, dynamic> a) {
   final favorite = a['favorite'] as bool;
   final playSec = a['playSec'] as int?;
   final progressHist = a['progressHist'];
+  final startCount = a['startCount'] as int?;
+  final skipCount = a['skipCount'] as int?;
+  final completeCount = a['completeCount'] as int?;
+  final manualCompleteCount = a['manualCompleteCount'] as int?;
 
   void write(String key, String ref) {
-    // 累计播放时长/进度直方图是单调量：快照值只增不减（服务端行级 LWW 可能比本地小）。
+    // 累计播放时长/进度直方图/各项计数是单调量：快照值只增不减（服务端行级 LWW 可能比本地小）。
     final cur = _curMeta(db, key, ref);
     final current = PlayProgressHistogram.fromJson(cur.progressHist);
     final incoming = progressHist == null
         ? null
         : PlayProgressHistogram.fromJson(progressHist);
     final merged = incoming == null ? current : current.mergeMax(incoming);
+    int? maxOf(int? incomingValue, int currentValue) => incomingValue == null
+        ? null
+        : (incomingValue > currentValue ? incomingValue : currentValue);
     _opUpsertPlayMeta(db, {
       'sourceKey': key,
       'songRef': ref,
@@ -1115,6 +1160,10 @@ void _opApplySongSnapshot(Database db, Map<String, dynamic> a) {
       'favorite': favorite,
       'playSec': playSec == null ? null : (playSec > cur.playSec ? playSec : cur.playSec),
       'progressHist': merged.toJsonOrNull(),
+      'startCount': maxOf(startCount, cur.startCount),
+      'skipCount': maxOf(skipCount, cur.skipCount),
+      'completeCount': maxOf(completeCount, cur.completeCount),
+      'manualCompleteCount': maxOf(manualCompleteCount, cur.manualCompleteCount),
     });
   }
 
@@ -1171,9 +1220,13 @@ void _opApplySongSnapshotRaw(Database db, Map<String, dynamic> a) {
     'factor': (a['weight'] as num?)?.toDouble() ?? 1.0,
     'frozen': a['frozen'] == true,
     'favorite': a['is_favorite'] == true,
-    // 老服务端快照没有 play_sec/progress_hist（null = 不参与覆盖，本地累计值保留）
+    // 老服务端快照没有 play_sec/progress_hist/计数（null = 不参与覆盖，本地累计值保留）
     'playSec': (a['play_sec'] as num?)?.toInt(),
     'progressHist': a['progress_hist'],
+    'startCount': (a['start_count'] as num?)?.toInt(),
+    'skipCount': (a['skip_count'] as num?)?.toInt(),
+    'completeCount': (a['complete_count'] as num?)?.toInt(),
+    'manualCompleteCount': (a['manual_complete_count'] as num?)?.toInt(),
   });
 }
 

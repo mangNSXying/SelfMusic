@@ -34,10 +34,13 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
   String _query = '';
   bool _onlyWithPlay = false;
 
-  /// 0=歌曲名，1=歌手，2=播放次数，3=播放时长，4=长期中位进度，5=播放源。
+  /// 0=歌曲名，1=歌手，2=播放次数，3=播放时长，4=长期中位进度，5=开播次数，
+  /// 6=跳过率，7=完播率，8=点播率，9=净完播率，10=播放源。
   int _sortColumn = 2;
   bool _ascending = false;
   final _searchCtrl = TextEditingController();
+
+  static bool _numericColumn(int column) => column >= 2 && column <= 9;
 
   static const _sortOptions = <(int, String)>[
     (0, '歌曲名'),
@@ -45,7 +48,12 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
     (2, '次数'),
     (3, '时长'),
     (4, '长期中位进度'),
-    (5, '源'),
+    (5, '开播次数'),
+    (6, '跳过率'),
+    (7, '完播率'),
+    (8, '点播率'),
+    (9, '净完播率'),
+    (10, '源'),
   ];
 
   static const List<TableColumnSpec> _columns = [
@@ -89,6 +97,51 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
         defaultWeight: 120,
         minWeight: 50,
         minWidth: 110,
+        rightPadding: 16,
+        align: TextAlign.right,
+        sortable: true),
+    TableColumnSpec(
+        id: 'start_count',
+        label: '开播次数',
+        defaultWeight: 95,
+        minWeight: 46,
+        minWidth: 86,
+        rightPadding: 16,
+        align: TextAlign.right,
+        sortable: true),
+    TableColumnSpec(
+        id: 'skip_rate',
+        label: '跳过率',
+        defaultWeight: 88,
+        minWeight: 44,
+        minWidth: 76,
+        rightPadding: 16,
+        align: TextAlign.right,
+        sortable: true),
+    TableColumnSpec(
+        id: 'complete_rate',
+        label: '完播率',
+        defaultWeight: 88,
+        minWeight: 44,
+        minWidth: 76,
+        rightPadding: 16,
+        align: TextAlign.right,
+        sortable: true),
+    TableColumnSpec(
+        id: 'point_rate',
+        label: '点播率',
+        defaultWeight: 88,
+        minWeight: 44,
+        minWidth: 76,
+        rightPadding: 16,
+        align: TextAlign.right,
+        sortable: true),
+    TableColumnSpec(
+        id: 'net_complete_rate',
+        label: '净完播率',
+        defaultWeight: 96,
+        minWeight: 46,
+        minWidth: 82,
         rightPadding: 16,
         align: TextAlign.right,
         sortable: true),
@@ -140,14 +193,14 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
     super.dispose();
   }
 
-  /// 表头点击：同列切方向；换列时次数/时长/长期中位进度默认降序，文本列升序。
+  /// 表头点击：同列切方向；换列时数值列默认降序，文本列升序。
   void _onHeaderSort(int column) {
     setState(() {
       if (_sortColumn == column) {
         _ascending = !_ascending;
       } else {
         _sortColumn = column;
-        _ascending = column != 2 && column != 3 && column != 4;
+        _ascending = !_numericColumn(column);
       }
     });
   }
@@ -158,8 +211,8 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
         _ascending = !_ascending;
       } else {
         _sortColumn = mode;
-        // 次数/时长/长期中位进度默认降序，文本列默认升序。
-        _ascending = mode != 2 && mode != 3 && mode != 4;
+        // 数值列默认降序，文本列默认升序。
+        _ascending = !_numericColumn(mode);
       }
     });
   }
@@ -241,6 +294,35 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
           }
           break;
         case 5:
+          c = a.startCount.compareTo(b.startCount);
+          if (c == 0) {
+            c = zhDisplay(a.title)
+                .toLowerCase()
+                .compareTo(zhDisplay(b.title).toLowerCase());
+          }
+          break;
+        case 6:
+        case 7:
+        case 8:
+        case 9:
+          num valueOf(PlayDetailRow r) {
+            final c = r.counters;
+            return switch (_sortColumn) {
+              6 => c.skipRate ?? double.negativeInfinity,
+              7 => c.completeRate ?? double.negativeInfinity,
+              8 => c.pointRate ?? double.negativeInfinity,
+              _ => c.netCompleteRate ?? double.negativeInfinity,
+            };
+          }
+
+          c = valueOf(a).compareTo(valueOf(b));
+          if (c == 0) {
+            c = zhDisplay(a.title)
+                .toLowerCase()
+                .compareTo(zhDisplay(b.title).toLowerCase());
+          }
+          break;
+        case 10:
         default:
           c = a.sourceKey.toLowerCase().compareTo(b.sourceKey.toLowerCase());
           if (c == 0) {
@@ -336,6 +418,12 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
       2 => text(playCountLabel(r.playSec, r.duration), align: TextAlign.right),
       3 => text(playSecLabel(r.playSec), align: TextAlign.right),
       4 => text(formatMedianProgress(r.medianPercent), align: TextAlign.right),
+      5 => text(startCountLabel(r.startCount), align: TextAlign.right),
+      6 => text(playRateLabel(r.counters.skipRate), align: TextAlign.right),
+      7 => text(playRateLabel(r.counters.completeRate), align: TextAlign.right),
+      8 => text(playRateLabel(r.counters.pointRate), align: TextAlign.right),
+      9 => text(playRateLabel(r.counters.netCompleteRate),
+          align: TextAlign.right),
       _ => text(r.sourceKey),
     };
   }
@@ -384,6 +472,11 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
               _infoLine('播放次数', playCountLabel(r.playSec, r.duration)),
               _infoLine('播放时长', playSecLabel(r.playSec)),
               _infoLine('长期中位进度', formatMedianProgress(r.medianPercent)),
+              _infoLine('开播次数', startCountLabel(r.startCount)),
+              _infoLine('跳过率', playRateLabel(r.counters.skipRate)),
+              _infoLine('完播率', playRateLabel(r.counters.completeRate)),
+              _infoLine('点播率', playRateLabel(r.counters.pointRate)),
+              _infoLine('净完播率', playRateLabel(r.counters.netCompleteRate)),
               _infoLine('播放源', r.sourceKey),
               _infoLine(
                   '歌曲时长',

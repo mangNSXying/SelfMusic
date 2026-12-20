@@ -1857,6 +1857,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       unawaited(player.play().catchError((Object e) {
         debugPrint('[play] 缓存兜底 play 异常: $e');
       }));
+      _recordStartIfNeeded(song);
     } catch (e) {
       debugPrint('[play] 缓存兜底装载失败: $e');
       return false;
@@ -1986,9 +1987,22 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 本轮归属歌曲（`sourceKey\0sourceRef`）：恢复出的当前曲不一致时不得回填。
   String? _roundSongKey;
 
+  /// 本轮是否已记过开播（同一轮暂停/恢复/错误重载不重复计数）。
+  bool _roundStartRecorded = false;
+
   void _resetRound(Song s) {
     _roundPlayedSec = 0;
     _roundSongKey = _positionKeyOf(s);
+    _roundStartRecorded = false;
+  }
+
+  /// 记录一次正常开播（加载成功且真正开始播放）：开播次数 +1。
+  void _recordStartIfNeeded(Song s) {
+    if (_roundStartRecorded || _shuttingDown || _disposed) return;
+    final w = _weight;
+    if (w == null) return;
+    _roundStartRecorded = true;
+    unawaited(w.onPlayStarted(s));
   }
 
   /// 从断点/镜像回填本轮进度：只有落盘时的歌曲与当前曲一致才沿用秒数。
@@ -2003,6 +2017,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _endRound() {
     _roundPlayedSec = 0;
     _roundSongKey = null;
+    _roundStartRecorded = false;
     _lastBpRoundSec = -1;
   }
 
@@ -2424,6 +2439,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           if (!alive() || _shuttingDown) return;
           debugPrint('[play] 重载后 play 异常《${cur.title}》: $e');
         }));
+        _recordStartIfNeeded(cur);
         _fadeIn();
       } else if (player.playing) {
         try {
@@ -3693,6 +3709,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _departureSampled = false;
       // 同曲（冷启动恢复/错误重载/切歌单但歌没变）保留本轮；换歌才清零。
       if (_roundSongKey != _positionKeyOf(cur)) _resetRound(cur);
+      // 新的正常起播（非恢复重载/预载/同曲续播）重置开播记录；失败不会触发记录。
+      if (!fromRecovery && !preloadOnly && !preserveManual && emitBreakpoint) {
+        _roundStartRecorded = false;
+      }
       // 用户主动起播 → 首轮同步晚到的远端断点不再回切。
       if (manual) {
         _userTookOver = true;
@@ -3817,6 +3837,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       _sourceInvalid = false;
       _lastPlayError = null;
+      if (play && !preloadOnly) _recordStartIfNeeded(cur);
       if (play) _armStallWatchdog();
       notifyListeners();
       _syncSystemMedia();
@@ -5107,6 +5128,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await player.seek(Duration.zero);
     if (play) {
       await player.play();
+      if (replaying != null) _recordStartIfNeeded(replaying);
       if (_breakpointV2) {
         _v2SessionId = null; // 新一轮：用新 session/head 让 round 清零同步出去
         _saveForcedAndPoke(intent: 'play_track');
@@ -5694,6 +5716,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       unawaited(player.play().catchError((Object e) {
         debugPrint('[play] play 调用异常（忽略）：$e');
       }));
+      _recordStartIfNeeded(_current!);
       _fadeIn();
       _saveForcedAndPoke(intent: 'resume');
       return;
@@ -5717,6 +5740,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(player.play().catchError((Object e) {
       debugPrint('[play] play 调用异常（忽略）：$e');
     }));
+    if (_current != null) _recordStartIfNeeded(_current!);
     _fadeIn();
     // v2：继续播放是真实操作，参与 head 仲裁（旧协议下 intent 被忽略）。
     _saveForcedAndPoke(intent: 'resume');
@@ -5926,6 +5950,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           if (!alive() || _shuttingDown) return;
           debugPrint('[play] seek 后 play 异常《${cur.title}》: $e');
         }));
+        _recordStartIfNeeded(cur);
         _fadeIn();
       } else if (player.playing) {
         try {

@@ -248,11 +248,13 @@ selfmusic/
 > - `V5__client_settings.sql`：设置同步当前值（逐键 LWW）
 > - `V6__play_state_round.sql`：`play_states.round_played_sec`（本轮实播秒数）
 > - `V7__play_state_deep_capacity.sql`：`play_states.deep_capacity`（各设备上报歌单长度的单调 max，深层列表裁剪容量）
-> - **发布过的 V 文件不要修改**（Flyway 校验 checksum）；后续变更新增 `V7__xxx.sql`。
+> - `V8__song_state_file_rev.sql`：`song_states.file_rev`（文件内嵌版本）
+> - `V9__play_stats_counters.sql`：`song_states` 播放统计原始计数（`start_count/skip_count/complete_count/manual_complete_count`）
+> - **发布过的 V 文件不要修改**（Flyway 校验 checksum）；后续变更新增 `V10__xxx.sql`。
 
 | 表 | 说明 |
 |----|------|
-| `song_states` | 直连歌权重 / 收藏状态（`source_id`+`source_ref` 唯一，无曲库字段；含 `play_sec`、`progress_hist`） |
+| `song_states` | 直连歌权重 / 收藏状态（`source_id`+`source_ref` 唯一，无曲库字段；含 `play_sec`、`progress_hist`、四项播放统计计数） |
 | `sync_sources` | 播放源同步（`client_uuid` 唯一；`kind+address` 去重；config 不含密码） |
 | `playlists` / `playlist_items` | 歌单与条目（条目自持 `source_id/source_ref` + 标题/歌手/专辑/时长快照） |
 | `play_states` | 每列表断点（自持歌曲身份 + `device_client_id` + `position_ms` + `round_played_sec`；`deep_list_json` MEDIUMTEXT；`deep_capacity` 存各设备上报歌单长度的单调 max；v2 另有 `head_rev/head_clock/head_device/head_op_id/head_session/head_playing/head_updated_at` 与 `history_rev`，head/history 分离仲裁） |
@@ -281,7 +283,7 @@ selfmusic/
 | `ssh_known_hosts` | SFTP 主机密钥 TOFU 钉：`(host_port PK, fingerprint, updated_at)`；**不参与跨设备同步** |
 | `idx_songs` | 直连模式本地索引（增量指纹含 `mtime,size,etag`）；ALTER 列 `album_artist / url / user_edited / meta_read` |
 | `cache` | 缓存/预载文件：`cache_key` PK、`path,size` + `cached_at,last_accessed_at`（LRU 用）+ `source_key/song_ref`（按歌曲统计淘汰）+ `kind`（user/preload_origin/preload_variant/legacy）+ `variant_of`（变体对应原 key） |
-| `play_meta` | 播放元数据：`(source_key,song_ref)` PK + `like_streak/dislike_streak/factor/frozen/is_favorite`（收藏统一收口）+ `play_sec` + `progress_hist` + `song_json` |
+| `play_meta` | 播放元数据：`(source_key,song_ref)` PK + `like_streak/dislike_streak/factor/frozen/is_favorite`（收藏统一收口）+ `play_sec` + `progress_hist` + 播放统计计数（`start_count/skip_count/complete_count/manual_complete_count`）+ `song_json` |
 | `playlists` / `playlist_items` | 歌单与条目（含快照字段 + `sort_order`、`source`、`client_uuid`、`deleted` 墓碑） |
 | `app_settings` | 客户端设置键值表（缓存配置 + 7 个排序持久化键 + 专辑/歌手/歌曲筛选键等） |
 | `song_lyrics` | 歌词：`(source_key,ref)` PK + `content`（LRC）+ 三态收录 |
@@ -851,7 +853,7 @@ abstract class MusicSource {
 - 标题常驻加粗（`w600`），播放中 / 选中只叠主色区分；封面位恒为封面，播放指示 `graphic_eq` 排在标题之后。
 - 多选勾选框叠在封面左上角；多选态隐藏单曲三点菜单；「已选 N」与批量动作口径 = 当前可见项（搜索过滤后不统计也不作用）；队列面板不参与多选。
 - 歌曲列表计数栏右侧固定为工具条图标：**多选 / 全部展开 / 全部折叠 / 分类 / 排序 / 筛选**（展开/折叠仅在平铺分组或源页有文件夹时出现，按当前状态禁用）；进入多选后顶栏换成 **全选 / 全不选** 图标 + 批量动作三点菜单；「长按展开/折叠」只影响长按组头/文件夹行行为，不再改变工具条入口。
-- **专辑/歌手/歌曲计数栏另有筛选**：`widgets/collection_filter_button.dart` 的指标菜单（权重 / 播放时长 / 播放次数 / 时长 / 中位进度）+ 双列滚轮（`WheelColumnInput` 内联输入）；多个指标可叠加、全部满足才命中（AND），点已激活指标可编辑或「清除此项」，底部「清除筛选」清空全部。专辑/歌手按组内歌曲统计中位数、歌曲列表按单曲实际值过滤；中位进度取每首歌 `progress_hist` 长期中位，组内再取中位，无样本的歌不参与/不命中。歌曲页的按钮由 `SongCollectionView` 统一挂载（歌曲/喜欢/歌单/源内），队列页单独接入；筛选键按页存 `filter_albums` / `filter_artists` / `filter_songs` 等（JSON 兼容旧单指标格式）；筛选无结果时空态提供「清除筛选」。
+- **专辑/歌手/歌曲计数栏另有筛选**：`widgets/collection_filter_button.dart` 的指标菜单（权重 / 播放时长 / 播放次数 / 时长 / 中位进度 / 开播次数 / 跳过率 / 完播率 / 点播率 / 净完播率）+ 双列滚轮（`WheelColumnInput` 内联输入）；多个指标可叠加、全部满足才命中（AND），点已激活指标可编辑或「清除此项」，底部「清除筛选」清空全部。专辑/歌手按组内歌曲统计中位数、歌曲列表按单曲实际值过滤；中位进度取每首歌 `progress_hist` 长期中位，组内再取中位，无样本的歌不参与/不命中；开播/跳过/完播/点播计数与派生比率同口径（无开播的比率 null 不参与/不命中）。歌曲页的按钮由 `SongCollectionView` 统一挂载（歌曲/喜欢/歌单/源内），队列页单独接入；筛选键按页存 `filter_albums` / `filter_artists` / `filter_songs` 等（JSON 兼容旧单指标格式）；筛选无结果时空态提供「清除筛选」。
 - **源页文件夹树**：`source_folders.dart` 的 `SourceFolderTree` 一次构建完整目录树（`SourceFolderTreeCache` 按路径列表身份缓存），`song_groups.dart` 的 `buildSourceTreeRows` 按展开集合先序扁平成带 `depth` 的行；文件夹行右侧只保留「展开/折叠」箭头（进入目录靠行点击/面包屑），展开状态按 collectionKey 持久化；A 模式长按选中子树，B 模式长按切换该文件夹展开；搜索态仍强制平铺。
 - **桌面鼠标右键 = 三点按钮同款菜单**（指针处展开，定位统一走 `widgets/context_menu.dart` 的 `showContextMenuAt`）；菜单项与选中回调必须三点/右键共用一份；多选态、已吊销设备等「按钮不出现」的场景右键同样不响应；触摸端无 secondary tap，行为不变。覆盖：歌曲行（含队列）、歌单行/卡片、播放源行/卡片、设备行、播放页封面。
 - 视图模式：`ViewModeState` mixin + `ViewModeSlot`（`view_mode_toggle.dart`）收口歌单 / 播放源 / 专辑 / 歌手四页切换。
@@ -1246,9 +1248,10 @@ tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）
 
 | 事件 | 触发 | 效果 |
 |------|------|------|
-| complete | 自然结束且本轮进度 >95% | 先记一条进度样本；like_streak++，dislike_streak=0；非锁定态连续完播≥3 且资格线通过 → factor=min(1.5, +0.1)、streak 清零；闸门未过保留 streak（后续完播继续评比）；锁定态只记 streak 不调权；随后按资格线钳制权重（只降不升） |
-| complete_manual | **用户手动点播 / 「下一首播放」**（`_play(manual:true)` 起始）且自然完播 | 不重复采样（前一条 complete 已记）；强制执行、不过长期中位/样本闸门：非锁定态 like_streak=0、dislike_streak=0、factor=min(1.5, +0.1)；锁定态只清 streak 不动权重（`tracked` 字段保留但忽略） |
-| skip | 被 next/prev/换歌打断且本轮进度 <30% | 先记一条进度样本；dislike_streak++，like_streak=0；非锁定态 dislike_streak≥3 → factor=max(0.5, −0.1)、streak 清零；锁定态只记 streak；降权不看长期中位进度，但随后按资格线钳制权重 |
+| start | 加载成功后正常开始播放（预载/加载失败/同轮恢复重载不计） | `start_count++`（只累计开播次数，不改权重/streak；同一轮暂停恢复不重复计数） |
+| complete | 自然结束且本轮进度 >95% | 记一条进度样本、`complete_count++`；like_streak++，dislike_streak=0；非锁定态连续完播≥3 且资格线通过 → factor=min(1.5, +0.1)、streak 清零；闸门未过保留 streak（后续完播继续评比）；锁定态只记 streak 不调权；随后按资格线钳制权重（只降不升） |
+| complete_manual | **用户手动点播 / 「下一首播放」**（`_play(manual:true)` 起始）且自然完播 | 不重复采样（前一条 complete 已记）、`manual_complete_count++`；强制执行、不过长期中位/样本闸门：非锁定态 like_streak=0、dislike_streak=0、factor=min(1.5, +0.1)；锁定态只清 streak 不动权重（`tracked` 字段保留但忽略） |
+| skip | 被 next/prev/换歌打断且本轮进度 <30% | 记一条进度样本、`skip_count++`；dislike_streak++，like_streak=0；非锁定态 dislike_streak≥3 → factor=max(0.5, −0.1)、streak 清零；锁定态只记 streak；降权不看长期中位进度，但随后按资格线钳制权重 |
 | progress | 本轮进度 30%~95% 中性离开 / 补推基线 | `song.progress`：普通样本 progress_pct（本轮进度）+1 桶、like_streak=0（dislike_streak 不变）、按资格线钳制权重；`baseline:true` 的 progress_hist 按桶 max，不改 streak/权重 |
 | liked | 手动喜欢 / 收藏 | favorite=true，factor=1.5，解除「不喜欢」锁定（frozen=false） |
 | unfavorite | 取消喜欢 / 收藏 | favorite=false；非锁定态 factor 回 1.0；锁定态保持 0.1 |
@@ -1263,6 +1266,8 @@ tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）
 
 **播放统计**：播放次数不单独落库，由**累计播放秒数**派生（`次数 = play_meta.play_sec / duration`）。采集用**挂钟口径**（`DateTime.now` 差值，不采样播放位置，后台/息屏节流不影响），结算点为「暂停 / 切歌 / 退出 / 位置事件」四类，走 `DbWriter.addPlaySec`（写连接内累加）；以 `>=1s` 为有效增量。
 
+**播放统计计数与比率**：`start_count`（正常开播）、`skip_count`（`<30%` 离开；加载失败跳歌不记）、`complete_count`（`>95%` 自然完播）、`manual_complete_count`（点播/「下一首播放」自然完播）四项原始计数落 `play_meta` / `song_states`；派生比率不落库：跳过率=`skip_count/start_count`、完播率=`complete_count/start_count`、点播率=`manual_complete_count/start_count`、净完播率=`(complete_count-skip_count)/start_count`（百分比 0~100；净完播率可为负；`start_count=0` 时均为 null）。开播只在加载成功且真正起播时记一次（同轮暂停恢复/恢复重载/预载不计，失败跳歌不记）；排序/筛选/专辑歌手组内中位与「播放时长/中位进度」同口径接入。权重影响留待后续版本。
+
 **深层列表**（`data/deep_list.dart`，隐藏能力）：锚定列表的「仅可修改末尾值」有界历史栈，容量 = 该列表歌曲总数。手动点播一律替换末尾（不增长）；自动推进（自然播完 / 失败跳歌 / 随机抽样）才推入末尾（超容量视为播完一轮，清空后从当前曲重来）；「上一首」弹出末尾。队列面板形态恒为「深层 ‖ 基座续播段」。不影响「下一首」语义——未来播放顺序仍由队列与随机算法决定；普通随机直接把深层列表当作本轮已播集合（池 = 基座 - 深层）。顺序模式播到队尾则深层清零、从头播放；非锚定普通队列仍收尾停止。
 
 > **写路径**：调权 / 收藏不是「先算再存」，而是由 `applyWeightEvent` 等 op 在**写连接的单个事务内**完成读改写并同时入 `weight_outbox`（见「[客户端同步与缓存批处理](#客户端同步与缓存批处理)」）。
@@ -1274,9 +1279,10 @@ tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）
 - **断点快路径**：启动 / 回前台先打 `GET /playstates/latest`（1 RTT 直取全局最新断点快照；带镜像 `history_revs`，版本匹配即省 `deep_list`；旧服务端 404 客户端静默回退，全量 pull 仍是兜底）。启动首轮只拉不推（`pullOnly`：先掌握远端再上报积压，推由后续全量轮先推后拉带走；`awaitFirstPull` 等首轮收尾）；套用 single-flight、与首次恢复的异步尾串行。
 - **SSE 断点唤醒（服务端 → 客户端，仅加速器）**：`GET /sync/stream`（`text/event-stream`）。服务端在断点事务提交后，向除产生事件设备外的在线设备发 `breakpoint` 信号（`playlist_uuid/head_rev/history_rev/intent/cursor`，**不携带权威快照**）；`ready` 帧带 `push_protocol/breakpoint_protocol/server_epoch/server_time`，另有 15s 注释心跳。能力协商：pull/push/latest 回包带 `push_protocol:1`，客户端见到才建连；旧服务端无该字段或 404/405 自动退回 30s pull。客户端收到信号走既有 `pullLatestBreakpoint()`（全局最新）或全量 pull（信号歌单不是全局最新 / 快路径失败），镜像落库、`head_rev`/`history_rev` 守卫、pending head defer、「播放中不打断」全部复用；SSE 不写 `sync_cursor`、不参与 HLC/head/history 仲裁、不改变同歌 25s progress 心跳节流。连接寿命 30 分钟，到期客户端重连（顺带完成 token 续签/吊销检查）；设备吊销/解绑时服务端立即断流。
 - **事件日志压缩**：`sync_events` 只追加，服务端按「所有未吊销设备的最小 pull 水位」（`devices.last_pull_cursor`）定期回收旧事件，且**每实体保留最新一条**（`sync_events.entity_key` 锚点）；事件表不随使用时长无限增长，新设备首拉成本从 O(历史事件数) 收敛到 O(实体数)；`entity_key` 为空的旧行不参与压缩。
-- **Push**：本地权重事件 / 断点 / 歌单改动 → 写 `weight_outbox`（带 `event_uuid`）→ 2s 防抖批量上推；服务端按 uuid 幂等去重。事件类型（`SyncEventTypes`，前后端同名）：`song.complete / song.skip / song.complete_manual / song.liked / song.unfavorite / song.disliked / song.reset / song.state`（权重）、`song.progress`（进度样本/基线）、`playlist.create|update|delete` 与 `playlist.item_add|item_remove|item_move`、`source.create|update|delete`、`setting.set`（设置同步 v1+v2，见下）、`breakpoint.set`（载荷含 `deep_list` + `position_ms` + `round_played_sec`；纯追加另带 `deep_added`，位置-only 用空 `deep_added`，非追加带 `base_deep_list`；v2 另带 `protocol:2 + op_id + op_clock + intent + head{session_id,playing,round_played_sec,...}` + `known_history_rev`；**v2 历史与已确认 base 一致且无 `deep_removed` 时省略全部历史字段**（`deep_list/deep_added/base_deep_list`），服务端按「不改历史」处理，见「断点协议 v2」）。v2 push 回执 `breakpoints` 条件带 `deep_list`（仅事件携带历史字段、或 `known_history_rev != 服务端 history_rev`、或缺 `known_history_rev` 时带回，其余回 `history_included:false` 只含 head/进度）。同一歌单的断点事件在 push 前合并：旧协议（无 `intent`）只保留最新一条；v2 真实操作（`play_track/pause/resume/seek`）**绝不丢弃**，只合并 `progress` 心跳（保留最后一条），否则真实操作被更晚的 progress 顶掉后其 `op_id` 永远等不到 ack，客户端 pending head 会永久卡住。歌手身份**不参与同步**。配对前存量补推（权重 `backfill()` / 歌单 `backfill()` / 源自举）带 `backfill:true` 标记：服务端“只建行、不赢现行行”（`create` 已存在判输、`item_add` 已存在条目不覆快照；首配空库照常建）。push/pull 回包带 `server_time`（见下「时钟校准」）。
+- **Push**：本地权重事件 / 断点 / 歌单改动 → 写 `weight_outbox`（带 `event_uuid`）→ 2s 防抖批量上推；服务端按 uuid 幂等去重。事件类型（`SyncEventTypes`，前后端同名）：`song.start / song.complete / song.skip / song.complete_manual / song.liked / song.unfavorite / song.disliked / song.reset / song.state`（权重与统计计数）、`song.progress`（进度样本/基线）、`playlist.create|update|delete` 与 `playlist.item_add|item_remove|item_move`、`source.create|update|delete`、`setting.set`（设置同步 v1+v2，见下）、`breakpoint.set`（载荷含 `deep_list` + `position_ms` + `round_played_sec`；纯追加另带 `deep_added`，位置-only 用空 `deep_added`，非追加带 `base_deep_list`；v2 另带 `protocol:2 + op_id + op_clock + intent + head{session_id,playing,round_played_sec,...}` + `known_history_rev`；**v2 历史与已确认 base 一致且无 `deep_removed` 时省略全部历史字段**（`deep_list/deep_added/base_deep_list`），服务端按「不改历史」处理，见「断点协议 v2」）。v2 push 回执 `breakpoints` 条件带 `deep_list`（仅事件携带历史字段、或 `known_history_rev != 服务端 history_rev`、或缺 `known_history_rev` 时带回，其余回 `history_included:false` 只含 head/进度）。同一歌单的断点事件在 push 前合并：旧协议（无 `intent`）只保留最新一条；v2 真实操作（`play_track/pause/resume/seek`）**绝不丢弃**，只合并 `progress` 心跳（保留最后一条），否则真实操作被更晚的 progress 顶掉后其 `op_id` 永远等不到 ack，客户端 pending head 会永久卡住。歌手身份**不参与同步**。配对前存量补推（权重 `backfill()` / 歌单 `backfill()` / 源自举）带 `backfill:true` 标记：服务端“只建行、不赢现行行”（`create` 已存在判输、`item_add` 已存在条目不覆快照；首配空库照常建）。push/pull 回包带 `server_time`（见下「时钟校准」）。
 - **设置同步（v1 + v2）**：v1 同步播放偏好 + 媒体库规则（播放含 `fade_enabled/fade_duration_ms`，媒体库含扫描过滤、在线来源/保存方式、歌手自动解析、备用源同步）；v2 增加界面偏好（标题格式、简繁转换、切换动画、播放页权重/控件隐藏、长按组头）与主题外观（明暗、强调色、背景色），两个 v2 类目默认关。白名单前后端同名 `SyncableSettings`。`setting.set` 载荷 `{key,value}` → 服务端 `client_settings` 逐键 LWW（`last_event_at`，判输回 correction）；旧客户端/首拉/新开类目（`settings_full=1`）带全量白名单当前值，新客户端稳态带 `settings_delta=1` 只收本页变更键（`settings_protocol:2` / `settings_full` 能力位协商）。客户端按本机总开关/类目过滤，pending guard 为 `setting|<key>`；远端应用抑制回声；首次开启/新开类目拉取后只补种服务端没有的键，已有键以服务端为准；主题未显式设置过的键不补种默认值。服务端只接受白名单，值上限 64 KiB。界面偏好写入 `AppSettings`；主题值仍存 `ThemeProvider` secure storage，经 `syncValue` / `applyRemoteSyncValue` 外部桥读写。**始终本机**：缓存、音量/均衡器、音频设备保护、歌词行数、字体/歌词目录、仅 Wi-Fi/扫描间隔、网络与凭据、转码、通知/托盘、日志、快捷键、视图/排序/分组/列宽、导航状态、同步开关/cursor。
 - **累计播放时长**：`play_sec` 随 `song.state` 上下推，两端一律取 `max(行值, 快照值)` 单调合并（服务端 `mergePlaySec` + 客户端落库同口径），不因乱序 / 旧快照倒退。
+- **播放统计计数**：`start_count/skip_count/complete_count/manual_complete_count` 由 `song.start/complete/skip/complete_manual` 事件各 +1（服务端 `applySongEvent` + 本地 `_opApplyWeightEvent` 镜像）；同时随 `song.state` 与 pull 歌曲快照同步，两端按 `max(行值, 快照值)` 单调合并（旧快照缺字段保持本地），`song.state` 不替代事件计数（回放按事件本身累加）。配对前存量补推由 `backfill` 带计数；旧数据无计数按 0 起算，比率在 `start_count=0` 时为 null。
 - **长期中位进度**：`progress_hist`（至少 101 桶 JSON，高进度动态扩展至 1000%）只由样本事件累加——complete/skip 载荷的 `progress_pct`、`song.progress` 的普通样本各 +1 桶（普通样本同时把 like_streak 清零）；`progress_pct` 的语义是**本轮进度**（本轮实播秒数 ÷ 歌曲时长，与 `position_ms` 无关）。配对前存量由 `song.progress` 的 `baseline:true + progress_hist` 补推，按桶 max 合并（不累加，不改 streak/权重）。`song.state` 不携带直方图，避免与样本事件重复计数。pull 歌曲快照带非空 `progress_hist`，客户端按桶 max 合并；本地有该曲未推 `song.*` 事件时既有 pull guard 跳过该曲快照。旧数据无直方图 / 旧客户端无进度字段 → 不启用长期资格线，沿用旧单线规则。
 - **本轮实播秒数**：`round_played_sec` 随断点 head/快照同步。同一首歌跨暂停 / 冷启动 / 同曲切歌单 / 跨设备续播持续累计；`play_track` 或换曲时清零。客户端采用断点时同一首歌回填、退到别的歌从 0 开始；同一会话内的 `progress` 心跳只允许当前 head 设备更新。
 - **冲突（字段级合并）**：权重走**事件重算**（两设备并发点赞按到达序重放，不互抹）；收藏 / 歌单元数据 / 删除墓碑走**行级 LWW**（事件 `occurred_at` vs 行 `last_event_at`，输方收 correction 回执自纠；仲裁时钟为服务端 `arrived_at`）；歌单条目按 seq 到达序重放（后到达胜出）。直接 REST 变更（歌单 CRUD / 断点 PUT / 调权 POST）同样先记事件再生效。**断点当前曲/进度例外**：v2 客户端改由 `head_*` HLC 仲裁（见下条「断点协议 v2」），`last_event_at` 行级 LWW 仅保留给旧客户端 / 旧协议 / `PUT /playstates/{id}`。

@@ -168,7 +168,11 @@ public class SyncService {
             sampled = tracked;
         }
         switch (type) {
+            case SyncEventTypes.SONG_START -> {
+                song.setStartCount(nvl(song.getStartCount()) + 1);
+            }
             case SyncEventTypes.SONG_COMPLETE -> {
+                song.setCompleteCount(nvl(song.getCompleteCount()) + 1);
                 song.setLikeStreak(nvl(song.getLikeStreak()) + 1);
                 song.setDislikeStreak(0);
                 if (!song.isFrozen() && song.getLikeStreak() >= 3) {
@@ -185,6 +189,7 @@ public class SyncService {
                 }
             }
             case SyncEventTypes.SONG_SKIP -> {
+                song.setSkipCount(nvl(song.getSkipCount()) + 1);
                 song.setDislikeStreak(nvl(song.getDislikeStreak()) + 1);
                 song.setLikeStreak(0);
                 if (!song.isFrozen() && song.getDislikeStreak() >= 3) {
@@ -196,6 +201,7 @@ public class SyncService {
             case SyncEventTypes.SONG_COMPLETE_MANUAL -> {
                 // 手动点播 / 「下一首播放」自然完播：强制升一档 + 清空双 streak，
                 // 不走长期中位/样本闸门；「不喜欢」锁定态只清 streak、不动权重。
+                song.setManualCompleteCount(nvl(song.getManualCompleteCount()) + 1);
                 BigDecimal current = factor(song);
                 BigDecimal target = current.add(FACTOR_STEP).min(FACTOR_MAX);
                 song.setLikeStreak(0);
@@ -312,6 +318,11 @@ public class SyncService {
             if (p.has("is_favorite")) song.setFavorite(p.path("is_favorite").asBoolean(song.isFavorite()));
             // 累计播放时长（秒）：单调合并，不随 LWW 倒退。
             if (p.has("play_sec")) song.setPlaySec(mergePlaySec(song.getPlaySec(), p.path("play_sec").asInt()));
+            // 播放统计计数：单调累计，取 max（旧快照晚到不回退）。
+            if (p.has("start_count")) song.setStartCount(mergeCount(song.getStartCount(), p.path("start_count").asInt()));
+            if (p.has("skip_count")) song.setSkipCount(mergeCount(song.getSkipCount(), p.path("skip_count").asInt()));
+            if (p.has("complete_count")) song.setCompleteCount(mergeCount(song.getCompleteCount(), p.path("complete_count").asInt()));
+            if (p.has("manual_complete_count")) song.setManualCompleteCount(mergeCount(song.getManualCompleteCount(), p.path("manual_complete_count").asInt()));
         }
         // 「不喜欢」锁定行权重归一：历史语义写的是自动调权下限 0.5，现固定最低档
         // DISLIKED_FACTOR——老行/异常快照随任意一次绝对态推送自愈。
@@ -325,6 +336,11 @@ public class SyncService {
      * 累计播放时长合并：取 `max(行值, 本次值)`，null 按 0 处理。纯函数，可单测。
      */
     public static int mergePlaySec(Integer current, int incoming) {
+        return Math.max(current == null ? 0 : current, incoming);
+    }
+
+    /** 单调累计计数合并：取 `max(行值, 本次值)`，null 按 0 处理。 */
+    public static int mergeCount(Integer current, int incoming) {
         return Math.max(current == null ? 0 : current, incoming);
     }
 
@@ -1633,6 +1649,10 @@ public class SyncService {
         m.put("frozen", s.isFrozen());
         m.put("is_favorite", s.isFavorite());
         m.put("play_sec", nvl(s.getPlaySec()));
+        m.put("start_count", nvl(s.getStartCount()));
+        m.put("skip_count", nvl(s.getSkipCount()));
+        m.put("complete_count", nvl(s.getCompleteCount()));
+        m.put("manual_complete_count", nvl(s.getManualCompleteCount()));
         if (s.getFileRev() != null && s.getFileRev() > 0) {
             m.put("file_rev", s.getFileRev());
         }

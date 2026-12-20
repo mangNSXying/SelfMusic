@@ -147,7 +147,8 @@ class LibraryProvider extends ChangeNotifier {
     if (w == null || songs.isEmpty) return;
     perfPhase('library.prewarm'); // TEMP-PROBE
     await Future.wait([
-      w.warmSortKeysOf(songs, factors: true, playSecs: true, progresses: true),
+      w.warmSortKeysOf(songs,
+          factors: true, playSecs: true, progresses: true, counters: true),
       w.warmMetaOf(songs),
     ]);
   }

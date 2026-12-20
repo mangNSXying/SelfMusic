@@ -393,6 +393,7 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     final displayPath = direct.sourceByKey(song.sourceKey)?.displayPath(song) ??
         decodeUrlForDisplay(song.sourceUrl ?? song.sourceRef);
     final playSec = direct.weight.playSecOf(song);
+    final counters = direct.weight.playCountersOf(song);
 
     // 嵌入入口可见性（同步判定）：直连 + 源可写才显示；内容有无在进度窗内再查。
     var canEmbed = false;
@@ -421,6 +422,11 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
       _ro('播放时长', playSecLabel(playSec)),
       _ro('中位进度',
           formatMedianProgress(direct.weight.medianProgressPercentOf(song))),
+      _ro('开播次数', startCountLabel(counters.startCount)),
+      _ro('跳过率', playRateLabel(counters.skipRate)),
+      _ro('完播率', playRateLabel(counters.completeRate)),
+      _ro('点播率', playRateLabel(counters.pointRate)),
+      _ro('净完播率', playRateLabel(counters.netCompleteRate)),
     ];
 
     final source = <Widget>[

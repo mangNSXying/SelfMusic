@@ -7,6 +7,7 @@ import '../../models/song.dart';
 import '../../utils/chunked_scheduler.dart' show yieldToEventLoop;
 import '../../utils/main_thread_probe.dart';
 import '../../utils/play_progress.dart';
+import '../../utils/play_stats.dart';
 import '../../utils/song_key.dart';
 import 'sync_event_types.dart';
 
@@ -57,6 +58,9 @@ class SongWeightStore {
   final Map<String, ({double factor, bool frozen, int playSec})>
       _weightRowCache = {};
 
+  /// 播放统计计数缓存（开播/跳过/完播/点播完播）。
+  final Map<String, PlayCounters> _counterCache = {};
+
   /// 「已确认无 play_meta 行」的键：用于区分「没查过」与「查过确实没有」，
   /// 避免每次 rebuild 都拿同一批未记录歌曲去同步查库。
   final Set<String> _missingDerived = {};
@@ -73,6 +77,7 @@ class SongWeightStore {
     _playSecCache.clear();
     _progressCache.clear();
     _weightRowCache.clear();
+    _counterCache.clear();
     _missingDerived.clear();
   }
 
@@ -91,6 +96,7 @@ class SongWeightStore {
       _playSecCache.clear();
       _progressCache.clear();
       _weightRowCache.clear();
+      _counterCache.clear();
       _missingDerived.clear();
     }
     final k = _metaKey(key, ref);
@@ -101,6 +107,12 @@ class SongWeightStore {
         PlayProgressHistogram.fromJson(row.progressHist).medianPercent;
     _weightRowCache[k] =
         (factor: row.factor, frozen: row.frozen, playSec: row.playSec);
+    _counterCache[k] = PlayCounters(
+      startCount: row.startCount,
+      skipCount: row.skipCount,
+      completeCount: row.completeCount,
+      manualCompleteCount: row.manualCompleteCount,
+    );
   }
 
   /// 标记「该歌没有 play_meta 行」，后续批量读直接按默认值处理，不再查库。
@@ -111,6 +123,7 @@ class SongWeightStore {
     _playSecCache.remove(k);
     _progressCache.remove(k);
     _weightRowCache.remove(k);
+    _counterCache.remove(k);
     _missingDerived.add(k);
   }
 
@@ -135,6 +148,7 @@ class SongWeightStore {
       _playSecCache.remove(key);
       _progressCache.remove(key);
       _weightRowCache.remove(key);
+      _counterCache.remove(key);
       _missingDerived.remove(key);
     }
   }
@@ -422,11 +436,51 @@ class SongWeightStore {
     return result;
   }
 
-  /// 后台预热排序键（权重/播放时长/中位进度）：命中缓存的不再查询。
+  /// 批量读播放统计计数：缓存优先，缺失才同步回退。
+  ///
+  /// 只返回有 play_meta 行的歌；无记录的歌按空计数（四项全 0）处理。
+  Map<String, Map<String, PlayCounters>> countersOf(List<Song> songs) {
+    final result = <String, Map<String, PlayCounters>>{};
+    _groupRefs(songs).forEach((key, refs) {
+      final values = <String, PlayCounters>{};
+      final missing = <String>[];
+      for (final ref in refs) {
+        final k = _metaKey(key, ref);
+        if (_missingDerived.contains(k)) continue;
+        final cached = _counterCache[k];
+        if (cached != null) {
+          values[ref] = cached;
+        } else {
+          missing.add(ref);
+        }
+      }
+      if (missing.isNotEmpty) {
+        try {
+          final fetched = index.playCountersOf(key, missing);
+          for (final ref in missing) {
+            final value = fetched[ref];
+            if (value == null) {
+              _markDerivedMissing(key, ref);
+            } else {
+              _counterCache[_metaKey(key, ref)] = value;
+              values[ref] = value;
+            }
+          }
+        } catch (_) {
+          // 查询失败不缓存；本次按空计数参与排序/筛选。
+        }
+      }
+      if (values.isNotEmpty) result[key] = values;
+    });
+    return result;
+  }
+
+  /// 后台预热排序键（权重/播放时长/中位进度/播放统计计数）：命中缓存的不再查询。
   Future<void> warmSortKeysOf(List<Song> songs,
       {bool factors = false,
       bool playSecs = false,
-      bool progresses = false}) async {
+      bool progresses = false,
+      bool counters = false}) async {
     final bySource = _groupRefs(songs);
     for (final entry in bySource.entries) {
       final key = entry.key;
@@ -473,6 +527,29 @@ class SongWeightStore {
                 }
               }
             } catch (_) {/* 同上 */}
+          });
+        }
+      }
+      if (counters) {
+        final missing = [
+          for (final ref in entry.value)
+            if (!_counterCache.containsKey(_metaKey(key, ref)) &&
+                !_missingDerived.contains(_metaKey(key, ref)))
+              ref
+        ];
+        if (missing.isNotEmpty) {
+          await _warmOnce('c:$key', () async {
+            try {
+              final rows = await index.playCountersOfAsync(key, missing);
+              for (final ref in missing) {
+                final value = rows[ref];
+                if (value == null) {
+                  _markDerivedMissing(key, ref);
+                } else {
+                  _counterCache[_metaKey(key, ref)] = value;
+                }
+              }
+            } catch (_) {/* 同步兜底 */}
           });
         }
       }
@@ -532,21 +609,45 @@ class SongWeightStore {
   /// 首次调用仍可能对缺失项同步回退（保持排序立即可用）；预热完成后，
   /// 后续重建/切换排序不再落到主连接。
   SongSortKeys sortKeysOf(List<Song> songs,
-      {bool factors = false, bool playSecs = false, bool progresses = false}) {
+      {bool factors = false,
+      bool playSecs = false,
+      bool progresses = false,
+      bool counters = false}) {
     perfPhase('weight.sortKeysOf'); // TEMP-PROBE
-    if ((factors || playSecs || progresses) && index.supportsBackgroundReads) {
+    if ((factors || playSecs || progresses || counters) &&
+        index.supportsBackgroundReads) {
       unawaited(warmSortKeysOf(songs,
-          factors: factors, playSecs: playSecs, progresses: progresses));
+          factors: factors,
+          playSecs: playSecs,
+          progresses: progresses,
+          counters: counters));
     }
     return SongSortKeys(
       factors: factors ? factorsOf(songs) : const {},
       playSecs: playSecs ? playSecsOf(songs) : const {},
       progresses: progresses ? progressesOf(songs) : const {},
+      counters: counters ? countersOf(songs) : const {},
     );
   }
 
   /// 累计播放时长（秒）（播放时长/播放次数排序用；播放次数由其派生）。
   int playSecOf(Song s) => metaOf(s).playSec;
+
+  /// 单曲播放统计计数（开播/跳过/完播/点播完播）。
+  PlayCounters playCountersOf(Song s) {
+    final k = _metaKey(s.sourceKey, s.sourceRef);
+    final cached = _counterCache[k];
+    if (cached != null) return cached;
+    final m = metaOf(s);
+    final value = PlayCounters(
+      startCount: m.startCount,
+      skipCount: m.skipCount,
+      completeCount: m.completeCount,
+      manualCompleteCount: m.manualCompleteCount,
+    );
+    _counterCache[k] = value;
+    return value;
+  }
 
   bool isFavorite(Song s) => metaOf(s).favorite;
 
@@ -569,6 +670,13 @@ class SongWeightStore {
     await index.recordProgress(s.sourceKey, s.sourceRef, pct);
     _refreshMetaKey(s.sourceKey, s.sourceRef);
     await _emit(s, SyncEventTypes.songProgress, {'progress_pct': pct});
+  }
+
+  /// 正常开播（加载成功后真正开始播放）：开播次数 +1 并同步 `song.start`。
+  Future<void> onPlayStarted(Song s) async {
+    if (s.sourceRef.isEmpty) return;
+    await _apply(s, 'start');
+    await _emit(s, SyncEventTypes.songStart);
   }
 
   /// 完播（本轮进度 >95%，通常为自然结束）：like_streak++，dislike 清零（覆盖先前跳过）；
@@ -750,6 +858,10 @@ class SongWeightStore {
           'frozen': m.frozen,
           'is_favorite': m.favorite,
           'play_sec': m.playSec,
+          'start_count': m.startCount,
+          'skip_count': m.skipCount,
+          'complete_count': m.completeCount,
+          'manual_complete_count': m.manualCompleteCount,
         },
       ),
     };
@@ -819,7 +931,7 @@ class SongWeightStore {
 }
 
 /// [SongWeightStore.sortKeysOf] 的批量排序键：按 sourceKey 分组预取，
-/// 排序比较阶段零查询；未记录的歌曲取默认值（factor 1.0 / playSec 0）。
+/// 排序比较阶段零查询；未记录的歌曲取默认值（factor 1.0 / playSec 0 / 空计数）。
 class SongSortKeys {
   final Map<String, Map<String, double>> factors;
   final Map<String, Map<String, int>> playSecs;
@@ -827,10 +939,14 @@ class SongSortKeys {
   /// 长期中位进度（百分比）；没有样本的歌不在 map 里。
   final Map<String, Map<String, double>> progresses;
 
+  /// 播放统计原始计数；没有 play_meta 行的歌不在 map 里（按空计数处理）。
+  final Map<String, Map<String, PlayCounters>> counters;
+
   const SongSortKeys({
     this.factors = const {},
     this.playSecs = const {},
     this.progresses = const {},
+    this.counters = const {},
   });
 
   double factorOf(Song s) =>
@@ -840,4 +956,14 @@ class SongSortKeys {
 
   /// 无样本返回 null（排序恒排最后 / 筛选不命中）。
   double? progressOf(Song s) => progresses[s.sourceKey]?[s.sourceRef];
+
+  /// 播放统计计数；未记录按空计数。
+  PlayCounters countersOf(Song s) =>
+      counters[s.sourceKey]?[s.sourceRef] ?? PlayCounters.empty;
+
+  int startCountOf(Song s) => countersOf(s).startCount;
+  double? skipRateOf(Song s) => countersOf(s).skipRate;
+  double? completeRateOf(Song s) => countersOf(s).completeRate;
+  double? pointRateOf(Song s) => countersOf(s).pointRate;
+  double? netCompleteRateOf(Song s) => countersOf(s).netCompleteRate;
 }

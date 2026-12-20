@@ -51,6 +51,19 @@ public class SongState {
     @Column(name = "play_sec")
     private Integer playSec = 0;
 
+    /** 播放统计原始计数：开播 / 跳过 / 完播 / 点播完播。比率由它们派生。 */
+    @Column(name = "start_count")
+    private Integer startCount = 0;
+
+    @Column(name = "skip_count")
+    private Integer skipCount = 0;
+
+    @Column(name = "complete_count")
+    private Integer completeCount = 0;
+
+    @Column(name = "manual_complete_count")
+    private Integer manualCompleteCount = 0;
+
     /**
      * 播放进度直方图（101 桶 JSON，0..100%）。只由 complete/skip/progress 样本事件
      * 累加，baseline 基线按桶 max；song.state 绝对态不携带，避免重复计数。
@@ -110,6 +123,18 @@ public class SongState {
 
     public Integer getPlaySec() { return playSec; }
     public void setPlaySec(Integer playSec) { this.playSec = playSec; }
+
+    public Integer getStartCount() { return startCount; }
+    public void setStartCount(Integer startCount) { this.startCount = startCount; }
+
+    public Integer getSkipCount() { return skipCount; }
+    public void setSkipCount(Integer skipCount) { this.skipCount = skipCount; }
+
+    public Integer getCompleteCount() { return completeCount; }
+    public void setCompleteCount(Integer completeCount) { this.completeCount = completeCount; }
+
+    public Integer getManualCompleteCount() { return manualCompleteCount; }
+    public void setManualCompleteCount(Integer manualCompleteCount) { this.manualCompleteCount = manualCompleteCount; }
 
     public String getProgressHist() { return progressHist; }
     public void setProgressHist(String progressHist) { this.progressHist = progressHist; }

@@ -5,7 +5,18 @@ import 'collection_stats.dart';
 import 'song.dart';
 
 /// 专辑 / 歌手页的筛选指标（按组内歌曲统计中位数过滤）。
-enum CollectionFilterMetric { weight, playTime, playCount, duration, progress }
+enum CollectionFilterMetric {
+  weight,
+  playTime,
+  playCount,
+  duration,
+  progress,
+  startCount,
+  skipRate,
+  completeRate,
+  pointRate,
+  netCompleteRate,
+}
 
 /// 单个指标的中位统计区间（闭区间）。
 class CollectionFilterRange {
@@ -34,9 +45,13 @@ class CollectionFilterRange {
     required double Function(Song) factorOf,
     required int Function(Song) playSecOf,
     double? Function(Song)? progressOf,
+    PlayCounters Function(Song)? countersOf,
   }) {
     final v = spec.songValueOf(song,
-        factorOf: factorOf, playSecOf: playSecOf, progressOf: progressOf);
+        factorOf: factorOf,
+        playSecOf: playSecOf,
+        progressOf: progressOf,
+        countersOf: countersOf);
     return v != null && v >= min - 1e-9 && v <= max + 1e-9;
   }
 
@@ -149,13 +164,20 @@ class CollectionFilter {
     required double Function(Song) factorOf,
     required int Function(Song) playSecOf,
     double? Function(Song)? progressOf,
+    PlayCounters Function(Song)? countersOf,
   }) {
     final v = CollectionFilterSpec.of(metric).songValueOf(song,
-        factorOf: factorOf, playSecOf: playSecOf, progressOf: progressOf);
+        factorOf: factorOf,
+        playSecOf: playSecOf,
+        progressOf: progressOf,
+        countersOf: countersOf);
     if (v == null || v < min - 1e-9 || v > max + 1e-9) return false;
     for (final r in extra) {
       if (!r.matchesSong(song,
-          factorOf: factorOf, playSecOf: playSecOf, progressOf: progressOf)) {
+          factorOf: factorOf,
+          playSecOf: playSecOf,
+          progressOf: progressOf,
+          countersOf: countersOf)) {
         return false;
       }
     }
@@ -178,6 +200,18 @@ class CollectionFilter {
   bool get usesProgress =>
       metric == CollectionFilterMetric.progress ||
       extra.any((r) => r.metric == CollectionFilterMetric.progress);
+
+  /// 是否有任一条件依赖播放统计计数/比率（决定计数键预取）。
+  bool get usesCounters =>
+      _isCounterMetric(metric) ||
+      extra.any((r) => _isCounterMetric(r.metric));
+
+  static bool _isCounterMetric(CollectionFilterMetric m) =>
+      m == CollectionFilterMetric.startCount ||
+      m == CollectionFilterMetric.skipRate ||
+      m == CollectionFilterMetric.completeRate ||
+      m == CollectionFilterMetric.pointRate ||
+      m == CollectionFilterMetric.netCompleteRate;
 
   /// 首个区间文案（兼容旧调用）。
   String get rangeLabel => primary.rangeLabel;
@@ -330,6 +364,66 @@ class CollectionFilterSpec {
     format: (v) => '${v.round()}',
   );
 
+  /// 开播次数：0–1000 次（整数计数）。
+  static final CollectionFilterSpec startCount = CollectionFilterSpec._(
+    metric: CollectionFilterMetric.startCount,
+    label: '开播次数',
+    title: '中位开播次数范围',
+    unit: '次',
+    decimals: 0,
+    values: [for (var i = 0; i <= 1000; i++) i],
+    valueOf: (s) => s?.startCount,
+    format: (v) => '${v.round()}',
+  );
+
+  /// 跳过率：0–100%。
+  static final CollectionFilterSpec skipRate = CollectionFilterSpec._(
+    metric: CollectionFilterMetric.skipRate,
+    label: '跳过率',
+    title: '中位跳过率范围',
+    unit: '%',
+    decimals: 0,
+    values: [for (var p = 0; p <= 100; p++) p],
+    valueOf: (s) => s?.skipRate,
+    format: (v) => '${v.round()}',
+  );
+
+  /// 完播率：0–100%。
+  static final CollectionFilterSpec completeRate = CollectionFilterSpec._(
+    metric: CollectionFilterMetric.completeRate,
+    label: '完播率',
+    title: '中位完播率范围',
+    unit: '%',
+    decimals: 0,
+    values: [for (var p = 0; p <= 100; p++) p],
+    valueOf: (s) => s?.completeRate,
+    format: (v) => '${v.round()}',
+  );
+
+  /// 点播率：0–100%。
+  static final CollectionFilterSpec pointRate = CollectionFilterSpec._(
+    metric: CollectionFilterMetric.pointRate,
+    label: '点播率',
+    title: '中位点播率范围',
+    unit: '%',
+    decimals: 0,
+    values: [for (var p = 0; p <= 100; p++) p],
+    valueOf: (s) => s?.pointRate,
+    format: (v) => '${v.round()}',
+  );
+
+  /// 净完播率：-100%~100%。
+  static final CollectionFilterSpec netCompleteRate = CollectionFilterSpec._(
+    metric: CollectionFilterMetric.netCompleteRate,
+    label: '净完播率',
+    title: '中位净完播率范围',
+    unit: '%',
+    decimals: 0,
+    values: [for (var p = -100; p <= 100; p++) p],
+    valueOf: (s) => s?.netCompleteRate,
+    format: (v) => '${v.round()}',
+  );
+
   static CollectionFilterSpec of(CollectionFilterMetric metric) =>
       switch (metric) {
         CollectionFilterMetric.weight => weight,
@@ -337,6 +431,11 @@ class CollectionFilterSpec {
         CollectionFilterMetric.playCount => playCount,
         CollectionFilterMetric.duration => duration,
         CollectionFilterMetric.progress => progress,
+        CollectionFilterMetric.startCount => startCount,
+        CollectionFilterMetric.skipRate => skipRate,
+        CollectionFilterMetric.completeRate => completeRate,
+        CollectionFilterMetric.pointRate => pointRate,
+        CollectionFilterMetric.netCompleteRate => netCompleteRate,
       };
 
   /// 输入值吸附到最近的滚轮档位。
@@ -369,6 +468,7 @@ class CollectionFilterSpec {
     required double Function(Song) factorOf,
     required int Function(Song) playSecOf,
     double? Function(Song)? progressOf,
+    PlayCounters Function(Song)? countersOf,
   }) {
     return switch (metric) {
       CollectionFilterMetric.weight => factorOf(song),
@@ -378,6 +478,13 @@ class CollectionFilterSpec {
       CollectionFilterMetric.duration =>
         song.duration == null ? null : (song.duration! / 60).round(),
       CollectionFilterMetric.progress => progressOf?.call(song),
+      CollectionFilterMetric.startCount => countersOf?.call(song).startCount,
+      CollectionFilterMetric.skipRate => countersOf?.call(song).skipRate,
+      CollectionFilterMetric.completeRate =>
+        countersOf?.call(song).completeRate,
+      CollectionFilterMetric.pointRate => countersOf?.call(song).pointRate,
+      CollectionFilterMetric.netCompleteRate =>
+        countersOf?.call(song).netCompleteRate,
     };
   }
 

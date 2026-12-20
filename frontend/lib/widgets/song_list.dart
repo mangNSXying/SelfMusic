@@ -149,11 +149,13 @@ class _SongListState extends State<SongList> {
     final keys = weight.sortKeysOf(songs,
         factors: sort.isWeight,
         playSecs: sort.isPlayStat,
-        progresses: sort.isProgress);
+        progresses: sort.isProgress,
+        counters: sort.isCounter);
     final order = songSortOrder(songs, sort,
         factorOf: keys.factorOf,
         playSecOf: keys.playSecOf,
-        progressOf: keys.progressOf);
+        progressOf: keys.progressOf,
+        countersOf: keys.countersOf);
     _items = [for (final i in order) items[i]];
     _songs = List.unmodifiable([for (final i in order) songs[i]]);
   }
@@ -294,7 +296,8 @@ class _SongListState extends State<SongList> {
           : direct.weight.sortKeysOf(_songs,
               factors: filter.usesWeight,
               playSecs: filter.usesPlaySec,
-              progresses: filter.usesProgress);
+              progresses: filter.usesProgress,
+              counters: filter.usesCounters);
       _visible = <int>[
         for (var i = 0; i < _songs.length; i++)
           if (songMatchesQuery(_songs[i], query) &&
@@ -302,7 +305,8 @@ class _SongListState extends State<SongList> {
                   filter.matchesSong(_songs[i],
                       factorOf: keys!.factorOf,
                       playSecOf: keys.playSecOf,
-                      progressOf: keys.progressOf)))
+                      progressOf: keys.progressOf,
+                      countersOf: keys.countersOf)))
             i,
       ];
       _displaySongs = [for (final i in _visible) _songs[i]];

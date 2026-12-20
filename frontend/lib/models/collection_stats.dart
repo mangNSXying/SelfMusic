@@ -6,13 +6,19 @@ import 'song.dart';
 /// 口径与歌曲排序一致：权重缺失按 1.0、播放时长缺失按 0；播放次数由
 /// 逐曲 `playCountOf(play_sec, duration)` 派生；时长未知的歌不参与中位数，
 /// 整组都未知时为 null（排序时恒排最后）。进度取每首歌长期中位进度的
-/// 中位数，无样本的歌不参与。
+/// 中位数，无样本的歌不参与。播放统计计数/比率同样按组内中位：开播次数
+/// 缺失按 0，比率无开播（null）的歌不参与。
 class CollectionStats {
   final double? weight;
   final double? playSec;
   final double? playCount;
   final double? duration;
   final double? progress;
+  final double? startCount;
+  final double? skipRate;
+  final double? completeRate;
+  final double? pointRate;
+  final double? netCompleteRate;
 
   const CollectionStats({
     this.weight,
@@ -20,14 +26,20 @@ class CollectionStats {
     this.playCount,
     this.duration,
     this.progress,
+    this.startCount,
+    this.skipRate,
+    this.completeRate,
+    this.pointRate,
+    this.netCompleteRate,
   });
 
-  /// 一组歌曲的中位数；[factorOf]/[playSecOf]/[progressOf] 为空时对应项为 null。
+  /// 一组歌曲的中位数；对应回调为空时对应项为 null。
   static CollectionStats? ofSongs(
     List<Song> songs, {
     double Function(Song)? factorOf,
     int Function(Song)? playSecOf,
     double? Function(Song)? progressOf,
+    PlayCounters Function(Song)? countersOf,
   }) {
     if (songs.isEmpty) return null;
     final weights = factorOf == null ? null : <num>[];
@@ -35,6 +47,11 @@ class CollectionStats {
     final playCounts = playSecOf == null ? null : <num>[];
     final durations = <num>[];
     final progresses = progressOf == null ? null : <num>[];
+    final startCounts = countersOf == null ? null : <num>[];
+    final skipRates = countersOf == null ? null : <num>[];
+    final completeRates = countersOf == null ? null : <num>[];
+    final pointRates = countersOf == null ? null : <num>[];
+    final netCompleteRates = countersOf == null ? null : <num>[];
     for (final s in songs) {
       if (factorOf != null) weights!.add(factorOf(s));
       if (playSecOf != null) {
@@ -48,6 +65,16 @@ class CollectionStats {
         final p = progressOf(s);
         if (p != null) progresses!.add(p);
       }
+      if (countersOf != null) {
+        final c = countersOf(s);
+        startCounts!.add(c.startCount);
+        if (c.skipRate != null) skipRates!.add(c.skipRate!);
+        if (c.completeRate != null) completeRates!.add(c.completeRate!);
+        if (c.pointRate != null) pointRates!.add(c.pointRate!);
+        if (c.netCompleteRate != null) {
+          netCompleteRates!.add(c.netCompleteRate!);
+        }
+      }
     }
     return fromValues(
       weights: weights,
@@ -55,6 +82,11 @@ class CollectionStats {
       playCounts: playCounts,
       durations: durations,
       progresses: progresses,
+      startCounts: startCounts,
+      skipRates: skipRates,
+      completeRates: completeRates,
+      pointRates: pointRates,
+      netCompleteRates: netCompleteRates,
     );
   }
 
@@ -65,13 +97,32 @@ class CollectionStats {
     Iterable<num>? playCounts,
     Iterable<num>? durations,
     Iterable<num>? progresses,
+    Iterable<num>? startCounts,
+    Iterable<num>? skipRates,
+    Iterable<num>? completeRates,
+    Iterable<num>? pointRates,
+    Iterable<num>? netCompleteRates,
   }) {
     final w = _median(weights);
     final p = _median(playSecs);
     final c = _median(playCounts);
     final d = _median(durations);
     final g = _median(progresses);
-    if (w == null && p == null && c == null && d == null && g == null) {
+    final sc = _median(startCounts);
+    final sr = _median(skipRates);
+    final cr = _median(completeRates);
+    final pr = _median(pointRates);
+    final nr = _median(netCompleteRates);
+    if (w == null &&
+        p == null &&
+        c == null &&
+        d == null &&
+        g == null &&
+        sc == null &&
+        sr == null &&
+        cr == null &&
+        pr == null &&
+        nr == null) {
       return null;
     }
     return CollectionStats(
@@ -80,6 +131,11 @@ class CollectionStats {
       playCount: c,
       duration: d,
       progress: g,
+      startCount: sc,
+      skipRate: sr,
+      completeRate: cr,
+      pointRate: pr,
+      netCompleteRate: nr,
     );
   }
 

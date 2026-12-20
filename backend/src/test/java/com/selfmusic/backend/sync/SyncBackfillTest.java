@@ -79,6 +79,10 @@ class SyncBackfillTest {
         p.put("frozen", false);
         p.put("is_favorite", true);
         p.put("play_sec", 600);
+        p.put("start_count", 5);
+        p.put("skip_count", 2);
+        p.put("complete_count", 3);
+        p.put("manual_complete_count", 1);
         return p;
     }
 
@@ -93,6 +97,10 @@ class SyncBackfillTest {
         s.setFrozen(false);
         s.setFavorite(false);
         s.setPlaySec(100);
+        s.setStartCount(1);
+        s.setSkipCount(0);
+        s.setCompleteCount(0);
+        s.setManualCompleteCount(0);
         s.setLastEventAt(lastEventAt);
         return s;
     }
@@ -154,6 +162,11 @@ class SyncBackfillTest {
         assertEquals(List.of("e1"), out.get("applied"));
         assertTrue(((Map<String, Object>) out.get("corrections")).isEmpty());
         assertTrue(row.isFavorite(), "LWW 胜出应落库");
+        assertEquals(600, row.getPlaySec());
+        assertEquals(5, row.getStartCount());
+        assertEquals(2, row.getSkipCount());
+        assertEquals(3, row.getCompleteCount());
+        assertEquals(1, row.getManualCompleteCount());
     }
 
     private static Playlist playlistRow() {

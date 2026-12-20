@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:selfmusic/models/collection_stats.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/utils/collection_sort.dart';
+import 'package:selfmusic/utils/play_stats.dart';
 
 Song _song(String title,
         {String sourceRef = '',
@@ -292,6 +293,39 @@ void main() {
       );
     });
 
+    test('开播次数与比率排序：歌曲与组内中位，无开播恒排最后', () {
+      final songs = [
+        _song('A', sourceRef: 'a'),
+        _song('B', sourceRef: 'b'),
+        _song('C', sourceRef: 'c'),
+      ];
+      final counters = {
+        'a': const PlayCounters(
+            startCount: 4, skipCount: 1, completeCount: 2, manualCompleteCount: 1),
+        'b': const PlayCounters(
+            startCount: 10, skipCount: 5, completeCount: 5, manualCompleteCount: 5),
+        'c': const PlayCounters(),
+      };
+      PlayCounters c(Song s) => counters[s.sourceRef]!;
+      List<String> order(CollectionSort sort) => [
+            for (final i in songSortOrder(songs, sort, countersOf: c))
+              songs[i].sourceRef
+          ];
+      expect(order(CollectionSort.startCountAsc), ['c', 'a', 'b']);
+      expect(order(CollectionSort.startCountDesc), ['b', 'a', 'c']);
+      expect(order(CollectionSort.skipRateDesc), ['b', 'a', 'c']);
+      expect(order(CollectionSort.completeRateAsc), ['a', 'b', 'c']);
+      expect(order(CollectionSort.pointRateDesc), ['b', 'a', 'c']);
+      expect(order(CollectionSort.netCompleteRateDesc), ['a', 'b', 'c']);
+
+      final stats = CollectionStats.ofSongs(songs, countersOf: c)!;
+      expect(stats.startCount, 4);
+      expect(stats.skipRate, closeTo(37.5, 1e-9));
+      expect(stats.completeRate, closeTo(50, 1e-9));
+      expect(stats.pointRate, closeTo(37.5, 1e-9));
+      expect(stats.netCompleteRate, closeTo(12.5, 1e-9));
+    });
+
     test('scope：曲数只在集合页，歌手/专辑只在歌曲页，统计项歌曲页与带统计集合页可用', () {
       for (final s in CollectionSort.values) {
         if (s.isCount) {
@@ -305,7 +339,7 @@ void main() {
           expect(s.availableIn(SortScope.songs), isTrue);
           expect(s.availableIn(SortScope.collections), isFalse);
           expect(s.availableIn(SortScope.collectionsWithStats), isFalse);
-        } else if (s.isWeight || s.isPlayStat || s.isProgress) {
+        } else if (s.isWeight || s.isPlayStat || s.isProgress || s.isCounter) {
           expect(s.availableIn(SortScope.songs), isTrue);
           expect(s.availableIn(SortScope.collections), isFalse);
           expect(s.availableIn(SortScope.collectionsWithStats), isTrue);

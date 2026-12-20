@@ -81,6 +81,10 @@ void applySchema(Database db) {
       song_json     TEXT,
       play_sec      INTEGER NOT NULL DEFAULT 0,
       progress_hist TEXT,
+      start_count   INTEGER NOT NULL DEFAULT 0,
+      skip_count    INTEGER NOT NULL DEFAULT 0,
+      complete_count INTEGER NOT NULL DEFAULT 0,
+      manual_complete_count INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (source_key, song_ref)
     );
   ''');
@@ -456,6 +460,23 @@ void applySchema(Database db) {
   // 本轮进度直方图（至少 101 桶，高进度动态扩展至 1000%，JSON 数组）。空直方图留 NULL。
   if (!metaCols.contains('progress_hist')) {
     db.execute('ALTER TABLE play_meta ADD COLUMN progress_hist TEXT');
+  }
+  // 播放统计原始计数：开播 / 跳过 / 完播 / 点播完播。比率由它们派生。
+  if (!metaCols.contains('start_count')) {
+    db.execute(
+        'ALTER TABLE play_meta ADD COLUMN start_count INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!metaCols.contains('skip_count')) {
+    db.execute(
+        'ALTER TABLE play_meta ADD COLUMN skip_count INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!metaCols.contains('complete_count')) {
+    db.execute(
+        'ALTER TABLE play_meta ADD COLUMN complete_count INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!metaCols.contains('manual_complete_count')) {
+    db.execute(
+        'ALTER TABLE play_meta ADD COLUMN manual_complete_count INTEGER NOT NULL DEFAULT 0');
   }
   // 「不喜欢」锁定行权重刷新（一次性、幂等）：历史语义写的是自动调权下限 0.5，
   // 现改为固定最低档 0.1（SongWeightStore.dislikedFactor）。只降不升，重跑无匹配行。

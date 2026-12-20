@@ -367,21 +367,24 @@ class _SourceBrowseViewState extends State<SourceBrowseView>
     final keys = direct.weight.sortKeysOf(songs,
         factors: pref.isWeight || (filter?.usesWeight ?? false),
         playSecs: pref.isPlayStat || (filter?.usesPlaySec ?? false),
-        progresses: pref.isProgress || (filter?.usesProgress ?? false));
+        progresses: pref.isProgress || (filter?.usesProgress ?? false),
+        counters: pref.isCounter || (filter?.usesCounters ?? false));
     final visible = filter == null
         ? songs
         : songs
             .where((s) => filter.matchesSong(s,
                 factorOf: keys.factorOf,
                 playSecOf: keys.playSecOf,
-                progressOf: keys.progressOf))
+                progressOf: keys.progressOf,
+                countersOf: keys.countersOf))
             .toList();
     _sortedBase = songs;
     _sortedKey = key;
     _sortedSongs = sortSongs(visible, pref,
         factorOf: keys.factorOf,
         playSecOf: keys.playSecOf,
-        progressOf: keys.progressOf);
+        progressOf: keys.progressOf,
+        countersOf: keys.countersOf);
     return _sortedSongs;
   }
 

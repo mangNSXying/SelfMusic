@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'package:sqlite3/sqlite3.dart' show Database;
 
 import '../../utils/off_thread.dart';
+import '../../utils/play_stats.dart';
 import 'db_writer.dart' show openIsolateDatabase;
 import 'play_meta_sql.dart';
 
@@ -50,6 +51,12 @@ class IndexReadWorker {
           String path, String sourceKey, Iterable<String> refs) async =>
       await _request(path, 'playSecs', sourceKey, refs.toSet().toList())
           as Map<String, int>;
+
+  /// 播放统计原始计数（开播/跳过/完播/点播完播）。
+  Future<Map<String, PlayCounters>> playCounters(
+          String path, String sourceKey, Iterable<String> refs) async =>
+      await _request(path, 'playCounters', sourceKey, refs.toSet().toList())
+          as Map<String, PlayCounters>;
 
   /// 长期中位进度（百分比，只有有样本的歌在结果里）。
   Future<Map<String, double>> playProgressPercents(
@@ -191,6 +198,8 @@ void _readWorkerEntry(List<Object?> args) {
           reply['result'] = playFactorsOfDb(db!, sourceKey, refs);
         case 'playSecs':
           reply['result'] = playSecsOfDb(db!, sourceKey, refs);
+        case 'playCounters':
+          reply['result'] = playCountersOfDb(db!, sourceKey, refs);
         case 'playProgressPercents':
           reply['result'] = playProgressPercentsOfDb(db!, sourceKey, refs);
         case 'playWeightRows':

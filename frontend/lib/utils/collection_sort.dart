@@ -31,6 +31,16 @@ enum CollectionSort {
   durationDesc,
   progressAsc,
   progressDesc,
+  startCountAsc,
+  startCountDesc,
+  skipRateAsc,
+  skipRateDesc,
+  completeRateAsc,
+  completeRateDesc,
+  pointRateAsc,
+  pointRateDesc,
+  netCompleteRateAsc,
+  netCompleteRateDesc,
   countAsc,
   countDesc,
 }
@@ -61,6 +71,17 @@ extension CollectionSortX on CollectionSort {
         CollectionSort.playCountAsc || CollectionSort.playCountDesc => '播放次数',
         CollectionSort.durationAsc || CollectionSort.durationDesc => '时长',
         CollectionSort.progressAsc || CollectionSort.progressDesc => '中位进度',
+        CollectionSort.startCountAsc ||
+        CollectionSort.startCountDesc =>
+          '开播次数',
+        CollectionSort.skipRateAsc || CollectionSort.skipRateDesc => '跳过率',
+        CollectionSort.completeRateAsc ||
+        CollectionSort.completeRateDesc =>
+          '完播率',
+        CollectionSort.pointRateAsc || CollectionSort.pointRateDesc => '点播率',
+        CollectionSort.netCompleteRateAsc ||
+        CollectionSort.netCompleteRateDesc =>
+          '净完播率',
         CollectionSort.countAsc || CollectionSort.countDesc => '曲数',
       };
 
@@ -77,6 +98,11 @@ extension CollectionSortX on CollectionSort {
         CollectionSort.playCountDesc ||
         CollectionSort.durationDesc ||
         CollectionSort.progressDesc ||
+        CollectionSort.startCountDesc ||
+        CollectionSort.skipRateDesc ||
+        CollectionSort.completeRateDesc ||
+        CollectionSort.pointRateDesc ||
+        CollectionSort.netCompleteRateDesc ||
         CollectionSort.countDesc =>
           true,
         _ => false,
@@ -106,6 +132,18 @@ extension CollectionSortX on CollectionSort {
         CollectionSort.durationDesc => CollectionSort.durationAsc,
         CollectionSort.progressAsc => CollectionSort.progressDesc,
         CollectionSort.progressDesc => CollectionSort.progressAsc,
+        CollectionSort.startCountAsc => CollectionSort.startCountDesc,
+        CollectionSort.startCountDesc => CollectionSort.startCountAsc,
+        CollectionSort.skipRateAsc => CollectionSort.skipRateDesc,
+        CollectionSort.skipRateDesc => CollectionSort.skipRateAsc,
+        CollectionSort.completeRateAsc => CollectionSort.completeRateDesc,
+        CollectionSort.completeRateDesc => CollectionSort.completeRateAsc,
+        CollectionSort.pointRateAsc => CollectionSort.pointRateDesc,
+        CollectionSort.pointRateDesc => CollectionSort.pointRateAsc,
+        CollectionSort.netCompleteRateAsc =>
+          CollectionSort.netCompleteRateDesc,
+        CollectionSort.netCompleteRateDesc =>
+          CollectionSort.netCompleteRateAsc,
         CollectionSort.countAsc => CollectionSort.countDesc,
         CollectionSort.countDesc => CollectionSort.countAsc,
         CollectionSort.defaultOrder => CollectionSort.defaultOrder,
@@ -132,6 +170,22 @@ extension CollectionSortX on CollectionSort {
   bool get isProgress =>
       this == CollectionSort.progressAsc || this == CollectionSort.progressDesc;
 
+  /// 是否播放统计计数/比率排序（开播次数/跳过率/完播率/点播率/净完播率）。
+  bool get isCounter => switch (this) {
+        CollectionSort.startCountAsc ||
+        CollectionSort.startCountDesc ||
+        CollectionSort.skipRateAsc ||
+        CollectionSort.skipRateDesc ||
+        CollectionSort.completeRateAsc ||
+        CollectionSort.completeRateDesc ||
+        CollectionSort.pointRateAsc ||
+        CollectionSort.pointRateDesc ||
+        CollectionSort.netCompleteRateAsc ||
+        CollectionSort.netCompleteRateDesc =>
+          true,
+        _ => false,
+      };
+
   /// 是否曲数排序（仅集合类内容页）。
   bool get isCount =>
       this == CollectionSort.countAsc || this == CollectionSort.countDesc;
@@ -149,6 +203,7 @@ extension CollectionSortX on CollectionSort {
             isWeight ||
             isPlayStat ||
             isProgress ||
+            isCounter ||
             isCount,
       };
 
@@ -240,6 +295,16 @@ List<T> sortByCollection<T>(
     case CollectionSort.durationDesc:
     case CollectionSort.progressAsc:
     case CollectionSort.progressDesc:
+    case CollectionSort.startCountAsc:
+    case CollectionSort.startCountDesc:
+    case CollectionSort.skipRateAsc:
+    case CollectionSort.skipRateDesc:
+    case CollectionSort.completeRateAsc:
+    case CollectionSort.completeRateDesc:
+    case CollectionSort.pointRateAsc:
+    case CollectionSort.pointRateDesc:
+    case CollectionSort.netCompleteRateAsc:
+    case CollectionSort.netCompleteRateDesc:
       if (statsOf == null) return items;
       final list = List<T>.of(items);
       String keyOf(T e) {
@@ -261,6 +326,21 @@ List<T> sortByCollection<T>(
           CollectionSort.progressAsc ||
           CollectionSort.progressDesc =>
             s.progress,
+          CollectionSort.startCountAsc ||
+          CollectionSort.startCountDesc =>
+            s.startCount,
+          CollectionSort.skipRateAsc ||
+          CollectionSort.skipRateDesc =>
+            s.skipRate,
+          CollectionSort.completeRateAsc ||
+          CollectionSort.completeRateDesc =>
+            s.completeRate,
+          CollectionSort.pointRateAsc ||
+          CollectionSort.pointRateDesc =>
+            s.pointRate,
+          CollectionSort.netCompleteRateAsc ||
+          CollectionSort.netCompleteRateDesc =>
+            s.netCompleteRate,
           _ => s.duration,
         };
       }
@@ -283,7 +363,8 @@ List<T> sortByCollection<T>(
 List<int> songSortOrder(List<Song> songs, CollectionSort sort,
     {double Function(Song)? factorOf,
     int Function(Song)? playSecOf,
-    double? Function(Song)? progressOf}) {
+    double? Function(Song)? progressOf,
+    PlayCounters Function(Song)? countersOf}) {
   final order = List<int>.generate(songs.length, (i) => i);
   if (songs.length < 2 || sort == CollectionSort.defaultOrder) return order;
   int byTitle(int a, int b) => zhDisplay(songs[a].title)
@@ -327,6 +408,36 @@ List<int> songSortOrder(List<Song> songs, CollectionSort sort,
         keys =
             List<double?>.generate(songs.length, (i) => progressOf(songs[i]));
       }
+    case CollectionSort.startCountAsc:
+    case CollectionSort.startCountDesc:
+      if (countersOf != null) {
+        keys = List<int?>.generate(
+            songs.length, (i) => countersOf(songs[i]).startCount);
+      }
+    case CollectionSort.skipRateAsc:
+    case CollectionSort.skipRateDesc:
+      if (countersOf != null) {
+        keys = List<double?>.generate(
+            songs.length, (i) => countersOf(songs[i]).skipRate);
+      }
+    case CollectionSort.completeRateAsc:
+    case CollectionSort.completeRateDesc:
+      if (countersOf != null) {
+        keys = List<double?>.generate(
+            songs.length, (i) => countersOf(songs[i]).completeRate);
+      }
+    case CollectionSort.pointRateAsc:
+    case CollectionSort.pointRateDesc:
+      if (countersOf != null) {
+        keys = List<double?>.generate(
+            songs.length, (i) => countersOf(songs[i]).pointRate);
+      }
+    case CollectionSort.netCompleteRateAsc:
+    case CollectionSort.netCompleteRateDesc:
+      if (countersOf != null) {
+        keys = List<double?>.generate(
+            songs.length, (i) => countersOf(songs[i]).netCompleteRate);
+      }
     default:
       break;
   }
@@ -354,13 +465,15 @@ List<int> songSortOrder(List<Song> songs, CollectionSort sort,
 List<Song> sortSongs(List<Song> songs, CollectionSort sort,
         {double Function(Song)? factorOf,
         int Function(Song)? playSecOf,
-        double? Function(Song)? progressOf}) =>
+        double? Function(Song)? progressOf,
+        PlayCounters Function(Song)? countersOf}) =>
     sort == CollectionSort.defaultOrder
         ? songs
         : [
             for (final i in songSortOrder(songs, sort,
                 factorOf: factorOf,
                 playSecOf: playSecOf,
-                progressOf: progressOf))
+                progressOf: progressOf,
+                countersOf: countersOf))
               songs[i]
           ];

@@ -39,6 +39,11 @@ class SortMenuButton extends StatelessWidget {
           CollectionSort.playCountAsc,
           CollectionSort.durationAsc,
           CollectionSort.progressAsc,
+          CollectionSort.startCountAsc,
+          CollectionSort.skipRateAsc,
+          CollectionSort.completeRateAsc,
+          CollectionSort.pointRateAsc,
+          CollectionSort.netCompleteRateAsc,
         ],
       SortScope.collections => [
           CollectionSort.countAsc,
@@ -50,6 +55,11 @@ class SortMenuButton extends StatelessWidget {
           CollectionSort.playCountAsc,
           CollectionSort.durationAsc,
           CollectionSort.progressAsc,
+          CollectionSort.startCountAsc,
+          CollectionSort.skipRateAsc,
+          CollectionSort.completeRateAsc,
+          CollectionSort.pointRateAsc,
+          CollectionSort.netCompleteRateAsc,
         ],
     };
     return [

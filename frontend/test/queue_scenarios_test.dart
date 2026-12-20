@@ -49,11 +49,19 @@ class _FakeSource extends MusicSource {
   @override
   DirectStream? directStream(Song song) =>
       const DirectStream('https://example.com/a.mp3');
+
+  Object? probeError;
+
+  @override
+  Future<void> probe(Song song) async {
+    if (probeError != null) throw probeError!;
+  }
 }
 
 class _FakePlatformPlayer extends AudioPlayerPlatform {
-  _FakePlatformPlayer(super.id);
+  _FakePlatformPlayer(this._owner, super.id);
 
+  final _FakeJustAudio _owner;
   final _events = StreamController<PlaybackEventMessage>.broadcast();
 
   /// 装载次数：测试据此等待切歌装载真正开始/完成。
@@ -89,6 +97,8 @@ class _FakePlatformPlayer extends AudioPlayerPlatform {
 
   @override
   Future<LoadResponse> load(LoadRequest request) async {
+    final err = _owner.loadError;
+    if (err != null) throw err;
     loads++;
     _emit(request.initialPosition ?? Duration.zero);
     return LoadResponse(duration: const Duration(minutes: 3));
@@ -136,10 +146,11 @@ class _FakePlatformPlayer extends AudioPlayerPlatform {
 
 class _FakeJustAudio extends JustAudioPlatform {
   final players = <String, _FakePlatformPlayer>{};
+  Object? loadError;
 
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async =>
-      players[request.id] = _FakePlatformPlayer(request.id);
+      players[request.id] = _FakePlatformPlayer(this, request.id);
 
   @override
   Future<DisposePlayerResponse> disposePlayer(
@@ -487,6 +498,10 @@ void main() {
       expect(m.factor, closeTo(1.1, 1e-9));
       expect(m.likeStreak, 0);
       expect(m.dislikeStreak, 0);
+      expect(m.startCount, 1);
+      expect(m.completeCount, 1);
+      expect(m.manualCompleteCount, 1);
+      expect(m.skipCount, 0);
     });
 
     test('下一首播放中途同曲重载后自然完播仍升一档', () async {
@@ -514,6 +529,55 @@ void main() {
 
       final m = index.playMetaOf('webdav:test', 's6');
       expect(m.factor, closeTo(1.1, 1e-9));
+      expect(m.startCount, 1, reason: '同曲重载不重复计开播');
+      expect(m.completeCount, 1);
+      expect(m.manualCompleteCount, 1);
+    });
+
+    test('加载失败不计开播，也不计跳过', () async {
+      final (index, player, uuid, _) = await setup();
+      addTearDown(index.close);
+      addTearDown(player.dispose);
+
+      final src = _FakeSource()..probeError = const SourceAuthException('HTTP 401');
+      fake.loadError = StateError('load failed');
+      await player.playQueue(
+        [_song('s1'), _song('s2')],
+        index: 0,
+        source: src,
+        playlistUuid: uuid,
+        contextKey: 'playlist:$uuid',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      final m = index.playMetaOf('webdav:test', 's1');
+      expect(m.startCount, 0);
+      expect(m.skipCount, 0);
+      expect(m.completeCount, 0);
+    });
+
+    test('正常开播计开播次数；<30% 切歌计跳过次数', () async {
+      final (index, player, uuid, _) = await setup();
+      addTearDown(index.close);
+      addTearDown(player.dispose);
+
+      await tap(player, uuid, 0);
+      await pumpUntil(
+          () => index.playMetaOf('webdav:test', 's1').startCount == 1);
+      expect(index.playMetaOf('webdav:test', 's1').skipCount, 0);
+
+      // 尚未播放（0%）即切到下一首：按跳过计一次。
+      await player.next();
+      await pumpUntil(() =>
+          index.playMetaOf('webdav:test', 's1').skipCount == 1 &&
+          index.playMetaOf('webdav:test', 's2').startCount == 1);
+      final s1 = index.playMetaOf('webdav:test', 's1');
+      expect(s1.startCount, 1);
+      expect(s1.skipCount, 1);
+      expect(s1.completeCount, 0);
+      final s2 = index.playMetaOf('webdav:test', 's2');
+      expect(s2.startCount, 1);
+      expect(s2.skipCount, 0);
     });
 
     test('刷新元数据后添加下一首播放：当前曲封面不回退', () async {

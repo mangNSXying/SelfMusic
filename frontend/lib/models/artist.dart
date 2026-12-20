@@ -1,3 +1,4 @@
+import '../utils/play_stats.dart';
 import 'collection_stats.dart';
 import 'song.dart';
 
@@ -90,7 +91,8 @@ class Artist {
   static List<Artist> fromSongs(List<Song> songs,
       {double Function(Song)? factorOf,
       int Function(Song)? playSecOf,
-      double? Function(Song)? progressOf}) {
+      double? Function(Song)? progressOf,
+      PlayCounters Function(Song)? countersOf}) {
     final map = <String, List<Song>>{};
     for (final s in songs) {
       final artist =
@@ -107,7 +109,10 @@ class Artist {
         albumCount: albumNames.length,
         coverPath: coverSong?.coverPath,
         stats: CollectionStats.ofSongs(group,
-            factorOf: factorOf, playSecOf: playSecOf, progressOf: progressOf),
+            factorOf: factorOf,
+            playSecOf: playSecOf,
+            progressOf: progressOf,
+            countersOf: countersOf),
       );
     }).toList();
     list.sort((a, b) => a.name.compareTo(b.name));

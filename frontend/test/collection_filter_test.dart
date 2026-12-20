@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:selfmusic/models/collection_filter.dart';
 import 'package:selfmusic/models/collection_stats.dart';
 import 'package:selfmusic/models/song.dart';
+import 'package:selfmusic/utils/play_stats.dart';
 
 Song _song({int? duration}) => Song(
       id: 1,
@@ -181,6 +182,67 @@ void main() {
           factorOf: (_) => 1.0, playSecOf: (_) => 0, progressOf: (_) => null),
       isFalse,
     );
+  });
+
+  test('开播次数与四项比率：档位、集合/单曲口径', () {
+    final song = _song(duration: 200);
+    PlayCounters counters(Song s) => const PlayCounters(
+        startCount: 4, skipCount: 1, completeCount: 2, manualCompleteCount: 1);
+    double factor(Song s) => 1.0;
+    int sec(Song s) => 0;
+
+    final startSpec =
+        CollectionFilterSpec.of(CollectionFilterMetric.startCount);
+    expect(startSpec.label, '开播次数');
+    expect(startSpec.display(3), '3 次');
+    final skipSpec = CollectionFilterSpec.of(CollectionFilterMetric.skipRate);
+    expect(skipSpec.label, '跳过率');
+    expect(skipSpec.display(25), '25%');
+    final netSpec =
+        CollectionFilterSpec.of(CollectionFilterMetric.netCompleteRate);
+    expect(netSpec.values.first, -100);
+    expect(netSpec.values.last, 100);
+
+    const start = CollectionFilter(
+      metric: CollectionFilterMetric.startCount,
+      min: 4,
+      max: 4,
+    );
+    expect(start.usesCounters, isTrue);
+    expect(const CollectionFilter(
+      metric: CollectionFilterMetric.skipRate,
+      min: 20,
+      max: 30,
+    ).matches(const CollectionStats(skipRate: 25)), isTrue);
+    expect(start.matchesSong(song,
+        factorOf: factor, playSecOf: sec, countersOf: counters), isTrue);
+    expect(
+        const CollectionFilter(
+          metric: CollectionFilterMetric.pointRate,
+          min: 25,
+          max: 25,
+        ).matchesSong(song,
+            factorOf: factor, playSecOf: sec, countersOf: counters),
+        isTrue);
+    expect(
+        const CollectionFilter(
+          metric: CollectionFilterMetric.netCompleteRate,
+          min: 30,
+          max: 30,
+        ).matchesSong(song,
+            factorOf: factor, playSecOf: sec, countersOf: counters),
+        isFalse);
+    // 无开播：比率为 null，不命中。
+    expect(
+        const CollectionFilter(
+          metric: CollectionFilterMetric.completeRate,
+          min: 0,
+          max: 100,
+        ).matchesSong(song,
+            factorOf: factor,
+            playSecOf: sec,
+            countersOf: (_) => PlayCounters.empty),
+        isFalse);
   });
 
   test('多指标：AND 组合、增删、摘要与 JSON 往返', () {

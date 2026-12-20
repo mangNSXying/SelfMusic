@@ -66,7 +66,7 @@ void main() {
   });
 
   test('INSERT 占位符数量与列数一致', () {
-    expect(_splitColumns(kPlayMetaColumns).length, 10);
+    expect(_splitColumns(kPlayMetaColumns).length, 14);
     expect(kPlaylistItemInsertColumns.split(',').length, 10);
     expect('?'.allMatches(kPlaylistItemInsertSql).length, 10);
     expect('?'.allMatches(kPlaylistItemInsertIgnoreSql).length, 10);
@@ -106,5 +106,32 @@ void main() {
     upsertPlayMetaRow(db, row.copyWith(songJson: null),
         update: {PlayMetaField.songJson});
     expect(readPlayMetaOrDefault(db, 'webdav:test', 'a.mp3').songJson, '{}');
+  });
+
+  test('play_meta 播放统计计数列迁移与读写', () {
+    final columns = _columns(db, 'play_meta');
+    for (final c in [
+      'start_count',
+      'skip_count',
+      'complete_count',
+      'manual_complete_count',
+    ]) {
+      expect(columns, contains(c), reason: 'play_meta.$c');
+    }
+    upsertPlayMetaRow(
+      db,
+      PlayMetaRow.empty('webdav:test', 'c.mp3').copyWith(
+        startCount: 4,
+        skipCount: 1,
+        completeCount: 2,
+        manualCompleteCount: 1,
+      ),
+      update: PlayMetaField.values.toSet(),
+    );
+    final row = readPlayMetaOrDefault(db, 'webdav:test', 'c.mp3');
+    expect(row.startCount, 4);
+    expect(row.skipCount, 1);
+    expect(row.completeCount, 2);
+    expect(row.manualCompleteCount, 1);
   });
 }

@@ -86,6 +86,11 @@ enum _FilterAction {
   playCount,
   duration,
   progress,
+  startCount,
+  skipRate,
+  completeRate,
+  pointRate,
+  netCompleteRate,
   clear;
 
   CollectionFilterMetric? get metric => switch (this) {
@@ -94,6 +99,11 @@ enum _FilterAction {
         _FilterAction.playCount => CollectionFilterMetric.playCount,
         _FilterAction.duration => CollectionFilterMetric.duration,
         _FilterAction.progress => CollectionFilterMetric.progress,
+        _FilterAction.startCount => CollectionFilterMetric.startCount,
+        _FilterAction.skipRate => CollectionFilterMetric.skipRate,
+        _FilterAction.completeRate => CollectionFilterMetric.completeRate,
+        _FilterAction.pointRate => CollectionFilterMetric.pointRate,
+        _FilterAction.netCompleteRate => CollectionFilterMetric.netCompleteRate,
         _FilterAction.clear => null,
       };
 
