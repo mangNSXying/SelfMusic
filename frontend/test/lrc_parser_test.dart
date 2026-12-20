@@ -380,6 +380,34 @@ void main() {
           lineEnd: end), 2.0);
     });
 
+    test('末字终点标记：合并保留为 0 字符 token 并被进度计算使用', () {
+      const content = '[00:01.55]夢ならば\n[00:05.00]次';
+      const enhanced = '[00:01.55]<00:01.55>夢<00:01.85>な<00:02.15>ら'
+          '<00:02.45>ば<00:02.70>\n[00:05.00]<00:05.00>次';
+      final lines = parseLyrics(content).lines;
+      final merged = mergeEnhancedLrc(lines, enhanced);
+      final toks = merged.first.tokens!;
+
+      // 拼接文本仍是原文（空 token 贡献 0 字），末尾多一个边界 token。
+      expect(toks.map((t) => t.text).join(), '夢ならば');
+      expect(toks.last.text, isEmpty);
+      expect(toks.last.time, const Duration(milliseconds: 2700));
+
+      const lineEnd = Duration(milliseconds: 5000);
+      // 末字 ば 从 2450 到 2700（不是拖到下一行 5000）。
+      expect(
+        sungCharProgress(toks, const Duration(milliseconds: 2575),
+            lineEnd: lineEnd),
+        closeTo(3.5, 0.01),
+      );
+      // 终点之后视为唱满。
+      expect(
+        sungCharProgress(toks, const Duration(milliseconds: 2700),
+            lineEnd: lineEnd),
+        4.0,
+      );
+    });
+
     test('sungCharProgress：无行尾时用相邻间隔兜底', () {
       final segs = splitIntoTokens(
         const [

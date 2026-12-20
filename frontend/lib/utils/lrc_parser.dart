@@ -450,7 +450,12 @@ List<LyricToken> splitIntoTokens(List<LyricToken> words, List<int> durationsMs) 
   for (var i = 0; i < words.length; i++) {
     final w = words[i];
     final chars = w.text.characters.toList();
-    if (chars.isEmpty) continue;
+    if (chars.isEmpty) {
+      // 无文字的段是「末字终点」标记（见 yrc.dart 的 _toEnhancedLrc）：
+      // 保留成 0 字符的边界 token，后面的 sungCharProgress 用它当终点。
+      out.add(LyricToken(w.time, ''));
+      continue;
+    }
     final dur = i < durationsMs.length ? durationsMs[i] : 0;
     for (var c = 0; c < chars.length; c++) {
       final offset = chars.length <= 1 ? 0 : (dur * c) ~/ chars.length;
@@ -492,7 +497,8 @@ List<LyricLine> mergeEnhancedLrc(List<LyricLine> lines, String? enhanced) {
       final start = matches[i].end;
       final end = i + 1 < matches.length ? matches[i + 1].start : line.length;
       final text = line.substring(start, end);
-      if (text.isEmpty) continue;
+      // 空文本也要留：行尾那个没有文字的时间标签是「末字终点」标记
+      // （`...<00:02.70>`），保留成 0 字符 token 才能当边界用。
       segs.add(LyricToken(
           Duration(milliseconds: _enhMsOf(matches[i])), text));
     }

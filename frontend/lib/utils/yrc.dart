@@ -112,7 +112,12 @@ final RegExp _standardMetaTag =
 /// 任意 `[tag:value]` 形式的标签，用于识别来源专属元信息（如 `[kana:...]`）。
 final RegExp _anyMetaTag = RegExp(r'^\[[A-Za-z]+:.*\]$');
 
-/// 统一转换。段时长被丢弃——起点序列已足够（下一段起点即上一段终点）。
+/// 统一转换。段时长一般被丢弃——起点序列已足够（下一段起点即上一段终点）。
+///
+/// **例外是末段**：没有「下一段」给它收尾。QQ 的 QRC 里末字实际结束常比行尾
+/// 早 250~1000ms，若不写出，播放页会把末字一直拖到下一行开头才填满。所以
+/// 末段终点明显早于行尾时，在行尾补一个**无文字的 `<mm:ss.xx>`** 作为终点
+/// 标记（yrc 的末段通常恰好等于行尾，不会补）。
 String? _toEnhancedLrc(
   String? raw,
   RegExp segPattern, {
@@ -132,6 +137,8 @@ String? _toEnhancedLrc(
     if (head == null) continue;
     final lineMs = int.tryParse(head.group(1)!);
     if (lineMs == null) continue;
+    final lineDur = int.tryParse(head.group(2)!) ?? 0;
+    final lineEnd = lineMs + lineDur;
 
     // 正文从行头之后开始。
     final body = line.substring(head.end);
@@ -140,9 +147,12 @@ String? _toEnhancedLrc(
 
     final buf = StringBuffer('[${_lrcTag(lineMs)}]');
     var bodyChars = 0;
+    // 最后一个「有字」段的起点与时长：用来给末字补终点。
+    var lastStart = lineMs;
+    var lastDur = 0;
 
     if (bracketBeforeText) {
-      // yrc：`(t,d)词(t,d)词` —— 词在括号之后、下一括号之前。
+      // yrc：`(t,d,flag)词(t,d,flag)词` —— 词在括号之后、下一括号之前。
       for (var i = 0; i < segs.length; i++) {
         final s = segs[i];
         final start = int.tryParse(s.group(1)!) ?? lineMs;
@@ -154,6 +164,8 @@ String? _toEnhancedLrc(
         buf.write(_enhTag(start));
         buf.write(text);
         bodyChars += text.length;
+        lastStart = start;
+        lastDur = int.tryParse(s.group(2)!) ?? 0;
       }
     } else {
       // QRC：`词(t,d)词(t,d)` —— 括号的时间属于**它前面的那个词**。
@@ -169,6 +181,8 @@ String? _toEnhancedLrc(
         buf.write(_enhTag(start));
         buf.write(text);
         bodyChars += text.length;
+        lastStart = start;
+        lastDur = int.tryParse(s.group(2)!) ?? 0;
       }
       // 末括号之后若仍有文字，规范上应紧跟一个括号；缺失时按行时间兜底，
       // 保证不丢字（宁可时间不准也不能吞内容）。
@@ -178,13 +192,26 @@ String? _toEnhancedLrc(
           buf.write(_enhTag(lineMs));
           buf.write(tail);
           bodyChars += tail.length;
+          // 兜底段没有可信时长，不补终点。
+          lastDur = 0;
         }
       }
     }
 
     // 只有行头没有段文本的行跳过（间奏标记）。
     if (bodyChars == 0) continue;
+
+    // 末字终点明显早于行尾：补一个无文字的时间标签作为终点标记。
+    // 阈值以下视为对齐误差，不写（避免每行都多一个空洞的标签）。
+    final lastEnd = lastStart + lastDur;
+    if (lastDur > 0 && lineEnd - lastEnd >= _endGapSlackMs) {
+      buf.write(_enhTag(lastEnd));
+    }
     out.add(buf.toString());
   }
   return out.isEmpty ? null : out.join('\n');
 }
+
+/// 末字终点与行尾到这个差距以内就不再补终点标记（毫秒）。
+const int _endGapSlackMs = 30;
+
