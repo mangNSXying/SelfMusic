@@ -616,8 +616,8 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   SettingsSearchEntry(
     section: SettingsItem.network,
     group: '转码代理',
-    label: '码率',
-    aliases: ['192', '256', '320', '比特率'],
+    label: '音质',
+    aliases: ['码率', '192', '256', '320', '384', '512', '无损', 'Opus', 'FLAC', '比特率'],
   ),
   SettingsSearchEntry(
     section: SettingsItem.network,

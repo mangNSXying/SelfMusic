@@ -26,13 +26,15 @@ class CacheManager {
   String? cacheKeyOf(MusicSource src, Song s) =>
       src.kind == SourceKind.local ? null : src.cacheKeyForSong(s);
 
-  /// 转码变体缓存 key：转码设置下与原文件缓存并存（同一首歌不同码率/响度
+  /// 转码变体缓存 key：转码设置下与原文件缓存并存（同一首歌不同格式/码率/响度
   /// 各一份），供预载与装载按当前设置取用；条件不满足返回 null（走原文件）。
   String? transcodeCacheKeyOf(MusicSource src, Song s,
-      {required int bitrate, required String loudnorm}) {
+      {required int bitrate,
+      required String loudnorm,
+      String format = 'mp3'}) {
     final base = cacheKeyOf(src, s);
     if (base == null) return null;
-    return transcodeVariantKey(base, bitrate, loudnorm);
+    return transcodeVariantKey(base, bitrate, loudnorm, format: format);
   }
 
   /// 播放/访问歌曲时刷新其缓存访问时间。
@@ -41,12 +43,12 @@ class CacheManager {
     if (k != null) index.touchCache(k);
   }
 
-  /// 某首歌的全部转码变体 key（码率 {192,256,320} × 响度
-  /// {off,8,10,14,16,23}，与设置页选项/服务端允许集同步）。
+  /// 某首歌的全部转码变体 key（全档位 × 当前及历史允许过的响度值），
+  /// 确保删歌/清变体能删干净。
   Iterable<String> _variantKeysOf(String base) sync* {
-    for (final b in const [192, 256, 320]) {
-      for (final n in const ['off', '8', '10', '14', '16', '23']) {
-        yield transcodeVariantKey(base, b, n);
+    for (final q in TranscodeQuality.values) {
+      for (final n in const ['off', '8', '10', '14', '16', '18', '20', '23']) {
+        yield transcodeVariantKey(base, q.bitrate, n, format: q.codec);
       }
     }
   }

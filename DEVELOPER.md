@@ -327,7 +327,7 @@ selfmusic/
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/transcode/stream?origin=&bitrate=&loudnorm=` | 回源拉流 → ffmpeg 管道转 MP3 CBR（192/256/320，默认 192）流式回客户端；`loudnorm=off\|14\|16\|18\|20\|23`。鉴权透传：http(s) 源 `X-Origin-Auth: Basic`、SFTP 源 `X-Origin-Ssh`、SMB 源 `X-Origin-Smb`（v1 为 base64url(JSON)，服务端声明 v2 后为 `v2.` AES-GCM 信封）。强校验 origin 落在未删除**同类**源地址之下 + 黑名单主机拒绝。并发只 `TRANSCODE_MAX_CONCURRENCY`（默认 2），超限 429 + `Retry-After`（客户端回落直连）；无 ffmpeg 503；整曲转码不支持 Range |
+| GET | `/transcode/stream?origin=&bitrate=&format=&loudnorm=` | 回源拉流 → ffmpeg 管道流式回客户端。`format=mp3`（默认，192/256/320，libmp3lame CBR）/ `opus`（384/512，libopus 约束 VBR，ogg，`audio/ogg`）/ `flac`（无损，忽略 bitrate，保留源采样率/位深，`audio/flac`；开 loudnorm 时固定 44.1kHz/16bit）。`loudnorm=off\|14\|16\|18\|20\|23`。鉴权透传：http(s) 源 `X-Origin-Auth: Basic`、SFTP 源 `X-Origin-Ssh`、SMB 源 `X-Origin-Smb`（v1 为 base64url(JSON)，服务端声明 v2 后为 `v2.` AES-GCM 信封）。强校验 origin 落在未删除**同类**源地址之下 + 黑名单主机拒绝。并发只 `TRANSCODE_MAX_CONCURRENCY`（默认 2），超限 429 + `Retry-After`（客户端回落直连）；无 ffmpeg 503；整曲转码不支持 Range |
 
 ### 服务端内嵌（默认关，客户端设置开启）
 

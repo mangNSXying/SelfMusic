@@ -4094,10 +4094,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       )) {
         return false;
       }
-      final int bitrate = settings.transcodeBitrate;
+      final q = settings.transcodeQuality;
+      final int bitrate = q.bitrate;
+      final String format = q.codec;
       final String loudnorm = settings.transcodeLoudnorm;
       final String? turl = api.transcodeStreamUrl(originUrl, bitrate,
-          loudnorm: loudnorm, startSec: startSec) as String?;
+              format: format, loudnorm: loudnorm, startSec: startSec)
+          as String?;
       if (turl == null) return false;
       final headers = <String, String>{};
       try {
@@ -4113,7 +4116,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 取 token / 回源鉴权的异步期间可能已被用户切歌：此刻才调 setUrl 会把
       // 旧曲重新推上播放器，覆盖新曲。必须在下发装载前再校验一次令牌。
       _ensureLoadAlive(alive);
-      debugPrint('[play] 转码代理 ${bitrate}k loudnorm=$loudnorm'
+      debugPrint('[play] 转码代理 $format'
+          '${bitrate > 0 ? ' ${bitrate}k' : ''} loudnorm=$loudnorm'
           '${startSec > 0 ? ' start_sec=$startSec' : ''}: $turl');
       final load = player.setUrl(turl, headers: headers, tag: tag);
       try {

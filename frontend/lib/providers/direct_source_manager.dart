@@ -2356,8 +2356,10 @@ class DirectSourceManager extends ChangeNotifier {
             cache.preloadCacheKey = vkey;
             return;
           }
+          final q = settings.transcodeQuality;
           final stored = await _downloadTranscodeVariant(s, src, vkey,
-              bitrate: settings.transcodeBitrate,
+              bitrate: q.bitrate,
+              format: q.codec,
               loudnorm: settings.transcodeLoudnorm,
               shouldAbort: shouldAbort);
           if (!stored) {
@@ -2480,9 +2482,11 @@ class DirectSourceManager extends ChangeNotifier {
   /// 当前设置下该歌的转码变体缓存 key（条件不满足返回 null）。
   Future<String?> _transcodeKeyOf(MusicSource src, Song s) async {
     if (!await _shouldPreloadTranscode(src)) return null;
+    final q = settings.transcodeQuality;
     return cache.transcodeCacheKeyOf(src, s,
-        bitrate: settings.transcodeBitrate,
-        loudnorm: settings.transcodeLoudnorm);
+        bitrate: q.bitrate,
+        loudnorm: settings.transcodeLoudnorm,
+        format: q.codec);
   }
 
   /// 仅按开关/源类型算变体 key（不看实时 Wi-Fi 状态）：同步路径（[onTrackPlaying]）
@@ -2497,9 +2501,11 @@ class DirectSourceManager extends ChangeNotifier {
     )) {
       return null;
     }
+    final q = settings.transcodeQuality;
     return cache.transcodeCacheKeyOf(src, s,
-        bitrate: settings.transcodeBitrate,
-        loudnorm: settings.transcodeLoudnorm);
+        bitrate: q.bitrate,
+        loudnorm: settings.transcodeLoudnorm,
+        format: q.codec);
   }
 
   /// 与当前转码设置一致的变体缓存路径（无则 null，供播放侧装载秒开）。
@@ -2516,6 +2522,7 @@ class DirectSourceManager extends ChangeNotifier {
   Future<bool> _downloadTranscodeVariant(
       Song s, MusicSource src, String variantKey,
       {required int bitrate,
+      required String format,
       required String loudnorm,
       bool Function()? shouldAbort}) async {
     final api = _api;
@@ -2524,7 +2531,8 @@ class DirectSourceManager extends ChangeNotifier {
     }
     final origin = src.proxyOrigin(s);
     if (origin == null) throw StateError('该源无代理 origin');
-    final turl = api.transcodeStreamUrl(origin, bitrate, loudnorm: loudnorm);
+    final turl = api.transcodeStreamUrl(origin, bitrate,
+        format: format, loudnorm: loudnorm);
     if (turl == null) throw StateError('转码 URL 构造失败');
     if (index.isCached(variantKey)) return true;
     final headers = <String, String>{};
@@ -2582,7 +2590,8 @@ class DirectSourceManager extends ChangeNotifier {
           kind: CacheEntryKind.preloadVariant,
           variantOf: baseKey);
       committed = true;
-      debugPrint('[preload] 变体已缓存《${s.title}》${bitrate}k/$loudnorm'
+      debugPrint('[preload] 变体已缓存《${s.title}》$format'
+          '${bitrate > 0 ? ' ${bitrate}k' : ''}/$loudnorm'
           ' key=…${variantKey.substring(variantKey.length - 8)}');
       return true;
     } finally {

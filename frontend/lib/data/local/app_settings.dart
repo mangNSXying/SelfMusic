@@ -173,6 +173,36 @@ enum TranscodeMode {
       enumByNameOr(TranscodeMode.values, v, TranscodeMode.off);
 }
 
+/// 转码音质档位（设置→网络→转码代理）。
+///
+/// 192–320k 为 MP3；384/512k 为 Opus（ogg，约束 VBR）；无损为 FLAC。
+/// 高码率档用于 1000+kbps 音源与 320k MP3 之间缩小落差。
+enum TranscodeQuality {
+  mp3_192('192k', 'mp3', 192),
+  mp3_256('256k', 'mp3', 256),
+  mp3_320('320k', 'mp3', 320),
+  opus_384('384k', 'opus', 384),
+  opus_512('512k', 'opus', 512),
+  flacLossless('无损', 'flac', 0);
+
+  const TranscodeQuality(this.label, this.codec, this.bitrate);
+
+  final String label;
+  final String codec;
+  final int bitrate;
+
+  static TranscodeQuality parse(String? v) =>
+      enumByNameOr(TranscodeQuality.values, v, TranscodeQuality.mp3_192);
+
+  /// 旧键 `transcode_bitrate` 迁移：仅 MP3 三档；其它/非法值回退 192。
+  static TranscodeQuality fromBitrate(int v) => switch (v) {
+        192 => TranscodeQuality.mp3_192,
+        256 => TranscodeQuality.mp3_256,
+        320 => TranscodeQuality.mp3_320,
+        _ => TranscodeQuality.mp3_192,
+      };
+}
+
 /// 服务端镜像源（设置→网络→服务端→镜像源）。
 ///
 /// 双线发布：Gitea Container Registry（国内/自建）与 Docker Hub（海外）。
@@ -1222,7 +1252,10 @@ class AppSettings {
   /// 旧布尔总开关（兼容键）：写 `transcode_mode` 时同步维护。
   static const String kTranscodeEnabled = 'transcode_enabled';
 
-  /// 转码码率（kbps，仅 192/256/320，默认 192；MP3 无 512 档，不开放）。
+  /// 转码音质档位（[TranscodeQuality] 名称，默认 mp3_192）。
+  static const String kTranscodeQuality = 'transcode_quality';
+
+  /// 旧码率键（兼容旧版本与旧备份）：仅表示 MP3 三档，无损/Opus 档不再写。
   static const String kTranscodeBitrate = 'transcode_bitrate';
 
   /// 转码时机。旧数据只有 `transcode_enabled`：读到 `1` 视为「开」。
@@ -1257,14 +1290,26 @@ class AppSettings {
     }
   }
 
-  int get transcodeBitrate {
-    final v = int.tryParse(index.settingsGet(kTranscodeBitrate) ?? '') ?? 192;
-    if (v == 192 || v == 256 || v == 320) return v;
-    return 192;
+  /// 音质档位。旧数据只有 `transcode_bitrate`：按 MP3 三档迁移。
+  TranscodeQuality get transcodeQuality {
+    final raw = index.settingsGet(kTranscodeQuality);
+    if (raw != null) return TranscodeQuality.parse(raw);
+    final b = int.tryParse(index.settingsGet(kTranscodeBitrate) ?? '') ?? 192;
+    return TranscodeQuality.fromBitrate(b);
   }
 
+  set transcodeQuality(TranscodeQuality v) {
+    index.settingsSet(kTranscodeQuality, v.name);
+    // 兼容旧键：MP3 档同步回写旧码率；其它档不写非法码率，旧键保持原合法值。
+    if (v.codec == 'mp3') {
+      index.settingsSet(kTranscodeBitrate, v.bitrate.toString());
+    }
+  }
+
+  /// 兼容旧接口：当前档位码率（无损档为 0；旧调用方只认 MP3 三档）。
+  int get transcodeBitrate => transcodeQuality.bitrate;
   set transcodeBitrate(int v) =>
-      index.settingsSet(kTranscodeBitrate, v.toString());
+      transcodeQuality = TranscodeQuality.fromBitrate(v);
 
   /// 转码响度均衡（off=关；14/16/18/20/23=统一到该 LUFS；默认关；
   /// 只在代理转码链路生效，直连/缓存不经过服务端）。
@@ -2022,6 +2067,7 @@ class AppSettings {
     kCacheConfigMode,
     kTranscodeMode,
     kTranscodeEnabled,
+    kTranscodeQuality,
     kTranscodeBitrate,
     kTranscodeLoudnorm,
     kAutoCacheFavorites,

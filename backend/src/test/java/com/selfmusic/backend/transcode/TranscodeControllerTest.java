@@ -165,10 +165,17 @@ class TranscodeControllerTest {
         var c = controllerWith(src("https://nas:5006/music"));
         // 已下架的低档与非法值同样拒绝（档位现为 192/256/320）。
         assertThrows(BizException.class, () -> c.stream(
-                "https://nas:5006/music/a.flac", "128", "off", "0", null, null, null,
+                "https://nas:5006/music/a.flac", "128", "off", "0", "mp3", null, null, null,
                 new MockHttpServletResponse()));
         assertThrows(BizException.class, () -> c.stream(
-                "https://nas:5006/music/a.flac", "512", "off", "0", null, null, null,
+                "https://nas:5006/music/a.flac", "512", "off", "0", "mp3", null, null, null,
+                new MockHttpServletResponse()));
+        // Opus 仅开放 384/512；FLAC 不接收 bitrate；未知 format 拒绝。
+        assertThrows(BizException.class, () -> c.stream(
+                "https://nas:5006/music/a.flac", "320", "off", "0", "opus", null, null, null,
+                new MockHttpServletResponse()));
+        assertThrows(BizException.class, () -> c.stream(
+                "https://nas:5006/music/a.flac", "512", "off", "0", "aac", null, null, null,
                 new MockHttpServletResponse()));
     }
 
@@ -177,16 +184,16 @@ class TranscodeControllerTest {
         var c = controllerWith(src("https://nas:5006/music"));
         // 已下架的低档（8/10）与非法值同样拒绝（档位现为 off/14/16/18/20/23）。
         assertThrows(BizException.class, () -> c.stream(
-                "https://nas:5006/music/a.flac", "192", "8", "0", null, null, null,
+                "https://nas:5006/music/a.flac", "192", "8", "0", "mp3", null, null, null,
                 new MockHttpServletResponse()));
         assertThrows(BizException.class, () -> c.stream(
-                "https://nas:5006/music/a.flac", "192", "10", "0", null, null, null,
+                "https://nas:5006/music/a.flac", "192", "10", "0", "mp3", null, null, null,
                 new MockHttpServletResponse()));
         assertThrows(BizException.class, () -> c.stream(
-                "https://nas:5006/music/a.flac", "192", "99", "0", null, null, null,
+                "https://nas:5006/music/a.flac", "192", "99", "0", "mp3", null, null, null,
                 new MockHttpServletResponse()));
         assertThrows(BizException.class, () -> c.stream(
-                "https://nas:5006/music/a.flac", "192", "loud", "0", null, null, null,
+                "https://nas:5006/music/a.flac", "192", "loud", "0", "mp3", null, null, null,
                 new MockHttpServletResponse()));
     }
 
@@ -250,10 +257,32 @@ class TranscodeControllerTest {
     void rejectsInvalidStartSec() {
         var c = controllerWith(src("https://nas:5006/music"));
         assertThrows(BizException.class, () -> c.stream(
-                "https://nas:5006/music/a.flac", "192", "off", "-5", null, null, null,
+                "https://nas:5006/music/a.flac", "192", "off", "-5", "mp3", null, null, null,
                 new MockHttpServletResponse()));
         assertThrows(BizException.class, () -> c.stream(
-                "https://nas:5006/music/a.flac", "192", "off", "abc", null, null, null,
+                "https://nas:5006/music/a.flac", "192", "off", "abc", "mp3", null, null, null,
                 new MockHttpServletResponse()));
+    }
+
+    @Test
+    void ffmpegArgsFormatsAndContentTypes() {
+        // Opus：libopus 约束 VBR 到 ogg。
+        var opus = TranscodeController.ffmpegArgs("512", "off", 0, "opus");
+        assertTrue(opus.containsAll(List.of("libopus", "512k", "ogg")));
+        assertEquals("constrained", opus.get(opus.indexOf("-vbr") + 1));
+        assertEquals("audio/ogg", TranscodeController.contentTypeOf("opus"));
+
+        // FLAC：无损 + 不接收码率；无 loudnorm 不强制采样率。
+        var flac = TranscodeController.ffmpegArgs("0", "off", 0, "flac");
+        assertTrue(flac.containsAll(List.of("flac")));
+        assertFalse(flac.contains("libmp3lame"));
+        assertFalse(flac.contains("-ar"));
+        assertEquals("audio/flac", TranscodeController.contentTypeOf("flac"));
+
+        // FLAC + loudnorm：固定 44.1kHz/16bit，避免 192kHz 输出。
+        var flacLoud = TranscodeController.ffmpegArgs("0", "16", 0, "flac");
+        assertTrue(flacLoud.containsAll(List.of("-ar", "44100", "-sample_fmt", "s16")));
+        assertTrue(flacLoud.contains("loudnorm=I=-16:TP=-1.5:LRA=11"));
+        assertEquals("audio/mpeg", TranscodeController.contentTypeOf("mp3"));
     }
 }

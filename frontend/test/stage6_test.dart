@@ -104,7 +104,7 @@ void main() {
       index.close();
     });
 
-    test('转码开关默认关、码率默认 192；非法存值回退 192', () async {
+    test('转码档位默认 MP3 192；支持 Opus/FLAC 与旧键迁移', () async {
       open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
       final dir = await Directory.systemTemp.createTemp('selfmusic_stage6_tc_');
       addTearDown(() {
@@ -118,23 +118,37 @@ void main() {
       final s = AppSettings(index);
       expect(s.transcodeEnabled, isFalse);
       expect(s.transcodeMode, TranscodeMode.off);
+      expect(s.transcodeQuality, TranscodeQuality.mp3_192);
       expect(s.transcodeBitrate, 192);
       s.transcodeEnabled = true;
       s.transcodeBitrate = 320;
       expect(s.transcodeEnabled, isTrue);
       expect(s.transcodeMode, TranscodeMode.always);
+      expect(s.transcodeQuality, TranscodeQuality.mp3_320);
       expect(s.transcodeBitrate, 320);
+      // 高音质档：Opus 384/512（新键）与 FLAC 无损。
+      s.transcodeQuality = TranscodeQuality.opus_512;
+      expect(s.transcodeQuality, TranscodeQuality.opus_512);
+      expect(s.transcodeQuality.codec, 'opus');
+      expect(s.transcodeQuality.bitrate, 512);
+      expect(AppSettings(index).transcodeQuality, TranscodeQuality.opus_512);
+      s.transcodeQuality = TranscodeQuality.flacLossless;
+      expect(AppSettings(index).transcodeQuality, TranscodeQuality.flacLossless);
+      expect(s.transcodeQuality.codec, 'flac');
       // 三态：关 / 开 / 非WiFi时开启。
       s.transcodeMode = TranscodeMode.mobileOnly;
       expect(s.transcodeMode, TranscodeMode.mobileOnly);
       expect(s.transcodeEnabled, isTrue);
       expect(AppSettings(index).transcodeMode, TranscodeMode.mobileOnly);
-      // 旧数据只有布尔键：读到 1 视为「开」，读到 0/缺失视为「关」。
+      // 旧数据只有布尔键 + 码率键：迁移与非法值回退。
       await index.settingsDelete(AppSettings.kTranscodeMode);
+      await index.settingsDelete(AppSettings.kTranscodeQuality);
       index.settingsSet(AppSettings.kTranscodeEnabled, '1');
       expect(AppSettings(index).transcodeMode, TranscodeMode.always);
       index.settingsSet(AppSettings.kTranscodeEnabled, '0');
       expect(AppSettings(index).transcodeMode, TranscodeMode.off);
+      index.settingsSet(AppSettings.kTranscodeBitrate, '256');
+      expect(AppSettings(index).transcodeQuality, TranscodeQuality.mp3_256);
       // 非法档位（含已下架的 128 与不存在的 512）回退。
       index.settingsSet(AppSettings.kTranscodeBitrate, '128');
       expect(AppSettings(index).transcodeBitrate, 192);
@@ -255,8 +269,18 @@ void main() {
       final u = api.transcodeStreamUrl('https://nas:5006/music/a.flac', 128)!;
       expect(u, contains('/api/v1/transcode/stream?origin='));
       expect(u, contains('bitrate=128'));
+      expect(u, contains('format=mp3'));
       expect(u, contains('loudnorm=off'));
       expect(u, startsWith('https://h:18443'));
+      // 高音质档：Opus 与 FLAC（无损档 bitrate 为 0，服务端忽略）。
+      expect(
+          api.transcodeStreamUrl('https://nas/music/a.flac', 512,
+              format: 'opus'),
+          contains('format=opus'));
+      expect(
+          api.transcodeStreamUrl('https://nas/music/a.flac', 0,
+              format: 'flac'),
+          contains('format=flac'));
       final u2 = api.transcodeStreamUrl('https://nas:5006/music/a.flac', 192,
           loudnorm: '16')!;
       expect(u2, contains('loudnorm=16'));
@@ -373,11 +397,14 @@ void main() {
     test('transcodeVariantKey：同歌不同设置各一份，确定且文件名安全', () {
       const base = 'abc123';
       final a = transcodeVariantKey(base, 192, 'off');
-      // 确定性：同输入同输出。
+      // 确定性：同输入同输出；MP3 显式传 format 仍沿用旧 key（升级缓存不失效）。
       expect(transcodeVariantKey(base, 192, 'off'), a);
-      // 区分度：码率/响度任一不同即不同 key（与原 key 也不同）。
+      expect(transcodeVariantKey(base, 192, 'off', format: 'mp3'), a);
+      // 区分度：格式/码率/响度任一不同即不同 key（与原 key 也不同）。
       expect(transcodeVariantKey(base, 256, 'off'), isNot(a));
       expect(transcodeVariantKey(base, 192, '16'), isNot(a));
+      expect(transcodeVariantKey(base, 512, 'off', format: 'opus'), isNot(a));
+      expect(transcodeVariantKey(base, 0, 'off', format: 'flac'), isNot(a));
       expect(transcodeVariantKey(base, 192, 'OFF'), a);
       expect(a, isNot(base));
       // 文件名安全：32 位小写 hex（md5，无路径分隔符与大小写问题）。

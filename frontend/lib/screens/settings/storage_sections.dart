@@ -201,21 +201,21 @@ class _TranscodeSectionState extends State<TranscodeSection> {
             ),
           ),
         ),
-        const SettingsSubgroupHeader('码率'),
+        const SettingsSubgroupHeader('音质'),
+        const SettingsGroupNote('384k 起为 Opus / 无损 FLAC'),
         _anchor(
-          '码率',
+          '音质',
           SettingsControlBlock(
-            child: SingleChoiceGroup<int>(
-              options: const [
-                SingleChoiceOption(value: 192, label: '192k'),
-                SingleChoiceOption(value: 256, label: '256k'),
-                SingleChoiceOption(value: 320, label: '320k'),
+            child: SingleChoiceGroup<TranscodeQuality>(
+              options: [
+                for (final q in TranscodeQuality.values)
+                  SingleChoiceOption(value: q, label: q.label),
               ],
-              value: settings.transcodeBitrate,
+              value: settings.transcodeQuality,
               onChanged: !canUse
                   ? null
                   : (v) {
-                      setState(() => settings.transcodeBitrate = v);
+                      setState(() => settings.transcodeQuality = v);
                       _applyTranscodeNow();
                     },
             ),

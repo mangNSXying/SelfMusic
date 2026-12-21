@@ -35,7 +35,7 @@ class _FakeApi {
   String get baseUrl => 'https://backend.test';
   Future<String?> getAccessToken() async => null;
   String? transcodeStreamUrl(String origin, int bitrate,
-      {String loudnorm = 'off', double startSec = 0}) {
+      {String format = 'mp3', String loudnorm = 'off', double startSec = 0}) {
     startSecs.add(startSec);
     return 'https://backend.test/tc?origin=$origin&start_sec=$startSec';
   }
@@ -61,7 +61,9 @@ class _ProxiedSource extends MusicSource {
   @override
   String? proxyOrigin(Song song) => 'https://origin.test/a.flac';
   @override
-  Future<Map<String, String>> proxyAuthHeaders(Song song) async => const {};
+  Future<Map<String, String>> proxyAuthHeaders(Song song,
+          {String method = 'GET'}) async =>
+      const {};
 }
 
 class _RecordingPlatformPlayer extends AudioPlayerPlatform {

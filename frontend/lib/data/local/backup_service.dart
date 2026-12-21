@@ -145,6 +145,16 @@ class BackupService {
         restored++;
       }
     }
+    // 旧备份只有 transcode_bitrate：没有新音质键时按旧码率迁移，
+    // 避免本机已有的 transcode_quality 让导入的旧码率失效。
+    if (settings[AppSettings.kTranscodeQuality] == null) {
+      final rawBitrate = settings[AppSettings.kTranscodeBitrate] as String?;
+      final bitrate = rawBitrate == null ? null : int.tryParse(rawBitrate);
+      if (bitrate != null) {
+        index.settingsSet(AppSettings.kTranscodeQuality,
+            TranscodeQuality.fromBitrate(bitrate).name);
+      }
+    }
     final serverMap = (data['server'] as Map<String, dynamic>?) ?? const {};
     final baseUrl = serverMap['baseUrl'] as String?;
     if (baseUrl != null) await server.setBaseUrl(baseUrl);

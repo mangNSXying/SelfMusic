@@ -41,10 +41,13 @@ import java.util.Set;
  *   <li>后端不建曲库、不存文件：{@code origin} 必须是已同步 WebDAV 源地址之下的
  *       文件 URL（强校验 {@code sync_sources}），凭据经 {@code X-Origin-Auth}
  *       随请求转发、不落地不记日志。</li>
- *   <li>输出恒为 MP3 CBR（bitrate 仅 192/256/320，默认 192；MP3 无 512 档——
- *       libmp3lame 会静默钳到 320，故不开放），整曲转码，
- *       不支持 Range（转码后字节≠源字节；seek 走 {@code start_sec} 重建请求，
- *       见 R8：客户端拖进度即带偏移重开一条流）。</li>
+ *   <li>输出格式由 {@code format} 指定（默认 mp3）：{@code mp3}（192/256/320，
+ *       libmp3lame CBR；MP3 无 512 档，libmp3lame 会静默钳到 320 故不开放）、
+ *       {@code opus}（384/512，libopus 约束 VBR，ogg 容器）、
+ *       {@code flac}（无损，压缩级别默认；不接收 bitrate，输出保留源采样率/位深，
+ *       开 loudnorm 时固定 44.1kHz/16bit 避免 192kHz 分析率导致体积暴涨）。
+ *       整曲转码，不支持 Range（转码后字节≠源字节；seek 走 {@code start_sec}
+ *       重建请求，见 R8：客户端拖进度即带偏移重开一条流）。</li>
  *   <li>并发由 {@link TranscodeService} 信号量门控（只 env，默认 2）；
  *       超限 429，客户端回落直连原文件。</li>
  *   <li>在 servlet 线程内**同步直写**响应，不用 {@code StreamingResponseBody}：
@@ -62,7 +65,9 @@ public class TranscodeController {
 
     private static final Logger log = LoggerFactory.getLogger(TranscodeController.class);
 
-    private static final Set<String> ALLOWED_BITRATES = Set.of("192", "256", "320");
+    private static final Set<String> ALLOWED_FORMATS = Set.of("mp3", "opus", "flac");
+    private static final Set<String> ALLOWED_MP3_BITRATES = Set.of("192", "256", "320");
+    private static final Set<String> ALLOWED_OPUS_BITRATES = Set.of("384", "512");
 
     /** 响度均衡目标（LUFS）：off=关；其余统一到该集成响度（单遍动态）。 */
     private static final Set<String> ALLOWED_LOUDNORM =
@@ -94,13 +99,24 @@ public class TranscodeController {
             @RequestParam(value = "bitrate", defaultValue = "192") String bitrate,
             @RequestParam(value = "loudnorm", defaultValue = "off") String loudnorm,
             @RequestParam(value = "start_sec", defaultValue = "0") String startSec,
+            @RequestParam(value = "format", defaultValue = "mp3") String format,
             @RequestHeader(value = "X-Origin-Auth", required = false) String originAuth,
             @RequestHeader(value = "X-Origin-Ssh", required = false) String originSsh,
             @RequestHeader(value = "X-Origin-Smb", required = false) String originSmb,
             HttpServletResponse response) {
+        String fmt = format == null ? "mp3" : format.trim().toLowerCase();
+        if (!ALLOWED_FORMATS.contains(fmt)) {
+            throw new BizException(40001, "format 仅支持 mp3/opus/flac");
+        }
         String rate = bitrate == null ? "192" : bitrate.trim();
-        if (!ALLOWED_BITRATES.contains(rate)) {
-            throw new BizException(40001, "bitrate 仅支持 192/256/320");
+        if ("mp3".equals(fmt) && !ALLOWED_MP3_BITRATES.contains(rate)) {
+            throw new BizException(40001, "MP3 bitrate 仅支持 192/256/320");
+        }
+        if ("opus".equals(fmt) && !ALLOWED_OPUS_BITRATES.contains(rate)) {
+            throw new BizException(40001, "Opus bitrate 仅支持 384/512");
+        }
+        if ("flac".equals(fmt)) {
+            rate = "0"; // 无损档不接收码率参数。
         }
         String loud = loudnorm == null ? "off" : loudnorm.trim().toLowerCase();
         if (!ALLOWED_LOUDNORM.contains(loud)) {
@@ -127,8 +143,8 @@ public class TranscodeController {
             // X-Origin-Smb 信封内容）。
             boolean isSftp = "sftp".equalsIgnoreCase(uri.getScheme());
             boolean isSmb = "smb".equalsIgnoreCase(uri.getScheme());
-            log.info("transcode start scheme={} host={} bitrate={}k loudnorm={} start_sec={}",
-                    uri.getScheme(), uri.getHost(), rate, loud, formatStartSec(start));
+            log.info("transcode start scheme={} host={} format={} bitrate={}k loudnorm={} start_sec={}",
+                    uri.getScheme(), uri.getHost(), fmt, rate, loud, formatStartSec(start));
             InputStream originStream;
             if (isSftp) {
                 SshEnvelope.Credentials creds = SshEnvelope.parse(originSsh);
@@ -149,7 +165,7 @@ public class TranscodeController {
                 originStream = openHttpStream(uri, originAuth);
             }
             try {
-                ffmpeg = new ProcessBuilder(ffmpegArgs(rate, loud, start))
+                ffmpeg = new ProcessBuilder(ffmpegArgs(rate, loud, start, fmt))
                         .redirectErrorStream(false)
                         .start();
             } catch (IOException e) {
@@ -175,7 +191,7 @@ public class TranscodeController {
             // 头部只在「确定能开始输出」后再设：提早设置会让后续 JSON 错误响应
             // 因 preset Content-Type 无法写出（No converter ... preset audio/mpeg），
             // 进而落入 /error 派发被安全链二次拦截成 401。
-            response.setContentType("audio/mpeg");
+            response.setContentType(contentTypeOf(fmt));
             response.setHeader("Accept-Ranges", "none");
             response.setHeader("X-Transcoded-By", "selfmusic");
             response.setHeader("X-Start-Sec", formatStartSec(start));
@@ -205,7 +221,8 @@ public class TranscodeController {
                 Thread.currentThread().interrupt();
                 code = -1;
             }
-            log.info("transcode done host={} bitrate={}k exit={}", uri.getHost(), rate, code);
+            log.info("transcode done host={} format={} bitrate={}k exit={}",
+                    uri.getHost(), fmt, rate, code);
             if (code != 0) {
                 if (!response.isCommitted()) {
                     throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "转码失败");
@@ -307,10 +324,16 @@ public class TranscodeController {
      * 开 loudnorm 时滤镜从 seek 点重新测量（单遍动态本就如此，注释备查）。
      */
     static List<String> ffmpegArgs(String rate, String loudnorm) {
-        return ffmpegArgs(rate, loudnorm, 0);
+        return ffmpegArgs(rate, loudnorm, 0, "mp3");
     }
 
     static List<String> ffmpegArgs(String rate, String loudnorm, double startSec) {
+        return ffmpegArgs(rate, loudnorm, startSec, "mp3");
+    }
+
+    static List<String> ffmpegArgs(String rate, String loudnorm, double startSec,
+            String format) {
+        String fmt = format == null ? "mp3" : format.trim().toLowerCase();
         List<String> cmd = new ArrayList<>(List.of(
                 "ffmpeg", "-hide_banner", "-loglevel", "error",
                 "-i", "pipe:0",
@@ -324,9 +347,30 @@ public class TranscodeController {
             cmd.add("-af");
             cmd.add(filter);
         }
-        cmd.addAll(List.of("-c:a", "libmp3lame", "-b:a", rate + "k",
-                "-f", "mp3", "pipe:1"));
+        switch (fmt) {
+            case "opus" -> cmd.addAll(List.of(
+                    "-c:a", "libopus", "-b:a", rate + "k",
+                    "-vbr", "constrained", "-f", "ogg", "pipe:1"));
+            case "flac" -> {
+                // loudnorm 内部输出 192kHz，无损档不固定采样率/位深会吹到 ~2Mbps。
+                if (filter != null) {
+                    cmd.addAll(List.of("-ar", "44100", "-sample_fmt", "s16"));
+                }
+                cmd.addAll(List.of("-c:a", "flac", "-f", "flac", "pipe:1"));
+            }
+            default -> cmd.addAll(List.of("-c:a", "libmp3lame", "-b:a",
+                    rate + "k", "-f", "mp3", "pipe:1"));
+        }
         return cmd;
+    }
+
+    /** 输出 MIME：无扩展名 URL 下播放器依赖 Content-Type 选分离器。 */
+    static String contentTypeOf(String format) {
+        return switch (format == null ? "mp3" : format.trim().toLowerCase()) {
+            case "opus" -> "audio/ogg";
+            case "flac" -> "audio/flac";
+            default -> "audio/mpeg";
+        };
     }
 
     /**
