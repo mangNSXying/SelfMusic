@@ -181,7 +181,8 @@ class WebdavDirectSource extends MusicSource {
       // 读下来（预热反而成了隐藏的整曲下载）。读完即取消订阅，最后强制关 client。
       try {
         final first = await resp.first;
-        TrafficStats.instance.add(TrafficCategory.play, first.length);
+        TrafficStats.instance.add(TrafficCategory.play, first.length,
+            detail: TrafficDetail.probe);
       } on StateError {
         // 空响应体：状态码已确认可达，不算失败。
       }
@@ -192,7 +193,9 @@ class WebdavDirectSource extends MusicSource {
 
   @override
   Future<OpenedStream> open(Song song,
-      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
+      {IntRange? range,
+      TrafficCategory traffic = TrafficCategory.meta,
+      String? trafficDetail}) async {
     final url = _playUrl(song)!;
     debugPrint('[webdav:open] key=$key ${webdavCredFingerprint(username, password)} url=$url');
     await _logDnsResolution(url);
@@ -259,7 +262,9 @@ class WebdavDirectSource extends MusicSource {
     return OpenedStream(
       contentLength: contentLength,
       contentType: contentType,
-      stream: countTrafficStream(broadcast, traffic),
+      stream: countTrafficStream(broadcast, traffic,
+          detail: trafficDetail ??
+              (traffic == TrafficCategory.play ? TrafficDetail.stream : null)),
       totalLength: totalLength,
     );
   }
@@ -343,7 +348,8 @@ class WebdavDirectSource extends MusicSource {
           cacheKey: cacheKey,
           sourceKey: key,
           songRef: song.sourceRef,
-          stream: countTrafficStream(resp, TrafficCategory.play),
+          stream: countTrafficStream(resp, TrafficCategory.play,
+              detail: TrafficDetail.cache),
           kind: kind,
           shouldAbort: shouldAbort,
         ),

@@ -1369,10 +1369,11 @@ sudo nginx -t && sudo nginx -s reload
 **客户端**（`services/traffic_stats.dart`，`perfLog`，进 LogBuffer 可随「收集日志」导出）：
 
 ```
-[perf] traffic.<category> reason=<periodic|sync|shutdown> bytes=<新增精确字节> est=<新增估算字节> total=<累计精确> estTotal=<累计估算> (<容量>)
+[perf] traffic.<category> reason=<periodic|sync|shutdown> bytes=<新增精确字节> est=<新增估算字节> total=<累计精确> estTotal=<累计估算> (<容量>) [detail=<新增精确明细> detailEst=<新增估算明细> detailTotal=<累计精确明细> detailEstTotal=<累计估算明细>]
 ```
 
 - 分类：`play`（直连流/MediaProxy/缓存与转码预载/探针）、`sync`（pull/push/断点快路径/SSE）、`meta`（Range 补读/在线歌词·封面·歌手）、`scan`（PROPFIND 响应体）、`embed`（标签内嵌读写）、`update`（更新检查）、`other`（认证/管理/用户上传）。
+- `play` 二级明细（`TrafficDetail`，格式 `detail=stream:123,cache:456`）：`stream`（直连流/MediaProxy/转码流实际读出的字节）、`transcode_est`（转码直播估算）、`direct_est`（原生直连估算）、`cache`（整曲缓存下载）、`preload`（转码变体预载）、`probe`（播前探针）、`backup`（复制到备用源的写入）；非 `play` 分类不输出 detail 字段。
 - 输出时机：每 30s 周期、同步轮结束（`reason=sync`）、退出前（`reason=shutdown`）。
 - 精确值来自 Dio 拦截器、`open()` 流包装、MediaProxy `session.stop bytes=`、整曲缓存/预载/嵌入字节、WebDAV PROPFIND worker 回传；`est=` 为估算（WebDAV 原生直连按 `fileSize`、转码直播按 `bitrate×剩余时长`），不计入精确值。
 - MediaProxy worker 日志保留 `session.stop ... bytes=... warmup=...`（含 SFTP 尾部 64KB 预读）。

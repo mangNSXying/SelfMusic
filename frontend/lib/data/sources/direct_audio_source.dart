@@ -30,6 +30,7 @@ class DirectAudioSource extends StreamAudioSource {
           ? null
           : IntRange(start ?? 0, end == null ? null : (end - (start ?? 0))),
       traffic: TrafficCategory.play,
+      trafficDetail: TrafficDetail.stream,
     );
     final contentLength = full ? opened.contentLength : (end != null ? (end - (start ?? 0)) : opened.contentLength);
     return StreamAudioResponse(

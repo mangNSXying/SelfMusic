@@ -67,7 +67,9 @@ class _FakeRemoteSource extends MusicSource {
 
   @override
   Future<OpenedStream> open(Song song,
-      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
+      {IntRange? range,
+      TrafficCategory traffic = TrafficCategory.meta,
+      String? trafficDetail}) async {
     final f = _file(song.sourceRef);
     final len = await f.length();
     final start = range?.start ?? 0;

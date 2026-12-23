@@ -39,11 +39,49 @@ enum TrafficCategory {
   final String label;
 }
 
+/// `play` 分类的二级明细标签。
+abstract final class TrafficDetail {
+  /// 直连流 / MediaProxy / 转码流实际读出的字节。
+  static const String stream = 'stream';
+
+  /// 转码直播估算（码率 × 剩余时长，estimated）。
+  static const String transcodeEst = 'transcode_est';
+
+  /// 原生直连估算（按文件大小，estimated）。
+  static const String directEst = 'direct_est';
+
+  /// 整曲离线缓存下载。
+  static const String cache = 'cache';
+
+  /// 下一首转码变体预载。
+  static const String preload = 'preload';
+
+  /// 播前探针。
+  static const String probe = 'probe';
+
+  /// 主源歌曲复制到备用源。
+  static const String backup = 'backup';
+}
+
+const List<String> _detailOrder = [
+  TrafficDetail.stream,
+  TrafficDetail.cache,
+  TrafficDetail.preload,
+  TrafficDetail.probe,
+  TrafficDetail.backup,
+  TrafficDetail.transcodeEst,
+  TrafficDetail.directEst,
+];
+
 class _Counter {
   int exact = 0;
   int estimated = 0;
   int pendingExact = 0;
   int pendingEstimated = 0;
+  final Map<String, int> detailExact = <String, int>{};
+  final Map<String, int> detailEstimated = <String, int>{};
+  final Map<String, int> pendingDetailExact = <String, int>{};
+  final Map<String, int> pendingDetailEstimated = <String, int>{};
 }
 
 /// 全局流量统计单例（仅内存累计，不落库）。
@@ -57,15 +95,27 @@ class TrafficStats {
   };
 
   /// 累计流量；[estimated] 为 true 时记为估算值（与精确值分开统计）。
-  void add(TrafficCategory category, int bytes, {bool estimated = false}) {
+  /// [detail] 为二级明细标签（play 分类使用，如 [TrafficDetail.stream]）。
+  void add(TrafficCategory category, int bytes,
+      {bool estimated = false, String? detail}) {
     if (bytes <= 0) return;
     final c = _counters[category]!;
     if (estimated) {
       c.estimated += bytes;
       c.pendingEstimated += bytes;
+      if (detail != null && detail.isNotEmpty) {
+        c.detailEstimated[detail] = (c.detailEstimated[detail] ?? 0) + bytes;
+        c.pendingDetailEstimated[detail] =
+            (c.pendingDetailEstimated[detail] ?? 0) + bytes;
+      }
     } else {
       c.exact += bytes;
       c.pendingExact += bytes;
+      if (detail != null && detail.isNotEmpty) {
+        c.detailExact[detail] = (c.detailExact[detail] ?? 0) + bytes;
+        c.pendingDetailExact[detail] =
+            (c.pendingDetailExact[detail] ?? 0) + bytes;
+      }
     }
   }
 
@@ -74,6 +124,11 @@ class TrafficStats {
   int totalBytes(TrafficCategory category) =>
       _counters[category]!.exact + _counters[category]!.estimated;
 
+  int detailExactBytes(TrafficCategory category, String detail) =>
+      _counters[category]!.detailExact[detail] ?? 0;
+  int detailEstimatedBytes(TrafficCategory category, String detail) =>
+      _counters[category]!.detailEstimated[detail] ?? 0;
+
   /// 输出自上次 flush 以来有增量的分类，并清零待输出计数（累计总数保留）。
   void flush({String reason = 'periodic'}) {
     for (final entry in _counters.entries) {
@@ -81,8 +136,14 @@ class TrafficStats {
       if (c.pendingExact == 0 && c.pendingEstimated == 0) continue;
       final pe = c.pendingExact;
       final pes = c.pendingEstimated;
+      final pendingDetailExact = _formatDetailMap(c.pendingDetailExact);
+      final pendingDetailEstimated = _formatDetailMap(c.pendingDetailEstimated);
+      final totalDetailExact = _formatDetailMap(c.detailExact);
+      final totalDetailEstimated = _formatDetailMap(c.detailEstimated);
       c.pendingExact = 0;
       c.pendingEstimated = 0;
+      c.pendingDetailExact.clear();
+      c.pendingDetailEstimated.clear();
       final total = c.exact + c.estimated;
       perfLog(
         'traffic.${entry.key.label}',
@@ -90,7 +151,11 @@ class TrafficStats {
         '${pes > 0 ? ' est=$pes' : ''}'
         ' total=${c.exact}'
         '${c.estimated > 0 ? ' estTotal=${c.estimated}' : ''}'
-        ' (${formatBytes(total, minUnit: ByteUnit.b)})',
+        ' (${formatBytes(total, minUnit: ByteUnit.b)})'
+        '${pendingDetailExact.isNotEmpty ? ' detail=$pendingDetailExact' : ''}'
+        '${pendingDetailEstimated.isNotEmpty ? ' detailEst=$pendingDetailEstimated' : ''}'
+        '${totalDetailExact.isNotEmpty ? ' detailTotal=$totalDetailExact' : ''}'
+        '${totalDetailEstimated.isNotEmpty ? ' detailEstTotal=$totalDetailEstimated' : ''}',
       );
     }
   }
@@ -102,8 +167,27 @@ class TrafficStats {
       c.estimated = 0;
       c.pendingExact = 0;
       c.pendingEstimated = 0;
+      c.detailExact.clear();
+      c.detailEstimated.clear();
+      c.pendingDetailExact.clear();
+      c.pendingDetailEstimated.clear();
     }
   }
+}
+
+String _formatDetailMap(Map<String, int> m) {
+  final keys = m.keys.where((k) => (m[k] ?? 0) > 0).toList()
+    ..sort((a, b) {
+      final ia = _detailOrder.indexOf(a);
+      final ib = _detailOrder.indexOf(b);
+      if (ia != ib) {
+        if (ia < 0) return 1;
+        if (ib < 0) return -1;
+        return ia.compareTo(ib);
+      }
+      return a.compareTo(b);
+    });
+  return keys.map((k) => '$k:${m[k]}').join(',');
 }
 
 /// 把字节流包一层计数：每个 chunk 实际被下游消费时累计到 [category]。
@@ -111,9 +195,11 @@ Stream<T> countTrafficStream<T extends List<int>>(
   Stream<T> stream,
   TrafficCategory category, {
   bool estimated = false,
+  String? detail,
 }) {
   return stream.map((chunk) {
-    TrafficStats.instance.add(category, chunk.length, estimated: estimated);
+    TrafficStats.instance.add(category, chunk.length,
+        estimated: estimated, detail: detail);
     return chunk;
   });
 }

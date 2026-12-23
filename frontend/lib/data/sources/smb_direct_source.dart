@@ -303,7 +303,8 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
     final remote = smbRemotePath(rootPath, song.sourceRef);
     try {
       final first = await _readStream(remote, 0, 1).first;
-      TrafficStats.instance.add(TrafficCategory.play, first.length);
+      TrafficStats.instance.add(TrafficCategory.play, first.length,
+          detail: TrafficDetail.probe);
     } on StateError catch (e) {
       // 空文件读不到首字节：连通性已确认，不算失败（与读流语义一致）。
       if (!e.toString().contains('No element')) rethrow;
@@ -312,7 +313,20 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
 
   @override
   Future<OpenedStream> open(Song song,
-      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
+      {IntRange? range,
+      TrafficCategory traffic = TrafficCategory.meta,
+      String? trafficDetail}) {
+    return _open(song,
+        range: range,
+        traffic: traffic,
+        trafficDetail: trafficDetail ??
+            (traffic == TrafficCategory.play ? TrafficDetail.stream : null));
+  }
+
+  Future<OpenedStream> _open(Song song,
+      {IntRange? range,
+      TrafficCategory traffic = TrafficCategory.meta,
+      String? trafficDetail}) async {
     final remote = smbRemotePath(rootPath, song.sourceRef);
     int total;
     try {
@@ -332,7 +346,8 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
       contentLength: contentLength,
       contentType: smbMimeOf(smbExtOf(song.sourceRef)),
       stream: countTrafficStream(
-          _readStream(remote, start, end < start ? start : end), traffic),
+          _readStream(remote, start, end < start ? start : end), traffic,
+          detail: trafficDetail),
       totalLength: total > 0 ? total : null,
     );
   }
@@ -359,7 +374,8 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
       CacheEntryKind kind = CacheEntryKind.user}) async {
     final cacheKey = cacheKeyForSong(song);
     if (index.isCached(cacheKey)) return;
-    final req = await open(song, traffic: TrafficCategory.play);
+    final req = await open(song,
+        traffic: TrafficCategory.play, trafficDetail: TrafficDetail.cache);
     await cacheStreamToFile(
       index,
       cacheKey: cacheKey,

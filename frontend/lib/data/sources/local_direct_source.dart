@@ -197,7 +197,9 @@ class LocalDirectSource extends MusicSource {
 
   @override
   Future<OpenedStream> open(Song song,
-      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
+      {IntRange? range,
+      TrafficCategory traffic = TrafficCategory.meta,
+      String? trafficDetail}) async {
     if (isOhos) {
       // 字节流兜底同样直接 openSync(uri + rel)，冷启动首次访问前必须
       // 先激活持久化授权；失败不阻断（会话内临时授权仍可用）。

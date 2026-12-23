@@ -1447,7 +1447,8 @@ class DirectSourceManager extends ChangeNotifier {
           await fb
               .open(song,
                   range: const IntRange(0, 1),
-                  traffic: TrafficCategory.play)
+                  traffic: TrafficCategory.play,
+                  trafficDetail: TrafficDetail.probe)
               .then((o) async {
             await for (final _ in o.stream) {
               break;
@@ -1457,15 +1458,17 @@ class DirectSourceManager extends ChangeNotifier {
         } catch (_) {
           // 不存在才继续复制；探针异常同样按缺失处理（404/无权限都会抛）。
         }
-        final opened =
-            await primary.open(song, traffic: TrafficCategory.play);
+        final opened = await primary.open(song,
+            traffic: TrafficCategory.play,
+            trafficDetail: TrafficDetail.backup);
         final total = opened.totalLength ?? song.fileSize;
         final ref = song.sourceRef;
         final parent = refParent(ref);
         final filename = refLeaf(ref);
         if (filename.isEmpty || filename.contains('..')) continue;
         await fb.uploadFile(parent, filename, opened.stream, total);
-        TrafficStats.instance.add(TrafficCategory.play, total);
+        TrafficStats.instance.add(TrafficCategory.play, total,
+            detail: TrafficDetail.backup);
       } catch (_) {
         // 单备失败不影响其他备。
       }
@@ -2578,7 +2581,8 @@ class DirectSourceManager extends ChangeNotifier {
           }
           buf.add(chunk);
           total += chunk.length;
-          TrafficStats.instance.add(TrafficCategory.play, chunk.length);
+          TrafficStats.instance.add(TrafficCategory.play, chunk.length,
+              detail: TrafficDetail.preload);
           if (buf.length >= (1 << 20)) {
             sink.writeFromSync(buf.takeBytes());
           }

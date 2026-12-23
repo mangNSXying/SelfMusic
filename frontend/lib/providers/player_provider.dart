@@ -4139,6 +4139,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           TrafficCategory.play,
           (kbps * 1000 / 8 * durSec).round(),
           estimated: true,
+          detail: TrafficDetail.transcodeEst,
         );
       }
       return true;
@@ -4295,7 +4296,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _ensureLoadAlive(alive);
       if (s.fileSize > 0) {
         TrafficStats.instance.add(TrafficCategory.play, s.fileSize,
-            estimated: true);
+            estimated: true, detail: TrafficDetail.directEst);
       }
       return;
     }

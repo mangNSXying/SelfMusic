@@ -391,12 +391,26 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
   @override
   Future<void> probe(Song song) async {
     await _transportFor().probe(_absPath(song.sourceRef));
-    TrafficStats.instance.add(TrafficCategory.play, 1);
+    TrafficStats.instance.add(TrafficCategory.play, 1,
+        detail: TrafficDetail.probe);
   }
 
   @override
   Future<OpenedStream> open(Song song,
-      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
+      {IntRange? range,
+      TrafficCategory traffic = TrafficCategory.meta,
+      String? trafficDetail}) {
+    return _open(song,
+        range: range,
+        traffic: traffic,
+        trafficDetail: trafficDetail ??
+            (traffic == TrafficCategory.play ? TrafficDetail.stream : null));
+  }
+
+  Future<OpenedStream> _open(Song song,
+      {IntRange? range,
+      TrafficCategory traffic = TrafficCategory.meta,
+      String? trafficDetail}) async {
     final res = await _transportFor().open(
       _absPath(song.sourceRef),
       start: range?.start,
@@ -406,7 +420,7 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
     return OpenedStream(
       contentLength: res.contentLength,
       contentType: audioMimeOf(audioExtOf(song.sourceRef)),
-      stream: countTrafficStream(res.stream, traffic),
+      stream: countTrafficStream(res.stream, traffic, detail: trafficDetail),
       totalLength: res.totalLength,
     );
   }
@@ -432,7 +446,8 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
       CacheEntryKind kind = CacheEntryKind.user}) async {
     final cacheKey = cacheKeyForSong(song);
     if (index.isCached(cacheKey)) return;
-    final req = await open(song, traffic: TrafficCategory.play);
+    final req = await open(song,
+        traffic: TrafficCategory.play, trafficDetail: TrafficDetail.cache);
     await cacheStreamToFile(
       index,
       cacheKey: cacheKey,
