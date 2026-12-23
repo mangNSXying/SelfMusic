@@ -25,7 +25,6 @@ import java.util.UUID;
 public class SmbWriter {
 
     public long write(URI origin, String smbHeader, Path file) throws Exception {
-        SmbEnvelope.Credentials creds = SmbEnvelope.parse(smbHeader);
         String path = origin.getPath();
         String[] parts = splitSmbPath(path);
         if (parts.length < 2) {
@@ -36,42 +35,84 @@ public class SmbWriter {
         String suffix = ".selfmusic-embed-"
                 + UUID.randomUUID().toString().substring(0, 8) + ".tmp";
         String temp = remote + suffix;
-        int port = origin.getPort() != -1 ? origin.getPort() : 445;
 
-        SMBClient client = new SMBClient();
-        Connection conn = null;
-        Session session = null;
-        DiskShare share = null;
-        File tempFile = null;
-        try {
-            conn = client.connect(origin.getHost(), port);
-            AuthenticationContext auth = creds.anonymous()
-                    ? AuthenticationContext.anonymous()
-                    : new AuthenticationContext(
-                            creds.username() == null ? "" : creds.username(),
-                            creds.password() == null ? new char[0]
-                                    : creds.password().toCharArray(),
-                            "");
-            session = conn.authenticate(auth);
-            share = (DiskShare) session.connectShare(shareName);
-            tempFile = share.openFile(temp,
+        try (SmbSession session = SmbSession.open(origin, smbHeader, shareName)) {
+            File tempFile = session.share.openFile(temp,
                     EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.DELETE),
                     null, SMB2ShareAccess.ALL,
                     SMB2CreateDisposition.FILE_OVERWRITE_IF, null);
-            try (OutputStream out = tempFile.getOutputStream();
-                 InputStream in = Files.newInputStream(file)) {
-                in.transferTo(out);
-            }
-            tempFile.rename(remote, true);
-            tempFile = null;
-            return Files.size(file);
-        } finally {
             try {
-                if (tempFile != null) {
-                    tempFile.close();
+                try (OutputStream out = tempFile.getOutputStream();
+                     InputStream in = Files.newInputStream(file)) {
+                    in.transferTo(out);
                 }
-            } catch (Exception ignored) {
+                tempFile.rename(remote, true);
+            } finally {
+                try {
+                    tempFile.close();
+                } catch (Exception ignored) {
+                }
             }
+            return Files.size(file);
+        }
+    }
+
+    public boolean exists(URI origin, String smbHeader) throws Exception {
+        String path = origin.getPath();
+        String[] parts = splitSmbPath(path);
+        if (parts.length < 2) return false;
+        try (SmbSession session = SmbSession.open(origin, smbHeader, parts[0])) {
+            return session.share.fileExists(joinFrom(parts, 1));
+        }
+    }
+
+    private static final class SmbSession implements AutoCloseable {
+        final SMBClient client;
+        final Connection conn;
+        final Session session;
+        final DiskShare share;
+
+        private SmbSession(SMBClient client, Connection conn, Session session,
+                           DiskShare share) {
+            this.client = client;
+            this.conn = conn;
+            this.session = session;
+            this.share = share;
+        }
+
+        static SmbSession open(URI origin, String smbHeader, String shareName)
+                throws Exception {
+            SmbEnvelope.Credentials creds = SmbEnvelope.parse(smbHeader);
+            int port = origin.getPort() != -1 ? origin.getPort() : 445;
+            SMBClient client = new SMBClient();
+            Connection conn = null;
+            Session session = null;
+            DiskShare share = null;
+            try {
+                conn = client.connect(origin.getHost(), port);
+                AuthenticationContext auth = creds.anonymous()
+                        ? AuthenticationContext.anonymous()
+                        : new AuthenticationContext(
+                                creds.username() == null ? "" : creds.username(),
+                                creds.password() == null ? new char[0]
+                                        : creds.password().toCharArray(),
+                                "");
+                session = conn.authenticate(auth);
+                share = (DiskShare) session.connectShare(shareName);
+                return new SmbSession(client, conn, session, share);
+            } catch (Exception e) {
+                cleanup(client, conn, session, share);
+                throw e;
+            }
+        }
+
+        @Override
+        public void close() {
+            cleanup(client, conn, session, share);
+        }
+
+        private static void cleanup(SMBClient client, Connection conn,
+                                    Session session, DiskShare share) {
             try {
                 if (share != null) share.close();
             } catch (Exception ignored) {
@@ -84,7 +125,10 @@ public class SmbWriter {
                 if (conn != null) conn.close();
             } catch (Exception ignored) {
             }
-            client.close();
+            try {
+                if (client != null) client.close();
+            } catch (Exception ignored) {
+            }
         }
     }
 

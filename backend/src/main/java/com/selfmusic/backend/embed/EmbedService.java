@@ -1,29 +1,17 @@
 package com.selfmusic.backend.embed;
 
 import com.selfmusic.backend.common.BizException;
-import com.selfmusic.backend.embed.write.OriginHttp;
-import com.selfmusic.backend.embed.write.SftpWriter;
-import com.selfmusic.backend.embed.write.SmbWriter;
-import com.selfmusic.backend.embed.write.WebdavWriter;
 import com.selfmusic.backend.origin.OriginGuard;
-import com.selfmusic.backend.transcode.smb.SmbEnvelope;
-import com.selfmusic.backend.transcode.smb.SmbOriginFetcher;
-import com.selfmusic.backend.transcode.ssh.SshEnvelope;
-import com.selfmusic.backend.transcode.ssh.SshOriginFetcher;
+import com.selfmusic.backend.origin.OriginTransfer;
+import com.selfmusic.backend.origin.OriginTransfer.Credentials;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.time.Duration;
 import java.util.Base64;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
@@ -35,7 +23,6 @@ public class EmbedService {
     private static final Logger log = LoggerFactory.getLogger(EmbedService.class);
     private static final Set<String> FORMATS =
             Set.copyOf(EmbedConfig.SUPPORTED_FORMATS);
-    private static final Duration HTTP_TIMEOUT = Duration.ofMinutes(30);
 
     public record Request(
             URI origin,
@@ -53,24 +40,17 @@ public class EmbedService {
     private final OriginGuard originGuard;
     private final TagEngine tagEngine;
     private final JaudiotaggerVerifier verifier;
-    private final WebdavWriter webdavWriter;
-    private final SftpWriter sftpWriter;
-    private final SmbWriter smbWriter;
-    private final HttpClient http;
+    private final OriginTransfer transfer;
     private final Semaphore permits;
 
     public EmbedService(EmbedConfig config, OriginGuard originGuard,
                         TagEngine tagEngine, JaudiotaggerVerifier verifier,
-                        WebdavWriter webdavWriter, SftpWriter sftpWriter,
-                        SmbWriter smbWriter) {
+                        OriginTransfer transfer) {
         this.config = config;
         this.originGuard = originGuard;
         this.tagEngine = tagEngine;
         this.verifier = verifier;
-        this.webdavWriter = webdavWriter;
-        this.sftpWriter = sftpWriter;
-        this.smbWriter = smbWriter;
-        this.http = OriginHttp.client(config.originTlsInsecure());
+        this.transfer = transfer;
         this.permits = new Semaphore(config.maxConcurrency());
     }
 
@@ -204,88 +184,19 @@ public class EmbedService {
     private long download(EmbedJob job, Request req, URI uri, Path dest)
             throws Exception {
         job.phase(EmbedJob.Phase.DOWNLOAD, 0);
-        String scheme = uri.getScheme().toLowerCase();
-        if (scheme.equals("http") || scheme.equals("https")) {
-            HttpClient client = http;
-            HttpRequest.Builder b = HttpRequest.newBuilder(uri)
-                    .timeout(HTTP_TIMEOUT).GET()
-                    .header("User-Agent", "SelfMusic-Embed");
-            if (req.authHeader() != null && !req.authHeader().isBlank()) {
-                b.header("Authorization", req.authHeader());
-            }
-            HttpResponse<InputStream> resp = client.send(b.build(),
-                    HttpResponse.BodyHandlers.ofInputStream());
-            int st = resp.statusCode();
-            if (st != 200 && st != 206) {
-                try (InputStream ignored = resp.body()) {
-                    ignored.readAllBytes();
-                }
-                throw new BizException(50201, "源取流失败: " + st);
-            }
-            long declared = resp.headers()
-                    .firstValueAsLong("Content-Length").orElse(-1);
-            try (InputStream in = resp.body()) {
-                return copyCapped(job, in, dest, declared);
-            }
-        } else if (scheme.equals("sftp")) {
-            SshEnvelope.Credentials creds = SshEnvelope.parse(req.sshHeader());
-            int port = uri.getPort() != -1 ? uri.getPort() : 22;
-            try (InputStream in = SshOriginFetcher.openStream(
-                    uri.getHost(), port, uri.getPath(), creds)) {
-                return copyCapped(job, in, dest, -1);
-            }
-        } else if (scheme.equals("smb")) {
-            SmbEnvelope.Credentials creds = SmbEnvelope.parse(req.smbHeader());
-            int port = uri.getPort() != -1 ? uri.getPort() : 445;
-            try (InputStream in = SmbOriginFetcher.openStream(
-                    uri.getHost(), port,
-                    OriginGuard.smbShareOf(uri.getPath()),
-                    OriginGuard.smbFilePathOf(uri.getPath()), creds)) {
-                return copyCapped(job, in, dest, -1);
-            }
-        } else {
-            throw new BizException(40001, "origin 仅支持 http/https/sftp/smb");
-        }
-    }
-
-    private long copyCapped(EmbedJob job, InputStream in, Path dest, long total)
-            throws Exception {
-        long max = config.maxBytes();
-        long got = 0;
-        byte[] buf = new byte[256 * 1024];
-        try (OutputStream out = Files.newOutputStream(dest)) {
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                if (job.cancelRequested()) return got;
-                got += n;
-                if (got > max) {
-                    throw new BizException(41301, "文件超过上限");
-                }
-                out.write(buf, 0, n);
-                if (total > 0) {
-                    job.progress(0.4 * ((double) got / total));
-                }
-            }
-        }
-        if (total > 0 && got < total) {
-            throw new BizException(50201, "下载被截断");
-        }
+        Credentials creds = new Credentials(req.authHeader(), req.sshHeader(),
+                req.smbHeader());
+        long got = transfer.download(uri, creds, dest, config.maxBytes(),
+                (done, total) -> {
+                    if (total > 0) job.progress(0.4 * ((double) done / total));
+                }, job::cancelRequested);
         job.progress(0.4);
         return got;
     }
 
     private long writeBack(URI uri, Request req, Path file) throws Exception {
-        String scheme = uri.getScheme().toLowerCase();
-        if (scheme.equals("http") || scheme.equals("https")) {
-            return webdavWriter.write(uri, req.authHeader(), file);
-        }
-        if (scheme.equals("sftp")) {
-            return sftpWriter.write(uri, req.sshHeader(), file);
-        }
-        if (scheme.equals("smb")) {
-            return smbWriter.write(uri, req.smbHeader(), file);
-        }
-        throw new BizException(40001, "origin 不支持写回");
+        return transfer.writeBack(uri, new Credentials(req.authHeader(),
+                req.sshHeader(), req.smbHeader()), file);
     }
 
     private void restore(URI uri, Request req, Path original) {

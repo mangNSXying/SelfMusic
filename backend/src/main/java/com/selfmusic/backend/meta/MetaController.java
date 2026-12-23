@@ -67,6 +67,13 @@ public class MetaController {
             embed.put("maxConcurrency", embedConfig.maxConcurrency());
         }
         data.put("serverEmbed", embed);
+        java.util.Map<String, Object> fallbackBackup = new java.util.LinkedHashMap<>();
+        fallbackBackup.put("available", embedConfig != null);
+        if (embedConfig != null) {
+            fallbackBackup.put("maxMib", embedConfig.maxBytes() / (1024 * 1024));
+            fallbackBackup.put("maxConcurrency", embedConfig.maxConcurrency());
+        }
+        data.put("fallbackBackup", fallbackBackup);
         data.put("ffmpegAvailable", transcodeService.isFfmpegAvailable());
         data.put("transcodeMaxConcurrency", transcodeService.getMaxConcurrency());
         data.put("transcodeActive", transcodeService.activeCount());

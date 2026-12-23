@@ -362,7 +362,7 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
   /// 代理 origin（`sftp://host:port/逐段编码路径`，无 userinfo；凭据走信封）。
   @override
   String? proxyOrigin(Song song) =>
-      sftpOriginUrl(host: host, port: port, ref: song.sourceRef);
+      sftpOriginUrl(host: host, port: port, ref: _absPath(song.sourceRef));
 
   /// 代理鉴权头（`X-Origin-Ssh` 信封；指纹缺失即抛错引导先确认）。
   @override

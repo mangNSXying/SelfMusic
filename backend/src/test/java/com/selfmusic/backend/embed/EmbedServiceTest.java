@@ -6,6 +6,7 @@ import com.selfmusic.backend.embed.write.SftpWriter;
 import com.selfmusic.backend.embed.write.SmbWriter;
 import com.selfmusic.backend.embed.write.WebdavWriter;
 import com.selfmusic.backend.origin.OriginGuard;
+import com.selfmusic.backend.origin.OriginTransfer;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -62,9 +63,11 @@ class EmbedServiceTest {
 
         EmbedConfig cfg = new EmbedConfig(1, 16 * 1024 * 1024,
                 2 * 1024 * 1024, work.resolve("tmp"), 60, false);
+        OriginTransfer transfer = new OriginTransfer(cfg,
+                new WebdavWriter(cfg), new SftpWriter(), new SmbWriter());
         EmbedService service = new EmbedService(cfg, new OriginGuard(repo),
                 new JaudiotaggerTagEngine(), new JaudiotaggerVerifier(),
-                new WebdavWriter(cfg), new SftpWriter(), new SmbWriter());
+                transfer);
         EmbedJobRegistry registry = new EmbedJobRegistry(cfg);
         EmbedJob job = registry.create("dev");
         EmbedService.Request req = service.request(
