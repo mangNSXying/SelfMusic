@@ -2982,6 +2982,16 @@ class DirectSourceManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 同步拉到歌曲快照后当前曲需要立即重读时的回调（由 UI 层挂播放器）。
+  void Function()? onSyncMetaRefresh;
+
+  /// 同步拉取歌曲快照后的统一收口：刷新权重视图 + 后台补读 + 当前曲立即重读。
+  void handleSyncSongStatesApplied() {
+    notifyPlayMetaChanged();
+    enrichUnreadInBackground();
+    onSyncMetaRefresh?.call();
+  }
+
   /// play_meta 由外部路径写入后调用（如同步引擎 pull 落库歌曲权重快照）：
   /// 失效行缓存、刷新收藏/元数据版本，喜欢页与列表行即时反映远端结果。
   void notifyPlayMetaChanged() {

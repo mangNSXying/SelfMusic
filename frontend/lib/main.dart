@@ -285,11 +285,7 @@ Future<void> main() async {
     };
     // 远端拉回的收藏/权重落库后刷新行缓存与版本，否则喜欢页与列表行仍显示旧态。
     sync.onSongStatesApplied = () {
-      scheduleAfterFrame(() {
-        direct.notifyPlayMetaChanged();
-        // 其它设备内嵌完成（file_rev 变大）会把行标成 meta_read=0：立刻补读。
-        direct.enrichUnreadInBackground();
-      });
+      scheduleAfterFrame(direct.handleSyncSongStatesApplied);
     };
     // 本地设置变更 → outbox（SyncEngine 内部再按同步开关/类目过滤）。
     direct.settings.onLocalSettingChanged = sync.onLocalSettingChanged;
@@ -466,6 +462,7 @@ class SelfMusicApp extends StatelessWidget {
         resolveTranscodeCache: direct.cachedTranscodePath,
       )
       ..attachAudioHandlerIfAny(audioHandler);
+    direct.onSyncMetaRefresh = () => unawaited(player.refreshCurrentMetaIfStale());
     // 删源（本机删除 / 其它设备同步删除）统一出口：播放器清掉队列、融合基座、
     // 深层历史里属于该源的死引用——否则播到即抛「找不到该歌曲的播放源」，
     // 断点快照还会把死引用写回库。库侧清理由 LocalIndex.deleteSource 收口。

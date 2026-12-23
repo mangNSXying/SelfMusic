@@ -4393,6 +4393,28 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 另有变化时通过 [_onSongMetaRefreshed] 通知全局库就地刷新，并失效旧封面图像缓存。
   /// 当前曲封面变化时补一次 [_syncSystemMedia]（问题2：晚到封面也要进通知栏；
   /// 无图→有图换图，有图→无图（极少）同样刷新，避免残留）。
+  /// 同步拉到文件变更（meta_read=0）时立即重读当前正在播放的曲。
+  ///
+  /// 后台补读会跳过正在播放曲（避免与播放链路重复），但播放链路只在装载时
+  /// 重读一次；这里补上“播放中收到变更”的入口，不写文件、不需要暂停。
+  Future<void> refreshCurrentMetaIfStale() async {
+    final idx = _index;
+    final cur = current;
+    if (idx == null || cur == null || !cur.isDirect) return;
+    final fresh = idx.songByRef(cur.sourceKey, cur.sourceRef);
+    if (fresh == null || fresh.metaRead) return;
+    final src = _resolver?.call(fresh.sourceKey) ?? _curSource;
+    if (src == null) return;
+    if (_enriching.contains(fresh.uid)) {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final again = idx.songByRef(fresh.sourceKey, fresh.sourceRef);
+      if (again == null || again.metaRead) return;
+      await _enrichLazily(again, src);
+      return;
+    }
+    await _enrichLazily(fresh, src);
+  }
+
   Future<void> _enrichLazily(Song s, MusicSource src) async {
     final idx = _index;
     if (idx == null) return;
