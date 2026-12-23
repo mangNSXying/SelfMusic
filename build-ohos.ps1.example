@@ -41,12 +41,23 @@ function Copy-Artifact([string]$Source, [string]$Arch) {
 $Flutter = 'C:/path/to/flutter-ohos/bin/flutter.bat'
 $DevEco = 'C:/path/to/DevEco Studio'
 $env:DEVECO_SDK_HOME = Join-Path $DevEco 'sdk'
+# 从注册表重建 PATH，不依赖当前会话的 $env:PATH：
+# 会话 PATH 被改坏（缺 System32 / Git）时，flutter.bat 里的 WHERE 会变成
+# 「'WHERE' 不是内部或外部命令」，随后报「Unable to find git in your PATH」。
+$MachinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+$UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $env:PATH = (@(
         (Join-Path $DevEco 'jbr\bin'),
         (Join-Path $DevEco 'tools\hvigor\bin'),
         (Join-Path $DevEco 'tools\ohpm\bin'),
         (Join-Path $DevEco 'tools\node')
-    ) + $env:PATH) -join ';'
+    ) + (@($MachinePath, $UserPath) -join ';')) -join ';'
+
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    Write-Host '[错误] PATH 里找不到 git（flutter.bat 启动时依赖它）。'
+    Write-Host '       请安装 Git 或确认系统/用户环境变量 Path 中包含 Git\cmd 后重试。'
+    exit 1
+}
 
 if (-not $Target) { $Target = 'app' }
 if ($Target -ne 'app' -and $Target -ne 'hap') {
@@ -100,6 +111,14 @@ $PluginsDeps = Join-Path $Frontend '.flutter-plugins-dependencies'
 if (Test-Path $PluginsDeps) { Remove-Item $PluginsDeps -Force }
 
 & $Flutter pub get
+if ($LASTEXITCODE -ne 0) {
+    # 国内镜像的 tarball（storage.flutter-io.cn）会周期性 502/525，导致 pub get
+    # 失败；自动切到 pub.dev 官方源重试一次，避免整个出包流程被镜像故障卡死。
+    Write-Host "[提示] 镜像源 pub get 失败（退出码 $LASTEXITCODE），改用 pub.dev 重试。"
+    $env:PUB_HOSTED_URL = 'https://pub.dev'
+    if (Test-Path $PluginsDeps) { Remove-Item $PluginsDeps -Force }
+    & $Flutter pub get
+}
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[错误] flutter pub get 失败（退出码 $LASTEXITCODE）"
     exit $LASTEXITCODE
