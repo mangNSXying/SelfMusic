@@ -917,13 +917,40 @@ class SyncEngine {
         if (!coalesced.contains(e.eventUuid)) e,
     ];
     final sendByUuid = {for (final e in sendRows) e.eventUuid: e};
-    // v2 回执按 playlist 键控；记录每个歌单本批最后一条断点事件的 deep_list，
-    // 供播放器历史三向合并使用。
+    // v2 回执按 playlist 键控；记录每个歌单本批的断点事件（merged 回调的
+    // sent 基准）。同一歌单本批有多条断点事件时，历史只由最后一条携带：
+    // 断网积压期间每条事件都按同一个未前进的已确认 base 算 deep_added
+    // （后缀层层叠加 1/2/3），服务端 append 时没有 base 判重，逐条追加就会
+    // 把旧歌重复写进历史。前面的条仍照常发（head 仲裁 / pending op 确认），
+    // 只剥掉历史字段。
     final sentBpByPlaylist = <String, OutboxRow>{};
+    final carrierByPlaylist = <String, OutboxRow>{};
     for (final e in sendRows) {
       if (e.type != SyncEventTypes.breakpointSet) continue;
       final uuid = e.payload['playlist_uuid'];
-      if (uuid is String && uuid.isNotEmpty) sentBpByPlaylist[uuid] = e;
+      if (uuid is! String || uuid.isEmpty) continue;
+      sentBpByPlaylist[uuid] = e;
+      if (_bpPayloadHasHistory(e.payload)) {
+        carrierByPlaylist[uuid] = e;
+      }
+    }
+    for (final entry in carrierByPlaylist.entries) {
+      sentBpByPlaylist[entry.key] = entry.value;
+    }
+    // 发给服务端的断点载荷：非 carrier 剥掉历史字段（不改 outbox 原值，失败
+    // 重试会重新计算）。
+    Map<String, dynamic> sendPayload(OutboxRow e) {
+      if (e.type != SyncEventTypes.breakpointSet) return e.payload;
+      final uuid = e.payload['playlist_uuid'];
+      if (uuid is! String || uuid.isEmpty) return e.payload;
+      final carrier = carrierByPlaylist[uuid];
+      if (carrier == null || carrier.eventUuid == e.eventUuid) {
+        return e.payload;
+      }
+      return Map<String, dynamic>.of(e.payload)
+        ..remove('deep_list')
+        ..remove('deep_added')
+        ..remove('base_deep_list');
     }
     // 排查「旧数据覆盖服务端新数据」：先记录本批要推什么、时间戳是多少。
     final byType = <String, int>{};
@@ -934,7 +961,7 @@ class SyncEngine {
         'n=${pending.length} send=${sendRows.length} coalesced=${coalesced.length} $byType');
     for (final e in sendRows) {
       if (e.type != SyncEventTypes.breakpointSet) continue;
-      final p = e.payload;
+      final p = sendPayload(e);
       perfLog('push.breakpoint',
           'uuid=${e.eventUuid} playlist=${p['playlist_uuid']} ref=${p['source_ref']} pos=${p['position_ms']}ms base=${p['base_deep_list'] is List ? (p['base_deep_list'] as List).length : -1} added=${p['deep_added'] is List ? (p['deep_added'] as List).length : -1} occurred=${e.occurredAt}');
     }
@@ -945,7 +972,7 @@ class SyncEngine {
           'device_client_id': clientId,
           'type': e.type,
           'occurred_at': e.occurredAt,
-          'payload': e.payload,
+          'payload': sendPayload(e),
         }
     ]);
     if (data == null) throw Exception('push 无响应');
@@ -1548,4 +1575,10 @@ class SyncEngine {
         for (final e in (v is List ? v : const []))
           if (e is String) e
       ];
+
+  /// 断点载荷是否携带历史字段（决定同歌单里由哪条事件当历史 carrier）。
+  static bool _bpPayloadHasHistory(Map<String, dynamic> p) =>
+      p['deep_list'] is List ||
+      p['deep_added'] is List ||
+      p['base_deep_list'] is List;
 }

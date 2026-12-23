@@ -489,4 +489,125 @@ void main() {
     expect(index.breakpointBaseHistoryRev(uuid), 5);
     expect(index.breakpointBaseDeepList(uuid), contains('/x/s.mp3'));
   });
+
+  Map<String, dynamic> bpDeep(String intent, String op, int pos,
+          List<String> deep, List<String> added) =>
+      {
+        'playlist_uuid': '',
+        'protocol': 2,
+        'source': 'webdav',
+        'source_ref': '/${deep.last}.mp3',
+        'position_ms': pos,
+        'deep_list': [
+          for (final r in deep) {'source': 'webdav', 'source_ref': '/$r.mp3'},
+        ],
+        'deep_added': [
+          for (final r in added) {'source': 'webdav', 'source_ref': '/$r.mp3'},
+        ],
+        'intent': intent,
+        'op_id': op,
+        'op_clock': '1-0',
+        'head': {
+          'source': 'webdav',
+          'source_ref': '/${deep.last}.mp3',
+          'position_ms': pos,
+          'playing': true,
+        },
+      };
+
+  test('v2 同歌单一批断点：历史只由最后一条携带（deep_added 不叠加重复）', () async {
+    final id = await index.createPlaylist('v2 累积后缀');
+    final uuid = index.playlistUuidOf(id)!;
+    Map<String, dynamic> bp(String intent, String op, int pos,
+            List<String> deep, List<String> added) =>
+        {...bpDeep(intent, op, pos, deep, added), 'playlist_uuid': uuid};
+    final t1 = await index.enqueueOutbox(
+        'breakpoint.set', bp('play_track', 'op-1', 1000, ['a'], ['a']));
+    final t2 = await index.enqueueOutbox('breakpoint.set',
+        bp('play_track', 'op-2', 2000, ['a', 'b'], ['a', 'b']));
+    final t3 = await index.enqueueOutbox('breakpoint.set',
+        bp('play_track', 'op-3', 3000, ['a', 'b', 'c'], ['a', 'b', 'c']));
+    final p3 = await index.enqueueOutbox('breakpoint.set',
+        bp('progress', 'op-4', 4000, ['a', 'b', 'c'], ['a', 'b', 'c']));
+
+    await engine.syncNow(force: true);
+
+    final sent = api.batches.single;
+    expect([for (final e in sent) e['event_uuid']], [t1, t2, t3, p3]);
+    for (final e in sent.take(3)) {
+      final p = e['payload'] as Map;
+      expect(p.containsKey('deep_list'), isFalse);
+      expect(p.containsKey('deep_added'), isFalse);
+      expect(p.containsKey('base_deep_list'), isFalse);
+      expect(p['op_id'], isNotNull, reason: 'head/op_id 保留，服务端照常仲裁');
+      expect(p['intent'], isNotNull);
+      expect(p['head'], isNotNull);
+    }
+    final last = sent.last['payload'] as Map;
+    expect((last['deep_added'] as List).length, 3,
+        reason: '最后一条带的是相对确认 base 的累计总后缀（不重复传 1/2/3）');
+    expect((last['deep_list'] as List).length, 3);
+    expect(last['intent'], 'progress');
+    expect(await index.pendingOutbox(), isEmpty);
+  });
+
+  test('v2 单条断点事件原样发送（不剥历史字段）', () async {
+    final id = await index.createPlaylist('v2 单条');
+    final uuid = index.playlistUuidOf(id)!;
+    final e = await index.enqueueOutbox('breakpoint.set',
+        {...bpDeep('play_track', 'op-single', 1000, ['a'], ['a']),
+          'playlist_uuid': uuid});
+
+    await engine.syncNow(force: true);
+
+    expect(api.batches.single, hasLength(1));
+    final sent = api.batches.single.single;
+    expect(sent['event_uuid'], e);
+    final p = sent['payload'] as Map;
+    expect((p['deep_list'] as List).length, 1);
+    expect((p['deep_added'] as List).length, 1);
+  });
+
+  test('v2 末尾事件无历史字段时：前面的历史 carrier 不被剥掉', () async {
+    final id = await index.createPlaylist('v2 carrier');
+    final uuid = index.playlistUuidOf(id)!;
+    api.v2 = true;
+    api.v2DeepList = [
+      {'source': 'webdav', 'source_ref': '/a.mp3'},
+      {'source': 'webdav', 'source_ref': '/b.mp3'},
+    ];
+    List<dynamic>? gotSent;
+    engine.onBreakpointSnapshot = (snapshot, sent) async => gotSent = sent;
+    final t1 = await index.enqueueOutbox('breakpoint.set',
+        {...bpDeep('play_track', 'op-1', 1000, ['a', 'b'], ['b']),
+          'playlist_uuid': uuid});
+    // 末尾事件历史未变（omitHistory），不带任何历史字段。
+    final t2 = await index.enqueueOutbox('breakpoint.set', {
+      'playlist_uuid': uuid,
+      'protocol': 2,
+      'intent': 'progress',
+      'op_id': 'op-2',
+      'op_clock': '1-0',
+      'source': 'webdav',
+      'source_ref': '/b.mp3',
+      'position_ms': 2000,
+      'head': {
+        'source': 'webdav',
+        'source_ref': '/b.mp3',
+        'position_ms': 2000,
+        'playing': true,
+      },
+    });
+
+    await engine.syncNow(force: true);
+
+    final sent = api.batches.single;
+    expect([for (final e in sent) e['event_uuid']], [t1, t2]);
+    expect(((sent.first['payload'] as Map)['deep_added'] as List).length, 1,
+        reason: 'carrier 必须保留历史字段，不能因为末尾事件没带就被剥掉');
+    expect((sent.last['payload'] as Map).containsKey('deep_added'), isFalse);
+    expect(gotSent, isNotNull);
+    expect(gotSent, hasLength(2),
+        reason: '回执回调的 sent 基准取携带历史那条事件的 deep_list');
+  });
 }
