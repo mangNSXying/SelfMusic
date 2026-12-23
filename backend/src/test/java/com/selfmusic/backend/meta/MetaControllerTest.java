@@ -42,5 +42,6 @@ class MetaControllerTest {
         assertEquals(1, d.get("transcodeActive"));
         assertEquals(3L, d.get("deviceCount"));
         assertEquals(42L, d.get("eventCursor"));
+        assertNotNull(d.get("fallbackBackup"));
     }
 }

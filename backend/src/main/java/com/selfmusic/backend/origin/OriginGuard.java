@@ -1,5 +1,7 @@
 package com.selfmusic.backend.origin;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.selfmusic.backend.common.BizException;
 import com.selfmusic.backend.common.SourceAddresses;
 import com.selfmusic.backend.domain.entity.SyncSource;
@@ -61,30 +63,101 @@ public class OriginGuard {
 
     /** 强校验：origin 必须落在某个未删除**同类**源地址之下（含端口与路径前缀）。 */
     public void checkAgainstSyncedSources(URI uri) {
-        boolean wantSftp = "sftp".equalsIgnoreCase(uri.getScheme());
-        boolean wantSmb = "smb".equalsIgnoreCase(uri.getScheme());
         List<SyncSource> sources = syncSourceRepository.findAll();
         for (SyncSource s : sources) {
             if (s.isDeleted()) continue;
-            if (wantSftp ? !"sftp".equalsIgnoreCase(s.getKind())
-                    : wantSmb ? !"smb".equalsIgnoreCase(s.getKind())
-                    : !"webdav".equalsIgnoreCase(s.getKind())) continue;
-            // 容忍历史/原始形态的无 scheme 地址（客户端会补 https 再请求）。
-            String normalized = SourceAddresses.normalize(s.getKind(), s.getAddress());
-            URI base;
-            try {
-                base = URI.create(normalized);
-            } catch (IllegalArgumentException e) {
-                continue;
-            }
-            if (!sameSchemeHostPort(base, uri)) continue;
-            String basePath = normPath(base.getPath());
-            String originPath = normPath(uri.getPath());
-            if (originPath.startsWith(basePath)) return;
+            if (matchesAddress(s.getKind(), s.getAddress(), uri)) return;
         }
         log.warn("origin rejected: {}://{}{}（候选源数 {}）",
                 uri.getScheme(), uri.getAuthority(), uri.getPath(), sources.size());
         throw new BizException(40301, "origin 不在已同步源之下");
+    }
+
+    /**
+     * 备用源目标地址强校验：目标必须落在某个主源 config_json.fallbacks 的
+     * 脱敏配置之下（kind+地址含端口/路径前缀），避免备份请求把任意地址当成目标。
+     */
+    public void checkAgainstSyncedFallbackSources(URI uri) {
+        List<SyncSource> sources = syncSourceRepository.findAll();
+        for (SyncSource s : sources) {
+            if (s.isDeleted()) continue;
+            if (matchesFallback(s.getConfigJson(), uri)) return;
+        }
+        log.warn("fallback origin rejected: {}://{}{}（候选源数 {}）",
+                uri.getScheme(), uri.getAuthority(), uri.getPath(), sources.size());
+        throw new BizException(40301, "目标 origin 不在已同步备用源之下");
+    }
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private static boolean matchesAddress(String kind, String address, URI uri) {
+        if (kind == null || address == null || address.isBlank()) return false;
+        String normalized = SourceAddresses.normalize(kind, address);
+        URI base;
+        URI normalizedUri;
+        try {
+            base = URI.create(normalized.replace(" ", "%20"));
+            normalizedUri = uri.normalize();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        for (String seg : normalizedUri.getPath().split("/")) {
+            if ("..".equals(seg)) return false;
+        }
+        return sameSchemeHostPort(base, normalizedUri)
+                && normPath(normalizedUri.getPath())
+                        .startsWith(normPath(base.getPath()));
+    }
+
+    private static boolean matchesFallback(String configJson, URI uri) {
+        if (configJson == null || configJson.isBlank()) return false;
+        try {
+            JsonNode cfg = MAPPER.readTree(configJson);
+            JsonNode fbs = cfg.path("fallbacks");
+            if (!fbs.isArray()) return false;
+            for (JsonNode fb : fbs) {
+                String kind = fb.path("kind").asText("").trim();
+                if (kind.isEmpty() || "local".equalsIgnoreCase(kind)) continue;
+                String address = fallbackAddress(kind, fb);
+                if (address.isEmpty()) continue;
+                if (matchesAddress(kind, address, uri)) return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private static String fallbackAddress(String kind, JsonNode fb) {
+        switch (kind.toLowerCase()) {
+            case "webdav":
+                return fb.path("baseUrl").asText("").trim();
+            case "sftp": {
+                String host = fb.path("host").asText("").trim();
+                if (host.isEmpty()) return "";
+                int port = fb.path("port").isNumber()
+                        ? fb.path("port").asInt(22) : 22;
+                String path = fb.path("path").asText("").trim();
+                if (!path.isEmpty() && !path.startsWith("/")) path = "/" + path;
+                return bracketHost(host) + ":" + port + path;
+            }
+            case "smb": {
+                String host = fb.path("host").asText("").trim();
+                String share = fb.path("share").asText("").trim();
+                if (host.isEmpty()) return "";
+                String path = fb.path("path").asText("").trim();
+                while (path.startsWith("/")) path = path.substring(1);
+                String addr = share.isEmpty()
+                        ? bracketHost(host) : bracketHost(host) + "/" + share;
+                return path.isEmpty() ? addr : addr + "/" + path;
+            }
+            default:
+                return "";
+        }
+    }
+
+    private static String bracketHost(String host) {
+        return host.contains(":") && !host.startsWith("[")
+                ? "[" + host + "]" : host;
     }
 
     public static boolean matchesBase(String baseAddress, String origin) {

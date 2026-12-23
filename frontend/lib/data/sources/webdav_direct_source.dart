@@ -49,6 +49,10 @@ class WebdavDirectSource extends MusicSource {
   @override
   final SourceRoute route;
 
+  /// 备用源实例为 true：忽略主源扫描期持久化的 [Song.sourceUrl]，始终按
+  /// 本备用源 base+ref 重建（否则会误用主源 URL 做探针/复制/服务端备份）。
+  final bool ignoreSongSourceUrl;
+
   WebdavDirectSource({
     required this.name,
     required this.baseUrl,
@@ -58,6 +62,7 @@ class WebdavDirectSource extends MusicSource {
     this.envelope,
     this.allowSelfSigned = false,
     this.route = SourceRoute.direct,
+    this.ignoreSongSourceUrl = false,
   }) : _base = webdavNormalizeBase(baseUrl);
 
   final String _base;
@@ -144,8 +149,11 @@ class WebdavDirectSource extends MusicSource {
 
   /// 播放/缓存用完整 URL：优先扫描期持久化的 [Song.sourceUrl]，历史行回落到
   /// base+ref（先解码一层防双重编码），最后统一做「单层编码」规范化。
+  /// 备用源实例忽略主源持久化 URL，按本源 base+ref 重建。
   String? _playUrl(Song song) {
-    final raw = song.sourceUrl ?? webdavResolveRefForPlay(song.sourceRef, _base);
+    final raw = (!ignoreSongSourceUrl && song.sourceUrl != null)
+        ? song.sourceUrl!
+        : webdavResolveRefForPlay(song.sourceRef, _base);
     return webdavCanonicalUrl(raw);
   }
 

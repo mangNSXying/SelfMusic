@@ -21,43 +21,14 @@ import java.util.UUID;
 public class SftpWriter {
 
     public long write(URI origin, String sshHeader, Path file) throws Exception {
-        SshEnvelope.Credentials creds = SshEnvelope.parse(sshHeader);
-        int port = origin.getPort() != -1 ? origin.getPort() : 22;
         String remote = origin.getPath();
         String suffix = ".selfmusic-embed-"
                 + UUID.randomUUID().toString().substring(0, 8);
         String temp = remote + suffix + ".tmp";
         String backup = remote + ".selfmusic-bak" + suffix;
 
-        SSHClient ssh = new SSHClient();
+        SSHClient ssh = connect(origin, sshHeader);
         try {
-            ssh.addHostKeyVerifier(new HostKeyVerifier() {
-                @Override
-                public boolean verify(String hostname, int p, PublicKey key) {
-                    if (!SshEnvelope.fingerprintMatches(
-                            creds.hostFingerprint(), key)) {
-                        throw new IllegalStateException("主机密钥指纹失配");
-                    }
-                    return true;
-                }
-
-                @Override
-                public List<String> findExistingAlgorithms(String hostname, int p) {
-                    return Collections.emptyList();
-                }
-            });
-            ssh.setConnectTimeout(15_000);
-            ssh.setTimeout(15_000);
-            ssh.connect(origin.getHost(), port);
-            if (creds.useKey()) {
-                KeyProvider kp = ssh.loadKeys(creds.keyPem(), null,
-                        creds.passphrase() == null ? null
-                                : PasswordUtils.createOneOff(
-                                        creds.passphrase().toCharArray()));
-                ssh.authPublickey(creds.username(), kp);
-            } else {
-                ssh.authPassword(creds.username(), creds.password());
-            }
             SFTPClient sftp = ssh.newSFTPClient();
             try {
                 sftp.put(file.toAbsolutePath().toString(), temp);
@@ -92,6 +63,68 @@ public class SftpWriter {
                 ssh.disconnect();
             } catch (IOException ignored) {
             }
+        }
+    }
+
+    public boolean exists(URI origin, String sshHeader) throws Exception {
+        SSHClient ssh = connect(origin, sshHeader);
+        try {
+            SFTPClient sftp = ssh.newSFTPClient();
+            try {
+                return exists(sftp, origin.getPath());
+            } finally {
+                try {
+                    sftp.close();
+                } catch (IOException ignored) {
+                }
+            }
+        } finally {
+            try {
+                ssh.disconnect();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static SSHClient connect(URI origin, String sshHeader) throws Exception {
+        SshEnvelope.Credentials creds = SshEnvelope.parse(sshHeader);
+        int port = origin.getPort() != -1 ? origin.getPort() : 22;
+        SSHClient ssh = new SSHClient();
+        try {
+            ssh.addHostKeyVerifier(new HostKeyVerifier() {
+                @Override
+                public boolean verify(String hostname, int p, PublicKey key) {
+                    if (!SshEnvelope.fingerprintMatches(
+                            creds.hostFingerprint(), key)) {
+                        throw new IllegalStateException("主机密钥指纹失配");
+                    }
+                    return true;
+                }
+
+                @Override
+                public List<String> findExistingAlgorithms(String hostname, int p) {
+                    return Collections.emptyList();
+                }
+            });
+            ssh.setConnectTimeout(15_000);
+            ssh.setTimeout(15_000);
+            ssh.connect(origin.getHost(), port);
+            if (creds.useKey()) {
+                KeyProvider kp = ssh.loadKeys(creds.keyPem(), null,
+                        creds.passphrase() == null ? null
+                                : PasswordUtils.createOneOff(
+                                        creds.passphrase().toCharArray()));
+                ssh.authPublickey(creds.username(), kp);
+            } else {
+                ssh.authPassword(creds.username(), creds.password());
+            }
+            return ssh;
+        } catch (Exception e) {
+            try {
+                ssh.disconnect();
+            } catch (IOException ignored) {
+            }
+            throw e;
         }
     }
 

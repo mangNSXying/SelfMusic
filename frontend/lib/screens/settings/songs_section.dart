@@ -295,17 +295,36 @@ class _SongsSettingsState extends State<SongsSection> {
         const SettingsSectionHeader('播放源'),
         _anchor(
           '备用源同步',
-          SettingsTile.toggle(
+          SettingsTile.value(
             title: '备用源同步',
-            description: '备用源缺歌时自动补一份',
-            value: _settings.fallbackAutoRepair,
-            onChanged: (v) {
-              setState(() => _settings.fallbackAutoRepair = v);
-            },
+            description: _fallbackModeDescription(_settings.fallbackBackupMode),
+            value: _settings.fallbackBackupMode.label,
+            onTap: () => _pickFallbackBackupMode(context),
           ),
         ),
       ],
     );
+  }
+
+  String _fallbackModeDescription(FallbackBackupMode mode) => switch (mode) {
+        FallbackBackupMode.off => '备用源缺歌时不自动补一份',
+        FallbackBackupMode.server => '由服务端下载并写入备用源；服务端不可达则跳过',
+        FallbackBackupMode.wifi => '仅在 Wi-Fi / 有线网络下自动补歌；探测失败则跳过',
+        FallbackBackupMode.always => '任意网络下自动补歌',
+      };
+
+  Future<void> _pickFallbackBackupMode(BuildContext context) async {
+    final chosen = await showSingleChoiceDialog<FallbackBackupMode>(
+      context: context,
+      title: '备用源同步',
+      values: FallbackBackupMode.values,
+      current: _settings.fallbackBackupMode,
+      labelOf: (m) => m.label,
+      subtitleOf: (m) => _fallbackModeDescription(m),
+      asRadio: true,
+    );
+    if (chosen == null || !context.mounted) return;
+    setState(() => _settings.fallbackBackupMode = chosen);
   }
 
   Future<void> _pickLyricDir(BuildContext context) async {

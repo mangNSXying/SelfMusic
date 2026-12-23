@@ -36,3 +36,13 @@ Future<T> runOffThread<T>(T Function() body) {
   }
   return Isolate.run(body);
 }
+
+/// 异步版后台 isolate（如后台补读文件标签），测试/应急回退与 [runOffThread] 同口径。
+Future<T> runOffThreadAsync<T>(Future<T> Function() body) {
+  if (forceOffThreadDirect ||
+      (!forceOffThreadIsolateInTests &&
+          Platform.environment.containsKey('FLUTTER_TEST'))) {
+    return body();
+  }
+  return Isolate.run(body);
+}

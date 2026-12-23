@@ -339,6 +339,16 @@ selfmusic/
 
 作业流水线：回源整首下载到临时目录 → jaudiotagger 1.4.31 **原地**写歌词/封面（不重编码；WAV 走 `WavTag+ID3v23Tag`）→ 读回校验 → WebDAV PUT（临时名+MOVE，失败回落直接 PUT）/ SFTP 临时名+改名 / SMB 临时名+rename → 清理。job 全内存，重启即丢；客户端失败回落本机内嵌。
 
+### 服务端备用源备份（「备用源同步」= 由服务端）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/backup/jobs` | 创建作业：`{source_origin,target_origin,expected_size?}` + 主源 `X-Origin-*` 与目标 `X-Target-*` 凭据头；`202 {job_id,state,...}`。主源须落在已同步同类源下，目标须落在主源 `config_json.fallbacks` 脱敏配置下；服务端先探测目标（WebDAV HEAD→Range GET 兜底 / SFTP stat / SMB fileExists），已存在则跳过，否则下载主源后写回目标（与内嵌共用 `OriginTransfer` 下载/写回函数） |
+| GET | `/backup/jobs/{id}` | 查询作业：`state`、`phase(probe/download/upload)`、`progress`、`skipped`、`copied`、`download_bytes/upload_bytes`、`error` |
+| DELETE | `/backup/jobs/{id}` | 尽力取消（探测/下载阶段生效） |
+
+`GET /meta/server` 的 `fallbackBackup` 能力位 `{available,maxMib,maxConcurrency}` 用于客户端协商；旧服务端无该字段时客户端跳过服务端模式。客户端「WiFi时」以 Wi-Fi 或有线网卡为满足，网络探测失败跳过；服务端模式不可达/未配对/主源无代理 origin 均跳过，不回退本机搬运。
+
 ### 状态同步
 
 | 方法 | 路径 | 说明 |

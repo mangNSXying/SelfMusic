@@ -478,7 +478,7 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.songs,
     group: '播放源',
     label: '备用源同步',
-    aliases: ['备用源自动补歌', '补歌', '备用源'],
+    aliases: ['备用源自动补歌', '补歌', '备用源', '备份时机', '由服务端', 'WiFi时', '随时'],
   ),
 
   // ── 存储 ──────────────────────────────────────────────────────────────

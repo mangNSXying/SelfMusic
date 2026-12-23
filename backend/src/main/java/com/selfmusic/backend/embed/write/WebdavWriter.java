@@ -56,6 +56,39 @@ public class WebdavWriter {
         return uploaded;
     }
 
+    public boolean exists(URI origin, String authHeader) throws Exception {
+        String target = origin.getScheme() + "://" + origin.getRawAuthority()
+                + origin.getRawPath();
+        HttpRequest.Builder head = HttpRequest.newBuilder(URI.create(target))
+                .timeout(Duration.ofSeconds(30))
+                .method("HEAD", HttpRequest.BodyPublishers.noBody());
+        if (authHeader != null && !authHeader.isBlank()) {
+            head.header("Authorization", authHeader);
+        }
+        HttpResponse<Void> resp = http.send(head.build(),
+                HttpResponse.BodyHandlers.discarding());
+        int st = resp.statusCode();
+        if (st >= 200 && st < 300) return true;
+        if (st == 404 || st == 410) return false;
+        if (st != 405 && st != 501) {
+            throw new IllegalStateException("WebDAV 探测失败: " + st);
+        }
+        HttpRequest.Builder get = HttpRequest.newBuilder(URI.create(target))
+                .timeout(Duration.ofSeconds(30))
+                .header("Range", "bytes=0-0")
+                .GET();
+        if (authHeader != null && !authHeader.isBlank()) {
+            get.header("Authorization", authHeader);
+        }
+        HttpResponse<Void> range = http.send(get.build(),
+                HttpResponse.BodyHandlers.discarding());
+        int rst = range.statusCode();
+        if (rst >= 200 && rst < 300) return true;
+        if (rst == 404 || rst == 410) return false;
+        if (rst == 416) return true;
+        throw new IllegalStateException("WebDAV 探测失败: " + rst);
+    }
+
     private void put(String url, String authHeader, Path file) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
                 .timeout(TIMEOUT)

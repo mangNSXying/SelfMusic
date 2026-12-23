@@ -173,6 +173,46 @@ enum TranscodeMode {
       enumByNameOr(TranscodeMode.values, v, TranscodeMode.off);
 }
 
+/// 备用源自动补歌时机（设置→歌曲→播放源→备用源同步）。
+enum FallbackBackupMode {
+  off('关闭'),
+  server('由服务端'),
+  wifi('WiFi时'),
+  always('随时');
+
+  const FallbackBackupMode(this.label);
+  final String label;
+
+  static FallbackBackupMode? tryParse(Object? v) {
+    switch (v) {
+      case null:
+      case '':
+      case '0':
+      case 'off':
+        return off;
+      case '1':
+      case 'always':
+        return always;
+      case 'wifi':
+        return wifi;
+      case 'server':
+        return server;
+      default:
+        return null;
+    }
+  }
+
+  static FallbackBackupMode parse(Object? v) => tryParse(v) ?? off;
+
+  /// 落库/同步编码：off/always 沿用旧布尔 '0'/'1'，旧客户端仍可识别。
+  String get storageValue => switch (this) {
+        off => '0',
+        always => '1',
+        wifi => 'wifi',
+        server => 'server',
+      };
+}
+
 /// 转码音质档位（设置→网络→转码代理）。
 ///
 /// 192–320k 为 MP3；384/512k 为 Opus（ogg，约束 VBR）；无损为 FLAC。
@@ -763,7 +803,9 @@ class AppSettings {
       } else if (key == kArtistResolveAuto) {
         artistResolveAuto = value == '1';
       } else if (key == kFallbackAutoRepair) {
-        fallbackAutoRepair = value == '1';
+        final v = FallbackBackupMode.tryParse(value);
+        if (v == null) return false;
+        fallbackBackupMode = v;
       } else if (key == kSongTitleFormat) {
         final v = _enumByName(SongTitleFormat.values, value);
         if (v == null) return false;
@@ -1949,8 +1991,8 @@ class AppSettings {
 
   // ---------- 备用源（媒体库规则，参与设置同步与备份） ----------
 
-  /// 备用缺歌自动补齐（默认关）：主源播放成功后，后台抽查备用是否存在同 ref，
-  /// 缺失则把主源当前曲流式复制过去（单首按需，不做全库静默全量）。
+  /// 备用缺歌自动补齐时机（默认关闭）：主源播放成功后，后台抽查备用是否存在同 ref，
+  /// 缺失则按模式补齐（关闭 / 由服务端 / WiFi时 / 随时）。
   static const String kFallbackAutoRepair = 'fallback_auto_repair';
 
   /// 在线元数据保存位置（设置→歌曲）：`appCache`=仅应用缓存（默认）；
@@ -1971,10 +2013,15 @@ class AppSettings {
   /// 在线封面来源（`mbCaa/qq/netease`，默认 MB→CAA；无自动串源）。
   static const String kOnlineMetaCoverSource = 'online_meta_cover_source';
 
-  bool get fallbackAutoRepair =>
-      (index.settingsGet(kFallbackAutoRepair) ?? '0') == '1';
+  FallbackBackupMode get fallbackBackupMode =>
+      FallbackBackupMode.parse(index.settingsGet(kFallbackAutoRepair));
+  set fallbackBackupMode(FallbackBackupMode v) =>
+      _syncedSet(kFallbackAutoRepair, v.storageValue);
+
+  /// 兼容旧布尔口径：除「关闭」外均视为开启自动补歌。
+  bool get fallbackAutoRepair => fallbackBackupMode != FallbackBackupMode.off;
   set fallbackAutoRepair(bool v) =>
-      _syncedSet(kFallbackAutoRepair, v ? '1' : '0');
+      fallbackBackupMode = v ? FallbackBackupMode.always : FallbackBackupMode.off;
 
   /// 手动线路偏好（auto/primary/fb0/fb1，默认 auto）：按源 key 存。
   String getSourceLine(String sourceKey) =>

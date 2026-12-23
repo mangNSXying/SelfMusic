@@ -28,4 +28,30 @@ class NetworkInfo {
         n.contains('wi-fi') ||
         n == 'en0';
   }
+
+  /// 备用源「WiFi 时」：Wi-Fi 与有线网卡都算满足；探测失败返回 false（跳过）。
+  static Future<bool> isOnWifiOrWired() async {
+    try {
+      final ifaces = await NetworkInterface.list();
+      return ifaces.any((i) => looksLikeWifiOrWired(i.name));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 名称判定（公开供单测）：Wi-Fi 或常见有线局域网接口。
+  static bool looksLikeWifiOrWired(String name) =>
+      _looksLikeWifi(name) || _looksLikeWired(name);
+
+  static bool _looksLikeWired(String name) {
+    final n = name.toLowerCase();
+    // Windows "Ethernet ..."/“以太网”、Linux eth*/eno*/ens*/enp*/em*、
+    // macOS en*（en0 同时命中 WiFi）、常见 lan*。
+    return n.startsWith('eth') ||
+        n.startsWith('en') ||
+        n.startsWith('em') ||
+        n.contains('ethernet') ||
+        n.contains('以太网') ||
+        n.startsWith('lan');
+  }
 }

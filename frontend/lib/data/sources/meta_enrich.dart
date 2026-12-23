@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import '../../models/song.dart';
 import '../../platform/harmonyos/ohos_bootstrap.dart' show isOhos;
 import '../../platform/harmonyos/ohos_platform_bridge.dart';
 import '../../utils/cover_thumb.dart';
+import '../../utils/off_thread.dart' show runOffThreadAsync;
 import '../../utils/main_thread_probe.dart';
 import '../../utils/perf_log.dart';
 import '../../utils/chunked_scheduler.dart' show ChunkYield, yieldToEventLoop;
@@ -105,16 +107,57 @@ Future<bool> _enrichViaNative(LocalIndex index, MusicSource src, Song song,
       year: res.yearOrNull,
       coverPath: cover,
       forceText: forceText);
-  // 内嵌歌词：原生 AVMetadata 当前不提供（[res.lyric] 恒空），仅在非空时按既有
-  // 口径写入，避免覆盖同名 .lrc/用户内容；不写即保持既有记录不变（不劣化）。
-  final lyrics = res.lyricOrNull;
-  if (lyrics != null) {
-    final existing = index.lyricsOf(song.sourceKey, song.sourceRef);
-    if (existing == null || existing.isEmpty || forceLyrics) {
-      await index.setLyrics(song.sourceKey, song.sourceRef, lyrics);
+  // 内嵌歌词：AVMetadata 当前不提供（[res.lyric] 恒空）。需要更新歌词时，
+  // 用后台 isolate 补读同一本地文件的纯 Dart 标签（只取歌词，不覆盖原生字段），
+  // 避免把当年 1.4s 的 Dart 解析搬回主线程。
+  final existingLyrics = index.lyricsOf(song.sourceKey, song.sourceRef);
+  final needLyrics = forceLyrics ||
+      existingLyrics == null ||
+      existingLyrics.isEmpty;
+  if (needLyrics) {
+    try {
+      final dartMeta = await _readLocalMetaOffThread(
+          path, song.format ?? formatOfRef(song.sourceRef));
+      final lyrics = dartMeta?.lyrics?.trim();
+      if (lyrics != null && lyrics.isNotEmpty) {
+        final cur = index.lyricsOf(song.sourceKey, song.sourceRef);
+        if (cur == null || cur.isEmpty || forceLyrics) {
+          await index.setLyrics(song.sourceKey, song.sourceRef, lyrics);
+        }
+      }
+    } catch (_) {
+      // 补歌词失败不影响原生已写入的字段；下次文件变更/播放再试。
     }
   }
   return true;
+}
+
+String formatOfRef(String ref) {
+  final i = ref.lastIndexOf('.');
+  return i < 0 ? '' : ref.substring(i + 1).toLowerCase();
+}
+
+/// 后台 isolate 读本地文件标签（只取歌词等缺失字段；不碰主线程）。
+Future<AudioMeta?> _readLocalMetaOffThread(String path, String format) {
+  return runOffThreadAsync(() async {
+    final file = File(path);
+    final raf = await file.open();
+    try {
+      final size = await file.length();
+      Future<Uint8List> readRange(int start, int length) async {
+        await raf.setPosition(start);
+        return await raf.read(length);
+      }
+
+      return await readAudioMeta(
+        readRange: readRange,
+        format: format,
+        fileSize: size,
+      );
+    } finally {
+      await raf.close();
+    }
+  });
 }
 
 /// 既有纯 Dart 解析路径（非 ohos 走此路径；ohos 在原生不适用/失败时回退到它）：

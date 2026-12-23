@@ -37,6 +37,7 @@ import '../services/tag_embed_service.dart';
 import '../utils/backoff.dart';
 import '../utils/cover_thumb.dart';
 import '../utils/chunked_scheduler.dart';
+import '../utils/network_info.dart';
 import '../utils/zh_variant.dart';
 import '../utils/source_folders.dart';
 import '../utils/song_key.dart';
@@ -54,6 +55,24 @@ import 'direct_task_queue.dart';
 /// ——节奏改由有界并发（[DirectSourceManager.thumbBackfillMaxInflight]）控制，
 /// 不再逐张串行顿挫（R-5 / US2）。其余平台原即为 0，行为不变（R-9）。
 const Duration _thumbBackfillGap = Duration.zero;
+
+/// 备用源「WiFi时」网络探测（测试可注入）；默认 Wi-Fi 与有线均算满足，
+/// 探测失败返回 false → 跳过备份。
+@visibleForTesting
+Future<bool> Function() fallbackBackupWifiProbe = NetworkInfo.isOnWifiOrWired;
+
+/// 备用源代理头映射为服务端备份作业的目标头（X-Origin-* → X-Target-*）。
+@visibleForTesting
+Map<String, String> backupTargetHeaders(Map<String, String> headers) {
+  const rename = {
+    'X-Origin-Auth': 'X-Target-Auth',
+    'X-Origin-Ssh': 'X-Target-Ssh',
+    'X-Origin-Smb': 'X-Target-Smb',
+  };
+  return {
+    for (final e in headers.entries) (rename[e.key] ?? e.key): e.value,
+  };
+}
 
 /// 交互期错峰等待步长（R-5 / T011）：交互进行中暂停推进「下一批」，交互结束
 /// 立即续跑（幂等、最终一致，只是错开动画窗口）。
@@ -1201,6 +1220,7 @@ class DirectSourceManager extends ChangeNotifier {
         envelope: originEnvelope,
         allowSelfSigned: settings.allowSelfSigned,
         route: parseSourceRoute(fb['route']),
+        ignoreSongSourceUrl: true,
       );
     }
     if (kind == 'sftp') {
@@ -1430,15 +1450,28 @@ class DirectSourceManager extends ChangeNotifier {
     return out;
   }
 
-  /// 主源播放成功后的单首按需补齐（默认关）：抽查备源同 ref 是否存在，
-  /// 缺失则把主源当前曲流式复制过去。失败静默（不打断播放）。
+  /// 主源播放成功后的单首按需补齐：按设置模式决定是否/由谁执行。
+  /// - 关闭：不补；
+  /// - WiFi时：Wi-Fi/有线才补（探测失败跳过），仍由本机复制；
+  /// - 随时：本机复制（原行为）；
+  /// - 由服务端：提交服务端备份作业，目标存在探测由服务端完成。
   Future<void> maybeRepairFallback(Song song) async {
-    if (!settings.fallbackAutoRepair) return;
+    final mode = settings.fallbackBackupMode;
+    if (mode == FallbackBackupMode.off) return;
     if (!song.isDirect) return;
     final primary = sourceByKey(song.sourceKey);
     if (primary == null) return;
     final fbs = fallbackSourcesOf(song.sourceKey);
     if (fbs.isEmpty) return;
+    if (mode == FallbackBackupMode.wifi &&
+        !await fallbackBackupWifiProbe()) {
+      perfLog('fallback.skip', '非Wi-Fi/有线网络（或探测失败）');
+      return;
+    }
+    if (mode == FallbackBackupMode.server) {
+      await _requestServerFallbackBackup(song, primary, fbs);
+      return;
+    }
     for (final fb in fbs) {
       if (!fb.supportsWrite) continue;
       try {
@@ -1471,6 +1504,77 @@ class DirectSourceManager extends ChangeNotifier {
             detail: TrafficDetail.backup);
       } catch (_) {
         // 单备失败不影响其他备。
+      }
+    }
+  }
+
+  bool? _serverBackupAvailable;
+  DateTime? _serverBackupCheckedAt;
+
+  Future<bool> _serverBackupSupported() async {
+    final api = _api;
+    if (api == null || api.baseUrl.isEmpty) return false;
+    final now = DateTime.now();
+    final checkedAt = _serverBackupCheckedAt;
+    if (_serverBackupAvailable != null &&
+        checkedAt != null &&
+        now.difference(checkedAt) < const Duration(minutes: 5)) {
+      return _serverBackupAvailable!;
+    }
+    try {
+      final meta = await api.fetchServerMeta();
+      final cap = meta?['fallbackBackup'];
+      final ok = cap is Map && cap['available'] == true;
+      _serverBackupAvailable = ok;
+      _serverBackupCheckedAt = now;
+      return ok;
+    } catch (_) {
+      // 服务端不可达/未配对：跳过（不回退本机复制）；不缓存失败，恢复后可立即重试。
+      return false;
+    }
+  }
+
+  Future<void> _requestServerFallbackBackup(
+      Song song, MusicSource primary, List<MusicSource> fbs) async {
+    final api = _api;
+    if (api == null || api.baseUrl.isEmpty) return;
+    if (!await _serverBackupSupported()) {
+      perfLog('fallback.serverSkip', '服务端不可达/不支持');
+      return;
+    }
+    final sourceOrigin = primary.proxyOrigin(song);
+    if (sourceOrigin == null || sourceOrigin.isEmpty) {
+      perfLog('fallback.serverSkip', '主源无代理 origin key=${song.sourceKey}');
+      return;
+    }
+    Map<String, String> sourceHeaders;
+    try {
+      sourceHeaders = await primary.proxyAuthHeaders(song, method: 'POST');
+    } catch (e) {
+      perfLog('fallback.serverSkip', '主源凭据失败: $e');
+      return;
+    }
+    for (final fb in fbs) {
+      if (!fb.supportsWrite) continue;
+      final targetOrigin = fb.proxyOrigin(song);
+      if (targetOrigin == null || targetOrigin.isEmpty) continue;
+      try {
+        final targetHeaders = await fb.proxyAuthHeaders(song, method: 'POST');
+        final headers = <String, String>{
+          ...sourceHeaders,
+          ...backupTargetHeaders(targetHeaders),
+        };
+        await api.createBackupJob(
+          body: {
+            'source_origin': sourceOrigin,
+            'target_origin': targetOrigin,
+            if (song.fileSize > 0) 'expected_size': song.fileSize,
+          },
+          headers: headers,
+        );
+        perfLog('fallback.serverJob', 'ref=${song.sourceRef} target=${fb.key}');
+      } catch (e) {
+        perfLog('fallback.serverFail', 'target=${fb.key} $e');
       }
     }
   }
@@ -2876,6 +2980,16 @@ class DirectSourceManager extends ChangeNotifier {
   void notifySongMetaChanged() {
     _metaVersion++;
     notifyListeners();
+  }
+
+  /// 同步拉到歌曲快照后当前曲需要立即重读时的回调（由 UI 层挂播放器）。
+  void Function()? onSyncMetaRefresh;
+
+  /// 同步拉取歌曲快照后的统一收口：刷新权重视图 + 后台补读 + 当前曲立即重读。
+  void handleSyncSongStatesApplied() {
+    notifyPlayMetaChanged();
+    enrichUnreadInBackground();
+    onSyncMetaRefresh?.call();
   }
 
   /// play_meta 由外部路径写入后调用（如同步引擎 pull 落库歌曲权重快照）：
