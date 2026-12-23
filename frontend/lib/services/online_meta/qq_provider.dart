@@ -8,6 +8,7 @@ import '../../utils/yrc.dart';
 import 'online_meta_models.dart';
 import 'qq_lyric_track.dart';
 import 'qrc_decoder.dart';
+import '../traffic_stats.dart';
 
 /// QQ音乐源（免费无登录：多端点互备，免 Cookie / 免签名）。
 ///
@@ -40,7 +41,7 @@ class QqProvider {
 
   QqProvider({Dio? dio})
       : dio = dio ??
-            Dio(BaseOptions(
+            (Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 20),
               headers: {
@@ -48,7 +49,9 @@ class QqProvider {
                 'Referer': referer,
                 'Accept': 'application/json',
               },
-            ));
+            ))
+              ..interceptors
+                  .add(TrafficDioInterceptor(category: TrafficCategory.meta)));
 
   /// 曲目搜索（不带歌词正文，取词走 [fetchLyric]）。
   ///

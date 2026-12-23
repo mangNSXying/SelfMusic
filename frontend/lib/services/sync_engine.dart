@@ -14,6 +14,7 @@ import '../utils/log_throttle.dart';
 import '../utils/perf_log.dart';
 import 'api_client.dart';
 import 'sse_parser.dart';
+import 'traffic_stats.dart';
 
 /// 阶段5 多设备状态同步引擎·客户端（DEVELOPER.md「播放算法与同步协议」，字段级合并）。
 ///
@@ -258,7 +259,9 @@ class SyncEngine {
       }
       _sseGotReady = false;
       _sseOpenedAt = DateTime.now();
-      _sseSub = parseSse(resp.data!.stream).listen(
+      _sseSub = parseSse(
+        countTrafficStream(resp.data!.stream, TrafficCategory.sync),
+      ).listen(
         (event) => _onSseEvent(event, generation),
         onError: (Object e, StackTrace st) => _onSseError(generation, e),
         onDone: () => _onSseDone(generation),
@@ -843,6 +846,8 @@ class SyncEngine {
       _noteNetworkResult(false, e);
       perfLog('sync.run FAILED', '${sw.elapsedMilliseconds}ms $e');
       debugPrint('SyncEngine 同步失败（退避重试）：$e');
+    } finally {
+      TrafficStats.instance.flush(reason: 'sync');
     }
   }
 

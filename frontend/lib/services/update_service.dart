@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../data/local/app_settings.dart';
 import '../platform/harmonyos/ohos_bootstrap.dart' show isOhos;
+import 'traffic_stats.dart';
 
 /// 发布版的单个下载资产。
 class ReleaseAsset {
@@ -224,10 +225,12 @@ ReleaseInfo? _parseRelease(Map raw) {
 class UpdateService {
   UpdateService({Dio? dio})
       : _dio = dio ??
-            Dio(BaseOptions(
+            (Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 15),
-            ));
+            ))
+              ..interceptors
+                  .add(TrafficDioInterceptor(category: TrafficCategory.update)));
 
   /// 全局单例（启动检查与手动检查共用）。
   static final UpdateService instance = UpdateService();

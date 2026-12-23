@@ -117,6 +117,7 @@ class _MediaProxyEngine {
       );
       final tail = probe.tail;
       if (tail != null && tail.isNotEmpty) {
+        session.bytesWarmup = tail.length;
         session.setTailCache(probe.tailStart, tail);
         _log('adapter.tailCache',
             'kind=${config['kind']} key=${config['sourceKey']} start=${probe.tailStart} bytes=${tail.length}');
@@ -156,7 +157,14 @@ class _MediaProxyEngine {
     } catch (e) {
       _log('session.closeError', e);
     }
-    _log('session.stop', 'key=${session.sourceKey}');
+    _log('session.stop',
+        'key=${session.sourceKey} bytes=${session.bytesSent} warmup=${session.bytesWarmup}');
+    final total = session.bytesSent + session.bytesWarmup;
+    if (total > 0) {
+      try {
+        events.send({'op': 'traffic', 'category': 'play', 'bytes': total});
+      } catch (_) {}
+    }
   }
 
   _ProxyAdapter _createAdapter(Map<String, Object?> config) {
@@ -227,6 +235,7 @@ class _MediaProxyEngine {
           _setHeaders(request.response, session, start, endExclusive, partial);
           request.response.bufferOutput = false;
           request.response.add(bytes);
+          session.bytesSent += bytes.length;
           await request.response.close();
           _log('http.done',
               'key=${session.sourceKey} range=$start-$endExclusive bytes=${bytes.length} ms=0 cache=tail');
@@ -273,6 +282,7 @@ class _MediaProxyEngine {
         request.response.add(chunk);
         wrote = true;
         sent += chunk.length;
+        session.bytesSent += chunk.length;
         await request.response.flush();
       }
       final shortRead = !aborted && sent < endExclusive - start;
@@ -395,6 +405,12 @@ class _ProxySession {
   bool closed = false;
   int active = 0;
   int streamSeq = 0;
+
+  /// 本 session 已向播放器写出的字节（含 tail 命中分支）。
+  int bytesSent = 0;
+
+  /// session 启动时预读的尾部缓存 / 探针字节（SFTP 约 64KB）。
+  int bytesWarmup = 0;
   int _tailStart = 0;
   Uint8List? _tailCache;
   Completer<void>? _idle;

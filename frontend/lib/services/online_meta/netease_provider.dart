@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import '../../utils/lrc_parser.dart';
 import '../../utils/yrc.dart';
 import 'online_meta_models.dart';
+import '../traffic_stats.dart';
 
 /// 网易云源（免费无Key，直调公开 `api/*`；逻辑对标 MusicPlayer2
 /// `NeteaseLyricDownload`，全走 https——已实测与 http 同行为）。
@@ -26,14 +27,16 @@ class NeteaseProvider {
 
   NeteaseProvider({Dio? dio})
       : dio = dio ??
-            Dio(BaseOptions(
+            (Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 20),
               headers: {
                 'User-Agent': userAgent,
                 'Accept': 'application/json',
               },
-            ));
+            ))
+              ..interceptors
+                  .add(TrafficDioInterceptor(category: TrafficCategory.meta)));
 
   /// 曲目搜索（不带歌词正文，取词走 [fetchLyric]）。
   Future<List<OnlineLyricCandidate>> searchTracks({

@@ -8,6 +8,7 @@ import '../local/audio_metadata.dart';
 import '../local/local_index.dart';
 import 'cache_stream.dart';
 import '../../services/origin_envelope.dart';
+import '../../services/traffic_stats.dart';
 import 'music_source.dart';
 import 'scan_commit.dart';
 import 'scan_worker.dart';
@@ -301,7 +302,8 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
   Future<void> probe(Song song) async {
     final remote = smbRemotePath(rootPath, song.sourceRef);
     try {
-      await _readStream(remote, 0, 1).first;
+      final first = await _readStream(remote, 0, 1).first;
+      TrafficStats.instance.add(TrafficCategory.play, first.length);
     } on StateError catch (e) {
       // 空文件读不到首字节：连通性已确认，不算失败（与读流语义一致）。
       if (!e.toString().contains('No element')) rethrow;
@@ -309,7 +311,8 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
   }
 
   @override
-  Future<OpenedStream> open(Song song, {IntRange? range}) async {
+  Future<OpenedStream> open(Song song,
+      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
     final remote = smbRemotePath(rootPath, song.sourceRef);
     int total;
     try {
@@ -328,7 +331,8 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
     return OpenedStream(
       contentLength: contentLength,
       contentType: smbMimeOf(smbExtOf(song.sourceRef)),
-      stream: _readStream(remote, start, end < start ? start : end),
+      stream: countTrafficStream(
+          _readStream(remote, start, end < start ? start : end), traffic),
       totalLength: total > 0 ? total : null,
     );
   }
@@ -355,7 +359,7 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
       CacheEntryKind kind = CacheEntryKind.user}) async {
     final cacheKey = cacheKeyForSong(song);
     if (index.isCached(cacheKey)) return;
-    final req = await open(song);
+    final req = await open(song, traffic: TrafficCategory.play);
     await cacheStreamToFile(
       index,
       cacheKey: cacheKey,

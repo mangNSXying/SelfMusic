@@ -12,6 +12,7 @@ import 'package:selfmusic/data/sources/meta_enrich.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/data/sources/sibling_cover.dart';
 import 'package:selfmusic/models/song.dart';
+import 'package:selfmusic/services/traffic_stats.dart';
 import 'package:selfmusic/utils/cover_thumb.dart';
 import 'package:sqlite3/open.dart';
 
@@ -84,7 +85,8 @@ class _RangeFakeSource extends MusicSource {
   bool get supportsDirect => true;
 
   @override
-  Future<OpenedStream> open(Song song, {IntRange? range}) async {
+  Future<OpenedStream> open(Song song,
+      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
     requestedRanges.add(range);
     final start = range?.start ?? 0;
     final length = range?.length ?? bytes.length;
@@ -120,7 +122,8 @@ class _RefMapFakeSource extends MusicSource {
   bool get supportsDirect => true;
 
   @override
-  Future<OpenedStream> open(Song song, {IntRange? range}) async {
+  Future<OpenedStream> open(Song song,
+      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
     requested.add(song.sourceRef);
     final bytes = files[song.sourceRef];
     if (bytes == null) throw StateError('404 ${song.sourceRef}');

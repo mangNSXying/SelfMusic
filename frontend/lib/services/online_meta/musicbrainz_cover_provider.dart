@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import 'online_meta_models.dart';
+import '../traffic_stats.dart';
 
 /// MusicBrainz 录音搜索 + Cover Art Archive 封面链。
 ///
@@ -21,14 +22,16 @@ class MusicBrainzCoverProvider {
 
   MusicBrainzCoverProvider({Dio? mbDio, Dio? caaDio})
       : mb = mbDio ??
-            Dio(BaseOptions(
+            (Dio(BaseOptions(
               baseUrl: mbBase,
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 20),
               headers: {'User-Agent': userAgent, 'Accept': 'application/json'},
-            )),
+            ))
+              ..interceptors
+                  .add(TrafficDioInterceptor(category: TrafficCategory.meta))),
         caa = caaDio ??
-            Dio(BaseOptions(
+            (Dio(BaseOptions(
               baseUrl: caaBase,
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 30),
@@ -36,7 +39,9 @@ class MusicBrainzCoverProvider {
               // CAA 全是 307 跳转到 archive.org，允许跟随。
               followRedirects: true,
               maxRedirects: 5,
-            ));
+            ))
+              ..interceptors
+                  .add(TrafficDioInterceptor(category: TrafficCategory.meta)));
 
   Future<void> _throttle() async {
     final now = DateTime.now().millisecondsSinceEpoch;

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:xml/xml.dart';
@@ -10,6 +11,7 @@ import '../../utils/media_kinds.dart';
 import '../../utils/url_display.dart';
 import 'cache_stream.dart';
 import '../../services/origin_envelope.dart';
+import '../../services/traffic_stats.dart';
 import 'music_source.dart';
 import 'scan_commit.dart';
 import 'scan_worker.dart';
@@ -178,7 +180,8 @@ class WebdavDirectSource extends MusicSource {
       // 只取到第一块数据就收手：Range 被忽略时这里是 200 + 整首，drain 会把整首
       // 读下来（预热反而成了隐藏的整曲下载）。读完即取消订阅，最后强制关 client。
       try {
-        await resp.first;
+        final first = await resp.first;
+        TrafficStats.instance.add(TrafficCategory.play, first.length);
       } on StateError {
         // 空响应体：状态码已确认可达，不算失败。
       }
@@ -188,7 +191,8 @@ class WebdavDirectSource extends MusicSource {
   }
 
   @override
-  Future<OpenedStream> open(Song song, {IntRange? range}) async {
+  Future<OpenedStream> open(Song song,
+      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
     final url = _playUrl(song)!;
     debugPrint('[webdav:open] key=$key ${webdavCredFingerprint(username, password)} url=$url');
     await _logDnsResolution(url);
@@ -255,7 +259,7 @@ class WebdavDirectSource extends MusicSource {
     return OpenedStream(
       contentLength: contentLength,
       contentType: contentType,
-      stream: broadcast,
+      stream: countTrafficStream(broadcast, traffic),
       totalLength: totalLength,
     );
   }
@@ -339,7 +343,7 @@ class WebdavDirectSource extends MusicSource {
           cacheKey: cacheKey,
           sourceKey: key,
           songRef: song.sourceRef,
-          stream: resp,
+          stream: countTrafficStream(resp, TrafficCategory.play),
           kind: kind,
           shouldAbort: shouldAbort,
         ),
@@ -538,19 +542,25 @@ class WebdavDirectSource extends MusicSource {
 
 // ---------- isolate worker（runScan entry） ----------
 
-void _webdavWalkEntry(Map<String, Object?> msg) =>
-    runScanEntry(msg, (params, progress, isCancelled) => _webdavWalk(
-          key: params['key']! as String,
-          baseUrl: params['baseUrl']! as String,
-          username: params['username']! as String,
-          password: params['password']! as String,
-          allowSelfSigned: params['allowSelfSigned']! as bool,
-          minSizeBytes: params['minSizeBytes']! as int,
-          known: (params['known']! as Map<Object?, Object?>)
-              .map((k, v) => MapEntry(k as String, v as ScanFingerprint)),
-          onProgress: progress,
-          isCancelled: isCancelled,
-        ));
+void _webdavWalkEntry(Map<String, Object?> msg) {
+  final progressPort = msg['progress']! as SendPort;
+  runScanEntry(msg, (params, progress, isCancelled) => _webdavWalk(
+        key: params['key']! as String,
+        baseUrl: params['baseUrl']! as String,
+        username: params['username']! as String,
+        password: params['password']! as String,
+        allowSelfSigned: params['allowSelfSigned']! as bool,
+        minSizeBytes: params['minSizeBytes']! as int,
+        known: (params['known']! as Map<Object?, Object?>)
+            .map((k, v) => MapEntry(k as String, v as ScanFingerprint)),
+        onProgress: progress,
+        isCancelled: isCancelled,
+        onScanBytes: (n) => progressPort.send(ScanTraffic(n)),
+      ));
+}
+
+/// worker isolate 内累计的 PROPFIND 响应体字节（只在本 isolate 内有效）。
+int _scanPropfindBytes = 0;
 
 /// 进入 worker isolate：递归 PROPFIND + Range 读头部元数据，返回可落库行与封面字节。
 Future<List<ScannedSong>> _webdavWalk({
@@ -563,10 +573,12 @@ Future<List<ScannedSong>> _webdavWalk({
   required Map<String, ScanFingerprint> known,
   void Function(ScanProgress)? onProgress,
   bool Function()? isCancelled,
+  void Function(int bytes)? onScanBytes,
 }) async {
   final client = _newClient(allowSelfSigned);
   final files = <_WebdavEntry>[];
   final out = <ScannedSong>[];
+  _scanPropfindBytes = 0;
   onProgress?.call(const ScanProgress(listing: true, done: 0, total: 0));
   try {
     await _listRecursive(client, baseUrl, files, username, password,
@@ -594,6 +606,10 @@ Future<List<ScannedSong>> _webdavWalk({
     }
   } finally {
     client.close(force: true);
+    if (_scanPropfindBytes > 0) {
+      onScanBytes?.call(_scanPropfindBytes);
+      _scanPropfindBytes = 0;
+    }
   }
   return out;
 }
@@ -850,7 +866,12 @@ Future<List<_WebdavEntry>> _propfind(
     // 清空本地曲库，且 UI 无任何报错）。
     throw WebdavStatusException(resp.statusCode, url);
   }
-  final body = await utf8.decodeStream(resp).timeout(const Duration(seconds: 30));
+  final counted = resp.map((chunk) {
+    _scanPropfindBytes += chunk.length;
+    return chunk;
+  });
+  final body =
+      await utf8.decodeStream(counted).timeout(const Duration(seconds: 30));
   return _parsePropfind(body, url);
 }
 

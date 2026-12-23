@@ -9,6 +9,7 @@ import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/data/sources/sibling_cover.dart';
 import 'package:selfmusic/data/sources/webdav_direct_source.dart';
 import 'package:selfmusic/models/song.dart';
+import 'package:selfmusic/services/traffic_stats.dart';
 import 'package:sqlite3/open.dart';
 
 /// 同目录图片回退的「不许落盘截断图」防线。
@@ -85,7 +86,8 @@ class _FakeSource implements MusicSource {
   String get key => 'fake:1';
 
   @override
-  Future<OpenedStream> open(Song song, {IntRange? range}) async {
+  Future<OpenedStream> open(Song song,
+      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
     requests++;
     return OpenedStream(
       contentLength: contentLength,

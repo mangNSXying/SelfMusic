@@ -33,9 +33,11 @@ public class WebdavWriter {
         String temp = target + ".selfmusic-embed-"
                 + UUID.randomUUID().toString().substring(0, 8) + ".tmp";
         long size = java.nio.file.Files.size(file);
+        long uploaded = 0;
         boolean moved = false;
         try {
             put(temp, authHeader, file);
+            uploaded += size;
             moved = move(temp, target, authHeader);
         } finally {
             if (moved) {
@@ -49,8 +51,9 @@ public class WebdavWriter {
             log.info("webdav move unsupported, direct PUT host={} path={}",
                     origin.getHost(), origin.getPath());
             put(target, authHeader, file);
+            uploaded += size;
         }
-        return size;
+        return uploaded;
     }
 
     private void put(String url, String authHeader, Path file) throws Exception {

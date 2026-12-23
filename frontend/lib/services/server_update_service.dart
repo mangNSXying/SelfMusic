@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 
 import '../data/local/app_settings.dart' show ServerImageSource;
 import 'update_service.dart' show compareVersions, isNewerVersion;
+import 'traffic_stats.dart';
 
 /// 镜像仓库请求受限（429）。
 class ServerUpdateRateLimitedException implements Exception {
@@ -190,10 +191,12 @@ bool shouldPromptServerVersion({
 class ServerUpdateService {
   ServerUpdateService({Dio? dio})
       : _dio = dio ??
-            Dio(BaseOptions(
+            (Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 15),
-            ));
+            ))
+              ..interceptors
+                  .add(TrafficDioInterceptor(category: TrafficCategory.update)));
 
   static const String _userAgent = 'SelfMusic (self-hosted music player)';
 

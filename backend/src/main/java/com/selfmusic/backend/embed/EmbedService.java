@@ -132,8 +132,9 @@ public class EmbedService {
             Path work = job.workDir();
             Path in = work.resolve("in." + req.format());
             Path original = work.resolve("original." + req.format());
+            long downloaded = 0;
             try {
-                download(job, req, uri, in);
+                downloaded = download(job, req, uri, in);
                 if (job.cancelRequested()) {
                     job.cancelled();
                     return;
@@ -184,8 +185,8 @@ public class EmbedService {
                 job.phase(EmbedJob.Phase.VERIFY, 0.95);
                 job.success(uploaded, v.durationSeconds(),
                         v.lyrics(), v.cover());
-                log.info("embed done id={} host={} scheme={} bytes={} lyrics={} cover={}",
-                        job.id(), uri.getHost(), uri.getScheme(), uploaded,
+                log.info("embed done id={} host={} scheme={} download_bytes={} upload_bytes={} lyrics={} cover={}",
+                        job.id(), uri.getHost(), uri.getScheme(), downloaded, uploaded,
                         v.lyrics(), v.cover());
             } finally {
                 EmbedConfig.deleteTree(work);
@@ -200,7 +201,7 @@ public class EmbedService {
         }
     }
 
-    private void download(EmbedJob job, Request req, URI uri, Path dest)
+    private long download(EmbedJob job, Request req, URI uri, Path dest)
             throws Exception {
         job.phase(EmbedJob.Phase.DOWNLOAD, 0);
         String scheme = uri.getScheme().toLowerCase();
@@ -224,14 +225,14 @@ public class EmbedService {
             long declared = resp.headers()
                     .firstValueAsLong("Content-Length").orElse(-1);
             try (InputStream in = resp.body()) {
-                copyCapped(job, in, dest, declared);
+                return copyCapped(job, in, dest, declared);
             }
         } else if (scheme.equals("sftp")) {
             SshEnvelope.Credentials creds = SshEnvelope.parse(req.sshHeader());
             int port = uri.getPort() != -1 ? uri.getPort() : 22;
             try (InputStream in = SshOriginFetcher.openStream(
                     uri.getHost(), port, uri.getPath(), creds)) {
-                copyCapped(job, in, dest, -1);
+                return copyCapped(job, in, dest, -1);
             }
         } else if (scheme.equals("smb")) {
             SmbEnvelope.Credentials creds = SmbEnvelope.parse(req.smbHeader());
@@ -240,14 +241,14 @@ public class EmbedService {
                     uri.getHost(), port,
                     OriginGuard.smbShareOf(uri.getPath()),
                     OriginGuard.smbFilePathOf(uri.getPath()), creds)) {
-                copyCapped(job, in, dest, -1);
+                return copyCapped(job, in, dest, -1);
             }
         } else {
             throw new BizException(40001, "origin 仅支持 http/https/sftp/smb");
         }
     }
 
-    private void copyCapped(EmbedJob job, InputStream in, Path dest, long total)
+    private long copyCapped(EmbedJob job, InputStream in, Path dest, long total)
             throws Exception {
         long max = config.maxBytes();
         long got = 0;
@@ -255,7 +256,7 @@ public class EmbedService {
         try (OutputStream out = Files.newOutputStream(dest)) {
             int n;
             while ((n = in.read(buf)) != -1) {
-                if (job.cancelRequested()) return;
+                if (job.cancelRequested()) return got;
                 got += n;
                 if (got > max) {
                     throw new BizException(41301, "文件超过上限");
@@ -270,6 +271,7 @@ public class EmbedService {
             throw new BizException(50201, "下载被截断");
         }
         job.progress(0.4);
+        return got;
     }
 
     private long writeBack(URI uri, Request req, Path file) throws Exception {
@@ -289,8 +291,8 @@ public class EmbedService {
     private void restore(URI uri, Request req, Path original) {
         if (!Files.exists(original)) return;
         try {
-            writeBack(uri, req, original);
-            log.info("embed restored host={}", uri.getHost());
+            long restored = writeBack(uri, req, original);
+            log.info("embed restored host={} bytes={}", uri.getHost(), restored);
         } catch (Exception e) {
             log.warn("embed restore failed host={}: {}", uri.getHost(), msg(e));
         }

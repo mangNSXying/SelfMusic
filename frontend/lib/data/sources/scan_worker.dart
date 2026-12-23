@@ -1,6 +1,15 @@
 import 'dart:async';
 import 'dart:isolate';
 
+import '../../services/traffic_stats.dart';
+
+/// 扫描 worker 通过进度口回传的流量增量（PROPFIND 响应体等），
+/// 由主 isolate 的 [runScan] 计入流量统计。
+class ScanTraffic {
+  final int bytes;
+  const ScanTraffic(this.bytes);
+}
+
 /// 扫描进度事件（worker → 主 isolate）。
 class ScanProgress {
   /// 已处理（探测）数量；[listing] 阶段为 0。
@@ -102,6 +111,10 @@ Future<R> runScan<R>({
   }
 
   final progressSub = progressPort.listen((p) {
+    if (p is ScanTraffic) {
+      TrafficStats.instance.add(TrafficCategory.scan, p.bytes);
+      return;
+    }
     if (p is ScanProgress && onProgress != null) onProgress(p);
   });
 

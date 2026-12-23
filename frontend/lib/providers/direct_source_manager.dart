@@ -31,6 +31,7 @@ import '../services/api_client.dart';
 import '../services/artist_resolver.dart';
 import '../services/origin_envelope.dart';
 import '../services/secret_store.dart';
+import '../services/traffic_stats.dart';
 import '../services/online_meta/online_meta_service.dart';
 import '../services/tag_embed_service.dart';
 import '../utils/backoff.dart';
@@ -1443,7 +1444,11 @@ class DirectSourceManager extends ChangeNotifier {
       try {
         // 1 字节探针：存在即跳过，避免整曲搬运。
         try {
-          await fb.open(song, range: const IntRange(0, 1)).then((o) async {
+          await fb
+              .open(song,
+                  range: const IntRange(0, 1),
+                  traffic: TrafficCategory.play)
+              .then((o) async {
             await for (final _ in o.stream) {
               break;
             }
@@ -1452,13 +1457,15 @@ class DirectSourceManager extends ChangeNotifier {
         } catch (_) {
           // 不存在才继续复制；探针异常同样按缺失处理（404/无权限都会抛）。
         }
-        final opened = await primary.open(song);
+        final opened =
+            await primary.open(song, traffic: TrafficCategory.play);
         final total = opened.totalLength ?? song.fileSize;
         final ref = song.sourceRef;
         final parent = refParent(ref);
         final filename = refLeaf(ref);
         if (filename.isEmpty || filename.contains('..')) continue;
         await fb.uploadFile(parent, filename, opened.stream, total);
+        TrafficStats.instance.add(TrafficCategory.play, total);
       } catch (_) {
         // 单备失败不影响其他备。
       }
@@ -2018,6 +2025,7 @@ class DirectSourceManager extends ChangeNotifier {
     if (src == null) throw StateError('源不存在：$sourceKey');
     if (!src.supportsWrite) throw StateError('该源不支持上传');
     await src.uploadFile(parentRef, filename, bytes, length);
+    TrafficStats.instance.add(TrafficCategory.other, length);
     // 上传后增量扫描该源（新文件指纹为 added，自动落库）。
     await scanSource(sourceKey);
   }
@@ -2570,6 +2578,7 @@ class DirectSourceManager extends ChangeNotifier {
           }
           buf.add(chunk);
           total += chunk.length;
+          TrafficStats.instance.add(TrafficCategory.play, chunk.length);
           if (buf.length >= (1 << 20)) {
             sink.writeFromSync(buf.takeBytes());
           }

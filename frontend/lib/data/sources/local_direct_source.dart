@@ -10,6 +10,7 @@ import '../../models/song.dart';
 import '../../platform/harmonyos/ohos_bootstrap.dart';
 import '../../platform/harmonyos/ohos_platform_bridge.dart';
 import '../../utils/media_kinds.dart';
+import '../../services/traffic_stats.dart';
 import 'music_source.dart';
 import 'scan_commit.dart';
 import 'scan_worker.dart';
@@ -195,7 +196,8 @@ class LocalDirectSource extends MusicSource {
   Future<String?> localSandboxPath(Song song) => cachedFilePath(song);
 
   @override
-  Future<OpenedStream> open(Song song, {IntRange? range}) async {
+  Future<OpenedStream> open(Song song,
+      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
     if (isOhos) {
       // 字节流兜底同样直接 openSync(uri + rel)，冷启动首次访问前必须
       // 先激活持久化授权；失败不阻断（会话内临时授权仍可用）。

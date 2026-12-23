@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -33,6 +34,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 无状态转码代理（阶段6）。
@@ -164,6 +166,10 @@ public class TranscodeController {
             } else {
                 originStream = openHttpStream(uri, originAuth);
             }
+            // 回源读取字节：统计实际喂给 ffmpeg 的源文件字节（与下行字节分开）。
+            final AtomicLong inBytes = new AtomicLong();
+            final InputStream countedOrigin =
+                    new CountingInputStream(originStream, inBytes);
             try {
                 ffmpeg = new ProcessBuilder(ffmpegArgs(rate, loud, start, fmt))
                         .redirectErrorStream(false)
@@ -175,7 +181,7 @@ public class TranscodeController {
             Process proc = ffmpeg;
             // 回源字节 → ffmpeg stdin（虚拟线程，避免阻塞当前线程）。
             Thread feeder = Thread.ofVirtual().start(() -> {
-                try (InputStream in = originStream;
+                try (InputStream in = countedOrigin;
                      OutputStream stdin = proc.getOutputStream()) {
                     in.transferTo(stdin);
                 } catch (Exception ignored) {
@@ -195,6 +201,7 @@ public class TranscodeController {
             response.setHeader("Accept-Ranges", "none");
             response.setHeader("X-Transcoded-By", "selfmusic");
             response.setHeader("X-Start-Sec", formatStartSec(start));
+            long outBytes = 0;
             try {
                 OutputStream out = response.getOutputStream();
                 try (InputStream mp3 = proc.getInputStream()) {
@@ -202,12 +209,15 @@ public class TranscodeController {
                     int n;
                     while ((n = mp3.read(buf)) != -1) {
                         out.write(buf, 0, n);
+                        outBytes += n;
                     }
                     out.flush();
                 }
             } catch (IOException e) {
                 // 客户端中途断开（切歌/退播）：正常，掐掉 ffmpeg 静默收尾。
                 proc.destroyForcibly();
+                log.info("transcode abort host={} format={} bitrate={}k out_bytes={} in_bytes={}",
+                        uri.getHost(), fmt, rate, outBytes, inBytes.get());
                 log.debug("transcode client disconnected host={}", uri.getHost());
                 return;
             } finally {
@@ -221,8 +231,8 @@ public class TranscodeController {
                 Thread.currentThread().interrupt();
                 code = -1;
             }
-            log.info("transcode done host={} format={} bitrate={}k exit={}",
-                    uri.getHost(), fmt, rate, code);
+            log.info("transcode done host={} format={} bitrate={}k exit={} out_bytes={} in_bytes={}",
+                    uri.getHost(), fmt, rate, code, outBytes, inBytes.get());
             if (code != 0) {
                 if (!response.isCommitted()) {
                     throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "转码失败");
@@ -398,6 +408,30 @@ public class TranscodeController {
             return Long.toString((long) v);
         }
         return Double.toString(v);
+    }
+
+    /** 回源字节计数器：包住源 InputStream，读取时累加到共享 AtomicLong。 */
+    static final class CountingInputStream extends FilterInputStream {
+        private final AtomicLong counter;
+
+        CountingInputStream(InputStream in, AtomicLong counter) {
+            super(in);
+            this.counter = counter;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) counter.incrementAndGet();
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len);
+            if (n > 0) counter.addAndGet(n);
+            return n;
+        }
     }
 
     /** loudnorm 滤镜参数；off/未知（防御）返回 null（不加滤镜）。 */

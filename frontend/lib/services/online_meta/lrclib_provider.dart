@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 
 import 'online_meta_models.dart';
+import '../traffic_stats.dart';
 
 /// LRCLIB 歌词源（免费无Key，仅歌词，无封面）。
 ///
@@ -16,12 +17,14 @@ class LrclibProvider {
 
   LrclibProvider({Dio? dio})
       : dio = dio ??
-            Dio(BaseOptions(
+            (Dio(BaseOptions(
               baseUrl: base,
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 20),
               headers: {'User-Agent': userAgent, 'Accept': 'application/json'},
-            ));
+            ))
+              ..interceptors
+                  .add(TrafficDioInterceptor(category: TrafficCategory.meta)));
 
   /// 精确取一首（duration 传秒，用于时长匹配；失败/404 返回 null）。
   Future<OnlineLyricCandidate?> fetchExact({

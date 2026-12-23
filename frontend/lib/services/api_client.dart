@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../platform/harmonyos/secure_storage_ohos.dart'
     show createSecureStorage;
+import 'traffic_stats.dart';
 
 /// 表示会话已过期且无法续签，需重新配对。
 class SessionExpiredException implements Exception {
@@ -78,6 +79,7 @@ class ApiClient {
               receiveTimeout: const Duration(seconds: 30),
             )),
         storage = storage ?? createSecureStorage() {
+    this.dio.interceptors.add(TrafficDioInterceptor());
     this.dio.interceptors.add(InterceptorsWrapper(
       onRequest: (opts, h) async {
         final token = await getAccessToken();
@@ -219,7 +221,13 @@ class ApiClient {
   Future<Response<dynamic>> _retry(RequestOptions req) async {
     final dioForRetry =
         Dio(BaseOptions(baseUrl: dio.options.baseUrl, connectTimeout: dio.options.connectTimeout, receiveTimeout: dio.options.receiveTimeout));
-    return dioForRetry.fetch(req);
+    final resp = await dioForRetry.fetch(req);
+    // fetch() 不走拦截器：重放请求的响应字节在这里单独计入。
+    final n = estimateTrafficResponseBytes(resp);
+    if (n > 0) {
+      TrafficStats.instance.add(classifyApiPath(req.path), n);
+    }
+    return resp;
   }
 
   // ---------- 配对密钥（settings.md §3.5） ----------

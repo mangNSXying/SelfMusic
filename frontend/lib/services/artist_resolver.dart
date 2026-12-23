@@ -9,6 +9,7 @@ import '../data/local/local_index.dart';
 import '../utils/backoff.dart';
 import '../utils/chunked_scheduler.dart' show yieldToEventLoop;
 import '../utils/main_thread_probe.dart';
+import 'traffic_stats.dart';
 
 /// 按 MBID 取到的实体 + 关系（**一次请求**，Lookup 与 artist-rels 合并的结果）。
 ///
@@ -109,7 +110,7 @@ class ArtistResolver extends ChangeNotifier {
   /// [dio] 只给测试注入假适配器用；正式跑固定用带 UA / 超时的默认实例。
   ArtistResolver(this._index, {Dio? dio})
       : _dio = dio ??
-            Dio(BaseOptions(
+            (Dio(BaseOptions(
               baseUrl: kDefaultBase,
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 20),
@@ -117,7 +118,9 @@ class ArtistResolver extends ChangeNotifier {
                 'User-Agent': _userAgent,
                 'Accept': 'application/json'
               },
-            ));
+            ))
+              ..interceptors
+                  .add(TrafficDioInterceptor(category: TrafficCategory.meta)));
 
   final LocalIndex _index;
   AppSettings? _settings;

@@ -12,6 +12,7 @@ import 'package:selfmusic/data/sources/local_direct_source.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/services/tag_embed_service.dart';
+import 'package:selfmusic/services/traffic_stats.dart';
 import 'package:sqlite3/open.dart';
 
 
@@ -65,7 +66,8 @@ class _FakeRemoteSource extends MusicSource {
   File _file(String ref) => File('$root/$ref');
 
   @override
-  Future<OpenedStream> open(Song song, {IntRange? range}) async {
+  Future<OpenedStream> open(Song song,
+      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
     final f = _file(song.sourceRef);
     final len = await f.length();
     final start = range?.start ?? 0;

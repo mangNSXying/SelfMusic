@@ -1362,6 +1362,28 @@ tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）
 sudo nginx -t && sudo nginx -s reload
 ```
 
+### 流量统计日志（traffic）
+
+客户端与服务端都把网络读写字节写入日志（不落库），按前缀过滤即可汇总：
+
+**客户端**（`services/traffic_stats.dart`，`perfLog`，进 LogBuffer 可随「收集日志」导出）：
+
+```
+[perf] traffic.<category> reason=<periodic|sync|shutdown> bytes=<新增精确字节> est=<新增估算字节> total=<累计精确> estTotal=<累计估算> (<容量>)
+```
+
+- 分类：`play`（直连流/MediaProxy/缓存与转码预载/探针）、`sync`（pull/push/断点快路径/SSE）、`meta`（Range 补读/在线歌词·封面·歌手）、`scan`（PROPFIND 响应体）、`embed`（标签内嵌读写）、`update`（更新检查）、`other`（认证/管理/用户上传）。
+- 输出时机：每 30s 周期、同步轮结束（`reason=sync`）、退出前（`reason=shutdown`）。
+- 精确值来自 Dio 拦截器、`open()` 流包装、MediaProxy `session.stop bytes=`、整曲缓存/预载/嵌入字节、WebDAV PROPFIND worker 回传；`est=` 为估算（WebDAV 原生直连按 `fileSize`、转码直播按 `bitrate×剩余时长`），不计入精确值。
+- MediaProxy worker 日志保留 `session.stop ... bytes=... warmup=...`（含 SFTP 尾部 64KB 预读）。
+
+**服务端**（`TrafficStatsFilter` + 各汇总日志）：
+
+- 每个请求一行 `http.traffic method= path= status= req_bytes= resp_bytes= ms=`（请求体按 `Content-Length`，响应按实际写出字节；SSE 长连接在连接结束时输出；同步流量按 `path=/api/v1/sync/*`、`/api/v1/playstates/*` 汇总）。
+- 转码：`transcode done host= format= bitrate= exit= out_bytes= in_bytes=`（`out_bytes` 下行到客户端，`in_bytes` 实际回源喂给 ffmpeg 的源字节；客户端断开时对应 `transcode abort ...`）。
+- 内嵌：`embed done ... download_bytes= upload_bytes=`（WebDAV 回落直接 PUT 时 `upload_bytes` 计两次）、失败还原 `embed restored ... bytes=`。
+- 口径提醒：nginx 对 JSON 开了 gzip，服务端 `resp_bytes` 是压缩前字节；转码音频不压缩。
+
 ---
 
 ## 常见问题排查

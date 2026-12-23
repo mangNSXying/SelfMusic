@@ -2,6 +2,7 @@
 import 'package:just_audio/just_audio.dart';
 
 import '../../models/song.dart';
+import '../../services/traffic_stats.dart';
 import 'music_source.dart';
 
 /// 将直连源的字节流包装为 just_audio 的 [StreamAudioSource]，
@@ -28,6 +29,7 @@ class DirectAudioSource extends StreamAudioSource {
       range: full
           ? null
           : IntRange(start ?? 0, end == null ? null : (end - (start ?? 0))),
+      traffic: TrafficCategory.play,
     );
     final contentLength = full ? opened.contentLength : (end != null ? (end - (start ?? 0)) : opened.contentLength);
     return StreamAudioResponse(

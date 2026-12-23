@@ -30,6 +30,7 @@ import 'playback_fault.dart';
 import 'playback_recovery.dart';
 import 'line_probe.dart';
 import '../services/selfmusic_audio_handler.dart';
+import '../services/traffic_stats.dart';
 import '../utils/duration_format.dart';
 import '../utils/enum_parse.dart';
 import '../utils/log_throttle.dart';
@@ -4131,6 +4132,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _ensureLoadAlive(alive);
       _liveTranscode = true;
       _transcodeStartSec = startSec;
+      final durSec = (s.duration ?? 0) - startSec;
+      if (durSec > 0) {
+        final kbps = bitrate > 0 ? bitrate : 900;
+        TrafficStats.instance.add(
+          TrafficCategory.play,
+          (kbps * 1000 / 8 * durSec).round(),
+          estimated: true,
+        );
+      }
       return true;
     } catch (e) {
       if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
@@ -4283,6 +4293,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             '装载超时（${_loadUrlTimeout.inSeconds}s）：服务器无响应或网络不可达');
       }
       _ensureLoadAlive(alive);
+      if (s.fileSize > 0) {
+        TrafficStats.instance.add(TrafficCategory.play, s.fileSize,
+            estimated: true);
+      }
       return;
     }
     if (kMediaProxyEnabled) {
@@ -8083,6 +8097,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 退出软件前清理：保存断点、停止并释放播放器（确保 mpv 等外部子进程退出）。
   Future<void> shutdown() async {
     _shuttingDown = true;
+    TrafficStats.instance.flush(reason: 'shutdown');
     ++_playToken;
     // 中止在途恢复：否则 _verify/_probe 的轮询会在退出后继续跑。
     _recovery.abort();

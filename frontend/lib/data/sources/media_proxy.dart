@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:isolate';
 
 import '../../utils/perf_log.dart';
+import '../../services/traffic_stats.dart';
 import 'media_proxy_worker.dart';
 import 'smb_init_broker.dart';
 
@@ -210,6 +211,12 @@ class MediaProxyClient {
     switch (msg['op']) {
       case 'log':
         perfLog('mediaProxy.worker', msg['line']);
+        return;
+      case 'traffic':
+        final bytes = msg['bytes'];
+        if (bytes is int && bytes > 0) {
+          TrafficStats.instance.add(TrafficCategory.play, bytes);
+        }
         return;
       case 'exit':
         _resetIsolate();

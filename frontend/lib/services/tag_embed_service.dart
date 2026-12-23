@@ -27,6 +27,7 @@ import '../utils/media_kinds.dart';
 import '../utils/source_ref.dart';
 import 'api_client.dart';
 import 'online_meta/online_meta_service.dart';
+import 'traffic_stats.dart';
 
 /// 嵌入阶段（进度对话框展示用）。
 enum EmbedPhase {
@@ -233,7 +234,8 @@ class TagEmbedService {
         }
         if (!usedCache) {
           onProgress?.call(EmbedPhase.downloading, 0);
-          final opened = await src.open(song);
+          final opened =
+              await src.open(song, traffic: TrafficCategory.embed);
           final total = opened.totalLength ?? song.fileSize;
           final sink = File(tmpIn).openWrite();
           var got = 0;
@@ -296,6 +298,7 @@ class TagEmbedService {
         }
 
         await src.replaceFile(parent, leaf, chunks, length);
+        TrafficStats.instance.add(TrafficCategory.embed, length);
         if (shouldAbort?.call() ?? false) {
           // 整传完成后才发现取消：回传原文件，保持源站与取消前一致。
           await _restoreRemote(src, parent, leaf, tmpIn);
@@ -372,7 +375,8 @@ class TagEmbedService {
           await raf.close();
         }
       }
-      final opened = await src.open(song, range: IntRange(start, length));
+      final opened = await src.open(song,
+          range: IntRange(start, length), traffic: TrafficCategory.embed);
       final out = BytesBuilder();
       await for (final chunk in opened.stream) {
         out.add(chunk);
@@ -587,8 +591,9 @@ class TagEmbedService {
   Future<void> _restoreRemote(
       MusicSource src, String parent, String leaf, String backup) async {
     final file = File(backup);
-    await src.uploadFile(
-        parent, leaf, file.openRead(), await file.length());
+    final length = await file.length();
+    await src.uploadFile(parent, leaf, file.openRead(), length);
+    TrafficStats.instance.add(TrafficCategory.embed, length);
   }
 
   /// 内嵌成功后同步本地缓存字节，并清掉该歌的旧转码变体。
@@ -651,7 +656,8 @@ class TagEmbedService {
       {required bool wantLyrics, required bool wantCover}) async {
     try {
       Future<Uint8List> readRange(int start, int length) async {
-        final probe = await src.open(song, range: IntRange(start, length));
+        final probe = await src.open(song,
+            range: IntRange(start, length), traffic: TrafficCategory.embed);
         final buf = <int>[];
         await for (final chunk in probe.stream) {
           buf.addAll(chunk);

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../models/song.dart';
 import '../../platform/harmonyos/ohos_platform_bridge.dart';
 import '../../utils/media_kinds.dart';
+import '../../services/traffic_stats.dart';
 import '../local/audio_metadata.dart';
 import '../local/local_index.dart';
 import 'music_source.dart';
@@ -300,7 +301,8 @@ class LocalFileDirectSource extends MusicSource {
   }
 
   @override
-  Future<OpenedStream> open(Song song, {IntRange? range}) async {
+  Future<OpenedStream> open(Song song,
+      {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async {
     final entry = _byRef[song.sourceRef];
     if (entry == null) {
       throw StateError('文件不在该源清单中，请重新选择文件');

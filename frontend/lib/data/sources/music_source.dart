@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 
 import '../../models/song.dart';
 import '../../utils/enum_parse.dart';
+import '../../services/traffic_stats.dart';
 import 'scan_worker.dart';
 import 'webdav_url.dart';
 
@@ -357,7 +358,11 @@ abstract class MusicSource {
       throw UnimplementedError('$key 不支持直连扫描');
 
   /// 打开音频流（支持 Range）。默认抛"不支持直连"。
-  Future<OpenedStream> open(Song song, {IntRange? range}) async =>
+  ///
+  /// [traffic] 用于流量统计分类（播放音频 / 元数据补读 / 标签内嵌…），
+  /// 实际读取的字节随流消费累计到该分类。
+  Future<OpenedStream> open(Song song,
+          {IntRange? range, TrafficCategory traffic = TrafficCategory.meta}) async =>
       throw UnimplementedError('$key 不支持直连播放');
 
   /// 离线缓存 key：`md5('$key|$sourceRef')`（远端源统一口径；本地源不使用）。

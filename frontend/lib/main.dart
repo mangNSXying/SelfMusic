@@ -24,6 +24,7 @@ import 'services/custom_font_service.dart';
 import 'services/haptics.dart';
 import 'services/log_buffer.dart';
 import 'services/server_settings.dart';
+import 'services/traffic_stats.dart';
 import 'services/selfmusic_audio_handler.dart';
 import 'services/playback_guard.dart';
 import 'services/sync_engine.dart';
@@ -72,6 +73,10 @@ const int kImageCacheMaxCount = 4096;
 Future<void> main() async {
   // 初始化应用内日志缓冲（先于其他初始化，确保能捕获全部启动日志）。
   LogBuffer.instance.init();
+  // 流量统计聚合输出：每 30s 把新增字节按分类写一行日志（同步/播放等
+  // 关键节点另有事件驱动 flush）。
+  Timer.periodic(
+      const Duration(seconds: 30), (_) => TrafficStats.instance.flush());
   runZonedGuarded(() async {
     // 临时诊断：主线程停滞探针（必须最先起，见 main_thread_probe）。
     startMainThreadStallProbe();
