@@ -155,7 +155,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 类目 | 同步项 |
 |------|--------|
 | 播放偏好 | `play_mode_default`、`resume_on_startup`、`preload_next`、`sleep_play_through_default`、`sleep_default_duration_minutes`、`sleep_default_count`、`lyric_focus_idle_sec`、`weighted_random_enabled`、`weighted_draw_cooldown`、`weighted_count_cooldown_ratio`、`curve_weight_enabled`、`curve_weight_points`、`curve_weight_max_sec`、`curve_weight_segments`、`unplayed_weight_boost`、`fade_enabled`、`fade_duration_ms` |
-| 媒体库规则 | `scan_ignore_min_duration_sec`、`scan_ignore_min_size_bytes`、`online_meta_lyric_source`、`online_meta_cover_source`、`online_meta_save_mode`、`lyric_shift_step_ms`、`artist_resolve_auto`、`fallback_auto_repair` |
+| 媒体库规则 | `scan_ignore_min_duration_sec`、`scan_ignore_min_size_bytes`、`online_meta_lyric_source`、`online_meta_cover_source`、`online_meta_save_mode`、`lyric_shift_step_ms`、`artist_resolve_auto`、`fallback_auto_repair`、`server_embed_enabled` |
 | 界面偏好（v2，默认关） | `song_title_format`、`song_artist_format`、`artist_display_mode`、`zh_variant`、`player_transition`、`player_show_weight`、`lyrics_show_cover`、`lyric_show_translation`、`lyric_show_romaji`、`lyric_show_switch_button`、`lyric_show_per_char`、`player_auto_hide_idle_sec`、`long_press_collapse_groups` |
 | 主题外观（v2，默认关） | `theme_mode`、`theme_accent`、`theme_background`（自动背景=`''`） |
 

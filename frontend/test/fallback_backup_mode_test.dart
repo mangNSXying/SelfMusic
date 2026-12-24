@@ -1,14 +1,20 @@
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:provider/provider.dart';
 import 'package:selfmusic/data/local/app_settings.dart';
 import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/data/sources/webdav_direct_source.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
+import 'package:selfmusic/screens/settings/songs_section.dart';
+import 'package:selfmusic/services/api_client.dart';
 import 'package:selfmusic/utils/network_info.dart';
+import 'package:selfmusic/widgets/single_choice_group.dart';
 import 'package:sqlite3/open.dart';
 
 DynamicLibrary _openOnLinux() {
@@ -70,15 +76,18 @@ void main() {
   test('远程设置应用：支持四态并拒绝非法值', () async {
     final index = await _openIndex();
     final s = AppSettings(index);
-    expect(s.applyRemoteSetting(AppSettings.kFallbackAutoRepair, 'wifi'), isTrue);
+    expect(
+        s.applyRemoteSetting(AppSettings.kFallbackAutoRepair, 'wifi'), isTrue);
     expect(s.fallbackBackupMode, FallbackBackupMode.wifi);
-    expect(s.applyRemoteSetting(AppSettings.kFallbackAutoRepair, 'server'), isTrue);
+    expect(s.applyRemoteSetting(AppSettings.kFallbackAutoRepair, 'server'),
+        isTrue);
     expect(s.fallbackBackupMode, FallbackBackupMode.server);
     expect(s.applyRemoteSetting(AppSettings.kFallbackAutoRepair, '1'), isTrue);
     expect(s.fallbackBackupMode, FallbackBackupMode.always);
     expect(s.applyRemoteSetting(AppSettings.kFallbackAutoRepair, '0'), isTrue);
     expect(s.fallbackBackupMode, FallbackBackupMode.off);
-    expect(s.applyRemoteSetting(AppSettings.kFallbackAutoRepair, 'bogus'), isFalse);
+    expect(s.applyRemoteSetting(AppSettings.kFallbackAutoRepair, 'bogus'),
+        isFalse);
     expect(s.fallbackBackupMode, FallbackBackupMode.off);
     index.close();
   });
@@ -135,5 +144,57 @@ void main() {
     );
     expect(primary.proxyOrigin(song), 'https://primary.example/dav/a%20b.flac');
     expect(fallback.proxyOrigin(song), 'https://backup.example/dav/a%20b.flac');
+  });
+
+  group('歌曲设置页备用源同步', () {
+    late LocalIndex index;
+
+    setUp(() async {
+      index = await _openIndex();
+    });
+
+    tearDown(() async {
+      await index.closeAndWait();
+    });
+
+    testWidgets('按规范使用内联单选组而非弹窗', (tester) async {
+      final settings = AppSettings(index);
+      final direct = DirectSourceManager()..settings = settings;
+      final api = ApiClient(dio: Dio());
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+            Provider<ApiClient>.value(value: api),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(child: SongsSection()),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final group = find.byType(SingleChoiceGroup<FallbackBackupMode>);
+      expect(group, findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('settings-anchor:songs/备用源同步')),
+        findsOneWidget,
+      );
+      for (final label in ['关闭', '由服务端', 'WiFi时', '随时']) {
+        expect(find.descendant(of: group, matching: find.text(label)),
+            findsOneWidget);
+      }
+      final serverOption =
+          find.descendant(of: group, matching: find.text('由服务端'));
+      await tester.ensureVisible(serverOption);
+      await tester.pump();
+      await tester.tap(serverOption);
+      await tester.pump();
+      expect(settings.fallbackBackupMode, FallbackBackupMode.server);
+      expect(find.text('由服务端下载并写入备用源；服务端不可达则跳过'), findsOneWidget);
+    });
   });
 }

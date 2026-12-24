@@ -42,6 +42,7 @@ public final class SyncableSettings {
             "lyric_shift_step_ms",
             "artist_resolve_auto",
             "fallback_auto_repair",
+            "server_embed_enabled",
             // 界面偏好（v2）
             "song_title_format",
             "song_artist_format",

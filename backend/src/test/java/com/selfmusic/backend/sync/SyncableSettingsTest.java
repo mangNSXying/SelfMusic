@@ -20,6 +20,7 @@ class SyncableSettingsTest {
         assertTrue(SyncableSettings.isSyncable("fade_duration_ms"));
         assertTrue(SyncableSettings.isSyncable("scan_ignore_min_duration_sec"));
         assertTrue(SyncableSettings.isSyncable("fallback_auto_repair"));
+        assertTrue(SyncableSettings.isSyncable("server_embed_enabled"));
         assertTrue(SyncableSettings.isSyncable("song_title_format"));
         assertTrue(SyncableSettings.isSyncable("lyrics_show_cover"));
         assertTrue(SyncableSettings.isSyncable("theme_mode"));
@@ -60,6 +61,7 @@ class SyncableSettingsTest {
                 "lyric_shift_step_ms",
                 "artist_resolve_auto",
                 "fallback_auto_repair",
+                "server_embed_enabled",
                 "song_title_format",
                 "song_artist_format",
                 "artist_display_mode",
