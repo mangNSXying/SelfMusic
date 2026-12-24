@@ -11,7 +11,6 @@ import '../providers/player_provider.dart';
 import '../services/haptics.dart';
 import '../utils/cover_thumb.dart';
 import '../utils/duration_format.dart';
-import '../utils/song_title_format.dart';
 import '../utils/zh_variant.dart';
 import 'add_to_playlist.dart';
 import 'app_dialog_actions.dart';
@@ -20,6 +19,7 @@ import 'context_menu.dart';
 import 'row_list.dart';
 import 'section_title.dart' show secondaryTextStyle;
 import 'selection_badge.dart';
+import 'song_display.dart';
 import 'song_info_dialog.dart';
 import 'song_row_view.dart';
 import 'song_table.dart';
@@ -99,9 +99,6 @@ class SongTile extends StatelessWidget {
     this.extraMenuItems,
     this.onExtraMenu,
   });
-
-  /// 副标题：歌手 · 专辑（· 专辑歌手，仅当与歌手不同时展示，避免冗余）。
-  String get _subtitle => SongRowView.subtitleOf(song);
 
   List<Widget> _stateIcons(bool favorite, bool disliked) => [
         if (favorite)
@@ -390,21 +387,6 @@ class SongTile extends StatelessWidget {
     );
   }
 
-  /// 宽行技术信息：`播放源 · 格式 · 码率 · 大小`，置于时长左侧。
-  ///
-  /// 计算口径收敛到 [SongRowView.wideInfoOf]，避免与行级数据两处漂移。
-  Widget? _wideInfo(BuildContext context, {String? sourceName}) {
-    final text = SongRowView.wideInfoOf(song, sourceName: sourceName);
-    if (text == null) return null;
-    return Text(
-      text,
-      style: Theme.of(context)
-          .textTheme
-          .bodySmall
-          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final view = row;
@@ -458,12 +440,8 @@ class SongTile extends StatelessWidget {
           ],
         ],
       ),
-      subtitle: Text(
-        view.subtitleText,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: secondaryTextStyle(context),
-      ),
+      subtitle: songSubtitle(context, view.subtitleText, view.subtitleParts,
+          secondaryTextStyle(context)),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -592,92 +570,23 @@ class SongTile extends StatelessWidget {
     final direct = context.watch<DirectSourceManager>();
     // 收藏/不喜欢合并为一次 play_meta 查询（列表滑动期每行尽量减少查询）。
     final meta = direct.weight.metaOf(song);
-    final favorite = meta.favorite;
-    final disliked = meta.frozen;
     // 播放源友好名：优先调用方传入的源，其次按 sourceKey 解析。
     final sourceName = source?.name ?? direct.sourceByKey(song.sourceKey)?.name;
-    final layout = table;
+    final display = watchSongDisplay(context, direct.settings);
     return LayoutBuilder(builder: (context, constraints) {
-      if (layout != null) {
-        final view = SongRowView.of(
-          song: song,
-          titleFormat: direct.settings.songTitleFormat,
-          sourceName: sourceName,
-          playing: playing,
-          favorite: favorite,
-          disliked: disliked,
-          table: true,
-        );
-        return GestureDetector(
-          onSecondaryTapDown: selectionMode
-              ? null
-              : (d) => unawaited(
-                  _openContextMenu(context, direct, favorite, disliked, d)),
-          child:
-              _buildTableTile(context, direct, view, layout, view.tableCells!),
-        );
-      }
-      // 行宽按实际约束判定：宽行在时长左侧补充技术信息。
-      final info = constraints.maxWidth >= kSongTileWideInfoWidth
-          ? _wideInfo(context, sourceName: sourceName)
-          : null;
-      final tile = ListTile(
-        selected: selectionMode && selected,
-        // 封面恒为封面（改进.txt）：多选态勾选框叠在封面左上角。
-        leading: _leading(song.coverPath),
-        // 标题 + 播放指示：指示在标题后（封面位留给封面）。
-        title: Row(
-          children: [
-            Expanded(
-              child: Text(
-                formatSongTitle(song, direct.settings.songTitleFormat),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                // 标题常驻加粗；播放中/选中只再叠主色区分，不靠字重。
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  color: (selectionMode && selected) || playing
-                      ? Theme.of(context).colorScheme.primary
-                      : null,
-                ),
-              ),
-            ),
-            if (playing) ...[
-              const SizedBox(width: kSpace4),
-              Icon(Icons.graphic_eq,
-                  size: 15, color: Theme.of(context).colorScheme.primary),
-            ],
-          ],
-        ),
-        subtitle: Text(
-          _subtitle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: secondaryTextStyle(context),
-        ),
-        // 尾部：多选态保留时长（信息）但隐藏单曲菜单（防误触）；
-        // 普通态是 [宽行信息] + 时长 + 三点菜单。
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (info != null) ...[info, const SizedBox(width: kSpace12)],
-            ..._stateIcons(favorite, disliked),
-            Text(formatDuration(song.duration)),
-            if (!selectionMode) _menu(context, direct, favorite, disliked),
-          ],
-        ),
-        onTap: _tap,
-        onLongPress: _longPress,
-        enableFeedback: false,
-      );
-      return GestureDetector(
-        // 桌面右键：在指针处弹出与三点按钮相同的菜单；多选态不响应（与隐藏按钮一致）。
-        onSecondaryTapDown: selectionMode
-            ? null
-            : (d) => unawaited(
-                _openContextMenu(context, direct, favorite, disliked, d)),
-        child: tile,
-      );
+      return _buildFromRow(
+          context,
+          SongRowView.of(
+            song: song,
+            titleFormat: direct.settings.songTitleFormat,
+            display: display,
+            sourceName: sourceName,
+            playing: playing,
+            favorite: meta.favorite,
+            disliked: meta.frozen,
+            table: table != null,
+            wide: constraints.maxWidth >= kSongTileWideInfoWidth,
+          ));
     });
   }
 }

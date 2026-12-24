@@ -70,6 +70,8 @@ Song _song() => Song(
       id: 0,
       sourceKey: 'webdav:land',
       title: '横屏测试曲目',
+      artist: '测试歌手',
+      albumName: '测试专辑',
       source: 'webdav',
       sourceRef: 'a.mp3',
       fileSize: 0,
@@ -433,6 +435,8 @@ void main() {
         buttons: kSecondaryButton, kind: PointerDeviceKind.mouse);
     await tester.pumpAndSettle();
     expect(find.text('歌曲信息'), findsOneWidget);
+    expect(find.text('查看歌手'), findsOneWidget);
+    expect(find.text('查看专辑'), findsOneWidget);
     expect(find.text('修改信息'), findsNothing,
         reason: '两窗已合并，菜单只留「歌曲信息」');
 

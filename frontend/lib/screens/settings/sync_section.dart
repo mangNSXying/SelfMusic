@@ -243,7 +243,7 @@ class _SettingsSyncDialogState extends State<SettingsSyncDialog> {
                 ),
                 SettingsTile.toggle(
                   title: '界面偏好',
-                  description: '标题格式、简繁、切换动画、播放页/歌词页显示项、长按组头',
+                  description: '标题与歌手格式、歌手显示方式、简繁、切换动画、播放页/歌词页显示项、长按组头',
                   value: _settings.syncSettingsInterface,
                   onChanged: enabled
                       ? (v) =>

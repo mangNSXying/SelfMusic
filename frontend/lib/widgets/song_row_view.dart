@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import '../data/local/app_settings.dart';
 import '../models/song.dart';
 import '../utils/duration_format.dart';
+import '../utils/song_display.dart';
 import '../utils/song_title_format.dart';
 import '../utils/zh_variant.dart';
 
@@ -60,6 +61,7 @@ class SongRowView {
     required this.songKey,
     required this.titleText,
     required this.subtitleText,
+    this.subtitleParts,
     this.wideInfoText,
     this.tableCells,
     this.coverPath,
@@ -77,8 +79,9 @@ class SongRowView {
   /// 已按设置格式化的显示标题。
   final String titleText;
 
-  /// 副标题（歌手 · 专辑 · 专辑歌手）。
+  /// 仅需弱化专辑歌手时保留分段。
   final String subtitleText;
+  final List<SongTextPart>? subtitleParts;
 
   /// 宽行技术信息（播放源 · 格式 · 码率 · 大小）；窄行 / 全缺时为 null。
   final String? wideInfoText;
@@ -100,6 +103,7 @@ class SongRowView {
   factory SongRowView.of({
     required Song song,
     required SongTitleFormat titleFormat,
+    SongDisplay display = defaultSongDisplay,
     String? sourceName,
     bool playing = false,
     bool selected = false,
@@ -109,47 +113,37 @@ class SongRowView {
     bool isLast = false,
     bool wide = false,
     bool table = false,
-  }) =>
-      SongRowView(
-        songKey: songRowKey(song),
-        titleText: table
-            ? tableTitleOf(song, titleFormat)
-            : formatSongTitle(song, titleFormat),
-        subtitleText: subtitleOf(song),
-        wideInfoText:
-            !table && wide ? wideInfoOf(song, sourceName: sourceName) : null,
-        tableCells: table
-            ? SongTableCells.of(
-                song,
-                titleFormat: titleFormat,
-                sourceName: sourceName,
-              )
-            : null,
-        coverPath: song.coverPath,
-        playing: playing,
-        selected: selected,
-        favorite: favorite,
-        disliked: disliked,
-        isFirst: isFirst,
-        isLast: isLast,
-      );
-
-  /// 副标题：歌手 · 专辑（· 专辑歌手，仅当与歌手不同时展示，避免冗余）。
-  static String subtitleOf(Song song) {
-    final artist = song.artist ?? 'Unknown';
-    final parts = <String>[zhDisplay(artist)];
-    final album = song.albumName;
-    if (album != null && album.isNotEmpty) parts.add(zhDisplay(album));
-    final albumArtist = song.albumArtist;
-    if (albumArtist != null &&
-        albumArtist.isNotEmpty &&
-        albumArtist != artist) {
-      parts.add('专辑歌手：${zhDisplay(albumArtist)}');
-    }
-    return parts.join(' · ');
+  }) {
+    final credits = table ? null : SongCredits(song, display);
+    final subtitle = credits?.subtitle ?? const <SongTextPart>[];
+    return SongRowView(
+      songKey: songRowKey(song),
+      titleText:
+          credits?.title(titleFormat).plain ?? tableTitleOf(song, titleFormat),
+      subtitleText: subtitle.plain,
+      subtitleParts: subtitle.any((p) => p.secondary) ? subtitle : null,
+      wideInfoText:
+          !table && wide ? wideInfoOf(song, sourceName: sourceName) : null,
+      tableCells: table
+          ? SongTableCells.of(
+              song,
+              titleFormat: titleFormat,
+              sourceName: sourceName,
+            )
+          : null,
+      coverPath: song.coverPath,
+      playing: playing,
+      selected: selected,
+      favorite: favorite,
+      disliked: disliked,
+      isFirst: isFirst,
+      isLast: isLast,
+    );
   }
 
-  /// 表格标题：已有独立歌手列，默认「歌手 - 歌名」会重复，只保留歌名；
+  static String subtitleOf(Song song) => SongCredits(song).subtitle.plain;
+
+  /// 表格标题：已有独立歌手列，只保留歌名；
   /// 「文件名」设置仍按文件名展示。
   static String tableTitleOf(Song song, SongTitleFormat format) =>
       formatSongTitle(
@@ -235,6 +229,8 @@ String songRowKey(Song s) => '${s.sourceKey}|${s.sourceRef}|${s.id}';
 /// `SongWeightStore.warmMetaOf`），让滚动首趟也不逐行冷查库——预热编排统一
 /// 在此收口，调用方无需各自维护哨兵与帧调度。
 class SongRowCache {
+  SongDisplay _display = defaultSongDisplay;
+  SongDisplay get display => _display;
   Object? _signature;
   int _length = 0;
   final Map<int, SongRowView> _rows = {};
@@ -244,10 +240,15 @@ class SongRowCache {
 
   /// 进入一次构建：签名或长度变化即视为数据失效并清空行缓存；[onWarm] 非空时
   /// 对每次失效编排一次 post-frame 批量预热（首帧之后再执行，不进 build 帧）。
-  void begin(Object signature, int length, {VoidCallback? onWarm}) {
-    if (!_dirty && _signature == signature && _length == length) {
+  void begin(Object signature, int length,
+      {VoidCallback? onWarm, SongDisplay display = defaultSongDisplay}) {
+    if (!_dirty &&
+        _signature == signature &&
+        _length == length &&
+        _display == display) {
       return;
     }
+    _display = display;
     _signature = signature;
     _length = length;
     _dirty = false;

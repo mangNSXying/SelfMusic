@@ -38,11 +38,11 @@ class AppContent extends StatelessWidget {
         context.watch<DirectSourceManager>().settings.playerTransition;
     final split = splitDetailActive(context);
     final routes = nav.contentRoutes;
-    // 分栏时歌单/源内/专辑/歌手由右栏渲染；整页层只留设置/歌曲信息。
+    // 从播放页打开的临时详情始终整页展示，保留底层分栏的选择和滚动位置。
     final visible = split
         ? [
-            for (final route in routes)
-              if (!_isInlineRoute(route)) route,
+            for (final (index, route) in routes.indexed)
+              if (nav.isPlayerDetail(index) || !_isInlineRoute(route)) route,
           ]
         : routes;
     return ContentStack(

@@ -26,6 +26,7 @@ import '../../widgets/song_list_locator.dart';
 import '../../widgets/queue_position.dart';
 import '../../widgets/queue_song_tile.dart';
 import '../../widgets/song_row_view.dart';
+import '../../widgets/song_display.dart';
 import '../../widgets/sort_menu_button.dart';
 import '../../widgets/toolbar_icon_button.dart';
 import '../../theme/app_spacing.dart';
@@ -278,6 +279,7 @@ class _QueuePageState extends State<QueuePage> {
         wide,
       ),
       _visible.length,
+      display: watchSongDisplay(context, direct.settings),
       onWarm: () => direct.weight.warmMetaOf(queue),
     );
 

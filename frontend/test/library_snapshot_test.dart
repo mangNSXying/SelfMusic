@@ -73,6 +73,9 @@ void main() {
         canonicalKey: group.canonicalKey,
         mbid: 'gx',
         displayName: '组合X',
+        names: const [
+          {'name': 'Group X', 'name_type': 'alias'},
+        ],
         status: 'resolved',
         errorCount: 0,
         nextAt: 0,
@@ -140,19 +143,16 @@ void main() {
       expect(snap.artists.map(label), syncArtists.map(label));
 
       // 只刷歌手的后台路径也同口径。
-      final artists = await index.artistGroupsInBackground();
-      expect(artists.map(label), syncArtists.map(label));
-    } finally {
-      index.close();
-      for (var i = 0; i < 20; i++) {
-        try {
-          if (!dir.existsSync()) break;
-          dir.deleteSync(recursive: true);
-          break;
-        } on FileSystemException {
-          await Future<void>.delayed(Duration(milliseconds: 50 * (i + 1)));
-        }
+      final refreshed = await index.artistGroupsInBackground();
+      expect(refreshed.artists.map(label), syncArtists.map(label));
+      for (final directory in [snap.directory, refreshed.directory]) {
+        final group = directory.lookup('组合X')!;
+        expect(directory.lookup('Group X')?.identityKey, group.identityKey);
+        expect(directory.people(group.identityKey!).single.name, '声优X');
       }
+    } finally {
+      await index.closeAndWait();
+      await dir.delete(recursive: true);
     }
   });
 

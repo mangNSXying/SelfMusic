@@ -15,18 +15,17 @@ import '../../providers/direct_source_manager.dart';
 import '../../services/haptics.dart';
 import '../../theme/app_metrics.dart';
 import '../../utils/duration_format.dart';
-import '../../utils/song_title_format.dart';
-import '../../utils/zh_variant.dart';
 import '../../widgets/add_to_playlist.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/app_volume_control.dart';
 import '../../widgets/lyrics_content_fab.dart';
 import '../../widgets/lyrics_view.dart';
-import '../../widgets/marquee_text.dart';
 import '../../widgets/player_controls.dart';
 import '../../widgets/pressable.dart';
 import '../../widgets/sleep_timer_dialog.dart';
+import '../../widgets/song_display.dart';
 import 'player_cover.dart';
+import 'player_credits.dart';
 import '../../theme/app_spacing.dart';
 
 TextStyle? _scaleTextStyle(TextStyle? style, double scale) {
@@ -223,7 +222,7 @@ class NowPlaying extends StatelessWidget {
   }
 }
 
-/// 标题块（歌名跑马灯 + 歌手）：竖屏/横屏共用，[compact] 切紧凑字号；
+/// 标题块（歌名跑马灯 + 歌手/专辑入口）：竖屏/横屏共用，[compact] 切紧凑字号；
 /// [dense] 为横屏三列布局的更小字号（参照 ui-playpage-wide.html 15/11px）。
 class TitleBlock extends StatelessWidget {
   final PlayerProvider player;
@@ -240,7 +239,8 @@ class TitleBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final s = player.current!;
+    final s = player.current;
+    if (s == null) return const SizedBox.shrink();
     final tt = Theme.of(context).textTheme;
     final titleStyle = _scaleTextStyle(
         dense
@@ -251,17 +251,20 @@ class TitleBlock extends StatelessWidget {
     final artistStyle = _scaleTextStyle(
         dense ? tt.bodySmall : (compact ? tt.titleSmall : tt.titleMedium),
         scale);
+    final credits = SongCredits(s, watchSongDisplay(context, direct.settings));
+    void open(SongTextPart part) => openCredit(context, s, part);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        MarqueeText(
-          formatSongTitle(s, direct.settings.songTitleFormat),
+        PlayerCreditLine(
+          parts: credits.title(direct.settings.songTitleFormat),
+          onOpen: open,
           style: titleStyle,
         ),
         SizedBox(height: (dense ? 2 : (compact ? 4 : 6)) * scale),
-        MarqueeText(
-          // 未读取的元数据标注「待读取」，避免与「读取后发现没有」的留白混淆。
-          zhDisplay(s.metaDisplay(s.artist) ?? ''),
+        PlayerCreditLine(
+          parts: credits.subtitle,
+          onOpen: open,
           style: artistStyle,
         ),
       ],

@@ -34,19 +34,11 @@ class _FakePathProvider extends PathProviderPlatform {
   Future<String> getApplicationCachePath() async => dir;
 }
 
-/// 关库并删临时目录（Windows 上写隔离退出后句柄释放有延迟，带退避重试）。
+/// 关库并删临时目录。
 Future<void> _dispose(DirectSourceManager direct, Directory dir) async {
-  direct.index.close();
   direct.dispose();
-  for (var i = 0; i < 20; i++) {
-    try {
-      if (!dir.existsSync()) return;
-      dir.deleteSync(recursive: true);
-      return;
-    } on FileSystemException {
-      await Future<void>.delayed(Duration(milliseconds: 50 * (i + 1)));
-    }
-  }
+  await direct.index.closeAndWait();
+  await dir.delete(recursive: true);
 }
 
 /// 造一个「组合 + 12 位成员 + 24 首歌」的曲库，打开歌手页并点开人员弹层。
@@ -77,7 +69,8 @@ Future<(Directory, DirectSourceManager, Finder)> _pumpArtistSheet(
           ref: 'r$i',
           title: '歌曲 $i',
           artist: '测试组合',
-          album: '专辑 ${i ~/ 8}',
+          // 首张专辑足够长，窗口撑到全高后仍可滚动数屏。
+          album: '专辑 ${i ~/ 20}',
           duration: 100,
           format: 'mp3',
           size: 1024,
@@ -224,6 +217,8 @@ void main() {
     final albumTitle =
         find.descendant(of: albumSheet, matching: find.text('专辑 0'));
     expect(albumTitle, findsOneWidget);
+    expect(find.descendant(of: albumSheet, matching: find.text('歌曲 0')),
+        findsOneWidget);
 
     final before = tester.getTopLeft(albumTitle).dy;
     // 第一次上滑先撑到最大，第二次才真正滚动列表。

@@ -42,6 +42,8 @@ abstract final class SyncableSettings {
 
   static const Set<String> interfaceKeys = {
     'song_title_format',
+    'song_artist_format',
+    'artist_display_mode',
     'zh_variant',
     'player_transition',
     'player_show_weight',

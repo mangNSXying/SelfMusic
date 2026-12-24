@@ -4,6 +4,8 @@ import 'package:selfmusic/theme/app_theme.dart';
 
 void main() {
   test('旧名与别名命中', () {
+    expect(searchSettings('专辑歌手').first.label, '歌手格式');
+    expect(searchSettings('配音演员').first.label, '歌手显示方式');
     expect(searchSettings('应用内音量').first.label, '应用音量');
     expect(searchSettings('自签名').first.label, '信任自签名');
     expect(searchSettings('配对服务器').first.label, '配对服务端');

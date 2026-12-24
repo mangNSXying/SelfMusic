@@ -20,6 +20,44 @@ const _member =
 
 void main() {
   group('层级返回 v2', () {
+    test('从歌词页查看组合、专辑，逐层返回并保留原歌单、搜索和横滑位置', () {
+      final nav = NavigationProvider()
+        ..select(NavSection.playlists)
+        ..enterPlaylist(7)
+        ..setSearch('test')
+        ..openPlayer()
+        ..reportHomeBand(2)
+        ..openPlayerDetail(const ArtistDetailRoute(_artist, []))
+        ..enterAlbum(_album(1, '专辑一'), const []);
+      expect(nav.playerView, isFalse);
+      expect(nav.contentTop, isA<AlbumDetailRoute>());
+      expect(nav.isPlayerDetail(1), isTrue);
+      expect(nav.isPlayerDetail(0), isFalse);
+      nav.exitDetail();
+      expect(nav.contentTop, isA<ArtistDetailRoute>());
+      expect(nav.backToPrevious(), isTrue);
+      expect(nav.playerView, isTrue);
+      expect(nav.homeBand, 2);
+      expect(nav.contentRoutes.single, isA<PlaylistRoute>());
+      expect(nav.browsingPlaylistId, 7);
+      expect(nav.search, 'test');
+    });
+
+    test('播放页再次打开底层同一歌手，分栏选中项仍保留', () {
+      final nav = NavigationProvider()
+        ..select(NavSection.artists)
+        ..enterArtist(_artist, const [])
+        ..openPlayer();
+      final selected = nav.contentTop;
+      nav.openPlayerDetail(const ArtistDetailRoute(_artist, []));
+      expect(nav.details.single, same(selected));
+      nav.enterArtist(_member, const []);
+      nav.enterArtist(_artist, const []);
+      expect(nav.contentRoutes, hasLength(2));
+      nav.exitDetail();
+      expect(nav.playerView, isTrue);
+      expect(nav.contentTop, same(selected));
+    });
     test('首页是根：展开时返回不弹下面看不见的内容栈', () {
       final nav = NavigationProvider()..select(NavSection.songs);
       nav.enterPlaylist(3);

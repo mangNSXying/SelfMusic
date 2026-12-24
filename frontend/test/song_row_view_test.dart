@@ -45,7 +45,7 @@ void main() {
       expect(
         SongRowView.subtitleOf(
             _song(artist: 'A', album: 'B', albumArtist: 'C')),
-        'A · B · 专辑歌手：C',
+        'A、C · B',
       );
       expect(
         SongRowView.subtitleOf(

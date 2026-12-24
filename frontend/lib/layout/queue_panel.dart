@@ -16,6 +16,7 @@ import '../widgets/song_list.dart';
 import '../widgets/queue_position.dart';
 import '../widgets/queue_song_tile.dart';
 import '../widgets/song_row_view.dart';
+import '../widgets/song_display.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_surfaces.dart';
 
@@ -163,6 +164,7 @@ class _QueueSheetContentState extends State<_QueueSheetContent> {
         wide,
       ),
       queueLength,
+      display: watchSongDisplay(context, direct.settings),
       onWarm: () => direct.weight.warmMetaOf(queue),
     );
     // 统一窗口外层已提供 Material 祖先（悬浮层 Material），SongTile 可直接使用。

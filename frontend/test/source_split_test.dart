@@ -17,6 +17,9 @@ import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/providers/playlists_provider.dart';
 import 'package:selfmusic/screens/content/app_content.dart';
+import 'package:selfmusic/screens/library/album_detail.dart';
+import 'package:selfmusic/screens/player/player_credits.dart';
+import 'package:selfmusic/utils/song_display.dart';
 import 'package:selfmusic/services/artist_resolver.dart';
 import 'package:selfmusic/theme/app_theme.dart';
 import 'package:sqlite3/open.dart';
@@ -74,17 +77,9 @@ class _Harness {
 Future<void> _dispose(_Harness h) async {
   h.nav.dispose();
   h.lib.dispose();
-  h.direct.index.close();
   h.direct.dispose();
-  for (var i = 0; i < 20; i++) {
-    try {
-      if (!h.dir.existsSync()) return;
-      h.dir.deleteSync(recursive: true);
-      return;
-    } on FileSystemException {
-      await Future<void>.delayed(Duration(milliseconds: 50 * (i + 1)));
-    }
-  }
+  await h.direct.index.closeAndWait();
+  await h.dir.delete(recursive: true);
 }
 
 /// 装配真实索引 + `AppContent`：两个本地源，各有一首歌（甲源还有子目录）。
@@ -212,6 +207,31 @@ void main() {
   });
 
   group('源内目录返回链', () {
+    testWidgets('播放页专辑详情覆盖分栏，返回保留目录与歌词页', (tester) async {
+      final h = await _pump(tester);
+      addTearDown(() => _dispose(h));
+      h.lib.songs = h.direct.index.searchSongs(sourceKey: h.keyA);
+      h.nav
+        ..enterSource(h.keyA)
+        ..setSourceDir('专辑')
+        ..openPlayer()
+        ..reportHomeBand(2);
+      await tester.pumpAndSettle();
+      final song = h.lib.songs.first;
+      await openCredit(tester.element(find.byType(AppContent)), song,
+          SongCredits(song).album!);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlbumDetailPage), findsOneWidget);
+      expect(find.text('甲曲'), findsOneWidget);
+      expect(find.text('甲曲二'), findsOneWidget);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+      expect(h.nav.playerView, isTrue);
+      expect(h.nav.homeBand, 2);
+      expect(h.nav.sourceDir, '专辑');
+      expect(find.byTooltip('返回上一级'), findsOneWidget);
+    });
+
     test('先退目录再退源，keepSearch 只清右栏', () {
       final nav = NavigationProvider()..select(NavSection.sources);
 
@@ -314,7 +334,7 @@ void main() {
 
       await tester.tap(find.text('源甲').first);
       await tester.pumpAndSettle();
-      // 表格模式标题只显示歌名（歌手在独立列），默认的「歌手 - 歌名」不再拼接。
+      // 表格模式标题只显示歌名（歌手在独立列）。
       expect(find.text('甲曲'), findsOneWidget, reason: '根目录直接显示本层歌曲');
 
       // 文件夹行也是 ListTile；表头「专辑」不是 ListTile，避免误点。

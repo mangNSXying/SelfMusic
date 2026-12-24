@@ -47,11 +47,9 @@ void main() {
     await index.open();
   });
 
-  tearDown(() {
-    index.close();
-    try {
-      dir.deleteSync(recursive: true);
-    } catch (_) {}
+  tearDown(() async {
+    await index.closeAndWait();
+    await dir.delete(recursive: true);
   });
 
   testWidgets('定位请求滚动真实界面页并高亮目标', (tester) async {
@@ -107,5 +105,19 @@ void main() {
     expect(after, lessThan(before));
     expect(after, lessThan(600), reason: '目标应滚入视口');
     focus.clear();
+
+    for (final (label, value) in [('歌手格式', '专辑 · 歌手'), ('歌手显示方式', '拆分歌手')]) {
+      final tile = find.widgetWithText(SettingsTile, label);
+      await tester.ensureVisible(tile);
+      await tester.pumpAndSettle();
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(SimpleDialogOption, value));
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: tile, matching: find.text(value)),
+          findsOneWidget);
+    }
+    expect(settings.songArtistFormat, SongArtistFormat.albumArtist);
+    expect(settings.artistDisplayMode, ArtistDisplayMode.split);
   });
 }

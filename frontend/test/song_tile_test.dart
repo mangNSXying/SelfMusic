@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:provider/provider.dart';
+import 'package:selfmusic/data/local/app_settings.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
@@ -120,7 +121,8 @@ void main() {
 
     await tester.runAsync(() async {
       direct.dispose();
-      dir.deleteSync(recursive: true);
+      await direct.index.closeAndWait();
+      await dir.delete(recursive: true);
     });
   });
   testWidgets('多选态：勾选框叠在封面左上角，点标记等同点行', (tester) async {
@@ -190,7 +192,8 @@ void main() {
 
     await tester.runAsync(() async {
       direct.dispose();
-      dir.deleteSync(recursive: true);
+      await direct.index.closeAndWait();
+      await dir.delete(recursive: true);
     });
   });
 
@@ -235,15 +238,19 @@ void main() {
 
     // 与内容区歌曲列表同形态：封面在位
     expect(find.byType(CoverThumb), findsOneWidget);
-    // 副标题为「歌手 · 专辑 · 专辑歌手」
-    expect(find.text('曲目歌手 · 测试专辑 · 专辑歌手：专辑歌手'), findsOneWidget);
+    expect(find.text('曲目歌手、专辑歌手 · 测试专辑'), findsOneWidget);
+    direct.settings.songArtistFormat = SongArtistFormat.albumArtist;
+    direct.refresh();
+    await tester.pump();
+    expect(find.text('测试专辑 · 曲目歌手、专辑歌手'), findsOneWidget);
     // 尾部菜单与时长在位
     expect(find.byType(PopupMenuButton<String>), findsOneWidget);
     expect(find.text('03:20'), findsOneWidget);
 
     await tester.runAsync(() async {
       direct.dispose();
-      dir.deleteSync(recursive: true);
+      await direct.index.closeAndWait();
+      await dir.delete(recursive: true);
     });
   });
 
@@ -291,8 +298,8 @@ void main() {
     );
     await tester.pump();
 
-    // 副标题：歌手 · 专辑 · 专辑歌手（与歌手不同时展示）；时长由秒换算为 mm:ss。
-    expect(find.text('曲目歌手 · 测试专辑 · 专辑歌手：专辑歌手'), findsOneWidget);
+    // 专辑歌手紧跟歌手；时长由秒换算为 mm:ss。
+    expect(find.text('曲目歌手、专辑歌手 · 测试专辑'), findsOneWidget);
     expect(find.text('03:20'), findsOneWidget);
     // 列表行不再直接放置喜欢按钮。
     expect(find.byIcon(Icons.favorite_border), findsNothing);
@@ -339,7 +346,8 @@ void main() {
 
     await tester.runAsync(() async {
       direct.dispose();
-      dir.deleteSync(recursive: true);
+      await direct.index.closeAndWait();
+      await dir.delete(recursive: true);
     });
   });
 
@@ -398,7 +406,8 @@ void main() {
 
     await tester.runAsync(() async {
       direct.dispose();
-      dir.deleteSync(recursive: true);
+      await direct.index.closeAndWait();
+      await dir.delete(recursive: true);
     });
   });
 
@@ -493,7 +502,8 @@ void main() {
 
     await tester.runAsync(() async {
       direct.dispose();
-      dir.deleteSync(recursive: true);
+      await direct.index.closeAndWait();
+      await dir.delete(recursive: true);
     });
   });
 }

@@ -38,24 +38,14 @@ Future<(LocalIndex, Directory)> _openIndex() async {
   return (index, dir);
 }
 
-/// 关库并删临时目录。
-///
-/// 写隔离进程退出后句柄释放有延迟，Windows 上立刻删目录会撞 errno=32
-/// （另一个程序正在使用此文件）。这里带退避重试，让断言结果不被清理报错盖掉。
+/// 先等写隔离释放 SQLite 句柄，再删临时目录。
 Future<void> _dispose(LocalIndex index, Directory dir) async {
-  index.close();
-  for (var i = 0; i < 20; i++) {
-    try {
-      if (!dir.existsSync()) return;
-      dir.deleteSync(recursive: true);
-      return;
-    } on FileSystemException {
-      await Future<void>.delayed(Duration(milliseconds: 50 * (i + 1)));
-    }
-  }
+  await index.closeAndWait();
+  await dir.delete(recursive: true);
 }
 
-DirectSongRow _song(String ref, String artist, {String? album}) => DirectSongRow(
+DirectSongRow _song(String ref, String artist, {String? album}) =>
+    DirectSongRow(
       sourceKey: 'local:test',
       ref: ref,
       title: '标题 $ref',

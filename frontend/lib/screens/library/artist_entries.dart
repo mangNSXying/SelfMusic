@@ -27,7 +27,7 @@ import '../../theme/app_surfaces.dart';
 /// [fromDetail] = true 表示从详情内部（成员/组合身份行）进入：分栏时压在
 /// 上一层之上（可逐级返回），而不是当作左栏换选中项。
 void openArtist(BuildContext context, Artist artist, ArtistResolver resolver,
-    {bool fromDetail = false}) {
+    {bool fromDetail = false, bool fromPlayer = false}) {
   switch (artist.resolveState) {
     case ArtistResolveState.confirm:
       _showAmbiguousPicker(context, artist, resolver);
@@ -40,7 +40,8 @@ void openArtist(BuildContext context, Artist artist, ArtistResolver resolver,
   }
   // 歌曲与详情由详情视图在后台解析（入口不再同步跑身份递归查询）。
   if (AppShell.isWide(context)) {
-    openDetail(context, ArtistTarget(artist, const [], fromDetail: fromDetail));
+    openDetail(context, ArtistTarget(artist, const [], fromDetail: fromDetail),
+        fromPlayer: fromPlayer);
     return;
   }
   showAppDraggableSheet<void>(

@@ -53,9 +53,7 @@ class AlbumTarget extends DetailTarget {
 
   @override
   bool isShowing(NavigationProvider nav) {
-    final details = nav.details;
-    if (details.isEmpty) return false;
-    final top = details.last;
+    final top = nav.contentTop;
     return top is AlbumDetailRoute && top.album.groupKey == album.groupKey;
   }
 }
@@ -84,8 +82,18 @@ class ArtistTarget extends DetailTarget {
 ///
 /// [keepSearch] 统一按 [splitDetailActive] 判定：分栏时搜索框是左栏过滤器，
 /// 进详情不清词；整页/卡片呈现沿用旧口径清空。
-void openDetail(BuildContext context, DetailTarget target) {
+void openDetail(BuildContext context, DetailTarget target,
+    {bool fromPlayer = false}) {
   final nav = context.read<NavigationProvider>();
+  if (fromPlayer) {
+    nav.openPlayerDetail(switch (target) {
+      AlbumTarget(:final album, :final songs) => AlbumDetailRoute(album, songs),
+      ArtistTarget(:final artist, :final songs) =>
+        ArtistDetailRoute(artist, songs),
+      _ => throw ArgumentError.value(target),
+    });
+    return;
+  }
   if (target.isShowing(nav)) return;
   final split = splitDetailActive(context);
   switch (target) {

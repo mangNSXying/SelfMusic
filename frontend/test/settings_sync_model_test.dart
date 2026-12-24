@@ -89,6 +89,8 @@ void main() {
     });
     expect(SyncableSettings.interfaceKeys, {
       AppSettings.kSongTitleFormat,
+      AppSettings.kSongArtistFormat,
+      AppSettings.kArtistDisplayMode,
       AppSettings.kZhVariant,
       AppSettings.kPlayerTransition,
       AppSettings.kPlayerShowWeight,
@@ -105,7 +107,7 @@ void main() {
       ThemeProvider.syncKeyAccent,
       ThemeProvider.syncKeyBackground,
     });
-    expect(SyncableSettings.keys, hasLength(43));
+    expect(SyncableSettings.keys, hasLength(45));
 
     for (final key in SyncableSettings.keys) {
       // 主题存在 ThemeProvider(secure storage)，不在 app_settings.knownKeys。
@@ -185,6 +187,17 @@ void main() {
         settings.applyRemoteSetting(AppSettings.kSongTitleFormat, 'titleOnly'),
         isTrue);
     expect(settings.songTitleFormat, SongTitleFormat.titleOnly);
+    expect(
+        settings.applyRemoteSetting(AppSettings.kSongArtistFormat, 'albumOnly'),
+        isTrue);
+    expect(settings.songArtistFormat, SongArtistFormat.albumOnly);
+    expect(
+        settings.applyRemoteSetting(AppSettings.kArtistDisplayMode, 'original'),
+        isTrue);
+    expect(
+        settings.applyRemoteSetting(AppSettings.kArtistDisplayMode, 'invalid'),
+        isFalse);
+    expect(settings.artistDisplayMode, ArtistDisplayMode.original);
     expect(settings.applyRemoteSetting(AppSettings.kZhVariant, 'simplified'),
         isTrue);
     expect(settings.zhVariant, ZhVariant.simplified);

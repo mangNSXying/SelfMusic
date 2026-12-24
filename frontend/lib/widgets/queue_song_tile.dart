@@ -74,6 +74,7 @@ class QueueSongTile extends StatelessWidget {
         return SongRowView.of(
           song: song,
           titleFormat: direct.settings.songTitleFormat,
+          display: cache.display,
           sourceName: direct.sourceByKey(song.sourceKey)?.name,
           favorite: meta.favorite,
           disliked: meta.frozen,

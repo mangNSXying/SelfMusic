@@ -12,7 +12,6 @@ import 'package:selfmusic/providers/library_provider.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/providers/playlists_provider.dart';
-import 'package:selfmusic/screens/playlists/playlists_view.dart';
 import 'package:selfmusic/screens/playlists/playlist_detail_view.dart';
 import 'package:sqlite3/open.dart';
 
@@ -126,12 +125,13 @@ void main() {
 
     expect(find.text('添加歌曲到「测试歌单」'), findsOneWidget);
     final sheet = find.byType(DraggableScrollableSheet);
-    Finder sheetText(String s) =>
-        find.descendant(of: sheet, matching: find.text(s));
+    Finder sheetText(String s) => find.descendant(
+        of: sheet,
+        matching: find.byWidgetPredicate((w) => w is Text && w.data == s));
     expect(sheetText('已在歌单'), findsOneWidget);
 
     // 已在歌单的行禁用：点按不进入已选。
-    final existingTitle = sheetText('周杰伦 - 夜曲');
+    final existingTitle = sheetText('夜曲');
     expect(existingTitle, findsOneWidget);
     final existingTile = tester.widget<ListTile>(find
         .ancestor(of: existingTitle, matching: find.byType(ListTile))
@@ -146,15 +146,15 @@ void main() {
         (w) => w is TextField && w.decoration?.hintText == '搜索曲库添加歌曲');
     await tester.enterText(searchField, '晴天');
     await tester.pump();
-    expect(sheetText('周杰伦 - 晴天'), findsOneWidget);
-    expect(sheetText('周杰伦 - 七里香'), findsNothing);
+    expect(sheetText('晴天'), findsOneWidget);
+    expect(sheetText('七里香'), findsNothing);
     await tester.enterText(searchField, '');
     await tester.pump();
 
     // 选两首 → 确认。
-    await tester.tap(sheetText('周杰伦 - 晴天'));
+    await tester.tap(sheetText('晴天'));
     await tester.pump();
-    await tester.tap(sheetText('周杰伦 - 七里香'));
+    await tester.tap(sheetText('七里香'));
     await tester.pump();
     expect(find.text('添加 2 首'), findsOneWidget);
 
@@ -170,7 +170,8 @@ void main() {
 
     await tester.runAsync(() async {
       direct.dispose();
-      dir.deleteSync(recursive: true);
+      await direct.index.closeAndWait();
+      await dir.delete(recursive: true);
     });
   });
 }

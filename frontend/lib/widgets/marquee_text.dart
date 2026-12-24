@@ -8,6 +8,11 @@ class MarqueeText extends StatefulWidget {
   final String text;
   final TextStyle? style;
   final TextAlign textAlign;
+
+  /// 交互分段使用真实子控件；随文字一起平移，命中区不会停在原位。
+  final Widget? content;
+  final InlineSpan? measureSpan;
+
   /// 单程滚动时长（超长文本按长度自适应放大）。
   final Duration baseDuration;
 
@@ -15,6 +20,8 @@ class MarqueeText extends StatefulWidget {
     this.text, {
     super.key,
     this.style,
+    this.content,
+    this.measureSpan,
     this.textAlign = TextAlign.center,
     this.baseDuration = const Duration(milliseconds: 6000),
   });
@@ -27,6 +34,7 @@ class _MarqueeTextState extends State<MarqueeText>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
   bool _running = true;
+  bool _pressed = false;
 
   @override
   void initState() {
@@ -38,6 +46,8 @@ class _MarqueeTextState extends State<MarqueeText>
   void didUpdateWidget(covariant MarqueeText old) {
     super.didUpdateWidget(old);
     if (widget.text != old.text) {
+      _pressed = false;
+      _running = true;
       _ctrl
         ..stop()
         ..reset();
@@ -51,7 +61,7 @@ class _MarqueeTextState extends State<MarqueeText>
   }
 
   void _startIfNeeded(double overflow) {
-    if (overflow > 0.5 && _running && !_ctrl.isAnimating) {
+    if (overflow > 0.5 && _running && !_pressed && !_ctrl.isAnimating) {
       final ratio = (overflow + _gap) / 200;
       _ctrl.duration = widget.baseDuration * ratio.clamp(1.0, 4.0);
       _ctrl.repeat(reverse: true);
@@ -67,24 +77,29 @@ class _MarqueeTextState extends State<MarqueeText>
     final tickerEnabled = TickerMode.valuesOf(context).enabled;
     return LayoutBuilder(builder: (context, constraints) {
       final tp = TextPainter(
-        text: TextSpan(text: widget.text, style: widget.style),
+        text: widget.measureSpan ??
+            TextSpan(text: widget.text, style: widget.style),
         textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
         maxLines: 1,
       )..layout();
       final maxW = constraints.maxWidth;
       final overflow = tp.width - maxW;
+      final height = tp.height;
+      tp.dispose();
 
       if (overflow <= 0.5) {
         _ctrl
           ..stop()
           ..value = 0;
-        return Text(
-          widget.text,
-          style: widget.style,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: widget.textAlign,
-        );
+        return widget.content ??
+            Text(
+              widget.text,
+              style: widget.style,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: widget.textAlign,
+            );
       }
 
       if (tickerEnabled) {
@@ -93,47 +108,52 @@ class _MarqueeTextState extends State<MarqueeText>
         _ctrl.stop();
       }
 
-      return ClipRect(
-        child: GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: () {
-            setState(() {
-              _running = !_running;
-              if (_running) {
-                _startIfNeeded(overflow);
-              } else {
-                _ctrl.stop();
-              }
-            });
+      return Listener(
+          onPointerDown: (_) {
+            _pressed = true;
+            _ctrl.stop();
           },
-          child: AnimatedBuilder(
-            animation: _ctrl,
-            builder: (context, _) {
-              final shift = -(overflow + _gap) * _ctrl.value;
-              return SizedBox(
-                height: tp.height,
-                child: Stack(
-                  children: [
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      child: Transform.translate(
-                        offset: Offset(shift, 0),
-                        child: Text(
-                          widget.text,
-                          style: widget.style,
-                          maxLines: 1,
-                          softWrap: false,
+          onPointerUp: (_) => setState(() => _pressed = false),
+          onPointerCancel: (_) => setState(() => _pressed = false),
+          child: ClipRect(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: () {
+                setState(() {
+                  _running = !_running;
+                  if (_running) {
+                    _startIfNeeded(overflow);
+                  } else {
+                    _ctrl.stop();
+                  }
+                });
+              },
+              child: AnimatedBuilder(
+                animation: _ctrl,
+                child: widget.content ??
+                    Text(widget.text,
+                        style: widget.style, maxLines: 1, softWrap: false),
+                builder: (context, child) {
+                  final shift = -(overflow + _gap) * _ctrl.value;
+                  return SizedBox(
+                    height: height,
+                    child: Stack(
+                      children: [
+                        Positioned(
+                          left: 0,
+                          top: 0,
+                          child: Transform.translate(
+                            offset: Offset(shift, 0),
+                            child: child,
+                          ),
                         ),
-                      ),
+                      ],
                     ),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-      );
+                  );
+                },
+              ),
+            ),
+          ));
     });
   }
 }

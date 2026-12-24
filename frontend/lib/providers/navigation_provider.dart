@@ -170,6 +170,28 @@ class NavigationProvider extends ChangeNotifier {
   /// 内容栈（底 → 顶）：设置 / 歌单 / 源内目录 / 专辑·歌手 / 歌曲信息。
   final List<ContentRoute> _content = <ContentRoute>[];
 
+  // 从播放页进入的详情临时叠在原内容上，不替换底层歌单/目录或分栏选中项。
+  ContentRoute? _playerDetail;
+  int get _playerDetailStart => _playerDetail == null
+      ? _content.length
+      : _content.indexOf(_playerDetail!);
+  bool isPlayerDetail(int index) => index >= _playerDetailStart;
+
+  void openPlayerDetail(ContentRoute route) {
+    assert(route.family == ContentFamily.albumArtist);
+    _discardPlayerDetails();
+    _playerDetail = route;
+    _content.add(route);
+    _playerView = false;
+    _notifyContent();
+  }
+
+  void _discardPlayerDetails() {
+    if (_playerDetail == null) return;
+    _content.removeRange(_playerDetailStart, _content.length);
+    _playerDetail = null;
+  }
+
   /// 内容栈版本号：任何进/出栈或同层替换时 +1，供内容区最小字段订阅。
   int _contentRevision = 0;
 
@@ -268,7 +290,7 @@ class NavigationProvider extends ChangeNotifier {
 
   /// 专辑/歌手详情层（内容栈里的子集；供分栏右栏/高亮使用）。
   List<ContentRoute> get details => [
-        for (final route in _content)
+        for (final route in _content.take(_playerDetailStart))
           if (route is AlbumDetailRoute || route is ArtistDetailRoute) route,
       ];
 
@@ -326,7 +348,10 @@ class NavigationProvider extends ChangeNotifier {
       final encoded = jsonEncode({
         'v': _stateVersion,
         'section': _section.name,
-        'routes': [for (final route in _content) _routeToJson(route)],
+        'routes': [
+          for (final route in _content.take(_playerDetailStart))
+            _routeToJson(route)
+        ],
       });
       if (encoded == _lastPersistedState) return;
       _lastPersistedState = encoded;
@@ -501,13 +526,23 @@ class NavigationProvider extends ChangeNotifier {
       return;
     }
     _content.removeLast();
+    if (identical(top, _playerDetail)) {
+      _playerDetail = null;
+      // PageView 保活，沿用原来的歌词/播放子页，不发送复位请求。
+      _playerView = true;
+      _notifyContent();
+      return;
+    }
     if (top is SettingsRoute) settingsInView.value = null;
-    if (!keepSearch && top.clearsSearchOnPop) _clearSearchForDetail();
+    if (_playerDetail == null && !keepSearch && top.clearsSearchOnPop) {
+      _clearSearchForDetail();
+    }
     _notifyContent();
   }
 
   /// 切换顶级分组：清空内容栈（含设置/工具页），保留分组间搜索词语义。
   void select(NavSection s) {
+    _playerDetail = null;
     final hadDetail = _content.any((route) =>
         route is! SettingsRoute &&
         route is! LibraryInfoRoute &&
@@ -524,6 +559,7 @@ class NavigationProvider extends ChangeNotifier {
 
   /// 进入播放源内部（文件夹式导航的源根）。
   void enterSource(String key, {bool keepSearch = false}) {
+    _discardPlayerDetails();
     _playerView = false;
     if (!keepSearch) _clearSearchForDetail();
     _content.removeWhere((route) =>
@@ -580,6 +616,7 @@ class NavigationProvider extends ChangeNotifier {
 
   /// 进入歌单详情（整页子视图 / 分栏右栏）。
   void enterPlaylist(int id, {bool keepSearch = false}) {
+    _discardPlayerDetails();
     _playerView = false;
     if (!keepSearch) _clearSearchForDetail();
     _content.removeWhere((route) =>
@@ -605,8 +642,11 @@ class NavigationProvider extends ChangeNotifier {
   void enterAlbum(Album album, List<Song> songs,
       {bool keepSearch = false, bool root = false}) {
     _playerView = false;
-    _content.removeWhere((route) =>
-        route.family != null && route.family != ContentFamily.albumArtist);
+    if (root) _discardPlayerDetails();
+    if (_playerDetail == null) {
+      _content.removeWhere((route) =>
+          route.family != null && route.family != ContentFamily.albumArtist);
+    }
     if (root) {
       _content.removeWhere(
           (route) => route is AlbumDetailRoute || route is ArtistDetailRoute);
@@ -617,7 +657,7 @@ class NavigationProvider extends ChangeNotifier {
         top.album.groupKey == album.groupKey) {
       return;
     }
-    if (!keepSearch) _clearSearchForDetail();
+    if (_playerDetail == null && !keepSearch) _clearSearchForDetail();
     _content.add(AlbumDetailRoute(album, songs));
     _notifyContent();
   }
@@ -628,15 +668,19 @@ class NavigationProvider extends ChangeNotifier {
   void enterArtist(Artist artist, List<Song> songs,
       {bool keepSearch = false, bool root = false}) {
     _playerView = false;
-    _content.removeWhere((route) =>
-        route.family != null && route.family != ContentFamily.albumArtist);
+    if (root) _discardPlayerDetails();
+    if (_playerDetail == null) {
+      _content.removeWhere((route) =>
+          route.family != null && route.family != ContentFamily.albumArtist);
+    }
     if (root) {
       _content.removeWhere(
           (route) => route is AlbumDetailRoute || route is ArtistDetailRoute);
     } else {
       final key = artist.identityKey ?? artist.name;
       var index = -1;
-      for (var i = _content.length - 1; i >= 0; i--) {
+      final start = _playerDetail == null ? 0 : _playerDetailStart;
+      for (var i = _content.length - 1; i >= start; i--) {
         final route = _content[i];
         if (route is ArtistDetailRoute &&
             (route.artist.identityKey ?? route.artist.name) == key) {
@@ -646,19 +690,20 @@ class NavigationProvider extends ChangeNotifier {
       }
       if (index >= 0) {
         if (index == _content.length - 1) return;
-        if (!keepSearch) _clearSearchForDetail();
+        if (_playerDetail == null && !keepSearch) _clearSearchForDetail();
         _content.removeRange(index + 1, _content.length);
         _notifyContent();
         return;
       }
     }
-    if (!keepSearch) _clearSearchForDetail();
+    if (_playerDetail == null && !keepSearch) _clearSearchForDetail();
     _content.add(ArtistDetailRoute(artist, songs));
     _notifyContent();
   }
 
   /// 列表视图切到卡片时关闭当前分栏详情（歌单/源内/专辑/歌手），保留全局层。
   void closeSplitDetail({bool keepSearch = true}) {
+    _playerDetail = null;
     final hasDetail = _content.any((route) => route.family != null);
     if (!hasDetail) return;
     _content.removeWhere((route) => route.family != null);
@@ -670,9 +715,7 @@ class NavigationProvider extends ChangeNotifier {
   void exitDetail({bool keepSearch = false}) {
     final top = contentTop;
     if (top is! AlbumDetailRoute && top is! ArtistDetailRoute) return;
-    _content.removeLast();
-    if (!keepSearch) _clearSearchForDetail();
-    _notifyContent();
+    _popContent(keepSearch: keepSearch);
   }
 
   /// 打开设置分区：同分区替换，其他情况压在内容栈顶。
@@ -741,9 +784,12 @@ class NavigationProvider extends ChangeNotifier {
   /// 首页是根：打开首页不弹内容栈、不关设置；关掉首页后原内容原样还在。
   void openPlayer() {
     perfLog('player.open intent');
+    final temporary = _playerDetail != null;
+    _discardPlayerDetails();
     _playerView = true;
     _homeBand = homePlayerBand;
     homeBandRequests.value++;
+    if (temporary) return _notifyContent();
     notifyListeners();
   }
 

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../data/sources/music_source.dart';
 import '../data/local/local_index.dart';
+import '../data/local/artist_names.dart';
 import '../data/local/song_weight_store.dart';
 import '../models/song.dart';
 import '../models/album.dart';
@@ -33,6 +34,7 @@ class LibraryProvider extends ChangeNotifier {
   List<Song> songs = [];
   List<Album> albums = [];
   List<Artist> artists = [];
+  ArtistDirectory directory = const ArtistDirectory();
   bool loading = false;
   String? error;
 
@@ -127,6 +129,7 @@ class LibraryProvider extends ChangeNotifier {
       songs = snap.songs;
       albums = snap.albums;
       artists = snap.artists;
+      directory = snap.directory;
       notifyListeners();
       perfLog('library.refreshDirect', 'bg=${bgMs}ms n=${snap.songs.length}');
     });
@@ -237,6 +240,7 @@ class LibraryProvider extends ChangeNotifier {
         songs = snap.songs;
         albums = snap.albums;
         artists = snap.artists;
+        directory = snap.directory;
       }
       _lastQuery = query;
     }
@@ -301,11 +305,20 @@ class LibraryProvider extends ChangeNotifier {
     }
     final snapshot = songs;
     final hits = <Song>[];
+    bool hasCredit(String? raw) =>
+        raw != null &&
+        raw.contains(artist.name) &&
+        artistCollabCanonicals(raw).any((part) => part.$1 == artist.name);
     for (var start = 0; start < snapshot.length; start += _songScanChunk) {
       final end = math.min(start + _songScanChunk, snapshot.length);
       for (var i = start; i < end; i++) {
         final s = snapshot[i];
-        if (_blank(s.artist, 'Unknown') == artist.name) hits.add(s);
+        // 无身份映射时也能从合作署名、仅有专辑歌手的标签进入本地曲目。
+        if (_blank(s.artist, 'Unknown') == artist.name ||
+            hasCredit(s.artist) ||
+            hasCredit(s.albumArtist)) {
+          hits.add(s);
+        }
       }
       if (end < snapshot.length) await yieldToEventLoop();
     }
@@ -341,7 +354,9 @@ class LibraryProvider extends ChangeNotifier {
     perfPhase('library.recomputeGroups.albums'); // TEMP-PROBE
     albums = await runOffThread(() => Album.fromSongs(current));
     perfPhase('library.recomputeGroups.artists'); // TEMP-PROBE
-    artists = await m.artistGroupsInBackground(query: _lastQuery);
+    final snapshot = await m.artistGroupsInBackground(query: _lastQuery);
+    artists = snapshot.artists;
+    directory = snapshot.directory;
   }
 
   /// 歌手身份解析结果变化后（无需重扫歌曲）刷新歌手分组。
@@ -352,11 +367,15 @@ class LibraryProvider extends ChangeNotifier {
       final token = ++_artistsToken;
       final m = _directManager;
       final current = songs;
-      final list = m == null
-          ? await runOffThread(() => Artist.fromSongs(current))
+      final snapshot = m == null
+          ? await runOffThread(() => (
+                artists: Artist.fromSongs(current),
+                directory: const ArtistDirectory()
+              ))
           : await m.artistGroupsInBackground(query: _lastQuery);
       if (token == _artistsToken) {
-        artists = list;
+        artists = snapshot.artists;
+        directory = snapshot.directory;
         notifyListeners();
       }
     });

@@ -26,6 +26,6 @@ String formatSongTitle(Song s, SongTitleFormat format) {
   };
 }
 
-/// 从设置的当前值格式化（无 settings 时按默认「歌手 - 歌名」）。
+/// 从设置的当前值格式化（无 settings 时按默认「歌名」）。
 String formatSongTitleWith(Song s, AppSettings? settings) =>
-    formatSongTitle(s, settings?.songTitleFormat ?? SongTitleFormat.artistTitle);
+    formatSongTitle(s, settings?.songTitleFormat ?? SongTitleFormat.titleOnly);

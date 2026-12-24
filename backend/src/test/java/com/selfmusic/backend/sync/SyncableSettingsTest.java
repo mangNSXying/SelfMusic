@@ -61,6 +61,8 @@ class SyncableSettingsTest {
                 "artist_resolve_auto",
                 "fallback_auto_repair",
                 "song_title_format",
+                "song_artist_format",
+                "artist_display_mode",
                 "zh_variant",
                 "player_transition",
                 "player_show_weight",

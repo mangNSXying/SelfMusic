@@ -176,12 +176,15 @@ class _ArtistSongsViewState extends State<ArtistSongsView> {
         loading: _loading,
       ),
       // 「重新解析」放歌手详情页右下角：只重拉这一位（含成员展开）。
-      fab: CornerAddButton(
-        icon: Icons.sync_alt,
-        label: '重新解析',
-        tooltip: '重新解析 ${zhDisplay(widget.artist.name)}',
-        onPressed: () => _forceReParse(context),
-      ),
+      fab: widget.artist.identityKey == null &&
+              widget.artist.canonicalKey == null
+          ? const SizedBox.shrink()
+          : CornerAddButton(
+              icon: Icons.sync_alt,
+              label: '重新解析',
+              tooltip: '重新解析 ${zhDisplay(widget.artist.name)}',
+              onPressed: () => _forceReParse(context),
+            ),
     );
   }
 

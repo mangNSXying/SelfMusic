@@ -27,6 +27,7 @@ import 'section_title.dart' show secondaryTextStyle;
 import 'selection_badge.dart';
 import 'selection_bar.dart';
 import 'song_row_view.dart';
+import 'song_display.dart';
 import 'song_table.dart';
 import 'song_tile.dart';
 import 'sort_menu_button.dart';
@@ -724,6 +725,7 @@ class _SongCollectionViewState extends State<SongCollectionView> {
         _selEpoch,
       ),
       displaySongs.length,
+      display: watchSongDisplay(context, settings),
       onWarm: () => direct.weight.warmMetaOf(displaySongs),
     );
 
@@ -1224,6 +1226,7 @@ class _SongCollectionViewState extends State<SongCollectionView> {
         return SongRowView.of(
           song: s,
           titleFormat: direct.settings.songTitleFormat,
+          display: _rowCache.display,
           sourceName: src?.name ?? direct.sourceByKey(s.sourceKey)?.name,
           playing: si == currentIdx,
           selected: _sel.contains(key),

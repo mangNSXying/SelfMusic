@@ -9,6 +9,7 @@ import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
 import 'row_list.dart';
 import 'song_row_view.dart';
+import 'song_display.dart';
 import 'song_table.dart';
 import 'song_tile.dart';
 import 'table_columns.dart';
@@ -186,6 +187,7 @@ class _SongTableSliverListState extends State<SongTableSliverList> {
         currentKey,
       ),
       widget.songs.length,
+      display: watchSongDisplay(context, direct.settings),
       onWarm: () => direct.weight.warmMetaOf(widget.songs),
     );
     return SliverSongTable(
@@ -215,6 +217,7 @@ class _SongTableSliverListState extends State<SongTableSliverList> {
             return SongRowView.of(
               song: song,
               titleFormat: direct.settings.songTitleFormat,
+              display: _rows.display,
               sourceName: src?.name ?? direct.sourceByKey(song.sourceKey)?.name,
               playing: playing,
               favorite: meta.favorite,

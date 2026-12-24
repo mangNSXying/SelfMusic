@@ -75,6 +75,15 @@ class LocalIndex {
   /// 等待写隔离中排队写全部落库（退出前、导出等需要持久一致性的时点）。
   Future<void> flushWrites() => _writer!.flush();
 
+  /// 需要立即删除或替换索引文件时，先等写隔离显式释放 SQLite 句柄。
+  Future<void> closeAndWait() async {
+    final writer = _writer;
+    _writer = null;
+    _db?.dispose();
+    _db = null;
+    await writer?.close();
+  }
+
   void close() {
     // 写隔离火速回收（未落库排队写丢弃，调用方负责先 flush）。
     _writer?.dispose();
@@ -3038,8 +3047,7 @@ class LocalIndex {
   /// 启动/刷新用后台快照：在后台 isolate 里一次完成「歌曲查询 + 专辑分组 +
   /// 歌手分组」，UI isolate 只接收模型列表。主连接的同步小查询（详情页/源浏览）
   /// 不受影响；只有全量读这类大活走这里。
-  Future<({List<Song> songs, List<Album> albums, List<Artist> artists})>
-      librarySnapshotInBackground({
+  Future<LibrarySnapshot> librarySnapshotInBackground({
     required List<String> sourceKeys,
     String? query,
     CollectionSort? artistSort,
@@ -3052,6 +3060,7 @@ class LocalIndex {
         songs: const <Song>[],
         albums: const <Album>[],
         artists: const <Artist>[],
+        directory: const ArtistDirectory(),
       ));
     }
     perfPhase('index.snapshot'); // TEMP-PROBE
@@ -3107,10 +3116,13 @@ class LocalIndex {
             progressOf: progressOf,
             countersOf: countersOf);
         perfPhase('index.snapshot.artistGroups'); // TEMP-PROBE
+        final directory = ArtistDirectory.read(db);
         return (
           songs: songs,
           albums: albums,
+          directory: directory,
           artists: artistGroupsOf(db,
+              directory: directory,
               query: query,
               sort: artistSort,
               minDurationSec: minDurationSec,
@@ -3123,24 +3135,32 @@ class LocalIndex {
   }
 
   /// 只重算歌手分组（身份解析完成后逐批刷新用），同样在后台 isolate。
-  Future<List<Artist>> artistGroupsInBackground({
+  Future<ArtistSnapshot> artistGroupsInBackground({
     String? query,
     CollectionSort? sort,
     int minDurationSec = 0,
     int minSizeBytes = 0,
   }) {
     final path = _dbPath;
-    if (path == null) return Future.value(const <Artist>[]);
+    if (path == null) {
+      return Future.value(
+          (artists: const <Artist>[], directory: const ArtistDirectory()));
+    }
     perfPhase('index.artistGroupsInBackground'); // TEMP-PROBE
     return runOffThread(() {
       final db = openIsolateDatabase(path);
       try {
         perfPhase('index.artistGroupsInBackground.build'); // TEMP-PROBE
-        return artistGroupsOf(db,
-            query: query,
-            sort: sort,
-            minDurationSec: minDurationSec,
-            minSizeBytes: minSizeBytes);
+        final directory = ArtistDirectory.read(db);
+        return (
+          directory: directory,
+          artists: artistGroupsOf(db,
+              directory: directory,
+              query: query,
+              sort: sort,
+              minDurationSec: minDurationSec,
+              minSizeBytes: minSizeBytes)
+        );
       } finally {
         db.dispose();
       }
@@ -4222,6 +4242,82 @@ List<Song> queryAllSongs(
   return out;
 }
 
+typedef LibrarySnapshot = ({
+  List<Song> songs,
+  List<Album> albums,
+  List<Artist> artists,
+  ArtistDirectory directory
+});
+typedef ArtistSnapshot = ({List<Artist> artists, ArtistDirectory directory});
+
+/// 随曲库快照在后台构建。保留歌手页展开后不再列出的组合、角色及别名；
+/// 列表滚动时只按署名查内存，不对每首歌查库或提前构造整库富文本。
+class ArtistDirectory {
+  final Map<String, Artist> byKey;
+  final Map<String, String> keys;
+  final Map<String, String> types;
+  final Map<String, List<String>> children;
+
+  const ArtistDirectory(
+      {this.byKey = const {},
+      this.keys = const {},
+      this.types = const {},
+      this.children = const {}});
+
+  factory ArtistDirectory.read(Database db) {
+    final artists = <String, Artist>{};
+    final types = <String, String>{};
+    final names = <String, String?>{};
+    void remember(String name, String key) {
+      if (name.isEmpty) return;
+      names.update(name, (old) => old == key ? key : null, ifAbsent: () => key);
+    }
+
+    for (final r in db.select(
+        'SELECT artist_key, canonical_key, display_name, names, type, status, mbid FROM artists')) {
+      final key = r['artist_key'] as String;
+      final name = r['display_name'] as String;
+      types[key] = r['type'] as String;
+      artists[key] = Artist(
+          name: name,
+          songCount: 0,
+          albumCount: 0,
+          identityKey: key,
+          canonicalKey: r['canonical_key'] as String,
+          status: r['status'] as String,
+          mbid: r['mbid'] as String?);
+      // 专辑歌手可能只在别名里出现。仅匹配唯一身份，显式绑定优先。
+      remember(name, key);
+      if (r['status'] == 'resolved') {
+        for (final alias in sql_util.jsonMapList(r['names'])) {
+          if (alias['name'] case final String value) remember(value.trim(), key);
+        }
+      }
+    }
+    final keys = <String, String>{
+      for (final e in names.entries)
+        if (e.value != null) e.key: e.value!,
+      for (final r
+          in db.select('SELECT canonical_key, artist_key FROM artist_canon'))
+        r['canonical_key'] as String: r['artist_key'] as String,
+    };
+    final children = <String, List<String>>{};
+    for (final r
+        in db.select('SELECT parent_key, member_key FROM artist_member')) {
+      (children[r['parent_key'] as String] ??= [])
+          .add(r['member_key'] as String);
+    }
+    return ArtistDirectory(
+        byKey: artists, keys: keys, types: types, children: children);
+  }
+
+  Artist? lookup(String name) => byKey[keys[name]];
+  List<Artist> people(String key) => [
+        for (final k in personsUnder(key, children, types))
+          if (byKey[k] case final a?) a,
+      ];
+}
+
 /// 数据库行 → 身份模型。
 ArtistRow artistRowFrom(Row r) => ArtistRow(
       artistKey: r['artist_key'] as String,
@@ -4547,6 +4643,7 @@ Map<String, CollectionStats> identityDisplayMediansOf(Database db,
 /// 歌曲归属反向继承——计数由 [identityDisplayStatsOf] 沿祖先合并。
 List<Artist> identityArtistGroupsOf(
   Database db, {
+  ArtistDirectory? directory,
   String? query,
   CollectionSort? sort,
   int minDurationSec = 0,
@@ -4556,16 +4653,7 @@ List<Artist> identityArtistGroupsOf(
   final like = q.isEmpty ? '%' : '%$q%';
   final ignore = ignoreFilterSql(minDurationSec, minSizeBytes);
 
-  final types = <String, String>{};
-  for (final r in db.select('SELECT artist_key, type FROM artists')) {
-    types[r['artist_key'] as String] = (r['type'] as String?) ?? 'person';
-  }
-  final children = <String, List<String>>{};
-  for (final r
-      in db.select('SELECT parent_key, member_key FROM artist_member')) {
-    (children[r['parent_key'] as String] ??= <String>[])
-        .add(r['member_key'] as String);
-  }
+  directory ??= ArtistDirectory.read(db);
   final owners = <String>[
     for (final r in db.select(
         "SELECT DISTINCT artist_key FROM artist_song_map WHERE role='main'"))
@@ -4579,7 +4667,7 @@ List<Artist> identityArtistGroupsOf(
   // 不会少算。这里只让 personsUnder 内部按 artist_key 去重（防环），不再全局去重。
   final pairs = <List<String>>[];
   for (final o in owners) {
-    final display = personsUnder(o, children, types);
+    final display = personsUnder(o, directory.children, directory.types);
     for (final d in (display.isEmpty ? <String>[o] : display)) {
       pairs.add([d, o]);
     }
@@ -4596,16 +4684,17 @@ List<Artist> identityArtistGroupsOf(
 
   // 展示集合：pairs 里的 display 身份去重后按名字 LIKE 过滤；无歌（或全被忽略
   // 规则过滤）的身份不展示。
-  final displayRows = <String, ArtistRow>{};
-  for (final r
-      in db.select('SELECT * FROM artists WHERE display_name LIKE ?', [like])) {
-    final a = artistRowFrom(r);
-    displayRows[a.artistKey] = a;
-  }
-  final displays = <String, ArtistRow>{};
+  final matching = q.isEmpty
+      ? null
+      : db
+          .select('SELECT artist_key FROM artists WHERE display_name LIKE ?',
+              [like])
+          .map((r) => r['artist_key'] as String)
+          .toSet();
+  final displays = <String, Artist>{};
   for (final p in pairs) {
-    if (!stats.containsKey(p[0])) continue;
-    final a = displayRows[p[0]];
+    if (!stats.containsKey(p[0]) || matching?.contains(p[0]) == false) continue;
+    final a = directory.byKey[p[0]];
     if (a == null) continue;
     displays.putIfAbsent(p[0], () => a);
   }
@@ -4633,7 +4722,7 @@ List<Artist> identityArtistGroupsOf(
   final list = <Artist>[
     for (final e in displays.entries)
       Artist(
-        name: e.value.displayName,
+        name: e.value.name,
         songCount: stats[e.key]!.songs,
         albumCount: stats[e.key]!.albums,
         coverPath: covers[e.key],
@@ -4760,6 +4849,7 @@ List<Artist> identityFallbackGroupsOf(Database db,
 /// [LocalIndex.identityArtistGroups] + [LocalIndex.identityFallbackGroups] 一致）。
 List<Artist> artistGroupsOf(
   Database db, {
+  ArtistDirectory? directory,
   String? query,
   CollectionSort? sort,
   int minDurationSec = 0,
@@ -4767,6 +4857,7 @@ List<Artist> artistGroupsOf(
 }) =>
     [
       ...identityArtistGroupsOf(db,
+          directory: directory,
           query: query,
           sort: sort,
           minDurationSec: minDurationSec,

@@ -240,6 +240,35 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
               ),
             ),
             _anchor(
+              '歌手格式',
+              SettingsTile.value(
+                title: '歌手格式',
+                description: '列表与播放页的歌手与专辑排列方式',
+                value: _settings.songArtistFormat.label,
+                onTap: () => _pickSongDisplay<SongArtistFormat>(context,
+                    title: '歌手格式',
+                    values: SongArtistFormat.values,
+                    current: _settings.songArtistFormat,
+                    labelOf: (v) => v.label,
+                    save: (v) => _settings.songArtistFormat = v),
+              ),
+            ),
+            _anchor(
+              '歌手显示方式',
+              SettingsTile.value(
+                title: '歌手显示方式',
+                description: '合作歌手、组合、角色与配音演员的显示方式',
+                value: _settings.artistDisplayMode.label,
+                onTap: () => _pickSongDisplay<ArtistDisplayMode>(context,
+                    title: '歌手显示方式',
+                    values: ArtistDisplayMode.values,
+                    current: _settings.artistDisplayMode,
+                    labelOf: (v) => v.label,
+                    hintOf: (v) => v.hint,
+                    save: (v) => _settings.artistDisplayMode = v),
+              ),
+            ),
+            _anchor(
               '简繁转换',
               SettingsTile(
                 title: '简繁转换',
@@ -571,17 +600,33 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
     setState(() {});
   }
 
-  /// 标题显示格式选择（从 设置>歌曲 迁入 设置>界面，改进.txt UI4）。
-  Future<void> _pickTitleFormat(BuildContext context) async {
-    final chosen = await showSingleChoiceDialog<SongTitleFormat>(
+  Future<void> _pickTitleFormat(BuildContext context) =>
+      _pickSongDisplay<SongTitleFormat>(context,
+          title: '标题显示格式',
+          values: SongTitleFormat.values,
+          current: _settings.songTitleFormat,
+          labelOf: (f) => f.label,
+          save: (v) => _settings.songTitleFormat = v);
+
+  Future<void> _pickSongDisplay<T>(
+    BuildContext context, {
+    required String title,
+    required List<T> values,
+    required T current,
+    required String Function(T) labelOf,
+    String Function(T)? hintOf,
+    required ValueChanged<T> save,
+  }) async {
+    final chosen = await showSingleChoiceDialog<T>(
       context: context,
-      title: '标题显示格式',
-      values: SongTitleFormat.values,
-      current: _settings.songTitleFormat,
-      labelOf: (f) => f.label,
+      title: title,
+      values: values,
+      current: current,
+      labelOf: labelOf,
+      hintOf: hintOf,
     );
-    if (chosen == null || !context.mounted) return;
-    setState(() => _settings.songTitleFormat = chosen);
+    if (chosen == null || chosen == current || !context.mounted) return;
+    setState(() => save(chosen));
     // 设置写入后通知全局重建（AppSettings 非 ChangeNotifier）。
     context.read<DirectSourceManager>().refresh();
   }

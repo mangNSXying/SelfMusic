@@ -37,7 +37,9 @@ void main() {
     expect(s.viewModeSources, CollectionViewMode.card);
     expect(s.viewModeAlbums, CollectionViewMode.card);
     expect(s.viewModeArtists, CollectionViewMode.card);
-    expect(s.songTitleFormat, SongTitleFormat.artistTitle);
+    expect(s.songTitleFormat, SongTitleFormat.titleOnly);
+    expect(s.songArtistFormat, SongArtistFormat.artistAlbum);
+    expect(s.artistDisplayMode, ArtistDisplayMode.smart);
     // 网络与安全开关默认关（settings.md §3.3）。
     expect(s.allowInsecureHttp, isFalse);
     expect(s.allowSelfSigned, isFalse);
@@ -47,6 +49,8 @@ void main() {
     s.viewModePlaylists = CollectionViewMode.card;
     s.viewModeAlbums = CollectionViewMode.list;
     s.songTitleFormat = SongTitleFormat.titleArtist;
+    s.songArtistFormat = SongArtistFormat.albumArtist;
+    s.artistDisplayMode = ArtistDisplayMode.split;
     s.allowInsecureHttp = true;
     s.allowSelfSigned = true;
     s.longPressCollapseGroups = true;
@@ -57,6 +61,8 @@ void main() {
     expect(s2.viewModeAlbums, CollectionViewMode.list);
     expect(s2.viewModeArtists, CollectionViewMode.card);
     expect(s2.songTitleFormat, SongTitleFormat.titleArtist);
+    expect(s2.songArtistFormat, SongArtistFormat.albumArtist);
+    expect(s2.artistDisplayMode, ArtistDisplayMode.split);
     expect(s2.allowInsecureHttp, isTrue);
     expect(s2.allowSelfSigned, isTrue);
     expect(s2.longPressCollapseGroups, isTrue);
@@ -74,8 +80,8 @@ void main() {
       expect(AppSettings.knownKeys, contains(k));
     }
 
-    index.close();
-    dir.deleteSync(recursive: true);
+    await index.closeAndWait();
+    await dir.delete(recursive: true);
   });
 
   test('源页目录树展开状态：默认空、按集合持久化并 URI 编码', () async {
@@ -96,8 +102,8 @@ void main() {
     s.setFolderExpanded('source:test', {});
     expect(AppSettings(index).folderExpanded('source:test'), isEmpty);
 
-    index.close();
-    dir.deleteSync(recursive: true);
+    await index.closeAndWait();
+    await dir.delete(recursive: true);
   });
 
   test('日志导出时长：默认 1、钳制 1~30、持久化并随设置导出', () async {
@@ -121,7 +127,7 @@ void main() {
 
     expect(AppSettings.knownKeys, contains(AppSettings.kLogExportMinutes));
 
-    index.close();
-    dir.deleteSync(recursive: true);
+    await index.closeAndWait();
+    await dir.delete(recursive: true);
   });
 }

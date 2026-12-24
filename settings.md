@@ -37,7 +37,7 @@
 
 | 分区 | 键 | 当前状态 | 内容与规划 |
 |------|----|---------|-----------|
-| 界面 | `appearance` | ✅ 已实现 | 主题（明暗 / 强调色 / 背景色 / 恢复默认）/ 文字（自定义字体、歌词行数，§3.7）/ 显示（标题格式、简繁转换、播放页显示权重、歌词页显示封面、播放页控件隐藏）/ 动效（切换动画）/ 交互（长按组头 / 震动反馈，§3.8） |
+| 界面 | `appearance` | ✅ 已实现 | 主题（明暗 / 强调色 / 背景色 / 恢复默认）/ 文字（自定义字体、歌词行数，§3.7）/ 显示（标题格式、歌手格式、歌手显示方式、简繁转换、播放页显示权重、歌词页显示封面、播放页控件隐藏）/ 动效（切换动画）/ 交互（长按组头 / 震动反馈，§3.8） |
 | 播放 | `playback` | ✅ 已实现 | 播放行为（默认模式 / 断点续播 / 预载下一首 / 定时行为 / 歌词追焦 / 屏幕常亮 + 限定蓝牙）/ 随机权重（加权随机、次数冷却、曲数冷却、时长削弱、权重曲线）/ 音效（淡入淡出、应用音量、均衡器）/ 播放保护（焦点自动暂停、静音暂停、断连暂停）（§3.2） |
 | 歌曲 | `songs` | ✅ 已实现 | 扫描过滤（时长/大小过滤、仅 Wi-Fi、扫描间隔，**已入库歌曲即时生效**）/ 元数据（歌词与封面来源、保存方式、歌词目录、歌手解析）/ 播放源（备用源同步）（§3.4） |
 | 存储 | `storage` | ✅ 已实现 | 离线缓存（收藏自动缓存）/ 缓存容量（自定义 / 跟随服务端，§3.3）/ 缓存位置（目录展示与迁移）/ 封面缓存（压缩画质、清理缩略图）/ 备份与迁移（设置 / 歌单导出导入、本机备份，§3.5） |
@@ -156,7 +156,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 |------|--------|
 | 播放偏好 | `play_mode_default`、`resume_on_startup`、`preload_next`、`sleep_play_through_default`、`sleep_default_duration_minutes`、`sleep_default_count`、`lyric_focus_idle_sec`、`weighted_random_enabled`、`weighted_draw_cooldown`、`weighted_count_cooldown_ratio`、`curve_weight_enabled`、`curve_weight_points`、`curve_weight_max_sec`、`curve_weight_segments`、`unplayed_weight_boost`、`fade_enabled`、`fade_duration_ms` |
 | 媒体库规则 | `scan_ignore_min_duration_sec`、`scan_ignore_min_size_bytes`、`online_meta_lyric_source`、`online_meta_cover_source`、`online_meta_save_mode`、`lyric_shift_step_ms`、`artist_resolve_auto`、`fallback_auto_repair` |
-| 界面偏好（v2，默认关） | `song_title_format`、`zh_variant`、`player_transition`、`player_show_weight`、`lyrics_show_cover`、`lyric_show_translation`、`lyric_show_romaji`、`lyric_show_switch_button`、`lyric_show_per_char`、`player_auto_hide_idle_sec`、`long_press_collapse_groups` |
+| 界面偏好（v2，默认关） | `song_title_format`、`song_artist_format`、`artist_display_mode`、`zh_variant`、`player_transition`、`player_show_weight`、`lyrics_show_cover`、`lyric_show_translation`、`lyric_show_romaji`、`lyric_show_switch_button`、`lyric_show_per_char`、`player_auto_hide_idle_sec`、`long_press_collapse_groups` |
 | 主题外观（v2，默认关） | `theme_mode`、`theme_accent`、`theme_background`（自动背景=`''`） |
 
 **始终本机（不进入同步白名单）**：缓存容量/位置/收藏自动缓存/封面压缩、应用音量、均衡器、焦点/静音/断连暂停、屏幕常亮/限定蓝牙、歌词行数、界面字体/歌词目录、仅 Wi-Fi/扫描间隔、配对与网络凭据、HTTP/自签名、转码、通知栏/托盘、日志、快捷键、视图/排序/筛选/分组/列宽、导航状态、同步总开关/cursor/上次同步。
@@ -255,7 +255,9 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 歌词页显示罗马音 | `lyric_show_romaji` | `false`（关） | 设置 → 界面 → 显示：歌词页是否在译文下方再显示一行罗马音。数据来自网易源 `romalrc`，单独存 `song_lyrics.romaji` 列（**不进** LRC 正文，避免污染 sidecar/内嵌标签/鸿蒙系统歌词）；QQ 与 LRCLIB 无此数据 |
 | 歌词切换按钮 | `lyric_show_switch_button` | `true`（开） | 设置 → 界面 → 显示：歌词页（竖屏歌词页 + 横屏两套布局的歌词列）右下角是否显示「歌词/译文/罗马音」切换按钮。**双条件显示**：还需当前曲确有译文或罗马音可切——纯单语歌词下切换无可见差异，按钮自动隐藏。档位按实际数据裁剪：仅译文→两档、仅罗马音→两档、都有→三档（不含单独的「仅罗马音」档） |
 | 歌词逐字高亮 | `lyric_show_per_char` | `true`（开） | 设置 → 界面 → 显示：歌词页当前句按字逐个点亮。数据来源：网易 `yrc`、QQ QRC 解密，均转成 Enhanced LRC 存 `song_lyrics.tokens` 列（**不进** `content`——content 是 sidecar/内嵌/鸿蒙系统歌词的唯一来源，必须保持纯净标准 LRC）。无逐字数据的歌自动退化为整行高亮。词级段（如英文整词）按字符数均分时长近似到字级；文本与正文不一致时丢弃逐字（宁可退化也不出错） |
-| 标题格式 | `song_title_format` | `artistTitle`（歌手 - 歌名） | 设置 → 界面 → 显示：所有列表/播放页/队列的标题展示格式 |
+| 标题格式 | `song_title_format` | `titleOnly`（歌名） | 已保存的标题格式继续生效。表格有独立歌手列，标题保留歌名或文件名 |
+| 歌手格式 | `song_artist_format` | `artistAlbum`（歌手 · 专辑） | 播放页、歌词页顶部、迷你条及歌曲列表的副标题，可选专辑 · 歌手、歌手、专辑。不同的专辑歌手紧跟歌手，以较轻字重显示 |
+| 歌手显示方式 | `artist_display_mode` | `smart`（智能显示） | 智能显示保留组合，角色附带已确认的唯一配音演员；`split` 按歌手页展开成员；`original` 保留原始署名。专辑歌手保留组合名称 |
 | 简繁转换 | `zh_variant` | `original`（原文） | 设置 → 界面 → 显示：`original` 原文 / `simplified` 繁体元数据以简体显示 / `traditional` 简体元数据以繁体显示。**只影响展示**（歌曲/专辑/歌手/在线候选/播放页/歌词/通知栏），不写回数据库、歌单快照或音频标签；搜索按折叠后的字形匹配（简繁互搜），排序按转换后文字比较。内置 OpenCC 1.4.2 词库（约 1.15 MB）在启动后后台预热，不阻塞首帧；**搜索折叠与显示设置解耦**，默认「原文」模式下也加载并支持简繁互搜。加载失败时展示回退原文、SQL 搜索回退原字面。歌单名、播放源名、文件夹名与「修改信息」弹窗保持原文 |
 | 播放页控件隐藏 | `player_auto_hide_idle_sec` | `5` | 播放页（竖屏第 0 页 / 横屏整页）停留该秒数且无触摸时，自动淡出左上返回键与封面右上「更多」，**只隐藏入口**（封面/进度条/控制按钮常显）；任何触摸立即恢复并重新计时；数字滚轮可选 0~60 秒（步进 1，键盘 ↑/↓ 可调），`0`=不隐藏 |
 | 自定义字体（「文字」） | `custom_font_family` / `custom_font_file` / `custom_font_label` | 空（系统默认） | 设置 → 界面 → 文字：导入 TTF/OTF/TTC。**TTC 先选择字面**（集合内可能是 JP/SC/KR 等不同语言或字重），再提取为独立单字体文件复制到应用支持目录 `selfmusic/fonts/`；`FontLoader` 运行时注册并写入 `ThemeData.fontFamily`，**全局界面与歌词生效**；恢复系统字体会删除字体文件并清空三键。**设备本地**：三键不进 `knownKeys`，不随设置导出/同步；文件缺失/损坏自动回退系统字体；缺字由系统字体回退。播放页时间与来源/格式/时长的等宽显示仍保留 `monospace` |
@@ -324,7 +326,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 播放页「加入歌单」→「编辑歌单」（列全部播放列表，点按即加入/移出） | 客户端本地 | ✅ 已实现（其他入口仍为「加入歌单」） |
 | 播放列表/播放源/专辑/歌手 列表·卡片切换 | 客户端本地 | ✅ 已实现（`view_mode_*`，§3.4） |
 | 打开播放队列 / 歌单详情自动定位当前曲并强调色显示 | 客户端本地 | ✅ 已实现（按 sourceKey+sourceRef 判当前） |
-| 标题格式（文件名/歌名/歌手-歌名/歌名-歌手） | 客户端本地 | ✅ 已实现（§3.7 默认歌手-歌名） |
+| 标题格式、歌手格式、歌手显示方式 | 客户端本地，可同步界面偏好 | ✅ 已实现（§3.7 默认歌名、歌手 · 专辑、智能显示） |
 | `play_mode_default` / `resume_on_startup` / `player_show_weight` | 客户端本地，无后端依赖 | ✅ 已实现 |
 | 忽略音频过滤、仅 Wi-Fi 扫描 | 直连扫描体验 | ✅ 已实现 |
 | 缓存配置迁入「存储」+ `follow_server` 接线 + `PUT /admin/settings` | 阶段 6 | ✅ 已实现（双来源 UI/解析/生效值 + `GET /admin/config` + 进入分区自动拉取；不可达回退自定义；`PUT` 仅缓存两键 + env 覆盖语义文档化） |

@@ -43,9 +43,10 @@ InlineSpan albumSubtitleSpan(BuildContext context, Album album) {
 /// 大横屏分栏时详情进右栏（同一份 [detailPageOf]），左栏列表原地保活。
 /// 歌曲由详情视图自行后台解析（入口不再同步扫描整库，见
 /// [LibraryProvider.albumSongsAsync]），点开即出页面。
-Future<void> openAlbum(BuildContext context, Album album) async {
+Future<void> openAlbum(BuildContext context, Album album,
+    {bool fromPlayer = false}) async {
   if (AppShell.isWide(context)) {
-    openDetail(context, AlbumTarget(album, const []));
+    openDetail(context, AlbumTarget(album, const []), fromPlayer: fromPlayer);
     return;
   }
   await showAppDraggableSheet<void>(

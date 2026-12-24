@@ -44,6 +44,8 @@ public final class SyncableSettings {
             "fallback_auto_repair",
             // 界面偏好（v2）
             "song_title_format",
+            "song_artist_format",
+            "artist_display_mode",
             "zh_variant",
             "player_transition",
             "player_show_weight",

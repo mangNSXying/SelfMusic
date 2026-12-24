@@ -43,10 +43,10 @@ enum DesktopLyricHighlight {
       enumByNameOr(DesktopLyricHighlight.values, v, DesktopLyricHighlight.line);
 }
 
-/// 歌曲标题显示格式（设置→歌曲，默认「歌手 - 歌名」）。
+/// 设置 → 界面 → 显示。已有的显式选择按枚举名保留。
 enum SongTitleFormat {
-  fileName('文件名'),
   titleOnly('歌名'),
+  fileName('文件名'),
   artistTitle('歌手 - 歌名'),
   titleArtist('歌名 - 歌手');
 
@@ -54,7 +54,27 @@ enum SongTitleFormat {
   final String label;
 
   static SongTitleFormat parse(String? v) =>
-      enumByNameOr(SongTitleFormat.values, v, SongTitleFormat.artistTitle);
+      enumByNameOr(SongTitleFormat.values, v, SongTitleFormat.titleOnly);
+}
+
+enum SongArtistFormat {
+  artistAlbum('歌手 · 专辑'),
+  albumArtist('专辑 · 歌手'),
+  artistOnly('歌手'),
+  albumOnly('专辑');
+
+  const SongArtistFormat(this.label);
+  final String label;
+}
+
+enum ArtistDisplayMode {
+  smart('智能显示', '拆分合作歌手，保留组合名称，角色附带配音演员'),
+  split('拆分歌手', '按歌手页展示组合成员和角色的配音演员'),
+  original('原始歌手', '保留歌曲的原始署名、分隔符和注释');
+
+  const ArtistDisplayMode(this.label, this.hint);
+  final String label;
+  final String hint;
 }
 
 /// 在线元数据保存位置（设置→歌曲）。
@@ -431,8 +451,10 @@ class AppSettings {
   static const String kCustomFontFile = 'custom_font_file';
   static const String kCustomFontLabel = 'custom_font_label';
 
-  /// 歌曲标题显示格式（settings.md §3.7 界面）：默认 song.artist - song.title。
+  /// 歌曲标题和署名显示偏好（settings.md §3.7 界面）。
   static const String kSongTitleFormat = 'song_title_format';
+  static const String kSongArtistFormat = 'song_artist_format';
+  static const String kArtistDisplayMode = 'artist_display_mode';
 
   /// 简繁显示（settings.md §3.7 界面）：original / simplified / traditional，
   /// 默认原文。只影响展示，不写回数据库、歌单快照或音频标签。
@@ -810,6 +832,14 @@ class AppSettings {
         final v = _enumByName(SongTitleFormat.values, value);
         if (v == null) return false;
         songTitleFormat = v;
+      } else if (key == kSongArtistFormat) {
+        final v = _enumByName(SongArtistFormat.values, value);
+        if (v == null) return false;
+        songArtistFormat = v;
+      } else if (key == kArtistDisplayMode) {
+        final v = _enumByName(ArtistDisplayMode.values, value);
+        if (v == null) return false;
+        artistDisplayMode = v;
       } else if (key == kZhVariant) {
         final v = _enumByName(ZhVariant.values, value);
         if (v == null) return false;
@@ -1673,11 +1703,23 @@ class AppSettings {
   set playerTransition(PlayerTransition v) =>
       _syncedSet(kPlayerTransition, v.name);
 
-  /// 歌曲标题显示格式（默认「歌手 - 歌名」）。
+  /// 歌曲标题显示格式（默认「歌名」）。
   SongTitleFormat get songTitleFormat =>
       SongTitleFormat.parse(index.settingsGet(kSongTitleFormat));
   set songTitleFormat(SongTitleFormat v) =>
       _syncedSet(kSongTitleFormat, v.name);
+
+  SongArtistFormat get songArtistFormat => enumByNameOr(SongArtistFormat.values,
+      index.settingsGet(kSongArtistFormat), SongArtistFormat.artistAlbum);
+  set songArtistFormat(SongArtistFormat v) =>
+      _syncedSet(kSongArtistFormat, v.name);
+
+  ArtistDisplayMode get artistDisplayMode => enumByNameOr(
+      ArtistDisplayMode.values,
+      index.settingsGet(kArtistDisplayMode),
+      ArtistDisplayMode.smart);
+  set artistDisplayMode(ArtistDisplayMode v) =>
+      _syncedSet(kArtistDisplayMode, v.name);
 
   /// 简繁显示（默认原文）：转换在展示层完成，见 utils/zh_variant.dart。
   ZhVariant get zhVariant => ZhVariant.parse(index.settingsGet(kZhVariant));
@@ -2178,6 +2220,8 @@ class AppSettings {
     kPlayerTransition,
     kCoverThumbCompress,
     kSongTitleFormat,
+    kSongArtistFormat,
+    kArtistDisplayMode,
     kZhVariant,
     kViewModePlaylists,
     kViewModeSources,

@@ -45,8 +45,9 @@ void main() {
     expect(formatSongTitle(server, SongTitleFormat.fileName), '服务端歌名');
   });
 
-  test('默认值为歌手 - 歌名', () {
-    expect(SongTitleFormat.parse(null), SongTitleFormat.artistTitle);
-    expect(SongTitleFormat.parse('unknown'), SongTitleFormat.artistTitle);
+  test('默认值为歌名，保留显式设置的歌手 - 歌名', () {
+    expect(SongTitleFormat.parse(null), SongTitleFormat.titleOnly);
+    expect(SongTitleFormat.parse('unknown'), SongTitleFormat.titleOnly);
+    expect(SongTitleFormat.parse('artistTitle'), SongTitleFormat.artistTitle);
   });
 }

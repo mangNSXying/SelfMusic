@@ -91,6 +91,18 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   SettingsSearchEntry(
     section: SettingsItem.appearance,
     group: '显示',
+    label: '歌手格式',
+    aliases: ['专辑格式', '专辑歌手', '副标题', '歌手 · 专辑', '专辑 · 歌手'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '显示',
+    label: '歌手显示方式',
+    aliases: ['智能显示', '拆分歌手', '原始歌手', '组合', '角色', '配音演员', 'CV'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '显示',
     label: '简繁转换',
     aliases: ['简繁显示', '繁体', '简体', 'OpenCC'],
   ),

@@ -4,8 +4,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
-import 'package:flutter/services.dart';
-
 import 'package:provider/provider.dart';
 
 import '../../models/song.dart';
@@ -15,6 +13,7 @@ import '../../widgets/context_menu.dart';
 import '../../widgets/song_info_dialog.dart';
 
 import 'player_now_playing.dart';
+import 'player_credits.dart';
 import '../../theme/app_spacing.dart';
 
 /// 专辑封面图像本体（不含右上「更多」入口）：播放页与歌词页共用。
@@ -153,8 +152,13 @@ class Cover extends StatelessWidget {
       lineItems = buildSourceLineMenuItems(
           context.read<DirectSourceManager>(), song.sourceKey);
     } catch (_) {}
+    final credits = playerCredits(context, song);
     return [
       const PopupMenuItem(value: 'info', child: Text('歌曲信息')),
+      if (credits.artists.any((p) => p.interactive))
+        const PopupMenuItem(value: 'artist', child: Text('查看歌手')),
+      if (credits.album?.interactive == true)
+        const PopupMenuItem(value: 'album', child: Text('查看专辑')),
       ...lineItems,
     ];
   }
@@ -176,6 +180,11 @@ class Cover extends StatelessWidget {
         context: context,
         builder: (_) => SongInfoDialog(song: song),
       );
+    } else if (v == 'artist') {
+      openPlayerArtists(context, song);
+    } else if (v == 'album') {
+      final album = playerCredits(context, song).album;
+      if (album != null && album.interactive) openCredit(context, song, album);
     } else if (v.startsWith('line_')) {
       applySourceLineSelection(context, song.sourceKey, v);
     }

@@ -11,8 +11,7 @@ import '../providers/player_provider.dart';
 import '../services/haptics.dart';
 import '../theme/app_theme.dart';
 import '../utils/cover_thumb.dart';
-import '../utils/song_title_format.dart';
-import '../utils/zh_variant.dart';
+import '../widgets/song_display.dart';
 import '../widgets/app_volume_control.dart';
 import '../widgets/draggable_sheet.dart';
 import '../widgets/player_controls.dart';
@@ -596,12 +595,17 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
 
   Widget _trackText(BuildContext context, Song song,
       SongTitleFormat titleFormat, ColorScheme cs) {
+    final credits = SongCredits(
+        song,
+        watchSongDisplay(
+            context, context.read<DirectSourceManager>().settings));
+    final subtitle = credits.subtitle;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          formatSongTitle(song, titleFormat),
+          credits.title(titleFormat).plain,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: Theme.of(context)
@@ -610,12 +614,8 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
               ?.copyWith(fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: kSpace4),
-        Text(
-          zhDisplay(song.artist ?? 'Unknown'),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
+        songSubtitle(context, subtitle.plain, subtitle,
+            Theme.of(context).textTheme.bodyMedium),
       ],
     );
   }

@@ -9,7 +9,6 @@ import '../providers/library_provider.dart';
 import '../providers/playlists_provider.dart';
 import '../utils/song_key.dart';
 import '../utils/song_search.dart';
-import '../utils/song_title_format.dart';
 import 'app_toast.dart';
 import 'corner_add_button.dart';
 import 'draggable_sheet.dart';
@@ -17,7 +16,7 @@ import 'list_selection.dart';
 import 'row_list.dart';
 import 'search_input.dart';
 import 'section_title.dart' show secondaryTextStyle;
-import 'song_row_view.dart';
+import 'song_display.dart';
 import 'song_tile.dart';
 import '../theme/app_spacing.dart';
 
@@ -211,9 +210,15 @@ class _PlaylistSongPickerState extends State<_PlaylistSongPicker> {
   @override
   Widget build(BuildContext context) {
     final lib = context.watch<LibraryProvider>();
-    // 订阅收窄：弹层只依赖标题显示格式，扫描/权重等通知不牵连重建。
-    final format = context.select<DirectSourceManager, SongTitleFormat>(
-        (d) => d.settings.songTitleFormat);
+    final format = context.select<
+            DirectSourceManager, (SongTitleFormat, SongArtistFormat, ArtistDisplayMode)>(
+        (d) => (
+              d.settings.songTitleFormat,
+              d.settings.songArtistFormat,
+              d.settings.artistDisplayMode
+            ));
+    final credits =
+        (format: format.$2, mode: format.$3, directory: lib.directory);
     _syncDisplay(lib);
     final display = _display;
 
@@ -237,7 +242,7 @@ class _PlaylistSongPickerState extends State<_PlaylistSongPicker> {
               onChanged: (v) => setState(() => _query = v),
             ),
           ),
-          Expanded(child: _body(lib, display, format)),
+          Expanded(child: _body(lib, display, format.$1, credits)),
           SafeArea(
             top: false,
             child: Padding(
@@ -265,8 +270,8 @@ class _PlaylistSongPickerState extends State<_PlaylistSongPicker> {
     );
   }
 
-  Widget _body(
-      LibraryProvider lib, List<Song> display, SongTitleFormat format) {
+  Widget _body(LibraryProvider lib, List<Song> display, SongTitleFormat format,
+      SongDisplay credits) {
     if (lib.songs.isEmpty) {
       return Center(
         child: Padding(
@@ -287,11 +292,14 @@ class _PlaylistSongPickerState extends State<_PlaylistSongPicker> {
     return RowList(
       controller: widget.scrollCtrl,
       count: display.length,
-      itemBuilder: (c, i) => _row(c, display[i], format),
+      itemBuilder: (c, i) => _row(c, display[i], format, credits),
     );
   }
 
-  Widget _row(BuildContext c, Song s, SongTitleFormat format) {
+  Widget _row(
+      BuildContext c, Song s, SongTitleFormat format, SongDisplay display) {
+    final credits = SongCredits(s, display);
+    final subtitle = credits.subtitle;
     final key = selectionKey(s);
     final added = _added.contains(key);
     final selected = _sel.contains(key);
@@ -300,17 +308,13 @@ class _PlaylistSongPickerState extends State<_PlaylistSongPicker> {
       enabled: !added,
       leading: CoverThumb(coverPath: s.coverPath),
       title: Text(
-        formatSongTitle(s, format),
+        credits.title(format).plain,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontWeight: FontWeight.w600),
       ),
-      subtitle: Text(
-        SongRowView.subtitleOf(s),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: secondaryTextStyle(context),
-      ),
+      subtitle:
+          songSubtitle(c, subtitle.plain, subtitle, secondaryTextStyle(c)),
       trailing: added
           ? Text('已在歌单', style: TextStyle(color: cs.onSurfaceVariant))
           : Checkbox(
