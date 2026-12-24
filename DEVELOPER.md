@@ -250,7 +250,8 @@ selfmusic/
 > - `V7__play_state_deep_capacity.sql`：`play_states.deep_capacity`（各设备上报歌单长度的单调 max，深层列表裁剪容量）
 > - `V8__song_state_file_rev.sql`：`song_states.file_rev`（文件内嵌版本）
 > - `V9__play_stats_counters.sql`：`song_states` 播放统计原始计数（`start_count/skip_count/complete_count/manual_complete_count`）
-> - **发布过的 V 文件不要修改**（Flyway 校验 checksum）；后续变更新增 `V10__xxx.sql`。
+> - `V10__server_traffic_daily.sql`：服务端流量统计日桶（`day × kind × device_client_id` 累加 `bytes/ops`，由 `ServerTrafficService` 内存聚合定时 upsert；仅新增表）
+> - **发布过的 V 文件不要修改**（Flyway 校验 checksum）；后续变更新增 `V11__xxx.sql`。
 
 | 表 | 说明 |
 |----|------|
@@ -293,7 +294,7 @@ selfmusic/
 | `breakpoint_sync_state` | 每个歌单的 v2 同步状态：`applied_head_rev / applied_history_rev / pending_head_op_id / session_id / server_epoch` |
 | `deep_lists` | 深层列表：`playlist_uuid` PK + 有界历史栈 `entries_json` |
 | `artists` / `artist_canon` / `artist_song_map` / `artist_member` | 歌手身份聚合（纯本地，不参与同步；见「[歌手身份聚合](#歌手身份聚合musicbrainz-后台解析)」） |
-| `traffic_daily` | 流量统计事实表（正交维度日桶）：`(day, category, scene, direction, source_key, song_key)` PK + `exact_bytes/estimated_bytes/ops`；由 `TrafficStats.flush()` 增量 upsert（写隔离 `trafficUpsert`），供「歌曲信息 → 流量」与总览卡查询；空维度写 `''` 不用 NULL |
+| `traffic_daily` | 流量统计事实表（正交维度日桶）：`(day, category, scene, direction, source_key, song_key)` PK + `exact_bytes/ops`（旧 `estimated_bytes` 列保留、恒写 0）；由 `TrafficStats.flush()` 增量 upsert（写隔离 `trafficUpsert`），只保留最近 180 天（启动时 `trafficTrimBefore`），页面可清空（`trafficClear`）；不纳入备份/同步；空维度写 `''` 不用 NULL |
 
 客户端建表规范：
 
@@ -369,6 +370,7 @@ selfmusic/
 | GET | `/admin/devices` · PUT/DELETE `/admin/devices/{id}` | 设备列表 / 改名 / 吊销 |
 | DELETE | `/admin/devices/{id}/purge` | 永久删除已吊销设备记录（未吊销设备拒绝，须先吊销） |
 | PUT | `/admin/settings` | 管理端改缓存建议值（仅两键；`pairing_token` 为 env 只读拒绝写入） |
+| GET | `/admin/traffic?days=30` | 服务端流量统计（1–365 天）：`{days, items:[{day, kind, device_client_id, bytes, ops}], totals:{kind: bytes}}`；kind=`transcode_down/transcode_origin/embed_down/embed_up/sync/other` |
 
 > 服务端**不提供曲库索引**：歌曲由 App 在各播放源处扫描、直接从源播放；后端仅提供认证 / 配对、状态同步与无状态转码代理。上传 / 删除走客户端 WebDAV/本地/SFTP/SMB 直写，不经服务端。
 
@@ -452,9 +454,9 @@ mvn dependency:go-offline -f backend/pom.xml     # 预拉全部依赖
 
 ```
 auth/        AuthController(pair/refresh/unpair) + DeviceAdminController + SecurityConfig + TokenFilter
-admin/       AdminSettingsController（pairing-token / config / settings / devices）
+admin/       AdminSettingsController（pairing-token / config / settings / devices）+ TrafficAdminController（/admin/traffic）
 controller/  HealthController
-common/      ApiResponse, BizException, GlobalExceptionHandler
+common/      ApiResponse, BizException, GlobalExceptionHandler, TrafficStatsFilter, ServerTrafficService(流量内存聚合+定时落库)
 config/      FirstBootInitializer(PAIRING_TOKEN 镜像), WebConfig(CORS)
 domain/      JPA 实体（Playlist/PlaylistItem/PlayState/SongState/Device/SyncEvent/SyncSource/Setting）+ Repository + service
 playlist/    PlaylistController（歌单 CRUD + 条目增删改）
@@ -1382,19 +1384,20 @@ sudo nginx -t && sudo nginx -s reload
 **客户端**（`services/traffic_stats.dart`，`perfLog`，进 LogBuffer 可随「收集日志」导出）：
 
 ```
-[perf] traffic.<category> reason=<periodic|sync|shutdown|ui> bytes=<新增精确字节> est=<新增估算字节> ops=<次数> total=<累计精确> [estTotal=<累计估算>] (<容量>)
+[perf] traffic.<category> reason=<periodic|sync|shutdown|ui> bytes=<新增字节> ops=<次数> total=<累计> (<容量>)
 ```
 
-- 正交事实模型（`TrafficStats.add(scene, bytes, direction:, sourceKey:, songKey:, estimated:)`）：
+- 正交事实模型（`TrafficStats.add(scene, bytes, direction:, sourceKey:, songKey:)`，只统计精确字节）：
   - 一级分类 `TrafficCategory`：`play / sync / meta / scan / embed / update / other`（由 `scene` 派生）；
-  - 二级场景 `TrafficScene`：`stream / transcodeStream / cache / preload / probe / fallbackRepair`（play）、`pull / push / latest / sse`（sync）、`metaRead / cover / lyric / onlineLyric / onlineCover / onlineArtist / sidecar`（meta）、`propfind`（scan）、`embedDownload / embedUpload / embedVerify / embedRestore / embedJob`（embed）、`clientReleaseCheck / serverImageCheck`（update）、`auth / admin / uploadAudio / other`（other）；
+  - 二级场景 `TrafficScene`：`stream / cache / preload / probe / fallbackRepair`（play）、`pull / push / latest / sse`（sync）、`metaRead / cover / lyric / onlineLyric / onlineCover / onlineArtist / sidecar`（meta）、`propfind`（scan）、`embedDownload / embedUpload / embedVerify / embedRestore / embedJob`（embed）、`clientReleaseCheck / serverImageCheck`（update）、`auth / admin / uploadAudio / other`（other）；
   - 方向 `direction`：`down / up`（push 的请求体 up 与回执 down 分开；写回/上传为 up）；
   - 来源 `source_key`：实际源 `MusicSource.key`，或伪来源 `server` / `online`，空串=未归属；
   - 歌曲 `song_key`：`sourceKey|ref`，无歌曲上下文（同步/扫描/更新/上传）为空串；
-  - 度量：`exact_bytes` / `estimated_bytes` 分开累计，`ops` 操作次数。
-- 输出/落库时机：每 30s 周期、同步轮结束（`reason=sync`）、退出前（`reason=shutdown`）、进入流量页签前（`reason=ui`）；`flush()` 把增量行经 `LocalIndex.trafficUpsert`（写隔离 `trafficUpsert`，主键冲突累加）写入 `traffic_daily`（按本地日 `day` 分桶）。
-- 精确值来自 Dio 拦截器（`TrafficDioInterceptor`，按场景/来源/方向）、`open()` 流包装、MediaProxy `session.stop bytes=`、整曲缓存/预载/嵌入字节、WebDAV PROPFIND worker 回传；`est=` 为估算（WebDAV 原生直连按 `fileSize`、转码直播按 `bitrate×剩余时长`），不计入精确值。
-- 页面：`screens/library_info/traffic_detail_screen.dart`（「流量」页签：时间/链路筛选；只展示精确字节，KPI 为总流量/播放/同步/后台与其他；「流量构成」每个一级分类一张环形图（`ColumnGrid` 按可用宽度自适应多列，扇区=二级场景并带图例），悬停/点击扇区与图例联动高亮；按日趋势按一级分类堆叠；按来源；单曲 Top 10）。总览页 `_TrafficCard` 复用 `LocalIndex.trafficCategoryTotals()`。
+  - 度量：`exact_bytes`、`estimated_bytes`（仅 WebDAV 原生直连装载成功后按 `song.fileSize` 估算一次）与 `ops`；页面总计含估算并在概览单列「直连估算」，歌曲弹窗的估算场景以 `≈` 标注。
+- 输出/落库时机：每 30s 周期、同步轮结束（`reason=sync`）、退出前（`reason=shutdown`）、进入流量页签前（`reason=ui`）；`flush()` 把增量行经 `LocalIndex.trafficUpsert`（写隔离 `trafficUpsert`，主键冲突累加）写入 `traffic_daily`（按本地日 `day` 分桶；保留 180 天，页面可清空）。
+- 精确值来自 Dio 拦截器（`TrafficDioInterceptor`，按场景/来源/方向）、`open()` 流包装、MediaProxy `session.stop bytes=`、整曲缓存/预载/嵌入字节、WebDAV PROPFIND worker 回传；WebDAV 原生直连播放按 `song.fileSize` 记入 `estimated_bytes`（唯一估算场景），转码直播的精确字节由服务端视角补齐（转码下行/回源）。
+- 页面：`screens/library_info/traffic_detail_screen.dart`（「流量」页签：时间/视角（本机/服务端）/链路筛选 + 清空；本机总计含直连估算并在概览单列「直连估算」，KPI 为总流量/播放/同步/后台与其他；「流量构成」每个一级分类一张环形图（`ColumnGrid` 按可用宽度自适应多列，扇区=二级场景并带图例），悬停/点击扇区与图例联动高亮；按日趋势按一级分类堆叠；按来源为可交互环形图（扇区=来源，图例带数值/占比）；单曲 Top 10 用条形排行（保留排名与长尾对比）并可点开歌曲信息弹窗，弹窗新增「流量」区块展示该曲累计与场景拆分（`LocalIndex.trafficSongScenes`）。服务端视角调用 `/admin/traffic`，按 kind 展示转码下行/回源、内嵌、同步、其他与按日趋势。总览页 `_TrafficCard` 复用 `LocalIndex.trafficCategoryTotals()`。
+- 服务端流量落库：`TrafficStatsFilter` 记录 `transcode_down / sync / other`，`TranscodeController` 记录 `transcode_origin`，`EmbedService` 记录 `embed_down / embed_up`；`ServerTrafficService` 内存按 key 累加、每 60s 批量 upsert `server_traffic_daily`（设备号取 `X-Client-Id` / embed ownerClientId）。
 - MediaProxy worker 日志保留 `session.stop ... bytes=... warmup=...`（含 SFTP 尾部 64KB 预读）。
 
 **服务端**（`TrafficStatsFilter` + 各汇总日志）：

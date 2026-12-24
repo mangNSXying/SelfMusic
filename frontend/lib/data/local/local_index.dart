@@ -2365,24 +2365,33 @@ class LocalIndex {
     });
   }
 
-  /// 单曲流量（仅 song_key 非空的行；按 song/scene/direction/source 聚合）。
-  List<TrafficSongRow> trafficSongRows({String? fromDay}) =>
-      trafficSongRowsOf(_db!, fromDay: fromDay);
-
-  /// 单曲流量·后台 isolate 读。
-  Future<List<TrafficSongRow>> trafficSongRowsInBackground(
-      {String? fromDay}) {
+  /// 单曲流量 Top N（时间/链路过滤后按 song_key 聚合，SQL 排序限额）。
+  Future<List<TrafficSongTotal>> trafficTopSongsInBackground(
+      {String? fromDay, String? direction, int limit = 10}) {
     final path = _dbPath;
-    if (path == null) return Future.value(const <TrafficSongRow>[]);
+    if (path == null) return Future.value(const <TrafficSongTotal>[]);
     return runOffThread(() {
       final db = openIsolateDatabase(path);
       try {
-        return trafficSongRowsOf(db, fromDay: fromDay);
+        return trafficTopSongsOf(db,
+            fromDay: fromDay, direction: direction, limit: limit);
       } finally {
         db.dispose();
       }
     });
   }
+
+  /// 单曲流量场景拆分（歌曲信息弹窗；主连接轻量索引查询）。
+  List<TrafficSongSceneRow> trafficSongScenes(String songKey) =>
+      trafficSongScenesOf(_db!, songKey);
+
+  /// 删除早于 [cutoffDay] 的流量日桶（保留策略，启动时调用）。
+  Future<void> trafficTrimBefore(String cutoffDay) =>
+      _writer!.exec('DELETE FROM traffic_daily WHERE day < ?', [cutoffDay]);
+
+  /// 清空全部流量记录（页面「清空」入口）。
+  Future<void> trafficClear() =>
+      _writer!.exec('DELETE FROM traffic_daily');
 
   /// 一级分类汇总（总览卡用；轻量聚合查询）。
   List<TrafficCategoryTotal> trafficCategoryTotals({String? fromDay}) =>
@@ -4145,26 +4154,24 @@ class TrafficDailyRow {
   });
 }
 
-/// 单曲流量聚合行（song_key 非空）。
-class TrafficSongRow {
-  final String day;
+/// 单曲流量 Top 聚合行。
+class TrafficSongTotal {
   final String songKey;
-  final String category;
+  final int bytes;
+
+  const TrafficSongTotal({required this.songKey, required this.bytes});
+}
+
+/// 单曲流量场景拆分行（歌曲信息弹窗）。
+class TrafficSongSceneRow {
   final String scene;
-  final String direction;
-  final String sourceKey;
-  final int exactBytes;
+  final int bytes;
   final int estimatedBytes;
   final int ops;
 
-  const TrafficSongRow({
-    required this.day,
-    required this.songKey,
-    required this.category,
+  const TrafficSongSceneRow({
     required this.scene,
-    required this.direction,
-    required this.sourceKey,
-    required this.exactBytes,
+    required this.bytes,
     required this.estimatedBytes,
     required this.ops,
   });
@@ -4197,6 +4204,7 @@ List<TrafficDailyRow> trafficDailyRowsOf(Database db, {String? fromDay}) {
     FROM traffic_daily
     $where
     GROUP BY day, category, scene, direction, source_key
+    HAVING SUM(exact_bytes + estimated_bytes) > 0
     ORDER BY day, category, scene, direction, source_key
   ''', args);
   return [
@@ -4214,33 +4222,54 @@ List<TrafficDailyRow> trafficDailyRowsOf(Database db, {String? fromDay}) {
   ];
 }
 
-List<TrafficSongRow> trafficSongRowsOf(Database db, {String? fromDay}) {
+List<TrafficSongTotal> trafficTopSongsOf(Database db,
+    {String? fromDay, String? direction, int limit = 10}) {
   final args = <Object?>[];
   final clauses = <String>["song_key <> ''"];
   if (fromDay != null) {
     clauses.add('day >= ?');
     args.add(fromDay);
   }
+  if (direction != null && direction.isNotEmpty) {
+    clauses.add('direction = ?');
+    args.add(direction);
+  }
+  args.add(limit);
   final rs = db.select('''
-    SELECT day, song_key, category, scene, direction, source_key,
-           SUM(exact_bytes) AS exact_bytes,
-           SUM(estimated_bytes) AS estimated_bytes,
-           SUM(ops) AS ops
+    SELECT song_key, SUM(exact_bytes + estimated_bytes) AS bytes
     FROM traffic_daily
     WHERE ${clauses.join(' AND ')}
-    GROUP BY day, song_key, category, scene, direction, source_key
-    ORDER BY day, song_key
+    GROUP BY song_key
+    HAVING SUM(exact_bytes + estimated_bytes) > 0
+    ORDER BY bytes DESC
+    LIMIT ?
   ''', args);
   return [
     for (final r in rs)
-      TrafficSongRow(
-        day: (r['day'] as String?) ?? '',
+      TrafficSongTotal(
         songKey: (r['song_key'] as String?) ?? '',
-        category: (r['category'] as String?) ?? '',
+        bytes: (r['bytes'] as num?)?.toInt() ?? 0,
+      ),
+  ];
+}
+
+List<TrafficSongSceneRow> trafficSongScenesOf(Database db, String songKey) {
+  final rs = db.select('''
+    SELECT scene,
+           SUM(exact_bytes + estimated_bytes) AS bytes,
+           SUM(estimated_bytes) AS estimated_bytes,
+           SUM(ops) AS ops
+    FROM traffic_daily
+    WHERE song_key = ?
+    GROUP BY scene
+    HAVING SUM(exact_bytes + estimated_bytes) > 0
+    ORDER BY bytes DESC
+  ''', [songKey]);
+  return [
+    for (final r in rs)
+      TrafficSongSceneRow(
         scene: (r['scene'] as String?) ?? '',
-        direction: (r['direction'] as String?) ?? 'down',
-        sourceKey: (r['source_key'] as String?) ?? '',
-        exactBytes: (r['exact_bytes'] as num?)?.toInt() ?? 0,
+        bytes: (r['bytes'] as num?)?.toInt() ?? 0,
         estimatedBytes: (r['estimated_bytes'] as num?)?.toInt() ?? 0,
         ops: (r['ops'] as num?)?.toInt() ?? 0,
       ),
@@ -4260,6 +4289,7 @@ List<TrafficCategoryTotal> trafficCategoryTotalsOf(Database db,
     FROM traffic_daily
     $where
     GROUP BY category
+    HAVING SUM(exact_bytes + estimated_bytes) > 0
   ''', args);
   return [
     for (final r in rs)

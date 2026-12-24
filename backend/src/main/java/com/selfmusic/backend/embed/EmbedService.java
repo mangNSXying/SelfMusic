@@ -1,11 +1,13 @@
 package com.selfmusic.backend.embed;
 
 import com.selfmusic.backend.common.BizException;
+import com.selfmusic.backend.common.ServerTrafficService;
 import com.selfmusic.backend.origin.OriginGuard;
 import com.selfmusic.backend.origin.OriginTransfer;
 import com.selfmusic.backend.origin.OriginTransfer.Credentials;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
@@ -42,6 +44,20 @@ public class EmbedService {
     private final JaudiotaggerVerifier verifier;
     private final OriginTransfer transfer;
     private final Semaphore permits;
+
+    /** 服务端流量聚合（测试构造为 null）。 */
+    private ServerTrafficService serverTraffic;
+
+    @Autowired(required = false)
+    public void setServerTraffic(ServerTrafficService serverTraffic) {
+        this.serverTraffic = serverTraffic;
+    }
+
+    private void recordTraffic(String kind, EmbedJob job, long bytes) {
+        if (serverTraffic != null && bytes > 0) {
+            serverTraffic.record(kind, job == null ? "" : job.ownerClientId(), bytes);
+        }
+    }
 
     public EmbedService(EmbedConfig config, OriginGuard originGuard,
                         TagEngine tagEngine, JaudiotaggerVerifier verifier,
@@ -115,6 +131,7 @@ public class EmbedService {
             long downloaded = 0;
             try {
                 downloaded = download(job, req, uri, in);
+                recordTraffic("embed_down", job, downloaded);
                 if (job.cancelRequested()) {
                     job.cancelled();
                     return;
@@ -158,8 +175,9 @@ public class EmbedService {
                 long uploaded;
                 try {
                     uploaded = writeBack(uri, req, in);
+                    recordTraffic("embed_up", job, uploaded);
                 } catch (Exception e) {
-                    restore(uri, req, original);
+                    restore(uri, req, original, job);
                     throw new BizException(50201, "写回失败，已尝试还原: " + msg(e));
                 }
                 job.phase(EmbedJob.Phase.VERIFY, 0.95);
@@ -199,10 +217,11 @@ public class EmbedService {
                 req.sshHeader(), req.smbHeader()), file);
     }
 
-    private void restore(URI uri, Request req, Path original) {
+    private void restore(URI uri, Request req, Path original, EmbedJob job) {
         if (!Files.exists(original)) return;
         try {
             long restored = writeBack(uri, req, original);
+            recordTraffic("embed_up", job, restored);
             log.info("embed restored host={} bytes={}", uri.getHost(), restored);
         } catch (Exception e) {
             log.warn("embed restore failed host={}: {}", uri.getHost(), msg(e));

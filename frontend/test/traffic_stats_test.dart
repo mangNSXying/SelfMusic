@@ -10,15 +10,32 @@ void main() {
     TrafficStats.instance.setPersistence(null);
   });
 
-  test('add 累计精确/估算字节并分别统计', () {
+  test('add 按分类累计字节与操作次数', () {
     TrafficStats.instance.add(TrafficScene.stream, 1000,
         sourceKey: 'webdav:nas', songKey: 'webdav:nas|a/b.flac');
-    TrafficStats.instance.add(TrafficScene.transcodeStream, 500,
-        estimated: true, sourceKey: 'server');
+    TrafficStats.instance.add(TrafficScene.cache, 500, sourceKey: 'webdav:nas');
+    expect(TrafficStats.instance.exactBytes(TrafficCategory.play), 1500);
+    expect(TrafficStats.instance.totalBytes(TrafficCategory.play), 1500);
+    expect(TrafficStats.instance.opsOf(TrafficCategory.play), 2);
+  });
+
+  test('WebDAV 直连估算计入 estimated 与总计', () async {
+    final rows = <Map<String, dynamic>>[];
+    TrafficStats.instance.setPersistence((list) async => rows.addAll(list));
+    TrafficStats.instance.add(TrafficScene.stream, 1000,
+        sourceKey: 'webdav:nas', songKey: 'webdav:nas|a/b.flac');
+    TrafficStats.instance.add(TrafficScene.stream, 500,
+        estimated: true,
+        sourceKey: 'webdav:nas',
+        songKey: 'webdav:nas|a/b.flac');
     expect(TrafficStats.instance.exactBytes(TrafficCategory.play), 1000);
     expect(TrafficStats.instance.estimatedBytes(TrafficCategory.play), 500);
     expect(TrafficStats.instance.totalBytes(TrafficCategory.play), 1500);
-    expect(TrafficStats.instance.opsOf(TrafficCategory.play), 2);
+    await TrafficStats.instance.flush(reason: 'test');
+    final row = rows.firstWhere((r) => r['scene'] == TrafficScene.stream.name);
+    expect(row['exact_bytes'], 1000);
+    expect(row['estimated_bytes'], 500);
+    expect(row['ops'], 2);
   });
 
   test('非正数不计入', () {
@@ -64,28 +81,26 @@ void main() {
         sourceKey: 'webdav:nas', songKey: 'webdav:nas|a/b.flac');
     TrafficStats.instance.add(TrafficScene.stream, 200,
         sourceKey: 'webdav:nas', songKey: 'webdav:nas|a/b.flac');
-    TrafficStats.instance.add(TrafficScene.transcodeStream, 500,
-        estimated: true, sourceKey: 'server');
+    TrafficStats.instance.add(TrafficScene.preload, 500,
+        sourceKey: 'server');
     TrafficStats.instance.add(TrafficScene.pull, 64, sourceKey: 'server');
     await TrafficStats.instance.flush(reason: 'test');
 
     expect(logs, hasLength(2));
     expect(logs.first, contains('traffic.play'));
-    expect(logs.first, contains('bytes=323 est=500'));
+    expect(logs.first, contains('bytes=823 ops=3'));
     expect(logs.last, contains('traffic.sync'));
     expect(rows, hasLength(3));
     final streamRow = rows.firstWhere(
         (r) => r['scene'] == TrafficScene.stream.name);
     expect(streamRow['exact_bytes'], 323);
-    expect(streamRow['estimated_bytes'], 0);
     expect(streamRow['source_key'], 'webdav:nas');
     expect(streamRow['song_key'], 'webdav:nas|a/b.flac');
     expect(streamRow['direction'], 'down');
     expect(streamRow['category'], 'play');
-    final transcodeRow = rows.firstWhere(
-        (r) => r['scene'] == TrafficScene.transcodeStream.name);
-    expect(transcodeRow['estimated_bytes'], 500);
-    expect(transcodeRow['exact_bytes'], 0);
+    final preloadRow = rows.firstWhere(
+        (r) => r['scene'] == TrafficScene.preload.name);
+    expect(preloadRow['exact_bytes'], 500);
 
     // 累计总数保留，待输出已清空：再次 flush 不产生新行/新日志。
     expect(TrafficStats.instance.totalBytes(TrafficCategory.play), 823);
@@ -97,8 +112,8 @@ void main() {
   test('上行请求与下行响应分开记录', () async {
     final rows = <Map<String, dynamic>>[];
     TrafficStats.instance.setPersistence((list) async => rows.addAll(list));
-    TrafficStats.instance
-        .add(TrafficScene.push, 100, direction: TrafficDirection.up, sourceKey: 'server');
+    TrafficStats.instance.add(TrafficScene.push, 100,
+        direction: TrafficDirection.up, sourceKey: 'server');
     TrafficStats.instance.add(TrafficScene.push, 20, sourceKey: 'server');
     await TrafficStats.instance.flush(reason: 'test');
     expect(rows, hasLength(2));

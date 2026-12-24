@@ -592,7 +592,7 @@ void applySchema(Database db) {
   ''');
   // 流量统计事实表（正交维度日桶）：
   // day × category ⊃ scene × direction × source_key × song_key；
-  // exact_bytes/estimated_bytes 两列度量（精确/估算分开），空维度一律 ''（非 NULL）。
+  // exact_bytes 为实际字节；estimated_bytes 仅 WebDAV 原生直连按 fileSize 估算；空维度一律 ''。
   db.execute('''
     CREATE TABLE IF NOT EXISTS traffic_daily (
       day             TEXT NOT NULL,
@@ -609,4 +609,6 @@ void applySchema(Database db) {
   ''');
   db.execute(
       'CREATE INDEX IF NOT EXISTS idx_traffic_day ON traffic_daily(day);');
+  db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_traffic_song ON traffic_daily(song_key, day);');
 }

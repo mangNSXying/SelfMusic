@@ -575,19 +575,20 @@ class _TrafficCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final total = totals.fold<int>(0, (a, b) => a + b.exactBytes);
+    int bytesOf(TrafficCategoryTotal t) => t.exactBytes + t.estimatedBytes;
+    final total = totals.fold<int>(0, (a, b) => a + bytesOf(b));
     final items = <CoverageItem>[
       for (final t in totals)
-        if (t.exactBytes > 0)
+        if (bytesOf(t) > 0)
           CoverageItem(
             TrafficCategory.values
                 .firstWhere((c) => c.name == t.category,
                     orElse: () => TrafficCategory.other)
                 .label,
-            t.exactBytes,
+            bytesOf(t),
             valueLabel:
-                '${formatBytes(t.exactBytes, minUnit: ByteUnit.b)}'
-                ' · ${infoPercent(t.exactBytes, total)}',
+                '${formatBytes(bytesOf(t), minUnit: ByteUnit.b)}'
+                ' · ${infoPercent(bytesOf(t), total)}',
           ),
     ]..sort((a, b) => b.got.compareTo(a.got));
     return InfoCard(

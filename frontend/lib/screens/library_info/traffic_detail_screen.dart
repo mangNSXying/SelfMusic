@@ -5,11 +5,13 @@ import 'package:provider/provider.dart';
 
 import '../../data/local/local_index.dart';
 import '../../layout/screen_metrics.dart';
+import '../../models/song.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../services/traffic_stats.dart';
 import '../../theme/app_spacing.dart';
 import '../../utils/format_bytes.dart';
 import '../../widgets/column_grid.dart';
+import '../../widgets/song_info_dialog.dart';
 import 'detail_shared.dart';
 
 /// 「流量」页签筛选：时间范围（日桶派生）。
@@ -41,13 +43,14 @@ enum _DirFilter {
 
 class _Bucket {
   int exact = 0;
+  int estimated = 0;
   int ops = 0;
 }
 
 class _Snapshot {
   final List<TrafficDailyRow> rows;
-  final List<TrafficSongRow> songs;
-  const _Snapshot(this.rows, this.songs);
+  final List<TrafficSongTotal> topSongs;
+  const _Snapshot(this.rows, this.topSongs);
 }
 
 class _Fact {
@@ -55,8 +58,10 @@ class _Fact {
   final String day;
   final String sourceKey;
   final int exact;
+  final int estimated;
   final int ops;
-  const _Fact(this.scene, this.day, this.sourceKey, this.exact, this.ops);
+  const _Fact(this.scene, this.day, this.sourceKey, this.exact,
+      this.estimated, this.ops);
 }
 
 /// 一级分类颜色（趋势图、来源构成等使用）。
@@ -100,6 +105,12 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
   _TrafficRange _range = _TrafficRange.all;
   _DirFilter _dir = _DirFilter.all;
 
+  /// 视角：false=本机（traffic_daily），true=服务端（/admin/traffic）。
+  bool _serverMode = false;
+  bool _serverLoading = false;
+  String? _serverError;
+  Map<String, dynamic>? _serverData;
+
   @override
   void initState() {
     super.initState();
@@ -111,9 +122,12 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
 
   Future<_Snapshot> _loadSnapshot() async {
     final index = context.read<DirectSourceManager>().index;
+    final fromDay = _fromDayFor(_range);
+    final dir = _dir.dbValue;
     await TrafficStats.instance.flush(reason: 'ui');
-    final rows = await index.trafficDailyRowsInBackground();
-    final songs = await index.trafficSongRowsInBackground();
+    final rows = await index.trafficDailyRowsInBackground(fromDay: fromDay);
+    final songs = await index.trafficTopSongsInBackground(
+        fromDay: fromDay, direction: dir, limit: 10);
     return _Snapshot(rows, songs);
   }
 
@@ -132,6 +146,45 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
       _loadScheduled = false;
       if (mounted) _loader.request();
     });
+  }
+
+  int _daysFor(_TrafficRange range) => switch (range) {
+        _TrafficRange.today => 1,
+        _TrafficRange.d7 => 7,
+        _TrafficRange.d30 => 30,
+        _TrafficRange.all => 365,
+      };
+
+  Future<void> _loadServerTraffic() async {
+    final api = context.read<DirectSourceManager>().api;
+    if (api == null || api.baseUrl.isEmpty) {
+      setState(() {
+        _serverLoading = false;
+        _serverError = '未配置服务端';
+        _serverData = null;
+      });
+      return;
+    }
+    setState(() {
+      _serverLoading = true;
+      _serverError = null;
+    });
+    try {
+      final data = await api.fetchServerTraffic(days: _daysFor(_range));
+      if (!mounted) return;
+      setState(() {
+        _serverLoading = false;
+        _serverData = data;
+        if (data == null) _serverError = '服务端不支持流量统计';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _serverLoading = false;
+        _serverData = null;
+        _serverError = '获取服务端流量失败：$e';
+      });
+    }
   }
 
   static String _today() => TrafficStats.dayOf(DateTime.now());
@@ -153,29 +206,22 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final snap = _loader.data;
-    if (snap == null) {
+    if (!_serverMode && snap == null) {
       return DetailLoadingGuard(
         failed: _loader.failed,
         onRetry: _loader.request,
       );
     }
     final wide = ScreenMetrics.of(context).isWide;
-    final fromDay = _fromDayFor(_range);
-    final dir = _dir.dbValue;
-    final facts = <_Fact>[];
-    for (final r in snap.rows) {
-      if (fromDay != null && r.day.compareTo(fromDay) < 0) continue;
-      if (dir != null && r.direction != dir) continue;
-      facts.add(_Fact(TrafficScene.parse(r.scene), r.day, r.sourceKey,
-          r.exactBytes, r.ops));
-    }
-    final songRows = <TrafficSongRow>[
-      for (final r in snap.songs)
-        if ((fromDay == null || r.day.compareTo(fromDay) >= 0) &&
-            (dir == null || r.direction == dir))
-          r
+    final facts = <_Fact>[
+      if (snap != null)
+        for (final r in snap.rows)
+          _Fact(TrafficScene.parse(r.scene), r.day, r.sourceKey, r.exactBytes,
+              r.estimatedBytes, r.ops)
     ];
-    final data = _TrafficScreenData(facts, songRows);
+    final data =
+        snap == null ? null : _TrafficScreenData(facts, snap.topSongs);
+    final server = _ServerTrafficModel.from(_serverData);
 
     final toolbar = LibraryDetailToolbar(
       actions: [
@@ -184,45 +230,256 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
           value: _range,
           options: [for (final r in _TrafficRange.values) (r, r.label)],
           active: _range != _TrafficRange.all,
-          onChanged: (v) => setState(() => _range = v),
+          onChanged: (v) {
+            setState(() => _range = v);
+            if (_serverMode) {
+              _loadServerTraffic();
+            } else {
+              _loader.request();
+            }
+          },
         ),
-        LibraryFilterButton<_DirFilter>(
-          label: '链路',
-          value: _dir,
-          options: [for (final d in _DirFilter.values) (d, d.label)],
-          active: _dir != _DirFilter.all,
-          onChanged: (v) => setState(() => _dir = v),
+        LibraryFilterButton<bool>(
+          label: '视角',
+          value: _serverMode,
+          options: const [(false, '本机'), (true, '服务端')],
+          active: _serverMode,
+          onChanged: (v) {
+            if (v == _serverMode) return;
+            setState(() => _serverMode = v);
+            if (v) {
+              _loadServerTraffic();
+            } else {
+              _loader.request();
+            }
+          },
         ),
+        if (!_serverMode)
+          LibraryFilterButton<_DirFilter>(
+            label: '链路',
+            value: _dir,
+            options: [for (final d in _DirFilter.values) (d, d.label)],
+            active: _dir != _DirFilter.all,
+            onChanged: (v) {
+              setState(() => _dir = v);
+              _loader.request();
+            },
+          ),
+        if (!_serverMode)
+          TextButton(onPressed: _confirmClear, child: const Text('清空')),
       ],
-      countLabel:
-          '共 ${facts.length} 条 · ${formatBytes(data.total, minUnit: ByteUnit.b)}',
+      countLabel: _serverMode
+          ? (server.total <= 0
+              ? ''
+              : '共 ${server.items.length} 条 · '
+                  '${formatBytes(server.total, minUnit: ByteUnit.b)}')
+          : (snap == null
+              ? ''
+              : '共 ${facts.length} 条 · '
+                  '${formatBytes(data!.total, minUnit: ByteUnit.b)}'),
     );
+
+    final Widget body;
+    if (_serverMode) {
+      body = _serverBody(context, server);
+    } else if (snap == null || (facts.isEmpty && snap.topSongs.isEmpty)) {
+      body = const Center(
+        child: Text('暂无流量记录\n播放、同步或补读元数据后会自动累计'),
+      );
+    } else {
+      final d = data!;
+      body = ListView(
+        padding: EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16,
+            kSpace24 + contentBottomInsetOf(context)),
+        children: [
+          _kpiCard(context, d),
+          const SizedBox(height: kInfoCardGap),
+          _compositionCard(context, d),
+          const SizedBox(height: kInfoCardGap),
+          _trendCard(context, d, wide),
+          const SizedBox(height: kInfoCardGap),
+          _sourceCard(context, d),
+          if (d.topSongs.isNotEmpty) ...[
+            const SizedBox(height: kInfoCardGap),
+            _songCard(context, d),
+          ],
+        ],
+      );
+    }
 
     return LibraryInfoPane(
       maxWidth: wide ? null : kInfoContentMaxWidth,
       toolbar: toolbar,
-      child: facts.isEmpty && songRows.isEmpty
-          ? const Center(
-              child: Text('暂无流量记录\n播放、同步或补读元数据后会自动累计'),
-            )
-          : ListView(
-              padding: EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16,
-                  kSpace24 + contentBottomInsetOf(context)),
-              children: [
-                _kpiCard(context, data),
-                const SizedBox(height: kInfoCardGap),
-                _compositionCard(context, data),
-                const SizedBox(height: kInfoCardGap),
-                _trendCard(context, data, wide),
-                const SizedBox(height: kInfoCardGap),
-                _sourceCard(context, data),
-                if (data.topSongs.isNotEmpty) ...[
-                  const SizedBox(height: kInfoCardGap),
-                  _songCard(context, data),
+      child: body,
+    );
+  }
+
+  // ---------- 服务端视角 ----------
+
+  Widget _serverBody(BuildContext context, _ServerTrafficModel? model) {
+    if (_serverLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_serverError != null) {
+      return Center(child: Text(_serverError!));
+    }
+    if (model == null || model.total <= 0) {
+      return const Center(child: Text('暂无服务端流量记录'));
+    }
+    final kinds = model.totals.entries
+        .where((e) => e.value > 0)
+        .toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final kpi = [
+      ('服务端总流量', model.total),
+      (
+        '转码',
+        (model.totals['transcode_down'] ?? 0) +
+            (model.totals['transcode_origin'] ?? 0)
+      ),
+      ('同步', model.totals['sync'] ?? 0),
+      (
+        '内嵌',
+        (model.totals['embed_down'] ?? 0) + (model.totals['embed_up'] ?? 0)
+      ),
+    ];
+    final dayTotals = <String, Map<String, int>>{};
+    for (final it in model.items) {
+      final m = dayTotals.putIfAbsent(it.day, () => {});
+      m[it.kind] = (m[it.kind] ?? 0) + it.bytes;
+    }
+    final days = dayTotals.keys.toList()..sort();
+    final trendDays = days.length <= 30 ? days : days.sublist(days.length - 30);
+
+    return ListView(
+      padding: EdgeInsets.fromLTRB(
+          kSpace16, kSpace4, kSpace16, kSpace24 + contentBottomInsetOf(context)),
+      children: [
+        InfoCard(
+          title: '服务端流量',
+          child: LayoutBuilder(
+            builder: (context, c) {
+              const gap = 16.0;
+              final cols = c.maxWidth >= 560 ? 4 : 2;
+              final width = (c.maxWidth - gap * (cols - 1)) / cols - 0.5;
+              return Wrap(
+                spacing: gap,
+                runSpacing: kSpace16,
+                children: [
+                  for (final r in kpi)
+                    SizedBox(
+                      width: width,
+                      child: StatTile(
+                        label: r.$1,
+                        value: formatBytes(r.$2, minUnit: ByteUnit.b),
+                      ),
+                    ),
                 ],
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: kInfoCardGap),
+        InfoCard(
+          title: '服务端构成',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < kinds.length; i++) ...[
+                if (i > 0) const SizedBox(height: kSpace12),
+                Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: _kindColors[kinds[i].key] ??
+                            _categoryColors[TrafficCategory.other],
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    const SizedBox(width: kSpace8),
+                    Expanded(
+                      child: Text(
+                        _kindLabels[kinds[i].key] ?? kinds[i].key,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                    Text(
+                      formatBytes(kinds[i].value, minUnit: ByteUnit.b),
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(width: kSpace8),
+                    SizedBox(
+                      width: 40,
+                      child: Text(
+                        infoPercent(kinds[i].value, model.total),
+                        textAlign: TextAlign.right,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: kSpace4),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(kRadius4),
+                  child: LinearProgressIndicator(
+                    value: (kinds[i].value / model.total).clamp(0.0, 1.0),
+                    minHeight: 4,
+                    backgroundColor: Theme.of(context)
+                        .colorScheme
+                        .outlineVariant
+                        .withValues(alpha: 0.3),
+                    color: _kindColors[kinds[i].key] ??
+                        _categoryColors[TrafficCategory.other],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (trendDays.isNotEmpty) ...[
+          const SizedBox(height: kInfoCardGap),
+          InfoCard(
+            title: '服务端按日趋势',
+            child: Column(
+              children: [
+                for (final day in trendDays.reversed)
+                  _ServerTrendRow(day: day, kinds: dayTotals[day]!),
               ],
             ),
+          ),
+        ],
+      ],
     );
+  }
+
+  Future<void> _confirmClear() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('清空流量统计？'),
+        content: const Text('本机全部流量记录将被删除，无法恢复。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(c).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(c).pop(true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final index = context.read<DirectSourceManager>().index;
+    TrafficStats.instance.reset();
+    await index.trafficClear();
+    if (mounted) _loader.request();
   }
 
   // ---------- 顶部 KPI ----------
@@ -240,13 +497,16 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
             d.of(TrafficCategory.update) +
             d.of(TrafficCategory.other),
       ),
+      if (d.estimatedTotal > 0) ('直连估算', d.estimatedTotal),
     ];
     return InfoCard(
       title: '流量概览',
       child: LayoutBuilder(
         builder: (context, c) {
           const gap = 16.0;
-          final cols = c.maxWidth >= 560 ? 4 : 2;
+          final cols = rows.length >= 5
+              ? (c.maxWidth >= 760 ? 5 : (c.maxWidth >= 520 ? 3 : 2))
+              : (c.maxWidth >= 560 ? 4 : 2);
           final width = (c.maxWidth - gap * (cols - 1)) / cols - 0.5;
           return Wrap(
             spacing: gap,
@@ -367,24 +627,28 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
 
     final keys = d.sourceTotal.keys.where((k) => d.ofSource(k) > 0).toList()
       ..sort((a, b) => d.ofSource(b).compareTo(d.ofSource(a)));
+    const maxSlices = 8;
+    final slices = <_PieSlice>[];
+    var otherVal = 0;
+    for (var i = 0; i < keys.length; i++) {
+      final v = d.ofSource(keys[i]);
+      if (i < maxSlices) {
+        slices.add(_PieSlice(
+          labelOf(keys[i]),
+          v,
+          _scenePalette[i % _scenePalette.length],
+        ));
+      } else {
+        otherVal += v;
+      }
+    }
+    if (otherVal > 0) slices.add(_PieSlice('其他', otherVal, _otherSliceColor));
+
     return InfoCard(
       title: '按来源',
       child: keys.isEmpty
           ? const Text('暂无数据')
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var i = 0; i < keys.length && i < 8; i++) ...[
-                  if (i > 0) const SizedBox(height: kSpace12),
-                  _SourceBarRow(
-                    label: labelOf(keys[i]),
-                    cats: d.sourceCategory[keys[i]]!,
-                    total: d.ofSource(keys[i]),
-                    grandTotal: d.total,
-                  ),
-                ],
-              ],
-            ),
+          : _SourcePiePanel(slices: slices, grandTotal: d.total),
     );
   }
 
@@ -394,15 +658,19 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
     final mgr = context.read<DirectSourceManager>();
     final top = d.topSongs.take(10).toList();
     final maxVal = top.isEmpty ? 1 : math.max(1, top.first.$2);
-    String titleOf(String songKey) {
+    Song? songOf(String songKey) {
       final sep = songKey.indexOf('|');
-      if (sep <= 0) return songKey;
-      final sk = songKey.substring(0, sep);
-      final ref = songKey.substring(sep + 1);
-      final song = mgr.index.songByRef(sk, ref);
+      if (sep <= 0) return null;
+      return mgr.index.songByRef(
+          songKey.substring(0, sep), songKey.substring(sep + 1));
+    }
+
+    String titleOf(String songKey, Song? song) {
       if (song != null && song.title.isNotEmpty) {
         return '${song.title}${song.artist != null && song.artist!.isNotEmpty ? ' - ${song.artist}' : ''}';
       }
+      final sep = songKey.indexOf('|');
+      final ref = sep > 0 ? songKey.substring(sep + 1) : songKey;
       final slash = ref.lastIndexOf('/');
       return slash >= 0 && slash + 1 < ref.length
           ? ref.substring(slash + 1)
@@ -415,53 +683,184 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           for (var i = 0; i < top.length; i++) ...[
-            if (i > 0) const SizedBox(height: kSpace8),
-            Row(
-              children: [
-                SizedBox(
-                    width: 24,
-                    child: Text('${i + 1}',
-                        style: Theme.of(context).textTheme.bodySmall)),
-                Expanded(
-                  flex: 4,
-                  child: Text(titleOf(top[i].$1),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall),
-                ),
-                const SizedBox(width: kSpace8),
-                Expanded(
-                  flex: 3,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(kRadius4),
-                    child: LinearProgressIndicator(
-                      value: (top[i].$2 / maxVal).clamp(0.0, 1.0),
-                      minHeight: 4,
-                      backgroundColor: Theme.of(context)
-                          .colorScheme
-                          .primary
-                          .withValues(alpha: 0.12),
-                      color: _categoryColors[TrafficCategory.play],
+            if (i > 0) const SizedBox(height: kSpace4),
+            Builder(builder: (context) {
+              final song = songOf(top[i].$1);
+              final row = Padding(
+                padding: const EdgeInsets.symmetric(vertical: kSpace4),
+                child: Row(
+                  children: [
+                    SizedBox(
+                        width: 24,
+                        child: Text('${i + 1}',
+                            style: Theme.of(context).textTheme.bodySmall)),
+                    Expanded(
+                      flex: 4,
+                      child: Text(titleOf(top[i].$1, song),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall),
                     ),
-                  ),
+                    const SizedBox(width: kSpace8),
+                    Expanded(
+                      flex: 3,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(kRadius4),
+                        child: LinearProgressIndicator(
+                          value: (top[i].$2 / maxVal).clamp(0.0, 1.0),
+                          minHeight: 4,
+                          backgroundColor: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withValues(alpha: 0.12),
+                          color: _categoryColors[TrafficCategory.play],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: kSpace8),
+                    SizedBox(
+                      width: 72,
+                      child: Text(
+                        formatBytes(top[i].$2, minUnit: ByteUnit.b),
+                        textAlign: TextAlign.right,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodySmall
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: kSpace8),
-                SizedBox(
-                  width: 72,
-                  child: Text(
-                    formatBytes(top[i].$2, minUnit: ByteUnit.b),
-                    textAlign: TextAlign.right,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
+              );
+              if (song == null) return row;
+              return InkWell(
+                borderRadius: BorderRadius.circular(kRadius8),
+                onTap: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => SongInfoDialog(song: song),
                 ),
-              ],
-            ),
+                child: row,
+              );
+            }),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+// ---------- 服务端流量模型 ----------
+
+const Map<String, String> _kindLabels = {
+  'transcode_down': '转码下行',
+  'transcode_origin': '转码回源',
+  'embed_down': '内嵌下载',
+  'embed_up': '内嵌上传',
+  'sync': '同步',
+  'other': '其他',
+};
+
+const Map<String, Color> _kindColors = {
+  'transcode_down': Color(0xFF4F8EF7),
+  'transcode_origin': Color(0xFFF2994A),
+  'embed_down': Color(0xFF27AE60),
+  'embed_up': Color(0xFF9B51E0),
+  'sync': Color(0xFF2AA7B5),
+  'other': Color(0xFF9E9E9E),
+};
+
+class _ServerItem {
+  final String day;
+  final String kind;
+  final String device;
+  final int bytes;
+  final int ops;
+  const _ServerItem(this.day, this.kind, this.device, this.bytes, this.ops);
+}
+
+class _ServerTrafficModel {
+  final List<_ServerItem> items;
+  final Map<String, int> totals;
+  final int total;
+
+  const _ServerTrafficModel(this.items, this.totals, this.total);
+
+  factory _ServerTrafficModel.from(Map<String, dynamic>? data) {
+    final items = <_ServerItem>[];
+    final rawItems = data?['items'];
+    if (rawItems is List) {
+      for (final r in rawItems) {
+        if (r is! Map) continue;
+        final day = '${r['day'] ?? ''}';
+        final kind = '${r['kind'] ?? ''}';
+        final bytes = (r['bytes'] as num?)?.toInt() ?? 0;
+        if (day.isEmpty || kind.isEmpty || bytes <= 0) continue;
+        items.add(_ServerItem(day, kind, '${r['device_client_id'] ?? ''}',
+            bytes, (r['ops'] as num?)?.toInt() ?? 0));
+      }
+    }
+    final totals = <String, int>{};
+    final rawTotals = data?['totals'];
+    if (rawTotals is Map) {
+      for (final e in rawTotals.entries) {
+        final v = (e.value as num?)?.toInt() ?? 0;
+        if (v > 0) totals['${e.key}'] = v;
+      }
+    }
+    if (totals.isEmpty) {
+      for (final it in items) {
+        totals[it.kind] = (totals[it.kind] ?? 0) + it.bytes;
+      }
+    }
+    final total = totals.values.fold<int>(0, (a, b) => a + b);
+    return _ServerTrafficModel(items, totals, total);
+  }
+}
+
+class _ServerTrendRow extends StatelessWidget {
+  final String day;
+  final Map<String, int> kinds;
+
+  const _ServerTrendRow({required this.day, required this.kinds});
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context).textTheme.bodySmall;
+    final total = kinds.values.fold<int>(0, (a, b) => a + b);
+    final entries = kinds.entries.where((e) => e.value > 0).toList();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: kSpace4),
+      child: Row(
+        children: [
+          SizedBox(width: 80, child: Text(day, style: base)),
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(kRadius4),
+              child: SizedBox(
+                height: 8,
+                child: Row(
+                  children: [
+                    for (final e in entries)
+                      Expanded(
+                        flex: e.value,
+                        child: Container(
+                          color: _kindColors[e.key] ??
+                              _categoryColors[TrafficCategory.other],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: kSpace8),
+          SizedBox(
+            width: 72,
+            child: Text(formatBytes(total, minUnit: ByteUnit.b),
+                textAlign: TextAlign.right, style: base),
+          ),
         ],
       ),
     );
@@ -471,7 +870,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
 // ---------- 聚合模型 ----------
 
 class _TrafficScreenData {
-  _TrafficScreenData(this.facts, List<TrafficSongRow> songs) {
+  _TrafficScreenData(this.facts, List<TrafficSongTotal> topSongs) {
     for (final f in facts) {
       final c = f.scene.category;
       _add(byCategory, c, f);
@@ -484,14 +883,9 @@ class _TrafficScreenData {
       final byDay = dayCategory.putIfAbsent(f.day, () => {});
       _add(byDay, c, f);
     }
-    final perSong = <String, int>{};
-    for (final r in songs) {
-      final v = r.exactBytes;
-      if (v <= 0) continue;
-      perSong[r.songKey] = (perSong[r.songKey] ?? 0) + v;
+    for (final s in topSongs) {
+      if (s.bytes > 0) this.topSongs.add((s.songKey, s.bytes));
     }
-    topSongs.addAll(perSong.entries.map((e) => (e.key, e.value)).toList()
-      ..sort((a, b) => b.$2.compareTo(a.$2)));
   }
 
   final List<_Fact> facts;
@@ -509,15 +903,18 @@ class _TrafficScreenData {
 
   static void _addBucket(_Bucket b, _Fact f) {
     b.exact += f.exact;
+    b.estimated += f.estimated;
     b.ops += f.ops;
   }
 
-  int _value(_Bucket b) => b.exact;
+  int _value(_Bucket b) => b.exact + b.estimated;
 
   int of(TrafficCategory c) {
     final b = byCategory[c];
     return b == null ? 0 : _value(b);
   }
+
+  int estimatedOf(TrafficCategory c) => byCategory[c]?.estimated ?? 0;
 
   int ofSource(String key) {
     final b = sourceTotal[key];
@@ -535,6 +932,8 @@ class _TrafficScreenData {
   List<TrafficCategory> get categories => TrafficCategory.values;
 
   int get total => byCategory.values.fold<int>(0, (a, b) => a + _value(b));
+  int get estimatedTotal =>
+      byCategory.values.fold<int>(0, (a, b) => a + b.estimated);
 }
 
 // ---------- 分类环图面板（自发高亮 + 图例联动） ----------
@@ -544,6 +943,23 @@ class _PieSlice {
   final int value;
   final Color color;
   const _PieSlice(this.label, this.value, this.color);
+}
+
+/// 环图点击/悬停命中：按相对圆心角度定位扇区。
+int? _pieSliceAt(Offset local, Size size, List<_PieSlice> slices) {
+  if (slices.isEmpty) return null;
+  final dx = local.dx - size.width / 2;
+  final dy = local.dy - size.height / 2;
+  var angle = math.atan2(dy, dx) + math.pi / 2;
+  if (angle < 0) angle += math.pi * 2;
+  final total = slices.fold<int>(0, (a, b) => a + b.value);
+  if (total <= 0) return null;
+  var acc = 0.0;
+  for (var i = 0; i < slices.length; i++) {
+    acc += slices[i].value / total * math.pi * 2;
+    if (angle <= acc) return i;
+  }
+  return slices.length - 1;
 }
 
 class _CategoryPiePanel extends StatefulWidget {
@@ -567,7 +983,7 @@ class _CategoryPiePanelState extends State<_CategoryPiePanel> {
   int? _active;
   bool _pinned = false;
 
-  int _value(_Bucket b) => b.exact;
+  int _value(_Bucket b) => b.exact + b.estimated;
 
   List<_PieSlice> _buildSlices() {
     final scenes = widget.sceneBuckets.entries
@@ -618,22 +1034,6 @@ class _CategoryPiePanelState extends State<_CategoryPiePanel> {
     }
   }
 
-  int? _sliceAt(Offset local, Size size, List<_PieSlice> slices) {
-    if (slices.isEmpty) return null;
-    final dx = local.dx - size.width / 2;
-    final dy = local.dy - size.height / 2;
-    var angle = math.atan2(dy, dx) + math.pi / 2;
-    if (angle < 0) angle += math.pi * 2;
-    final total = slices.fold<int>(0, (a, b) => a + b.value);
-    if (total <= 0) return null;
-    var acc = 0.0;
-    for (var i = 0; i < slices.length; i++) {
-      acc += slices[i].value / total * math.pi * 2;
-      if (angle <= acc) return i;
-    }
-    return slices.length - 1;
-  }
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -645,12 +1045,12 @@ class _CategoryPiePanelState extends State<_CategoryPiePanel> {
     final donut = _Donut(
       slices: slices,
       activeIndex: active,
-      centerPercent: active == null
+      centerText: active == null
           ? infoPercent(catValue, widget.grandTotal)
           : infoPercent(slices[active].value, catValue),
       onHover: _hover,
       onTap: _tap,
-      sliceAt: _sliceAt,
+      sliceAt: _pieSliceAt,
     );
 
     final legend = Column(
@@ -743,7 +1143,7 @@ class _CategoryPiePanelState extends State<_CategoryPiePanel> {
 class _Donut extends StatelessWidget {
   final List<_PieSlice> slices;
   final int? activeIndex;
-  final String centerPercent;
+  final String centerText;
   final ValueChanged<int?> onHover;
   final ValueChanged<int> onTap;
   final int? Function(Offset local, Size size, List<_PieSlice> slices) sliceAt;
@@ -751,7 +1151,7 @@ class _Donut extends StatelessWidget {
   const _Donut({
     required this.slices,
     required this.activeIndex,
-    required this.centerPercent,
+    required this.centerText,
     required this.onHover,
     required this.onTap,
     required this.sliceAt,
@@ -788,11 +1188,17 @@ class _Donut extends StatelessWidget {
                         cs.surfaceContainerHighest.withValues(alpha: 0.5),
                   ),
                 ),
-                Text(
-                  centerPercent,
-                  style: base?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 22),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      centerText,
+                      style: base?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -965,68 +1371,96 @@ class _DonutPainter extends CustomPainter {
   }
 }
 
-// ---------- 来源条形图 ----------
+// ---------- 来源环图面板 ----------
 
-class _SourceBarRow extends StatelessWidget {
-  final String label;
-  final Map<TrafficCategory, _Bucket> cats;
-  final int total;
+class _SourcePiePanel extends StatefulWidget {
+  final List<_PieSlice> slices;
   final int grandTotal;
 
-  const _SourceBarRow({
-    required this.label,
-    required this.cats,
-    required this.total,
-    required this.grandTotal,
-  });
+  const _SourcePiePanel({required this.slices, required this.grandTotal});
+
+  @override
+  State<_SourcePiePanel> createState() => _SourcePiePanelState();
+}
+
+class _SourcePiePanelState extends State<_SourcePiePanel> {
+  int? _active;
+  bool _pinned = false;
+
+  void _hover(int? idx) {
+    if (_pinned) return;
+    if (_active != idx) {
+      setState(() {
+        _active = idx;
+      });
+    }
+  }
+
+  void _tap(int idx) {
+    if (_active == idx && _pinned) {
+      setState(() {
+        _active = null;
+        _pinned = false;
+      });
+    } else {
+      setState(() {
+        _active = idx;
+        _pinned = true;
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final base = Theme.of(context).textTheme.bodySmall;
-    final entries = cats.entries.where((e) => e.value.exact > 0).toList()
-      ..sort((a, b) => b.value.exact.compareTo(a.value.exact));
-    return Column(
+    final slices = widget.slices;
+    final active = _active != null && _active! < slices.length ? _active : null;
+    final donut = _Donut(
+      slices: slices,
+      activeIndex: active,
+      centerText: active == null
+          ? formatBytes(widget.grandTotal, minUnit: ByteUnit.b)
+          : infoPercent(slices[active].value, widget.grandTotal),
+      onHover: _hover,
+      onTap: _tap,
+      sliceAt: _pieSliceAt,
+    );
+    final legend = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: base?.copyWith(fontWeight: FontWeight.w600)),
-            ),
-            Text(formatBytes(total, minUnit: ByteUnit.b), style: base),
-            const SizedBox(width: kSpace8),
-            SizedBox(
-              width: 40,
-              child: Text(infoPercent(total, grandTotal),
-                  textAlign: TextAlign.right, style: base),
-            ),
-          ],
-        ),
-        const SizedBox(height: kSpace4),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(kRadius4),
-          child: SizedBox(
-            height: 6,
-            child: Row(
-              children: [
-                for (final e in entries)
-                  if (e.value.exact > 0)
-                    Expanded(
-                      flex: e.value.exact,
-                      child: Tooltip(
-                        message:
-                            '${e.key.label} · ${formatBytes(e.value.exact, minUnit: ByteUnit.b)}',
-                        child: Container(color: _categoryColors[e.key]),
-                      ),
-                    ),
-              ],
-            ),
+        for (var i = 0; i < slices.length; i++)
+          _LegendRow(
+            slice: slices[i],
+            categoryValue: widget.grandTotal,
+            active: active == i,
+            onHover: (v) => _hover(v ? i : null),
+            onTap: () => _tap(i),
           ),
-        ),
       ],
+    );
+    return LayoutBuilder(
+      builder: (context, c) {
+        if (c.maxWidth >= 360) {
+          final size = (c.maxWidth * 0.28).clamp(150.0, 220.0).toDouble();
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              SizedBox(width: size, height: size, child: donut),
+              const SizedBox(width: kSpace16),
+              Expanded(child: legend),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: SizedBox(width: 180, height: 180, child: donut),
+            ),
+            const SizedBox(height: kSpace12),
+            legend,
+          ],
+        );
+      },
     );
   }
 }

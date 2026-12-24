@@ -799,7 +799,7 @@ void _runOpBatch(Database db, String name, List<Map<String, dynamic>> argList) {
   throw StateError('unknown writer batch op: $name');
 }
 
-/// 流量统计日桶增量落库：同维度行累加（exact/estimated/ops 均为可加度量）。
+/// 流量统计日桶增量落库：同维度行累加（exact_bytes/ops 均为可加度量）。
 ///
 /// 维度（day/category/scene/direction/source_key/song_key）全部作为主键；
 /// 空维度由采集侧写成 ''，不用 NULL（SQLite 主键中 NULL 不参与唯一约束）。

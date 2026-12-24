@@ -81,8 +81,10 @@ void main() {
         sourceKey: 'webdav:test', songKey: songKey);
     TrafficStats.instance.add(TrafficScene.stream, 2 * 1024 * 1024,
         sourceKey: 'webdav:test', songKey: songKey);
-    TrafficStats.instance.add(TrafficScene.transcodeStream, 3 * 1024 * 1024,
-        estimated: true, sourceKey: 'server', songKey: songKey);
+    TrafficStats.instance.add(TrafficScene.preload, 3 * 1024 * 1024,
+        sourceKey: 'webdav:test', songKey: songKey);
+    TrafficStats.instance.add(TrafficScene.stream, 1024 * 1024,
+        estimated: true, sourceKey: 'webdav:test', songKey: songKey);
     TrafficStats.instance.add(TrafficScene.pull, 2 * 1024 * 1024,
         sourceKey: 'server');
     TrafficStats.instance.add(TrafficScene.push, 128 * 1024,
@@ -110,8 +112,8 @@ void main() {
     expect(find.text('播放'), findsWidgets);
     expect(find.text('同步'), findsWidgets);
     expect(find.text('直连流'), findsWidgets);
-    // 页面已切换为只统计精确字节。
     expect(find.text('总流量'), findsOneWidget);
+    expect(find.text('直连估算'), findsOneWidget);
 
     // 图例/扇区联动高亮：点击图例行后重绘选中扇区不报错。
     await tester.tap(find.text('直连流').first);
@@ -120,6 +122,15 @@ void main() {
 
     expect(find.text('单曲流量 Top 1'), findsOneWidget);
     expect(find.textContaining('流量测试歌'), findsOneWidget);
+
+    // 点单曲排行打开歌曲信息弹窗，流量区块展示累计与场景拆分。
+    await tester.tap(find.textContaining('流量测试歌'));
+    await tester.pumpAndSettle();
+    expect(find.text('歌曲信息'), findsOneWidget);
+    expect(find.text('累计流量'), findsOneWidget);
+    expect(find.text('直连流'), findsWidgets);
+    await tester.tap(find.text('关闭').last);
+    await tester.pumpAndSettle();
 
     // 窄屏不溢出：缺省宽度卡片态渲染。
     tester.view.physicalSize = const Size(420, 800);

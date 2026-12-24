@@ -796,6 +796,9 @@ class DirectSourceManager extends ChangeNotifier {
     await index.open();
     // 流量统计落库：flush 把内存日桶增量交给写隔离→traffic_daily 表。
     TrafficStats.instance.setPersistence(index.trafficUpsert);
+    // 保留策略：只保留最近 kTrafficRetentionDays 天（旁路队列，不阻塞启动）。
+    unawaited(index.trafficTrimBefore(TrafficStats.dayOf(
+        DateTime.now().subtract(const Duration(days: kTrafficRetentionDays)))));
     perfLog('boot.directInit indexOpen done');
     if (isOhos && index.customCacheDir != null) {
       final uri = index.customCacheDirUri;

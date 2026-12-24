@@ -6,10 +6,10 @@
 // - direction：下行 down / 上行 up
 // - source_key：实际源 key / 伪来源 server、online / ''（未归属）
 // - song_key：`sourceKey|ref` / ''（无歌曲上下文）
-// 度量：exact_bytes（精确）与 estimated_bytes（估算）分开累计，ops 为操作次数。
+// 度量：exact_bytes（实际读写字节）、estimated_bytes（仅 WebDAV 原生直连按
+// 文件大小估算）与 ops（操作次数）。页面总计含估算，并在概览单列「直连估算」。
 //
-// 口径：精确值来自实际读取/写出的字节；估算值仅用于原生播放器直连
-// （WebDAV directStream 按 fileSize）与服务端转码直播（码率×时长）。
+// 保留策略：traffic_daily 仅保留最近 [kTrafficRetentionDays] 天（启动时裁剪）。
 
 import 'dart:convert';
 
@@ -32,6 +32,9 @@ enum TrafficCategory {
   final String label;
 }
 
+/// 流量日桶保留天数（启动时裁剪更早记录）。
+const int kTrafficRetentionDays = 180;
+
 /// 方向：下行（下载/接收）与上行（上传/发送）。
 enum TrafficDirection {
   down('down', '下行'),
@@ -48,7 +51,6 @@ enum TrafficDirection {
 /// 二级场景：每个场景归属唯一一级分类（互斥、可加）。
 enum TrafficScene {
   stream(TrafficCategory.play, '直连流'),
-  transcodeStream(TrafficCategory.play, '转码直播'),
   cache(TrafficCategory.play, '整曲缓存'),
   preload(TrafficCategory.play, '预载'),
   probe(TrafficCategory.play, '探针'),
@@ -155,7 +157,7 @@ class TrafficStats {
   /// 绑定持久化 sink（由 DirectSourceManager.init 注入）。
   void setPersistence(TrafficPersistSink? sink) => _persist = sink;
 
-  /// 累计流量；[estimated] 为 true 时记为估算值（与精确值分开统计）。
+  /// 累计流量；[estimated] 为 true 时记入估算（仅 WebDAV 原生直连）。
   void add(
     TrafficScene scene,
     int bytes, {
@@ -186,7 +188,8 @@ class TrafficStats {
   }
 
   int exactBytes(TrafficCategory category) => _counters[category]!.exact;
-  int estimatedBytes(TrafficCategory category) => _counters[category]!.estimated;
+  int estimatedBytes(TrafficCategory category) =>
+      _counters[category]!.estimated;
   int totalBytes(TrafficCategory category) =>
       _counters[category]!.exact + _counters[category]!.estimated;
   int opsOf(TrafficCategory category) => _counters[category]!.ops;
@@ -213,8 +216,7 @@ class TrafficStats {
         'traffic.${entry.key.name}',
         'reason=$reason bytes=${c.exact}'
         '${c.estimated > 0 ? ' est=${c.estimated}' : ''}'
-        ' ops=${c.ops}'
-        ' total=${total.exact}'
+        ' ops=${c.ops} total=${total.exact}'
         '${total.estimated > 0 ? ' estTotal=${total.estimated}' : ''}'
         ' (${formatBytes(total.exact + total.estimated, minUnit: ByteUnit.b)})',
       );

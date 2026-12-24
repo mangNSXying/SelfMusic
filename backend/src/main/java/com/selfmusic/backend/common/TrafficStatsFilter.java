@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -45,6 +46,14 @@ public class TrafficStatsFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger(TrafficStatsFilter.class);
 
+    /** 服务端流量聚合落库（测试/无 Spring 场景为 null）。 */
+    private ServerTrafficService serverTraffic;
+
+    @Autowired(required = false)
+    public void setServerTraffic(ServerTrafficService serverTraffic) {
+        this.serverTraffic = serverTraffic;
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
@@ -54,14 +63,28 @@ public class TrafficStatsFilter extends OncePerRequestFilter {
         final long reqBytes = declaredReq > 0 ? declaredReq : 0;
         final String method = request.getMethod();
         final String path = request.getRequestURI();
+        final String deviceId = request.getHeader("X-Client-Id") == null
+                ? "" : request.getHeader("X-Client-Id");
         final long started = System.currentTimeMillis();
         final CountingResponse wrapped = new CountingResponse(response);
         final AtomicBoolean logged = new AtomicBoolean(false);
         Runnable logOnce = () -> {
             if (!logged.compareAndSet(false, true)) return;
+            long respBytes = wrapped.bytesWritten();
             log.info("http.traffic method={} path={} status={} req_bytes={} resp_bytes={} ms={}",
-                    method, path, wrapped.getStatus(), reqBytes, wrapped.bytesWritten(),
+                    method, path, wrapped.getStatus(), reqBytes, respBytes,
                     System.currentTimeMillis() - started);
+            if (serverTraffic != null) {
+                if (path.startsWith("/api/v1/transcode/stream")) {
+                    // 下行到客户端字节（回源字节由 TranscodeController 另记 transcode_origin）。
+                    serverTraffic.record("transcode_down", deviceId, respBytes);
+                } else if (path.startsWith("/api/v1/sync/")
+                        || path.startsWith("/api/v1/playstates/")) {
+                    serverTraffic.record("sync", deviceId, reqBytes + respBytes);
+                } else {
+                    serverTraffic.record("other", deviceId, reqBytes + respBytes);
+                }
+            }
         };
         try {
             chain.doFilter(request, wrapped);

@@ -4289,6 +4289,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             '装载超时（${_loadUrlTimeout.inSeconds}s）：服务器无响应或网络不可达');
       }
       _ensureLoadAlive(alive);
+      // WebDAV 原生直连：字节由原生播放器直接向源站请求，Dart 无法观测；
+      // 按歌曲文件大小估算一次（仅此场景使用估算值）。
+      if (s.fileSize > 0) {
+        TrafficStats.instance.add(TrafficScene.stream, s.fileSize,
+            estimated: true,
+            sourceKey: src.key,
+            songKey: songKeyOf(s.sourceKey, s.sourceRef));
+      }
       return;
     }
     if (kMediaProxyEnabled) {

@@ -5,13 +5,17 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../data/local/app_settings.dart';
+import '../data/local/local_index.dart';
 import '../models/play_stat_metric.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
+import '../services/traffic_stats.dart';
 import '../theme/app_metrics.dart';
 import '../utils/cover_thumb.dart';
 import '../utils/duration_format.dart';
+import '../utils/format_bytes.dart';
+import '../utils/song_key.dart';
 import '../utils/play_progress.dart';
 import '../utils/play_stats.dart';
 import '../utils/url_display.dart';
@@ -58,6 +62,7 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
   late Song _cur;
 
   String _lyricSummary = '无';
+  List<TrafficSongSceneRow> _trafficScenes = const [];
 
   /// 每个输入框最后一次「已持久化」的值：脏检测基线 + 自动回填的判定依据。
   /// 值仍与基线相同的字段视为未手改，可继续跟随索引最新行。
@@ -113,6 +118,16 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     }
     _lyricSummary =
         _summarize(_direct.index.lyricsOf(_cur.sourceKey, _cur.sourceRef));
+    _trafficScenes = _trafficOf(_cur);
+  }
+
+  List<TrafficSongSceneRow> _trafficOf(Song s) {
+    try {
+      return _direct.index
+          .trafficSongScenes(songKeyOf(s.sourceKey, s.sourceRef));
+    } catch (_) {
+      return const [];
+    }
   }
 
   @override
@@ -190,10 +205,12 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     refill(_albumArtist, f.albumArtist);
     refill(_album, f.albumName);
     refill(_year, f.year == null ? '' : '${f.year}');
+    final traffic = _trafficOf(f);
     setState(() {
       _cur = f;
       _lyricSummary =
           _summarize(_direct.index.lyricsOf(f.sourceKey, f.sourceRef));
+      _trafficScenes = traffic;
     });
   }
 
@@ -470,6 +487,7 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
                 _lyricsSection(context),
                 _section(context, '音频信息', audio),
                 _section(context, '播放统计', stats),
+                _section(context, '流量', _trafficWidgets()),
                 _section(context, '来源', source),
                 _actionRow(context, canEmbed),
               ],
@@ -489,6 +507,21 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
             : [appDialogCloseAction(context)],
       ),
     );
+  }
+
+  List<Widget> _trafficWidgets() {
+    if (_trafficScenes.isEmpty) {
+      return [_ro('累计流量', '—')];
+    }
+    final total = _trafficScenes.fold<int>(0, (a, b) => a + b.bytes);
+    return [
+      _ro('累计流量',
+          formatBytes(total, minUnit: ByteUnit.b, zero: '0 B')),
+      for (final r in _trafficScenes)
+        _ro(TrafficScene.parse(r.scene).label,
+            '${r.estimatedBytes > 0 ? '≈ ' : ''}'
+            '${formatBytes(r.bytes, minUnit: ByteUnit.b, zero: '0 B')}'),
+    ];
   }
 
   /// 基本信息栏：五个字段始终可就地编辑（未读取时输入框为空，可先手填）；

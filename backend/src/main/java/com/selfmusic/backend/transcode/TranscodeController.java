@@ -80,6 +80,21 @@ public class TranscodeController {
     private final OriginGuard originGuard;
     private final OriginCryptoService originCryptoService;
 
+    /** 服务端流量聚合（测试构造为 null）。 */
+    private com.selfmusic.backend.common.ServerTrafficService serverTraffic;
+
+    @Autowired(required = false)
+    public void setServerTraffic(
+            com.selfmusic.backend.common.ServerTrafficService serverTraffic) {
+        this.serverTraffic = serverTraffic;
+    }
+
+    private void recordOrigin(long bytes, String deviceId) {
+        if (serverTraffic != null && bytes > 0) {
+            serverTraffic.record("transcode_origin", deviceId, bytes);
+        }
+    }
+
     /** 测试/旧装配：仅支持 v1 头。 */
     TranscodeController(TranscodeService transcodeService,
                          SyncSourceRepository syncSourceRepository) {
@@ -218,6 +233,7 @@ public class TranscodeController {
                 proc.destroyForcibly();
                 log.info("transcode abort host={} format={} bitrate={}k out_bytes={} in_bytes={}",
                         uri.getHost(), fmt, rate, outBytes, inBytes.get());
+                recordOrigin(inBytes.get(), clientId);
                 log.debug("transcode client disconnected host={}", uri.getHost());
                 return;
             } finally {
@@ -233,6 +249,7 @@ public class TranscodeController {
             }
             log.info("transcode done host={} format={} bitrate={}k exit={} out_bytes={} in_bytes={}",
                     uri.getHost(), fmt, rate, code, outBytes, inBytes.get());
+            recordOrigin(inBytes.get(), clientId);
             if (code != 0) {
                 if (!response.isCommitted()) {
                     throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "转码失败");

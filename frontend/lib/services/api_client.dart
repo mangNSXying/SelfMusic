@@ -259,6 +259,19 @@ class ApiClient {
     return (resp.data['data'] as Map<String, dynamic>?) ?? {};
   }
 
+  /// 服务端流量统计（GET /admin/traffic?days=）：按日×类型×设备的汇总。
+  Future<Map<String, dynamic>?> fetchServerTraffic({int days = 30}) async {
+    if (dio.options.baseUrl.isEmpty) return null;
+    try {
+      final resp = await dio.get('/api/v1/admin/traffic',
+          queryParameters: {'days': days});
+      return resp.data['data'] as Map<String, dynamic>?;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
   /// 服务端元信息（GET /meta/server）：版本/ffmpeg/并发水位/设备数/cursor。
   /// 旧服务端 404 → null，调用方回退隐藏转码开关。
   Future<Map<String, dynamic>?> fetchServerMeta() async {
