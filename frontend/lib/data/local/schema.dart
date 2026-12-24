@@ -590,4 +590,23 @@ void applySchema(Database db) {
       updated_at  INTEGER NOT NULL DEFAULT 0
     );
   ''');
+  // 流量统计事实表（正交维度日桶）：
+  // day × category ⊃ scene × direction × source_key × song_key；
+  // exact_bytes/estimated_bytes 两列度量（精确/估算分开），空维度一律 ''（非 NULL）。
+  db.execute('''
+    CREATE TABLE IF NOT EXISTS traffic_daily (
+      day             TEXT NOT NULL,
+      category        TEXT NOT NULL,
+      scene           TEXT NOT NULL,
+      direction       TEXT NOT NULL,
+      source_key      TEXT NOT NULL DEFAULT '',
+      song_key        TEXT NOT NULL DEFAULT '',
+      exact_bytes     INTEGER NOT NULL DEFAULT 0,
+      estimated_bytes INTEGER NOT NULL DEFAULT 0,
+      ops             INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, category, scene, direction, source_key, song_key)
+    );
+  ''');
+  db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_traffic_day ON traffic_daily(day);');
 }

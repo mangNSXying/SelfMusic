@@ -87,8 +87,8 @@ class _RangeFakeSource extends MusicSource {
   @override
   Future<OpenedStream> open(Song song,
       {IntRange? range,
-      TrafficCategory traffic = TrafficCategory.meta,
-      String? trafficDetail}) async {
+      TrafficScene scene = TrafficScene.metaRead,
+      String? songKey}) async {
     requestedRanges.add(range);
     final start = range?.start ?? 0;
     final length = range?.length ?? bytes.length;
@@ -126,8 +126,8 @@ class _RefMapFakeSource extends MusicSource {
   @override
   Future<OpenedStream> open(Song song,
       {IntRange? range,
-      TrafficCategory traffic = TrafficCategory.meta,
-      String? trafficDetail}) async {
+      TrafficScene scene = TrafficScene.metaRead,
+      String? songKey}) async {
     requested.add(song.sourceRef);
     final bytes = files[song.sourceRef];
     if (bytes == null) throw StateError('404 ${song.sourceRef}');

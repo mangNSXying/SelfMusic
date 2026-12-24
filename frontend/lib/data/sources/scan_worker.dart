@@ -7,7 +7,8 @@ import '../../services/traffic_stats.dart';
 /// 由主 isolate 的 [runScan] 计入流量统计。
 class ScanTraffic {
   final int bytes;
-  const ScanTraffic(this.bytes);
+  final String sourceKey;
+  const ScanTraffic(this.bytes, this.sourceKey);
 }
 
 /// 扫描进度事件（worker → 主 isolate）。
@@ -112,7 +113,8 @@ Future<R> runScan<R>({
 
   final progressSub = progressPort.listen((p) {
     if (p is ScanTraffic) {
-      TrafficStats.instance.add(TrafficCategory.scan, p.bytes);
+      TrafficStats.instance.add(TrafficScene.propfind, p.bytes,
+          sourceKey: p.sourceKey);
       return;
     }
     if (p is ScanProgress && onProgress != null) onProgress(p);

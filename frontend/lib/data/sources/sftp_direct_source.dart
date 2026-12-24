@@ -7,6 +7,7 @@ import '../../utils/media_kinds.dart';
 import 'cache_stream.dart';
 import '../../services/origin_envelope.dart';
 import '../../services/traffic_stats.dart';
+import '../../utils/song_key.dart';
 import 'music_source.dart';
 import 'scan_commit.dart';
 import 'scan_worker.dart';
@@ -391,26 +392,22 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
   @override
   Future<void> probe(Song song) async {
     await _transportFor().probe(_absPath(song.sourceRef));
-    TrafficStats.instance.add(TrafficCategory.play, 1,
-        detail: TrafficDetail.probe);
+    TrafficStats.instance.add(TrafficScene.probe, 1,
+        sourceKey: key, songKey: songKeyOf(key, song.sourceRef));
   }
 
   @override
   Future<OpenedStream> open(Song song,
       {IntRange? range,
-      TrafficCategory traffic = TrafficCategory.meta,
-      String? trafficDetail}) {
-    return _open(song,
-        range: range,
-        traffic: traffic,
-        trafficDetail: trafficDetail ??
-            (traffic == TrafficCategory.play ? TrafficDetail.stream : null));
+      TrafficScene scene = TrafficScene.metaRead,
+      String? songKey}) {
+    return _open(song, range: range, scene: scene, songKey: songKey);
   }
 
   Future<OpenedStream> _open(Song song,
       {IntRange? range,
-      TrafficCategory traffic = TrafficCategory.meta,
-      String? trafficDetail}) async {
+      TrafficScene scene = TrafficScene.metaRead,
+      String? songKey}) async {
     final res = await _transportFor().open(
       _absPath(song.sourceRef),
       start: range?.start,
@@ -420,7 +417,8 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
     return OpenedStream(
       contentLength: res.contentLength,
       contentType: audioMimeOf(audioExtOf(song.sourceRef)),
-      stream: countTrafficStream(res.stream, traffic, detail: trafficDetail),
+      stream: countTrafficStream(res.stream, scene,
+          sourceKey: key, songKey: songKey ?? songKeyOf(key, song.sourceRef)),
       totalLength: res.totalLength,
     );
   }
@@ -447,7 +445,9 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
     final cacheKey = cacheKeyForSong(song);
     if (index.isCached(cacheKey)) return;
     final req = await open(song,
-        traffic: TrafficCategory.play, trafficDetail: TrafficDetail.cache);
+        scene: kind == CacheEntryKind.preloadOrigin
+            ? TrafficScene.preload
+            : TrafficScene.cache);
     await cacheStreamToFile(
       index,
       cacheKey: cacheKey,

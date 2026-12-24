@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../../models/song.dart';
+import '../../services/traffic_stats.dart';
 import '../../utils/song_key.dart';
 import '../../utils/source_ref.dart';
 import '../local/audio_metadata.dart';
@@ -83,8 +84,10 @@ Future<Uint8List?> _tryReadImage(
       fileSize: 0,
       format: 'img',
     );
-    final opened =
-        await src.open(probe, range: const IntRange(0, kCoverReadCapBytes));
+    final opened = await src.open(probe,
+        range: const IntRange(0, kCoverReadCapBytes),
+        scene: TrafficScene.cover,
+        songKey: songKeyOf(src.key, song.sourceRef));
     final bytes = <int>[];
     var hitCap = false;
     await for (final chunk in opened.stream) {

@@ -120,7 +120,9 @@ class ArtistResolver extends ChangeNotifier {
               },
             ))
               ..interceptors
-                  .add(TrafficDioInterceptor(category: TrafficCategory.meta)));
+                  .add(TrafficDioInterceptor(
+                      scene: TrafficScene.onlineArtist,
+                      sourceKey: 'online')));
 
   final LocalIndex _index;
   AppSettings? _settings;

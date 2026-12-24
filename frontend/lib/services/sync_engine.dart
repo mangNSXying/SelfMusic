@@ -260,7 +260,11 @@ class SyncEngine {
       _sseGotReady = false;
       _sseOpenedAt = DateTime.now();
       _sseSub = parseSse(
-        countTrafficStream(resp.data!.stream, TrafficCategory.sync),
+        countTrafficStream(
+          resp.data!.stream,
+          TrafficScene.sse,
+          sourceKey: 'server',
+        ),
       ).listen(
         (event) => _onSseEvent(event, generation),
         onError: (Object e, StackTrace st) => _onSseError(generation, e),
@@ -847,7 +851,7 @@ class SyncEngine {
       perfLog('sync.run FAILED', '${sw.elapsedMilliseconds}ms $e');
       debugPrint('SyncEngine 同步失败（退避重试）：$e');
     } finally {
-      TrafficStats.instance.flush(reason: 'sync');
+      await TrafficStats.instance.flush(reason: 'sync');
     }
   }
 

@@ -88,8 +88,8 @@ class _FakeSource implements MusicSource {
   @override
   Future<OpenedStream> open(Song song,
       {IntRange? range,
-      TrafficCategory traffic = TrafficCategory.meta,
-      String? trafficDetail}) async {
+      TrafficScene scene = TrafficScene.metaRead,
+      String? songKey}) async {
     requests++;
     return OpenedStream(
       contentLength: contentLength,

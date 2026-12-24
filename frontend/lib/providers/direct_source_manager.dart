@@ -794,6 +794,8 @@ class DirectSourceManager extends ChangeNotifier {
   Future<void> init() async {
     perfLog('boot.directInit indexOpen before');
     await index.open();
+    // 流量统计落库：flush 把内存日桶增量交给写隔离→traffic_daily 表。
+    TrafficStats.instance.setPersistence(index.trafficUpsert);
     perfLog('boot.directInit indexOpen done');
     if (isOhos && index.customCacheDir != null) {
       final uri = index.customCacheDirUri;
@@ -1479,8 +1481,7 @@ class DirectSourceManager extends ChangeNotifier {
           await fb
               .open(song,
                   range: const IntRange(0, 1),
-                  traffic: TrafficCategory.play,
-                  trafficDetail: TrafficDetail.probe)
+                  scene: TrafficScene.probe)
               .then((o) async {
             await for (final _ in o.stream) {
               break;
@@ -1491,16 +1492,17 @@ class DirectSourceManager extends ChangeNotifier {
           // 不存在才继续复制；探针异常同样按缺失处理（404/无权限都会抛）。
         }
         final opened = await primary.open(song,
-            traffic: TrafficCategory.play,
-            trafficDetail: TrafficDetail.backup);
+            scene: TrafficScene.fallbackRepair);
         final total = opened.totalLength ?? song.fileSize;
         final ref = song.sourceRef;
         final parent = refParent(ref);
         final filename = refLeaf(ref);
         if (filename.isEmpty || filename.contains('..')) continue;
         await fb.uploadFile(parent, filename, opened.stream, total);
-        TrafficStats.instance.add(TrafficCategory.play, total,
-            detail: TrafficDetail.backup);
+        TrafficStats.instance.add(TrafficScene.fallbackRepair, total,
+            direction: TrafficDirection.up,
+            sourceKey: fb.key,
+            songKey: songKeyOf(song.sourceKey, song.sourceRef));
       } catch (_) {
         // 单备失败不影响其他备。
       }
@@ -2131,7 +2133,8 @@ class DirectSourceManager extends ChangeNotifier {
     if (src == null) throw StateError('源不存在：$sourceKey');
     if (!src.supportsWrite) throw StateError('该源不支持上传');
     await src.uploadFile(parentRef, filename, bytes, length);
-    TrafficStats.instance.add(TrafficCategory.other, length);
+    TrafficStats.instance.add(TrafficScene.uploadAudio, length,
+        direction: TrafficDirection.up, sourceKey: sourceKey);
     // 上传后增量扫描该源（新文件指纹为 added，自动落库）。
     await scanSource(sourceKey);
   }
@@ -2673,8 +2676,9 @@ class DirectSourceManager extends ChangeNotifier {
           }
           buf.add(chunk);
           total += chunk.length;
-          TrafficStats.instance.add(TrafficCategory.play, chunk.length,
-              detail: TrafficDetail.preload);
+          TrafficStats.instance.add(TrafficScene.preload, chunk.length,
+              sourceKey: 'server',
+              songKey: songKeyOf(s.sourceKey, s.sourceRef));
           if (buf.length >= (1 << 20)) {
             sink.writeFromSync(buf.takeBytes());
           }

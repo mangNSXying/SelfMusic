@@ -765,6 +765,9 @@ Object? _runOp(Database db, String name, Map<String, dynamic> a) {
     case 'artistMarkExpanded':
       _opArtistMarkExpanded(db, a);
       return null;
+    case 'trafficUpsert':
+      _opTrafficUpsert(db, (a['rows'] as List).cast<Map<String, dynamic>>());
+      return null;
   }
   throw StateError('unknown writer op: $name');
 }
@@ -794,6 +797,39 @@ void _runOpBatch(Database db, String name, List<Map<String, dynamic>> argList) {
       return;
   }
   throw StateError('unknown writer batch op: $name');
+}
+
+/// 流量统计日桶增量落库：同维度行累加（exact/estimated/ops 均为可加度量）。
+///
+/// 维度（day/category/scene/direction/source_key/song_key）全部作为主键；
+/// 空维度由采集侧写成 ''，不用 NULL（SQLite 主键中 NULL 不参与唯一约束）。
+void _opTrafficUpsert(Database db, List<Map<String, dynamic>> rows) {
+  _inTx(db, () {
+    for (final r in rows) {
+      db.execute(
+        'INSERT INTO traffic_daily('
+        'day, category, scene, direction, source_key, song_key, '
+        'exact_bytes, estimated_bytes, ops) '
+        'VALUES(?,?,?,?,?,?,?,?,?) '
+        'ON CONFLICT(day, category, scene, direction, source_key, song_key) '
+        'DO UPDATE SET '
+        'exact_bytes = exact_bytes + excluded.exact_bytes, '
+        'estimated_bytes = estimated_bytes + excluded.estimated_bytes, '
+        'ops = ops + excluded.ops',
+        [
+          r['day'] ?? '',
+          r['category'] ?? '',
+          r['scene'] ?? '',
+          r['direction'] ?? 'down',
+          r['source_key'] ?? '',
+          r['song_key'] ?? '',
+          r['exact_bytes'] ?? 0,
+          r['estimated_bytes'] ?? 0,
+          r['ops'] ?? 0,
+        ],
+      );
+    }
+  });
 }
 
 /// 单事务执行 [body]（各批 op 共用）。

@@ -15,7 +15,8 @@ enum LibraryInfoPage {
   meta('元数据信息', '元数据'),
   artists('歌手信息', '歌手'),
   formats('格式分布', '格式'),
-  play('播放数据', '播放');
+  play('播放数据', '播放'),
+  traffic('流量统计', '流量');
 
   const LibraryInfoPage(this.label, this.tabLabel);
 

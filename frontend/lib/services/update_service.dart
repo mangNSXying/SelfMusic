@@ -230,7 +230,9 @@ class UpdateService {
               receiveTimeout: const Duration(seconds: 15),
             ))
               ..interceptors
-                  .add(TrafficDioInterceptor(category: TrafficCategory.update)));
+                  .add(TrafficDioInterceptor(
+                      scene: TrafficScene.clientReleaseCheck,
+                      sourceKey: 'online')));
 
   /// 全局单例（启动检查与手动检查共用）。
   static final UpdateService instance = UpdateService();

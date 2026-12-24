@@ -215,8 +215,12 @@ class MediaProxyClient {
       case 'traffic':
         final bytes = msg['bytes'];
         if (bytes is int && bytes > 0) {
-          TrafficStats.instance.add(TrafficCategory.play, bytes,
-              detail: TrafficDetail.stream);
+          TrafficStats.instance.add(
+            TrafficScene.parse(msg['scene']),
+            bytes,
+            sourceKey: (msg['sourceKey'] as String?) ?? '',
+            songKey: (msg['songKey'] as String?) ?? '',
+          );
         }
         return;
       case 'exit':

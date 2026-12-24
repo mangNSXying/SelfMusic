@@ -113,6 +113,7 @@ class _MediaProxyEngine {
         total: total,
         mime: (config['mime'] as String?) ?? 'application/octet-stream',
         sourceKey: (config['sourceKey'] as String?) ?? '',
+        songKey: (config['songKey'] as String?) ?? '',
         kind: (config['kind'] as String?) ?? '',
       );
       final tail = probe.tail;
@@ -162,7 +163,13 @@ class _MediaProxyEngine {
     final total = session.bytesSent + session.bytesWarmup;
     if (total > 0) {
       try {
-        events.send({'op': 'traffic', 'category': 'play', 'bytes': total});
+        events.send({
+          'op': 'traffic',
+          'scene': 'stream',
+          'bytes': total,
+          'sourceKey': session.sourceKey,
+          'songKey': session.songKey,
+        });
       } catch (_) {}
     }
   }
@@ -392,6 +399,7 @@ class _ProxySession {
     required this.total,
     required this.mime,
     required this.sourceKey,
+    required this.songKey,
     required this.kind,
   });
 
@@ -401,6 +409,7 @@ class _ProxySession {
   final int total;
   final String mime;
   final String sourceKey;
+  final String songKey;
   final String kind;
   bool closed = false;
   int active = 0;

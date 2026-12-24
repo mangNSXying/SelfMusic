@@ -24,7 +24,9 @@ class LrclibProvider {
               headers: {'User-Agent': userAgent, 'Accept': 'application/json'},
             ))
               ..interceptors
-                  .add(TrafficDioInterceptor(category: TrafficCategory.meta)));
+                  .add(TrafficDioInterceptor(
+                      scene: TrafficScene.onlineLyric,
+                      sourceKey: 'online')));
 
   /// 精确取一首（duration 传秒，用于时长匹配；失败/404 返回 null）。
   Future<OnlineLyricCandidate?> fetchExact({

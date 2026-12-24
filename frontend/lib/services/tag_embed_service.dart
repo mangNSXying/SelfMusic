@@ -25,6 +25,7 @@ import '../data/sources/music_source.dart';
 import '../models/song.dart';
 import '../utils/media_kinds.dart';
 import '../utils/source_ref.dart';
+import '../utils/song_key.dart';
 import 'api_client.dart';
 import 'online_meta/online_meta_service.dart';
 import 'traffic_stats.dart';
@@ -235,7 +236,7 @@ class TagEmbedService {
         if (!usedCache) {
           onProgress?.call(EmbedPhase.downloading, 0);
           final opened =
-              await src.open(song, traffic: TrafficCategory.embed);
+              await src.open(song, scene: TrafficScene.embedDownload);
           final total = opened.totalLength ?? song.fileSize;
           final sink = File(tmpIn).openWrite();
           var got = 0;
@@ -298,7 +299,10 @@ class TagEmbedService {
         }
 
         await src.replaceFile(parent, leaf, chunks, length);
-        TrafficStats.instance.add(TrafficCategory.embed, length);
+        TrafficStats.instance.add(TrafficScene.embedUpload, length,
+            direction: TrafficDirection.up,
+            sourceKey: src.key,
+            songKey: songKeyOf(src.key, song.sourceRef));
         if (shouldAbort?.call() ?? false) {
           // 整传完成后才发现取消：回传原文件，保持源站与取消前一致。
           await _restoreRemote(src, parent, leaf, tmpIn);
@@ -376,7 +380,7 @@ class TagEmbedService {
         }
       }
       final opened = await src.open(song,
-          range: IntRange(start, length), traffic: TrafficCategory.embed);
+          range: IntRange(start, length), scene: TrafficScene.embedVerify);
       final out = BytesBuilder();
       await for (final chunk in opened.stream) {
         out.add(chunk);
@@ -593,7 +597,11 @@ class TagEmbedService {
     final file = File(backup);
     final length = await file.length();
     await src.uploadFile(parent, leaf, file.openRead(), length);
-    TrafficStats.instance.add(TrafficCategory.embed, length);
+    final ref = parent.isEmpty ? leaf : '$parent/$leaf';
+    TrafficStats.instance.add(TrafficScene.embedRestore, length,
+        direction: TrafficDirection.up,
+        sourceKey: src.key,
+        songKey: songKeyOf(src.key, ref));
   }
 
   /// 内嵌成功后同步本地缓存字节，并清掉该歌的旧转码变体。
@@ -657,7 +665,7 @@ class TagEmbedService {
     try {
       Future<Uint8List> readRange(int start, int length) async {
         final probe = await src.open(song,
-            range: IntRange(start, length), traffic: TrafficCategory.embed);
+            range: IntRange(start, length), scene: TrafficScene.embedVerify);
         final buf = <int>[];
         await for (final chunk in probe.stream) {
           buf.addAll(chunk);

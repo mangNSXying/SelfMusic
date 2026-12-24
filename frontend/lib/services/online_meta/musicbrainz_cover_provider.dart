@@ -29,7 +29,9 @@ class MusicBrainzCoverProvider {
               headers: {'User-Agent': userAgent, 'Accept': 'application/json'},
             ))
               ..interceptors
-                  .add(TrafficDioInterceptor(category: TrafficCategory.meta))),
+                  .add(TrafficDioInterceptor(
+                      scene: TrafficScene.onlineCover,
+                      sourceKey: 'online'))),
         caa = caaDio ??
             (Dio(BaseOptions(
               baseUrl: caaBase,
@@ -41,7 +43,9 @@ class MusicBrainzCoverProvider {
               maxRedirects: 5,
             ))
               ..interceptors
-                  .add(TrafficDioInterceptor(category: TrafficCategory.meta)));
+                  .add(TrafficDioInterceptor(
+                      scene: TrafficScene.onlineCover,
+                      sourceKey: 'online')));
 
   Future<void> _throttle() async {
     final now = DateTime.now().millisecondsSinceEpoch;

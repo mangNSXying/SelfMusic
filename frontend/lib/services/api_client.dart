@@ -225,7 +225,8 @@ class ApiClient {
     // fetch() 不走拦截器：重放请求的响应字节在这里单独计入。
     final n = estimateTrafficResponseBytes(resp);
     if (n > 0) {
-      TrafficStats.instance.add(classifyApiPath(req.path), n);
+      TrafficStats.instance.add(classifyApiPath(req.path), n,
+          sourceKey: 'server');
     }
     return resp;
   }

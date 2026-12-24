@@ -36,7 +36,9 @@ class NeteaseProvider {
               },
             ))
               ..interceptors
-                  .add(TrafficDioInterceptor(category: TrafficCategory.meta)));
+                  .add(TrafficDioInterceptor(
+                      scene: TrafficScene.onlineLyric,
+                      sourceKey: 'online')));
 
   /// 曲目搜索（不带歌词正文，取词走 [fetchLyric]）。
   Future<List<OnlineLyricCandidate>> searchTracks({
@@ -203,7 +205,9 @@ class NeteaseProvider {
     if (picUrl == null || picUrl.isEmpty) return null;
     final url = picUrl.contains('?') ? picUrl : '$picUrl?param=800y800';
     final img = await dio.get<List<int>>(url,
-        options: Options(responseType: ResponseType.bytes));
+        options: Options(responseType: ResponseType.bytes, extra: {
+          'trafficScene': TrafficScene.onlineCover,
+        }));
     final bytes = img.data;
     if (bytes == null || bytes.isEmpty) return null;
     return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);

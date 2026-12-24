@@ -359,12 +359,13 @@ abstract class MusicSource {
 
   /// 打开音频流（支持 Range）。默认抛"不支持直连"。
   ///
-  /// [traffic] 用于流量统计分类（播放音频 / 元数据补读 / 标签内嵌…），
-  /// 实际读取的字节随流消费累计到该分类；[trafficDetail] 为可选的二级明细标签。
+  /// [scene] 为流量统计二级场景（直连流/元数据补读/封面/歌词/标签内嵌…），
+  /// 实际读取的字节随流消费累计到该场景；[songKey] 缺省按歌曲自身
+  /// `sourceKey|sourceRef` 归属（探测同目录封面/歌词等合成 Song 时由调用方显式传入）。
   Future<OpenedStream> open(Song song,
           {IntRange? range,
-          TrafficCategory traffic = TrafficCategory.meta,
-          String? trafficDetail}) async =>
+          TrafficScene scene = TrafficScene.metaRead,
+          String? songKey}) async =>
       throw UnimplementedError('$key 不支持直连播放');
 
   /// 离线缓存 key：`md5('$key|$sourceRef')`（远端源统一口径；本地源不使用）。

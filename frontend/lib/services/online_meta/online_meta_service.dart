@@ -19,6 +19,7 @@ import 'netease_provider.dart';
 import 'online_meta_models.dart';
 import 'qq_provider.dart';
 import '../traffic_stats.dart';
+import '../../utils/song_key.dart';
 import 'string_sim.dart';
 
 /// 在线元数据门面（纯前端）：歌词 LRCLIB/QQ/网易 ＋ 封面 MB-CAA/QQ/网易。
@@ -431,7 +432,10 @@ class OnlineMetaService {
       final bytes = Uint8List.fromList(utf8.encode(content));
       await src.uploadSidecar(
           parent, leaf, Stream.value(bytes), bytes.length);
-      TrafficStats.instance.add(TrafficCategory.meta, bytes.length);
+      TrafficStats.instance.add(TrafficScene.sidecar, bytes.length,
+          direction: TrafficDirection.up,
+          sourceKey: src.key,
+          songKey: songKeyOf(src.key, song.sourceRef));
       return parent.isEmpty ? leaf : '$parent/$leaf';
     } catch (_) {
       return null;
@@ -454,7 +458,10 @@ class OnlineMetaService {
       final parent = refParent(song.sourceRef);
       await src.uploadSidecar(parent, kCoverSidecarName,
           Stream.value(bytes), bytes.length);
-      TrafficStats.instance.add(TrafficCategory.meta, bytes.length);
+      TrafficStats.instance.add(TrafficScene.sidecar, bytes.length,
+          direction: TrafficDirection.up,
+          sourceKey: src.key,
+          songKey: songKeyOf(src.key, song.sourceRef));
       return parent.isEmpty
           ? kCoverSidecarName
           : '$parent/$kCoverSidecarName';

@@ -7,7 +7,9 @@ import '../../layout/screen_metrics.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../providers/navigation_provider.dart';
 import '../../services/artist_resolver.dart';
+import '../../services/traffic_stats.dart';
 import '../../utils/build_stamp.dart';
+import '../../utils/format_bytes.dart';
 import '../../utils/play_stats.dart';
 import '../../widgets/resizable_paginated_table.dart';
 import '../../widgets/table_columns.dart';
@@ -124,6 +126,7 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
     final formats = index.formatStats();
     final artistStats = index.artistStats();
     final play = index.playOverview();
+    final traffic = index.trafficCategoryTotals();
     final total = stats['total'] ?? 0;
     final missing = stats['missing'] ?? 0;
     final valid = total - missing;
@@ -134,10 +137,10 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
     final wide = ScreenMetrics.of(context).isWide;
     final showTable = wide && tableEnabled;
     if (showTable) {
-      return _tableLayout(context, stats, total, missing, valid);
+      return _tableLayout(context, stats, total, missing, valid, traffic);
     }
-    return _cardLayout(context, stats, formats, artistStats, play, total,
-        missing, valid, wide);
+    return _cardLayout(context, stats, formats, artistStats, play, traffic,
+        total, missing, valid, wide);
   }
 
   List<_CoverageRow> _coverageRows(Map<String, int> stats, int valid) {
@@ -162,6 +165,7 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
     int total,
     int missing,
     int valid,
+    List<TrafficCategoryTotal> traffic,
   ) {
     final rows = _coverageRows(stats, valid);
     rows.sort((a, b) {
@@ -198,6 +202,11 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
               cover: stats['cover'] ?? 0,
               lyrics: stats['lyrics'] ?? 0,
             ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                kSpace16, 0, kSpace16, kSpace8),
+            child: _TrafficCard(totals: traffic),
           ),
           Expanded(
             child: ResizablePaginatedTable<_CoverageRow>(
@@ -274,6 +283,7 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
     Map<String, int> formats,
     Map<String, int> artistStats,
     PlayOverview play,
+    List<TrafficCategoryTotal> traffic,
     int total,
     int missing,
     int valid,
@@ -290,6 +300,7 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
         final artistCard = _ArtistCard(stats: artistStats);
         final formatCard = _FormatCard(formats: formats);
         final playCard = _PlayCard(play: play);
+        final trafficCard = _TrafficCard(totals: traffic);
 
         return LibraryInfoPane(
           child: ListView(
@@ -323,6 +334,8 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
                     SizedBox(width: half, child: playCard),
                   ],
                 ),
+                const SizedBox(height: kInfoCardGap),
+                trafficCard,
               ] else ...[
                 metaCard,
                 const SizedBox(height: kInfoCardGap),
@@ -331,6 +344,8 @@ class _LibraryInfoScreenState extends State<LibraryInfoScreen>
                 formatCard,
                 const SizedBox(height: kInfoCardGap),
                 playCard,
+                const SizedBox(height: kInfoCardGap),
+                trafficCard,
               ],
               if (kBuildStamp.isNotEmpty) ...[
                 const SizedBox(height: kSpace12),
@@ -548,6 +563,41 @@ class _FormatCard extends StatelessWidget {
           .openLibraryInfo(LibraryInfoPage.formats),
       child: entries.isEmpty
           ? const Text('暂无格式数据')
+          : CoverageGrid(items: items, total: total, lowIsBad: false),
+    );
+  }
+}
+
+/// 流量卡：累计总览 + 一级分类占比（点击进入「流量」页签）。
+class _TrafficCard extends StatelessWidget {
+  final List<TrafficCategoryTotal> totals;
+  const _TrafficCard({required this.totals});
+
+  @override
+  Widget build(BuildContext context) {
+    final total = totals.fold<int>(0, (a, b) => a + b.exactBytes);
+    final items = <CoverageItem>[
+      for (final t in totals)
+        if (t.exactBytes > 0)
+          CoverageItem(
+            TrafficCategory.values
+                .firstWhere((c) => c.name == t.category,
+                    orElse: () => TrafficCategory.other)
+                .label,
+            t.exactBytes,
+            valueLabel:
+                '${formatBytes(t.exactBytes, minUnit: ByteUnit.b)}'
+                ' · ${infoPercent(t.exactBytes, total)}',
+          ),
+    ]..sort((a, b) => b.got.compareTo(a.got));
+    return InfoCard(
+      title: '流量',
+      trailing: const InfoCardLink(),
+      onTap: () => context
+          .read<NavigationProvider>()
+          .openLibraryInfo(LibraryInfoPage.traffic),
+      child: items.isEmpty
+          ? const Text('暂无流量记录')
           : CoverageGrid(items: items, total: total, lowIsBad: false),
     );
   }

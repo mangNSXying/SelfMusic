@@ -13,6 +13,7 @@ import 'library_info_overview.dart';
 import 'library_info_tabs.dart';
 import 'meta_detail_screen.dart';
 import 'play_detail_screen.dart';
+import 'traffic_detail_screen.dart';
 
 /// 歌曲信息工具页（L2 内容栈）：页签 + 总览 / 4 个明细页。
 ///
@@ -48,6 +49,7 @@ class _LibraryInfoContentState extends State<LibraryInfoContent> {
         LibraryInfoPage.artists => const ArtistDetailScreen(),
         LibraryInfoPage.formats => const FormatDetailScreen(),
         LibraryInfoPage.play => const PlayDetailScreen(),
+        LibraryInfoPage.traffic => const TrafficDetailScreen(),
       };
 
   @override

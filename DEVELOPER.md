@@ -293,6 +293,7 @@ selfmusic/
 | `breakpoint_sync_state` | 每个歌单的 v2 同步状态：`applied_head_rev / applied_history_rev / pending_head_op_id / session_id / server_epoch` |
 | `deep_lists` | 深层列表：`playlist_uuid` PK + 有界历史栈 `entries_json` |
 | `artists` / `artist_canon` / `artist_song_map` / `artist_member` | 歌手身份聚合（纯本地，不参与同步；见「[歌手身份聚合](#歌手身份聚合musicbrainz-后台解析)」） |
+| `traffic_daily` | 流量统计事实表（正交维度日桶）：`(day, category, scene, direction, source_key, song_key)` PK + `exact_bytes/estimated_bytes/ops`；由 `TrafficStats.flush()` 增量 upsert（写隔离 `trafficUpsert`），供「歌曲信息 → 流量」与总览卡查询；空维度写 `''` 不用 NULL |
 
 客户端建表规范：
 
@@ -651,6 +652,7 @@ abstract class MusicSource {
 - **Future 语义**：需要回执的写返回 `Future`，**落库后才完成**（主连接经 WAL 立即读到已提交数据）；只有可丢失的旁路写用 `execFire`（如 `app_settings` 内存缓存回写）
 - **复合逻辑用 `op`**：读改写必须在写连接内原子完成，不能「主连接读 → 主线程算 → 写连接写」。已封装的 op：`applyWeightEvent` / `setFavorite` / `upsertPlayMeta` / `upsertSongs` / `clearMissing` / `renameSource` / `deleteSource` / `movePlaylistItem` / `updateSongUserMeta` / `apply*Snapshot` / `migrateMetaRefs` 等（完整清单见 `db_writer.dart` 的 `_runOp`）
 - **播放统计用挂钟 + 写连接累加**：`play_meta.play_sec` 由 `player_provider` 在「暂停 / 切歌 / 退出 / 位置事件」处结算（`DateTime.now` 差值，非位置采样，故后台节流不影响），经 `DbWriter.addPlaySec` 在写连接内累加；`shutdown()` 需先 flush 再关写连接。**不要为它开周期定时器**——`fake_async` 下会留下 pending timer 导致测试失败
+- **流量统计落库**：`TrafficStats` 内存按 `(day, scene, direction, source_key, song_key)` 聚合增量；`flush()` 输出日志并经 `DirectSourceManager.init` 注入的 sink → `LocalIndex.trafficUpsert` → 写隔离 `trafficUpsert` op 增量 upsert 到 `traffic_daily`（单事务、主键冲突累加）。统计是旁路数据：sink 失败只记 `traffic.persistFail`，不打断主流程；退出时 `player_provider.shutdown()` 先 `await TrafficStats.flush` 再 `index.flushWrites()`
 - **落库时机要显式**：`LocalIndex.flushWrites()` 在**导出 / 导入备份**（`backup_service.dart`）与**退出**（`player_provider` 的 `shutdown()`）前必须调用；进程被杀时排队中的写会丢，因此只允许把它用在可重算的派生数据上
 - **断点（`play_state`）不能高频整写**：该行含整个队列 JSON（1207 首实测约 240KB）。真机取证（2026-10-15，当时 `ohos` 写层为内联写，序列化与写库都在 UI 线程）：每 2s 一次「重编码队列 + 重写整行」= 序列化 28~61ms + 写库 9~24ms，表现为周期性掉帧。现口径：**队列 JSON 按 `Object.hashAll(_queue)` 做缓存**（`Song` 字段全 `final`，身份哈希即内容指纹；队列元素替换/增删/重排都会失效），**周期落库放宽到 `_stateSaveInterval`=10s**，切歌（`_lastSavedSongKey` 变化）/暂停/退后台/退出仍强制落库。写层现已默认后台隔离，但队列序列化仍在 UI，故保留 10s 周期；改动落库频率前先确认队列规模 × 频率的乘积
 - **数据迁移在写隔离 `init` 里跑**：历史 `play_meta` 的 `ENCODE(ref)` 脏值由 `migrateMetaRefs` 在开连接时修一次（幂等）
@@ -1375,18 +1377,24 @@ sudo nginx -t && sudo nginx -s reload
 
 ### 流量统计日志（traffic）
 
-客户端与服务端都把网络读写字节写入日志（不落库），按前缀过滤即可汇总：
+客户端把网络读写字节写入日志并落库 `traffic_daily`（「歌曲信息 → 流量」页签与总览流量卡读取），服务端写入日志；按前缀过滤即可汇总：
 
 **客户端**（`services/traffic_stats.dart`，`perfLog`，进 LogBuffer 可随「收集日志」导出）：
 
 ```
-[perf] traffic.<category> reason=<periodic|sync|shutdown> bytes=<新增精确字节> est=<新增估算字节> total=<累计精确> estTotal=<累计估算> (<容量>) [detail=<新增精确明细> detailEst=<新增估算明细> detailTotal=<累计精确明细> detailEstTotal=<累计估算明细>]
+[perf] traffic.<category> reason=<periodic|sync|shutdown|ui> bytes=<新增精确字节> est=<新增估算字节> ops=<次数> total=<累计精确> [estTotal=<累计估算>] (<容量>)
 ```
 
-- 分类：`play`（直连流/MediaProxy/缓存与转码预载/探针）、`sync`（pull/push/断点快路径/SSE）、`meta`（Range 补读/在线歌词·封面·歌手）、`scan`（PROPFIND 响应体）、`embed`（标签内嵌读写）、`update`（更新检查）、`other`（认证/管理/用户上传）。
-- `play` 二级明细（`TrafficDetail`，格式 `detail=stream:123,cache:456`）：`stream`（直连流/MediaProxy/转码流实际读出的字节）、`transcode_est`（转码直播估算）、`direct_est`（原生直连估算）、`cache`（整曲缓存下载）、`preload`（转码变体预载）、`probe`（播前探针）、`backup`（复制到备用源的写入）；非 `play` 分类不输出 detail 字段。
-- 输出时机：每 30s 周期、同步轮结束（`reason=sync`）、退出前（`reason=shutdown`）。
-- 精确值来自 Dio 拦截器、`open()` 流包装、MediaProxy `session.stop bytes=`、整曲缓存/预载/嵌入字节、WebDAV PROPFIND worker 回传；`est=` 为估算（WebDAV 原生直连按 `fileSize`、转码直播按 `bitrate×剩余时长`），不计入精确值。
+- 正交事实模型（`TrafficStats.add(scene, bytes, direction:, sourceKey:, songKey:, estimated:)`）：
+  - 一级分类 `TrafficCategory`：`play / sync / meta / scan / embed / update / other`（由 `scene` 派生）；
+  - 二级场景 `TrafficScene`：`stream / transcodeStream / cache / preload / probe / fallbackRepair`（play）、`pull / push / latest / sse`（sync）、`metaRead / cover / lyric / onlineLyric / onlineCover / onlineArtist / sidecar`（meta）、`propfind`（scan）、`embedDownload / embedUpload / embedVerify / embedRestore / embedJob`（embed）、`clientReleaseCheck / serverImageCheck`（update）、`auth / admin / uploadAudio / other`（other）；
+  - 方向 `direction`：`down / up`（push 的请求体 up 与回执 down 分开；写回/上传为 up）；
+  - 来源 `source_key`：实际源 `MusicSource.key`，或伪来源 `server` / `online`，空串=未归属；
+  - 歌曲 `song_key`：`sourceKey|ref`，无歌曲上下文（同步/扫描/更新/上传）为空串；
+  - 度量：`exact_bytes` / `estimated_bytes` 分开累计，`ops` 操作次数。
+- 输出/落库时机：每 30s 周期、同步轮结束（`reason=sync`）、退出前（`reason=shutdown`）、进入流量页签前（`reason=ui`）；`flush()` 把增量行经 `LocalIndex.trafficUpsert`（写隔离 `trafficUpsert`，主键冲突累加）写入 `traffic_daily`（按本地日 `day` 分桶）。
+- 精确值来自 Dio 拦截器（`TrafficDioInterceptor`，按场景/来源/方向）、`open()` 流包装、MediaProxy `session.stop bytes=`、整曲缓存/预载/嵌入字节、WebDAV PROPFIND worker 回传；`est=` 为估算（WebDAV 原生直连按 `fileSize`、转码直播按 `bitrate×剩余时长`），不计入精确值。
+- 页面：`screens/library_info/traffic_detail_screen.dart`（「流量」页签：时间/链路筛选；只展示精确字节，KPI 为总流量/播放/同步/后台与其他；「流量构成」每个一级分类一张环形图（`ColumnGrid` 按可用宽度自适应多列，扇区=二级场景并带图例），悬停/点击扇区与图例联动高亮；按日趋势按一级分类堆叠；按来源；单曲 Top 10）。总览页 `_TrafficCard` 复用 `LocalIndex.trafficCategoryTotals()`。
 - MediaProxy worker 日志保留 `session.stop ... bytes=... warmup=...`（含 SFTP 尾部 64KB 预读）。
 
 **服务端**（`TrafficStatsFilter` + 各汇总日志）：

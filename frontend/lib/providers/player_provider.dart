@@ -613,7 +613,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 只有真实的 SMB/SFTP 源走 MediaProxy；其它源保持原路径。
   Map<String, Object?>? _mediaProxyConfigFor(MusicSource src, Song s) {
     if (src is MediaProxySource) {
-      return (src as MediaProxySource).mediaProxyConfigFor(s);
+      final cfg = (src as MediaProxySource).mediaProxyConfigFor(s);
+      if (cfg == null) return null;
+      return {
+        ...cfg,
+        'songKey': songKeyOf(s.sourceKey, s.sourceRef),
+      };
     }
     return null;
   }
@@ -4132,16 +4137,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _ensureLoadAlive(alive);
       _liveTranscode = true;
       _transcodeStartSec = startSec;
-      final durSec = (s.duration ?? 0) - startSec;
-      if (durSec > 0) {
-        final kbps = bitrate > 0 ? bitrate : 900;
-        TrafficStats.instance.add(
-          TrafficCategory.play,
-          (kbps * 1000 / 8 * durSec).round(),
-          estimated: true,
-          detail: TrafficDetail.transcodeEst,
-        );
-      }
       return true;
     } catch (e) {
       if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
@@ -4294,10 +4289,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             '装载超时（${_loadUrlTimeout.inSeconds}s）：服务器无响应或网络不可达');
       }
       _ensureLoadAlive(alive);
-      if (s.fileSize > 0) {
-        TrafficStats.instance.add(TrafficCategory.play, s.fileSize,
-            estimated: true, detail: TrafficDetail.directEst);
-      }
       return;
     }
     if (kMediaProxyEnabled) {
@@ -4683,7 +4674,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           format: 'lrc',
         );
         final opened =
-            await src.open(probe, range: const IntRange(0, 512 * 1024));
+            await src.open(probe,
+                range: const IntRange(0, 512 * 1024),
+                scene: TrafficScene.lyric,
+                songKey: songKeyOf(src.key, s.sourceRef));
         final bytes = <int>[];
         var hitCap = false;
         await for (final chunk in opened.stream) {
@@ -8120,7 +8114,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 退出软件前清理：保存断点、停止并释放播放器（确保 mpv 等外部子进程退出）。
   Future<void> shutdown() async {
     _shuttingDown = true;
-    TrafficStats.instance.flush(reason: 'shutdown');
+    await TrafficStats.instance.flush(reason: 'shutdown');
     ++_playToken;
     // 中止在途恢复：否则 _verify/_probe 的轮询会在退出后继续跑。
     _recovery.abort();

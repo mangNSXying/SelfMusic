@@ -196,7 +196,9 @@ class ServerUpdateService {
               receiveTimeout: const Duration(seconds: 15),
             ))
               ..interceptors
-                  .add(TrafficDioInterceptor(category: TrafficCategory.update)));
+                  .add(TrafficDioInterceptor(
+                      scene: TrafficScene.serverImageCheck,
+                      sourceKey: 'online')));
 
   static const String _userAgent = 'SelfMusic (self-hosted music player)';
 

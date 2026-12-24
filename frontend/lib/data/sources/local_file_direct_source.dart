@@ -303,8 +303,8 @@ class LocalFileDirectSource extends MusicSource {
   @override
   Future<OpenedStream> open(Song song,
       {IntRange? range,
-      TrafficCategory traffic = TrafficCategory.meta,
-      String? trafficDetail}) async {
+      TrafficScene scene = TrafficScene.metaRead,
+      String? songKey}) async {
     final entry = _byRef[song.sourceRef];
     if (entry == null) {
       throw StateError('文件不在该源清单中，请重新选择文件');

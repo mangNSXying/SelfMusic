@@ -2338,6 +2338,56 @@ class LocalIndex {
     });
   }
 
+  // ---------- 流量统计（traffic_daily 事实表） ----------
+
+  /// 流量增量落库（写隔离，单事务 upsert 累加）。
+  Future<void> trafficUpsert(List<Map<String, dynamic>> rows) {
+    if (rows.isEmpty) return Future.value();
+    return _writer!.op<void>('trafficUpsert', {'rows': rows});
+  }
+
+  /// 流量日桶（按 day/category/scene/direction/source 聚合，song 维求和）。
+  List<TrafficDailyRow> trafficDailyRows({String? fromDay}) =>
+      trafficDailyRowsOf(_db!, fromDay: fromDay);
+
+  /// 流量日桶·后台 isolate 读（详情页入场不冻帧）。
+  Future<List<TrafficDailyRow>> trafficDailyRowsInBackground(
+      {String? fromDay}) {
+    final path = _dbPath;
+    if (path == null) return Future.value(const <TrafficDailyRow>[]);
+    return runOffThread(() {
+      final db = openIsolateDatabase(path);
+      try {
+        return trafficDailyRowsOf(db, fromDay: fromDay);
+      } finally {
+        db.dispose();
+      }
+    });
+  }
+
+  /// 单曲流量（仅 song_key 非空的行；按 song/scene/direction/source 聚合）。
+  List<TrafficSongRow> trafficSongRows({String? fromDay}) =>
+      trafficSongRowsOf(_db!, fromDay: fromDay);
+
+  /// 单曲流量·后台 isolate 读。
+  Future<List<TrafficSongRow>> trafficSongRowsInBackground(
+      {String? fromDay}) {
+    final path = _dbPath;
+    if (path == null) return Future.value(const <TrafficSongRow>[]);
+    return runOffThread(() {
+      final db = openIsolateDatabase(path);
+      try {
+        return trafficSongRowsOf(db, fromDay: fromDay);
+      } finally {
+        db.dispose();
+      }
+    });
+  }
+
+  /// 一级分类汇总（总览卡用；轻量聚合查询）。
+  List<TrafficCategoryTotal> trafficCategoryTotals({String? fromDay}) =>
+      trafficCategoryTotalsOf(_db!, fromDay: fromDay);
+
   /// 元数据明细：全部有效歌曲各维度原始值（与 [metaStats] 同口径）。
   /// 缺失判定：文本列 null/'' 即缺；数字列 null 即缺；封面 path 非空即有；
   /// 歌词 song_lyrics 有非空 content 即有；码率可估算 = size>0 && duration>0。
@@ -4066,6 +4116,158 @@ List<PlayDetailRow> playDetailRowsOf(Database db) {
         completeCount: (r['complete_count'] as num?)?.toInt() ?? 0,
         manualCompleteCount:
             (r['manual_complete_count'] as num?)?.toInt() ?? 0,
+      ),
+  ];
+}
+
+// ---------- 流量统计查询（歌曲信息 → 流量页） ----------
+
+/// 流量日桶聚合行（song 维已求和；维度原样存字符串，UI 侧解析枚举）。
+class TrafficDailyRow {
+  final String day;
+  final String category;
+  final String scene;
+  final String direction;
+  final String sourceKey;
+  final int exactBytes;
+  final int estimatedBytes;
+  final int ops;
+
+  const TrafficDailyRow({
+    required this.day,
+    required this.category,
+    required this.scene,
+    required this.direction,
+    required this.sourceKey,
+    required this.exactBytes,
+    required this.estimatedBytes,
+    required this.ops,
+  });
+}
+
+/// 单曲流量聚合行（song_key 非空）。
+class TrafficSongRow {
+  final String day;
+  final String songKey;
+  final String category;
+  final String scene;
+  final String direction;
+  final String sourceKey;
+  final int exactBytes;
+  final int estimatedBytes;
+  final int ops;
+
+  const TrafficSongRow({
+    required this.day,
+    required this.songKey,
+    required this.category,
+    required this.scene,
+    required this.direction,
+    required this.sourceKey,
+    required this.exactBytes,
+    required this.estimatedBytes,
+    required this.ops,
+  });
+}
+
+/// 一级分类汇总（总览卡）。
+class TrafficCategoryTotal {
+  final String category;
+  final int exactBytes;
+  final int estimatedBytes;
+  final int ops;
+
+  const TrafficCategoryTotal({
+    required this.category,
+    required this.exactBytes,
+    required this.estimatedBytes,
+    required this.ops,
+  });
+}
+
+List<TrafficDailyRow> trafficDailyRowsOf(Database db, {String? fromDay}) {
+  final args = <Object?>[];
+  final where = fromDay == null ? '' : 'WHERE day >= ?';
+  if (fromDay != null) args.add(fromDay);
+  final rs = db.select('''
+    SELECT day, category, scene, direction, source_key,
+           SUM(exact_bytes) AS exact_bytes,
+           SUM(estimated_bytes) AS estimated_bytes,
+           SUM(ops) AS ops
+    FROM traffic_daily
+    $where
+    GROUP BY day, category, scene, direction, source_key
+    ORDER BY day, category, scene, direction, source_key
+  ''', args);
+  return [
+    for (final r in rs)
+      TrafficDailyRow(
+        day: (r['day'] as String?) ?? '',
+        category: (r['category'] as String?) ?? '',
+        scene: (r['scene'] as String?) ?? '',
+        direction: (r['direction'] as String?) ?? 'down',
+        sourceKey: (r['source_key'] as String?) ?? '',
+        exactBytes: (r['exact_bytes'] as num?)?.toInt() ?? 0,
+        estimatedBytes: (r['estimated_bytes'] as num?)?.toInt() ?? 0,
+        ops: (r['ops'] as num?)?.toInt() ?? 0,
+      ),
+  ];
+}
+
+List<TrafficSongRow> trafficSongRowsOf(Database db, {String? fromDay}) {
+  final args = <Object?>[];
+  final clauses = <String>["song_key <> ''"];
+  if (fromDay != null) {
+    clauses.add('day >= ?');
+    args.add(fromDay);
+  }
+  final rs = db.select('''
+    SELECT day, song_key, category, scene, direction, source_key,
+           SUM(exact_bytes) AS exact_bytes,
+           SUM(estimated_bytes) AS estimated_bytes,
+           SUM(ops) AS ops
+    FROM traffic_daily
+    WHERE ${clauses.join(' AND ')}
+    GROUP BY day, song_key, category, scene, direction, source_key
+    ORDER BY day, song_key
+  ''', args);
+  return [
+    for (final r in rs)
+      TrafficSongRow(
+        day: (r['day'] as String?) ?? '',
+        songKey: (r['song_key'] as String?) ?? '',
+        category: (r['category'] as String?) ?? '',
+        scene: (r['scene'] as String?) ?? '',
+        direction: (r['direction'] as String?) ?? 'down',
+        sourceKey: (r['source_key'] as String?) ?? '',
+        exactBytes: (r['exact_bytes'] as num?)?.toInt() ?? 0,
+        estimatedBytes: (r['estimated_bytes'] as num?)?.toInt() ?? 0,
+        ops: (r['ops'] as num?)?.toInt() ?? 0,
+      ),
+  ];
+}
+
+List<TrafficCategoryTotal> trafficCategoryTotalsOf(Database db,
+    {String? fromDay}) {
+  final args = <Object?>[];
+  final where = fromDay == null ? '' : 'WHERE day >= ?';
+  if (fromDay != null) args.add(fromDay);
+  final rs = db.select('''
+    SELECT category,
+           SUM(exact_bytes) AS exact_bytes,
+           SUM(estimated_bytes) AS estimated_bytes,
+           SUM(ops) AS ops
+    FROM traffic_daily
+    $where
+    GROUP BY category
+  ''', args);
+  return [
+    for (final r in rs)
+      TrafficCategoryTotal(
+        category: (r['category'] as String?) ?? '',
+        exactBytes: (r['exact_bytes'] as num?)?.toInt() ?? 0,
+        estimatedBytes: (r['estimated_bytes'] as num?)?.toInt() ?? 0,
+        ops: (r['ops'] as num?)?.toInt() ?? 0,
       ),
   ];
 }

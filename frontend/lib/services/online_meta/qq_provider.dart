@@ -51,7 +51,9 @@ class QqProvider {
               },
             ))
               ..interceptors
-                  .add(TrafficDioInterceptor(category: TrafficCategory.meta)));
+                  .add(TrafficDioInterceptor(
+                      scene: TrafficScene.onlineLyric,
+                      sourceKey: 'online')));
 
   /// 曲目搜索（不带歌词正文，取词走 [fetchLyric]）。
   ///
@@ -668,7 +670,9 @@ class QqProvider {
     const base = 'https://y.gtimg.cn/music/photo_new/T002R800x800M000';
     try {
       final img = await dio.get<List<int>>('$base$albumMid.jpg',
-          options: Options(responseType: ResponseType.bytes));
+          options: Options(responseType: ResponseType.bytes, extra: {
+            'trafficScene': TrafficScene.onlineCover,
+          }));
       final bytes = img.data;
       if (bytes == null || bytes.isEmpty) return null;
       return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);

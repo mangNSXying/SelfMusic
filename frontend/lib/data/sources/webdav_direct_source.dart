@@ -8,6 +8,7 @@ import 'package:xml/xml.dart';
 
 import '../../models/song.dart';
 import '../../utils/media_kinds.dart';
+import '../../utils/song_key.dart';
 import '../../utils/url_display.dart';
 import 'cache_stream.dart';
 import '../../services/origin_envelope.dart';
@@ -189,8 +190,8 @@ class WebdavDirectSource extends MusicSource {
       // 读下来（预热反而成了隐藏的整曲下载）。读完即取消订阅，最后强制关 client。
       try {
         final first = await resp.first;
-        TrafficStats.instance.add(TrafficCategory.play, first.length,
-            detail: TrafficDetail.probe);
+        TrafficStats.instance.add(TrafficScene.probe, first.length,
+            sourceKey: key, songKey: songKeyOf(key, song.sourceRef));
       } on StateError {
         // 空响应体：状态码已确认可达，不算失败。
       }
@@ -202,8 +203,8 @@ class WebdavDirectSource extends MusicSource {
   @override
   Future<OpenedStream> open(Song song,
       {IntRange? range,
-      TrafficCategory traffic = TrafficCategory.meta,
-      String? trafficDetail}) async {
+      TrafficScene scene = TrafficScene.metaRead,
+      String? songKey}) async {
     final url = _playUrl(song)!;
     debugPrint('[webdav:open] key=$key ${webdavCredFingerprint(username, password)} url=$url');
     await _logDnsResolution(url);
@@ -270,9 +271,9 @@ class WebdavDirectSource extends MusicSource {
     return OpenedStream(
       contentLength: contentLength,
       contentType: contentType,
-      stream: countTrafficStream(broadcast, traffic,
-          detail: trafficDetail ??
-              (traffic == TrafficCategory.play ? TrafficDetail.stream : null)),
+      stream: countTrafficStream(broadcast, scene,
+          sourceKey: key,
+          songKey: songKey ?? songKeyOf(key, song.sourceRef)),
       totalLength: totalLength,
     );
   }
@@ -356,8 +357,13 @@ class WebdavDirectSource extends MusicSource {
           cacheKey: cacheKey,
           sourceKey: key,
           songRef: song.sourceRef,
-          stream: countTrafficStream(resp, TrafficCategory.play,
-              detail: TrafficDetail.cache),
+          stream: countTrafficStream(
+              resp,
+              kind == CacheEntryKind.preloadOrigin
+                  ? TrafficScene.preload
+                  : TrafficScene.cache,
+              sourceKey: key,
+              songKey: songKeyOf(key, song.sourceRef)),
           kind: kind,
           shouldAbort: shouldAbort,
         ),
@@ -569,7 +575,8 @@ void _webdavWalkEntry(Map<String, Object?> msg) {
             .map((k, v) => MapEntry(k as String, v as ScanFingerprint)),
         onProgress: progress,
         isCancelled: isCancelled,
-        onScanBytes: (n) => progressPort.send(ScanTraffic(n)),
+        onScanBytes: (n) => progressPort
+            .send(ScanTraffic(n, params['key']! as String)),
       ));
 }
 
