@@ -180,11 +180,11 @@ enum UpdateSource {
 
 /// 转码时机（设置→网络→转码代理）。
 ///
-/// 取代原来的布尔「转码省流」开关：关 / 开 / 非WiFi时开启。
+/// 取代原来的布尔「转码省流」开关：关 / 开 / 移动数据时开启。
 enum TranscodeMode {
   off('关'),
   always('开'),
-  mobileOnly('非WiFi时开启');
+  mobileOnly('移动数据时开启');
 
   const TranscodeMode(this.label);
   final String label;
@@ -1317,7 +1317,7 @@ class AppSettings {
 
   // ---------- 无状态转码（阶段6，服务端代理，不建库） ----------
 
-  /// 转码时机（关 / 开 / 非WiFi时开启）。旧键 `transcode_enabled` 只区分
+  /// 转码时机（关 / 开 / 移动数据时开启）。旧键 `transcode_enabled` 只区分
   /// 开/关，保留用于读取迁移与旧版本兼容。
   static const String kTranscodeMode = 'transcode_mode';
 
@@ -1345,12 +1345,13 @@ class AppSettings {
     index.settingsSet(kTranscodeEnabled, v == TranscodeMode.off ? '0' : '1');
   }
 
-  /// 转码是否开启（不区分「开」与「非WiFi时开启」）。
+  /// 转码是否开启（不区分「开」与「移动数据时开启」）。
   bool get transcodeEnabled => transcodeMode != TranscodeMode.off;
   set transcodeEnabled(bool v) =>
       transcodeMode = v ? TranscodeMode.always : TranscodeMode.off;
 
-  /// 当前网络下是否实际走转码：「非WiFi时开启」按实时 Wi-Fi 状态判定。
+  /// 当前网络下是否实际走转码：「移动数据时开启」= 仅流量网络开启；
+  /// Wi-Fi 与有线都算非流量，探测失败按非流量处理（不误开转码）。
   Future<bool> resolveTranscodeEnabled() async {
     switch (transcodeMode) {
       case TranscodeMode.off:
@@ -1358,7 +1359,7 @@ class AppSettings {
       case TranscodeMode.always:
         return true;
       case TranscodeMode.mobileOnly:
-        return !await NetworkInfo.isOnWifi();
+        return !await NetworkInfo.isUnmetered(onUnknown: true);
     }
   }
 

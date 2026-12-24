@@ -187,7 +187,7 @@ class _TranscodeSectionState extends State<TranscodeSection> {
                 SingleChoiceOption(value: TranscodeMode.off, label: '关'),
                 SingleChoiceOption(value: TranscodeMode.always, label: '开'),
                 SingleChoiceOption(
-                    value: TranscodeMode.mobileOnly, label: '非WiFi时开启'),
+                    value: TranscodeMode.mobileOnly, label: '移动数据时开启'),
               ],
               value: settings.transcodeMode,
               onChanged: !canUse

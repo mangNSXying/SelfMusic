@@ -57,7 +57,8 @@ const Duration _thumbBackfillGap = Duration.zero;
 /// 备用源「WiFi时」网络探测（测试可注入）；默认 Wi-Fi 与有线均算满足，
 /// 探测失败返回 false → 跳过备份。
 @visibleForTesting
-Future<bool> Function() fallbackBackupWifiProbe = NetworkInfo.isOnWifiOrWired;
+Future<bool> Function() fallbackBackupWifiProbe =
+    () => NetworkInfo.isUnmetered(onUnknown: false);
 
 /// 备用源代理头映射为服务端备份作业的目标头（X-Origin-* → X-Target-*）。
 @visibleForTesting
@@ -2174,9 +2175,12 @@ class DirectSourceManager extends ChangeNotifier {
     if (src == null || !src.supportsDirect) {
       throw StateError('$key 不支持直连扫描');
     }
-    // 「仅 Wi-Fi 扫描」（settings.md §3.4）：移动端生效，桌面忽略。
-    if (settings.scanWifiOnly && Platform.isAndroid && !await _hasWifi()) {
-      throw StateError('已开启「仅 Wi-Fi 扫描」，当前不在 Wi-Fi 下');
+    // 「仅 Wi-Fi 扫描」= 只在非流量网络（Wi-Fi/有线）下扫描；移动端生效，桌面忽略。
+    final mobile = Platform.isAndroid || Platform.isIOS || isOhos;
+    if (settings.scanWifiOnly &&
+        mobile &&
+        !await NetworkInfo.isUnmetered(onUnknown: true)) {
+      throw StateError('已开启「仅 Wi-Fi 扫描」，当前正在使用移动数据');
     }
     scanning = true;
     error = null;
@@ -2254,19 +2258,6 @@ class DirectSourceManager extends ChangeNotifier {
     } finally {
       scanning = false;
       notifyListeners();
-    }
-  }
-
-  /// 零依赖 Wi-Fi 探测（best-effort）：存在 `wlan` 网卡即认为在 Wi-Fi。
-  static Future<bool> _hasWifi() async {
-    try {
-      final ifaces =
-          await NetworkInterface.list(type: InternetAddressType.IPv4);
-      return ifaces.any((i) =>
-          i.name.toLowerCase().contains('wlan') ||
-          i.name.toLowerCase().contains('wifi'));
-    } catch (_) {
-      return true; // 探测失败放行，避免误锁扫描。
     }
   }
 

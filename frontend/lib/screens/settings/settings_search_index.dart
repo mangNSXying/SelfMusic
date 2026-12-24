@@ -421,7 +421,7 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.songs,
     group: '扫描过滤',
     label: '仅 Wi-Fi',
-    aliases: ['仅WiFi', 'Wi-Fi扫描', 'WiFi', '移动网络'],
+    aliases: ['仅WiFi', 'Wi-Fi扫描', 'WiFi', '移动网络', '非流量', '有线'],
   ),
   SettingsSearchEntry(
     section: SettingsItem.songs,
@@ -490,7 +490,7 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.songs,
     group: '播放源',
     label: '备用源同步',
-    aliases: ['备用源自动补歌', '补歌', '备用源', '备份时机', '由服务端', 'WiFi时', '随时'],
+    aliases: ['备用源自动补歌', '补歌', '备用源', '备份时机', '由服务端', 'WiFi时', '非流量时', '随时'],
   ),
 
   // ── 存储 ──────────────────────────────────────────────────────────────
@@ -623,7 +623,7 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.network,
     group: '转码代理',
     label: '转码省流',
-    aliases: ['转码', '代理', '省流', '非WiFi', '移动网络', '流量'],
+    aliases: ['转码', '代理', '省流', '非WiFi', '移动网络', '流量', '移动数据', '非流量'],
   ),
   SettingsSearchEntry(
     section: SettingsItem.network,

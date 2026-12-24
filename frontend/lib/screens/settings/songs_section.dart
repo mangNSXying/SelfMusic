@@ -102,7 +102,7 @@ class _SongsSettingsState extends State<SongsSection> {
               '仅 Wi-Fi',
               SettingsTile.toggle(
                 title: '仅 Wi-Fi',
-                description: '手机只在 Wi-Fi 下扫描',
+                description: '手机只在 Wi-Fi 或有线网络下扫描',
                 value: _settings.scanWifiOnly,
                 onChanged: (v) {
                   setState(() => _settings.scanWifiOnly = v);
