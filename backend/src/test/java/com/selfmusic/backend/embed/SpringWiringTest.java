@@ -8,9 +8,11 @@ import com.selfmusic.backend.origin.OriginCryptoService;
 import com.selfmusic.backend.transcode.TranscodeController;
 import com.selfmusic.backend.transcode.TranscodeService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import com.selfmusic.backend.domain.repository.DeviceRepository;
 
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -33,7 +35,7 @@ class SpringWiringTest {
     }
 
     @Test
-    void metaControllerWires() {
+    void metaControllerWires(@TempDir Path work) {
         new ApplicationContextRunner()
                 .withBean(TranscodeService.class, () -> new TranscodeService())
                 .withBean(DeviceRepository.class,
@@ -43,7 +45,7 @@ class SpringWiringTest {
                 .withBean(ServerBuildInfo.class,
                         () -> mock(ServerBuildInfo.class))
                 .withBean(EmbedConfig.class, () -> new EmbedConfig(
-                        1, 1024, 10, java.nio.file.Path.of("/tmp"), 60, false))
+                        1, 1024, 10, work, 60, false))
                 .withUserConfiguration(MetaController.class)
                 .run(ctx -> assertNotNull(ctx.getBean(MetaController.class)));
     }

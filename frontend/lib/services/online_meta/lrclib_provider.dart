@@ -25,6 +25,7 @@ class LrclibProvider {
             ))
               ..interceptors
                   .add(TrafficDioInterceptor(
+                      provider: 'lrclib',
                       scene: TrafficScene.onlineLyric,
                       sourceKey: 'online')));
 

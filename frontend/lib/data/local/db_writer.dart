@@ -15,6 +15,7 @@ import '../../utils/play_progress.dart';
 import 'artist_names.dart';
 import 'play_meta_sql.dart';
 import 'schema.dart';
+import 'traffic_store.dart';
 import 'sql_columns.dart';
 import 'sql_util.dart' as sql_util;
 
@@ -765,6 +766,9 @@ Object? _runOp(Database db, String name, Map<String, dynamic> a) {
     case 'artistMarkExpanded':
       _opArtistMarkExpanded(db, a);
       return null;
+    case 'trafficTrim':
+      _inTx(db, () => trimTraffic(db, a['cutoff'] as String?, a['detail'] as String?));
+      return null;
     case 'trafficUpsert':
       _opTrafficUpsert(db, (a['rows'] as List).cast<Map<String, dynamic>>());
       return null;
@@ -805,7 +809,9 @@ void _runOpBatch(Database db, String name, List<Map<String, dynamic>> argList) {
 /// 空维度由采集侧写成 ''，不用 NULL（SQLite 主键中 NULL 不参与唯一约束）。
 void _opTrafficUpsert(Database db, List<Map<String, dynamic>> rows) {
   _inTx(db, () {
+    writeTrafficFacts(db, rows);
     for (final r in rows) {
+      if (r['ops'] == 0 && r['exact_bytes'] == 0 && r['estimated_bytes'] == 0) continue;
       db.execute(
         'INSERT INTO traffic_daily('
         'day, category, scene, direction, source_key, song_key, '

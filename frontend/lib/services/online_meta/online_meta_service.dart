@@ -49,8 +49,15 @@ class OnlineMetaService {
   final MusicBrainzCoverProvider mbCover;
   final QqProvider qq;
   final NeteaseProvider netease;
+  final Song? targetSong;
+
+  TrafficContext _traffic(TrafficResource resource, [Song? song]) =>
+      TrafficContext.root('onlineMeta', trigger: TrafficTrigger.user,
+          songKey: (song ?? targetSong)?.uid ?? '',
+          purpose: TrafficPurpose.metadata, resource: resource);
 
   OnlineMetaService({
+    this.targetSong,
     required this.index,
     required this.settings,
     LrclibProvider? lrclibProvider,
@@ -72,7 +79,7 @@ class OnlineMetaService {
     String? titleOverride,
     String? artistOverride,
     String? albumOverride,
-  }) async {
+  }) => _traffic(TrafficResource.lyric, song).run(() async {
     final title = (titleOverride ?? song.title).trim();
     final artist = (artistOverride ?? (song.artist ?? '')).trim();
     final album = (albumOverride ?? (song.albumName ?? '')).trim();
@@ -117,7 +124,7 @@ class OnlineMetaService {
       if (merged.isEmpty) rethrow;
     }
     return _weigh(song, title, artist, album, filename, merged.values);
-  }
+  });
 
   /// QQ/网易曲目搜索（设置来源路由；MB-CAA 不走这里，走 [searchRecordings]）。
   Future<List<OnlineLyricCandidate>> searchCoverTracks(
@@ -125,7 +132,7 @@ class OnlineMetaService {
     String? titleOverride,
     String? artistOverride,
     String? albumOverride,
-  }) async {
+  }) => _traffic(TrafficResource.cover, song).run(() async {
     final coverSource = settings.onlineMetaCoverSource;
     if (coverSource == OnlineMetaCoverSource.mbCaa) {
       throw StateError('MB→CAA 封面走录音搜索（searchRecordings）');
@@ -144,7 +151,7 @@ class OnlineMetaService {
       album: album,
     );
     return _weigh(song, title, artist, album, refStem(song.sourceRef), tracks);
-  }
+  });
 
   Future<List<OnlineLyricCandidate>> _searchTracks(
     OnlineMetaLyricSource source, {
@@ -214,7 +221,7 @@ class OnlineMetaService {
   /// 懒取歌词正文（QQ/网易候选）：已有正文直接返回；否则按 `onlineId`
   /// 取一次并回填。取不到时原样返回（调用方判 `hasContent` 提示）。
   Future<OnlineLyricCandidate> ensureLyrics(
-      OnlineLyricCandidate candidate) async {
+      OnlineLyricCandidate candidate) => _traffic(TrafficResource.lyric).run(() async {
     if (candidate.hasContent) return candidate;
     switch (candidate.source) {
       case OnlineMetaSource.qq:
@@ -234,7 +241,7 @@ class OnlineMetaService {
       default:
         return candidate;
     }
-  }
+  });
 
   /// 录音搜索（封面链第一步）：返回带权重的 MB 候选。
   Future<List<MbRecordingCandidate>> searchRecordings(
@@ -246,8 +253,8 @@ class OnlineMetaService {
     final artist = (artistOverride ?? (song.artist ?? '')).trim();
     if (title.isEmpty) return const [];
     final filename = refStem(song.sourceRef);
-    final list =
-        await mbCover.searchRecording(title: title, artist: artist.isEmpty ? null : artist);
+    final list = await _traffic(TrafficResource.cover, song).run(() =>
+        mbCover.searchRecording(title: title, artist: artist.isEmpty ? null : artist));
     final out = <MbRecordingCandidate>[];
     for (var i = 0; i < list.length; i++) {
       final c = list[i];
@@ -274,7 +281,7 @@ class OnlineMetaService {
   Future<OnlineCoverCandidate?> fetchCover(MbRecordingCandidate rec) async {
     final mbid = rec.releaseId;
     if (mbid == null || mbid.isEmpty) return null;
-    final bytes = await mbCover.fetchFrontBytes(mbid);
+    final bytes = await _traffic(TrafficResource.cover).run(() => mbCover.fetchFrontBytes(mbid));
     if (bytes == null || bytes.isEmpty) return null;
     if (!isCompleteImageBytes(bytes)) return null;
     return OnlineCoverCandidate(
@@ -292,9 +299,9 @@ class OnlineMetaService {
     Uint8List? bytes;
     switch (candidate.source) {
       case OnlineMetaSource.qq:
-        bytes = await qq.fetchCoverBytes(candidate.onlineId);
+        bytes = await _traffic(TrafficResource.cover).run(() => qq.fetchCoverBytes(candidate.onlineId));
       case OnlineMetaSource.netease:
-        bytes = await netease.fetchCoverBytes(candidate.onlineId);
+        bytes = await _traffic(TrafficResource.cover).run(() => netease.fetchCoverBytes(candidate.onlineId));
       default:
         return null;
     }
@@ -433,6 +440,7 @@ class OnlineMetaService {
       await src.uploadSidecar(
           parent, leaf, Stream.value(bytes), bytes.length);
       TrafficStats.instance.add(TrafficScene.sidecar, bytes.length,
+          resource: TrafficResource.lyric,
           direction: TrafficDirection.up,
           sourceKey: src.key,
           songKey: songKeyOf(src.key, song.sourceRef));
@@ -459,6 +467,7 @@ class OnlineMetaService {
       await src.uploadSidecar(parent, kCoverSidecarName,
           Stream.value(bytes), bytes.length);
       TrafficStats.instance.add(TrafficScene.sidecar, bytes.length,
+          resource: TrafficResource.cover,
           direction: TrafficDirection.up,
           sourceKey: src.key,
           songKey: songKeyOf(src.key, song.sourceRef));

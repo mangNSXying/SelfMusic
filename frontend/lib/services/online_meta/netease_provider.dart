@@ -37,6 +37,7 @@ class NeteaseProvider {
             ))
               ..interceptors
                   .add(TrafficDioInterceptor(
+                      provider: 'netease',
                       scene: TrafficScene.onlineLyric,
                       sourceKey: 'online')));
 

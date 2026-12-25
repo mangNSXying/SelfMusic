@@ -1,7 +1,6 @@
 package com.selfmusic.backend.common;
 
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.List;
@@ -18,8 +17,8 @@ import org.springframework.stereotype.Service;
 import jakarta.annotation.PreDestroy;
 
 /**
- * 服务端流量统计：内存按（day, kind, device_client_id）聚合，定时批量 upsert
- * 到 {@code server_traffic_daily}（V10）。
+ * 服务端流量统计：按日、类型、设备、方向、对端、计量方式、场景聚合写入日桶。
+ * 方向固定相对服务端：down 接收、up 发送；kind 沿用旧接口的展示分类。
  *
  * <ul>
  *   <li>不逐请求写库：{@link #record} 仅做内存累加；{@link #flush()} 每 60s 以及
@@ -38,26 +37,46 @@ public class ServerTrafficService {
 
     private static final String UPSERT_SQL =
             "INSERT INTO server_traffic_daily"
-                    + "(day, kind, device_client_id, bytes, ops, updated_at) "
-                    + "VALUES(?, ?, ?, ?, ?, NOW()) "
+                    + "(day, kind, device_client_id, direction, peer_type, measurement, scene, bytes, ops, updated_at) "
+                    + "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NOW()) "
                     + "ON DUPLICATE KEY UPDATE "
                     + "bytes = bytes + VALUES(bytes), "
                     + "ops = ops + VALUES(ops), "
                     + "updated_at = NOW()";
 
     private final JdbcTemplate jdbc;
-    private final ConcurrentHashMap<String, AtomicLongArray> pending =
+    private record Bucket(LocalDate day, String kind, String device, String direction,
+                          String peer, String measurement, String scene) {}
+
+    private final ConcurrentHashMap<Bucket, AtomicLongArray> pending =
             new ConcurrentHashMap<>();
 
     public ServerTrafficService(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
 
-    /** 内存累加一条流量（[0]=bytes, [1]=ops）；线程安全、不阻塞。 */
+    /** 由回源适配器观察的字节。 */
     public void record(String kind, String deviceClientId, long bytes) {
-        if (bytes <= 0 || kind == null || kind.isEmpty()) return;
+        if (kind == null || kind.isEmpty()) return;
+        switch (kind) {
+            case "transcode_origin" -> add(kind, deviceClientId, bytes, "down", "source", "observed", "transcode");
+            case "embed_down" -> add(kind, deviceClientId, bytes, "down", "source", "observed", "embedDownload");
+            case "embed_up" -> add(kind, deviceClientId, bytes, "up", "source", "declared", "embedUpload");
+            case "embed_restore" -> add("embed_up", deviceClientId, bytes, "up", "source", "declared", "embedRestore");
+            default -> add(kind, deviceClientId, bytes, "unknown", "unknown", "legacy", "");
+        }
+    }
+
+    void recordHttp(String kind, String scene, String device, long requestBytes, long responseBytes) {
+        add(kind, device, requestBytes, "down", "client", "declared", scene);
+        add(kind, device, responseBytes, "up", "client", "observed", scene);
+    }
+
+    private void add(String kind, String deviceClientId, long bytes, String direction,
+                     String peer, String measurement, String scene) {
+        if (bytes <= 0) return;
         String device = deviceClientId == null ? "" : deviceClientId;
-        String key = LocalDate.now() + "\u0000" + kind + "\u0000" + device;
+        Bucket key = new Bucket(LocalDate.now(), kind, device, direction, peer, measurement, scene);
         pending.compute(key, (k, v) -> {
             AtomicLongArray arr = v == null ? new AtomicLongArray(2) : v;
             arr.addAndGet(0, bytes);
@@ -70,8 +89,8 @@ public class ServerTrafficService {
     @Scheduled(fixedDelay = 60_000L)
     public void flush() {
         if (pending.isEmpty()) return;
-        List<Map.Entry<String, AtomicLongArray>> drained = new ArrayList<>();
-        for (String key : new ArrayList<>(pending.keySet())) {
+        List<Map.Entry<Bucket, AtomicLongArray>> drained = new ArrayList<>();
+        for (Bucket key : new ArrayList<>(pending.keySet())) {
             pending.computeIfPresent(key, (k, v) -> {
                 drained.add(new AbstractMap.SimpleImmutableEntry<>(k, v));
                 return null;
@@ -79,11 +98,10 @@ public class ServerTrafficService {
         }
         if (drained.isEmpty()) return;
         List<Object[]> batch = new ArrayList<>(drained.size());
-        for (Map.Entry<String, AtomicLongArray> e : drained) {
-            String[] parts = e.getKey().split("\u0000", -1);
-            if (parts.length < 3) continue;
+        for (Map.Entry<Bucket, AtomicLongArray> e : drained) {
+            Bucket b = e.getKey();
             batch.add(new Object[]{
-                    parts[0], parts[1], parts[2],
+                    b.day().toString(), b.kind(), b.device(), b.direction(), b.peer(), b.measurement(), b.scene(),
                     e.getValue().get(0), e.getValue().get(1),
             });
         }
@@ -106,11 +124,10 @@ public class ServerTrafficService {
         int d = Math.max(1, Math.min(days, 365));
         LocalDate from = LocalDate.now().minusDays(d - 1L);
         return jdbc.queryForList(
-                "SELECT day, kind, device_client_id, SUM(bytes) AS bytes, SUM(ops) AS ops "
+                "SELECT day, kind, device_client_id, direction, peer_type, measurement, scene, bytes, ops "
                         + "FROM server_traffic_daily "
                         + "WHERE day >= ? "
-                        + "GROUP BY day, kind, device_client_id "
-                        + "ORDER BY day, kind, device_client_id",
+                        + "ORDER BY day, kind, device_client_id, direction, peer_type, measurement, scene",
                 from.toString());
     }
 }

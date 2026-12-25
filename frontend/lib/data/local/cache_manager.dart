@@ -1,4 +1,5 @@
 import '../../models/song.dart';
+import '../../services/traffic_context.dart';
 import '../sources/music_source.dart';
 import '../sources/transcode_variant.dart';
 import '../../utils/song_key.dart';
@@ -86,7 +87,9 @@ class CacheManager {
     if (src == null || !s.isDirect) return;
     if (!becameFavorite || !settings.autoCacheFavorites) return;
     try {
-      await src.cacheSong(s, kind: CacheEntryKind.user);
+      await TrafficContext.root('favoriteCache', songKey: s.uid,
+          trigger: TrafficTrigger.automatic, purpose: TrafficPurpose.cache)
+          .run(() => src.cacheSong(s, kind: CacheEntryKind.user));
       final k = cacheKeyOf(src, s);
       if (k != null) {
         // 已有预载原文件时 cacheSong 会短路：升级为真正的用户缓存。

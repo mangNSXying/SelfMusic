@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'traffic_store.dart';
 
 /// 建表与迁移（幂等）：主线程读连接与后台写隔离共用同一份，
 /// 保证两边连接的 schema 始终一致（WAL 单文件多连接）。
@@ -590,9 +591,9 @@ void applySchema(Database db) {
       updated_at  INTEGER NOT NULL DEFAULT 0
     );
   ''');
-  // 流量统计事实表（正交维度日桶）：
+  // 旧报表兼容日桶（多维分析使用 traffic_facts）。
   // day × category ⊃ scene × direction × source_key × song_key；
-  // exact_bytes 为实际字节；estimated_bytes 仅 WebDAV 原生直连按 fileSize 估算；空维度一律 ''。
+  // 保留原有 exact/estimated 两列；新查询请按 measurement 区分计量方式。
   db.execute('''
     CREATE TABLE IF NOT EXISTS traffic_daily (
       day             TEXT NOT NULL,
@@ -611,4 +612,5 @@ void applySchema(Database db) {
       'CREATE INDEX IF NOT EXISTS idx_traffic_day ON traffic_daily(day);');
   db.execute(
       'CREATE INDEX IF NOT EXISTS idx_traffic_song ON traffic_daily(song_key, day);');
+  applyTrafficSchema(db);
 }

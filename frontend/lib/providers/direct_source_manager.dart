@@ -403,7 +403,8 @@ class DirectSourceManager extends ChangeNotifier {
         // 去抖 2s：批量改动只触发一次。
         entry.debounce?.cancel();
         entry.debounce = Timer(const Duration(seconds: 2), () {
-          unawaited(scanSource(src.key));
+          unawaited(TrafficContext.root('watch', trigger: TrafficTrigger.automatic)
+              .run(() => scanSource(src.key)));
         });
       }, onError: (_) {});
       entry = DirectoryWatcher(src.key, src.rootPath, sub);
@@ -418,7 +419,8 @@ class DirectSourceManager extends ChangeNotifier {
     for (final s in _sources) {
       if (!s.supportsDirect) continue;
       try {
-        await scanSource(s.key);
+        await TrafficContext.root('autoScan', trigger: TrafficTrigger.scheduled)
+            .run(() => scanSource(s.key));
       } catch (_) {
         // 自动扫描失败静默，不影响其余源。
       }
@@ -794,11 +796,16 @@ class DirectSourceManager extends ChangeNotifier {
   Future<void> init() async {
     perfLog('boot.directInit indexOpen before');
     await index.open();
-    // 流量统计落库：flush 把内存日桶增量交给写隔离→traffic_daily 表。
+    // 明细、行为和兼容日桶由写隔离在一个事务内提交。
     TrafficStats.instance.setPersistence(index.trafficUpsert);
     // 保留策略：只保留最近 kTrafficRetentionDays 天（旁路队列，不阻塞启动）。
-    unawaited(index.trafficTrimBefore(TrafficStats.dayOf(
-        DateTime.now().subtract(const Duration(days: kTrafficRetentionDays)))));
+    final today = DateTime.now();
+    String cutoff(int days) => TrafficStats.dayOf(
+        DateTime(today.year, today.month, today.day - days + 1));
+    unawaited(index.trafficTrimBefore(cutoff(kTrafficRetentionDays),
+        detailCutoff: cutoff(kTrafficDetailDays)).catchError((Object e) {
+      perfLog('traffic.trimFail', '$e');
+    }));
     perfLog('boot.directInit indexOpen done');
     if (isOhos && index.customCacheDir != null) {
       final uri = index.customCacheDirUri;
@@ -1501,11 +1508,10 @@ class DirectSourceManager extends ChangeNotifier {
         final parent = refParent(ref);
         final filename = refLeaf(ref);
         if (filename.isEmpty || filename.contains('..')) continue;
-        await fb.uploadFile(parent, filename, opened.stream, total);
-        TrafficStats.instance.add(TrafficScene.fallbackRepair, total,
-            direction: TrafficDirection.up,
-            sourceKey: fb.key,
-            songKey: songKeyOf(song.sourceKey, song.sourceRef));
+        await fb.uploadFile(parent, filename, fb.kind == SourceKind.local
+            ? opened.stream : countTrafficStream(opened.stream,
+                TrafficScene.fallbackRepair, direction: TrafficDirection.up,
+                sourceKey: fb.key, songKey: song.uid), total);
       } catch (_) {
         // 单备失败不影响其他备。
       }
@@ -2135,11 +2141,12 @@ class DirectSourceManager extends ChangeNotifier {
     final src = sourceByKey(sourceKey);
     if (src == null) throw StateError('源不存在：$sourceKey');
     if (!src.supportsWrite) throw StateError('该源不支持上传');
-    await src.uploadFile(parentRef, filename, bytes, length);
-    TrafficStats.instance.add(TrafficScene.uploadAudio, length,
-        direction: TrafficDirection.up, sourceKey: sourceKey);
+    final action = TrafficContext.root('upload', trigger: TrafficTrigger.user);
+    await action.run(() => src.uploadFile(parentRef, filename,
+        src.kind == SourceKind.local ? bytes : countTrafficStream(bytes,
+            TrafficScene.uploadAudio, direction: TrafficDirection.up, sourceKey: sourceKey), length));
     // 上传后增量扫描该源（新文件指纹为 added，自动落库）。
-    await scanSource(sourceKey);
+    await action.run(() => scanSource(sourceKey));
   }
 
   Future<void> createFolder(String sourceKey, String name,
@@ -2165,7 +2172,9 @@ class DirectSourceManager extends ChangeNotifier {
     final token = ScanToken();
     _scanTokens[key] = token;
     _scanningNow = true;
-    final f = _doScan(key, token);
+    final scan = TrafficContext.current?.child('scan', purpose: TrafficPurpose.scan) ??
+        TrafficContext.root('scan', trigger: TrafficTrigger.user, purpose: TrafficPurpose.scan);
+    final f = scan.run(() => _doScan(key, token));
     _inFlightScan = f;
     return f.whenComplete(() {
       _scanTokens.remove(key);
@@ -2407,7 +2416,9 @@ class DirectSourceManager extends ChangeNotifier {
   /// 变体——变体是预载路径按当前设置取用的行为（见 [preloadSong]），两条路
   /// 有意分开。失败抛给调用方（UI 提示），与其他两条路静默的语义不同。
   Future<void> cacheSong(MusicSource src, Song s) async {
-    await src.cacheSong(s, kind: CacheEntryKind.user);
+    await TrafficContext.root('cache', trigger: TrafficTrigger.user,
+        songKey: s.uid, purpose: TrafficPurpose.cache)
+        .run(() => src.cacheSong(s, kind: CacheEntryKind.user));
     final key = cache.cacheKeyOf(src, s);
     if (key != null) {
       // 已有预载原文件时源侧 isCached 会短路：把它升级为真正的用户缓存。
@@ -2566,7 +2577,9 @@ class DirectSourceManager extends ChangeNotifier {
       final key = s.uid;
       tasks.submit(DirectTaskPriority.nextAudio,
           key: 'nextAudio/$key',
-          body: () => _runPreloadRetry(s, ticket, attempt));
+          body: () => (TrafficContext.current?.child('retry') ??
+              TrafficContext.root('retry', songKey: s.uid, trigger: TrafficTrigger.automatic))
+              .run(() => _runPreloadRetry(s, ticket, attempt)));
     });
   }
 
@@ -2663,7 +2676,9 @@ class DirectSourceManager extends ChangeNotifier {
       if (resp.statusCode != 200) {
         final retryAfter = parseRetryAfter(resp.headers.value('retry-after'));
         try {
-          await resp.drain<void>();
+          await countTrafficStream(resp, TrafficScene.preload, sourceKey: 'server',
+              songKey: s.uid, route: TrafficRoute.transcode,
+              completed: TrafficStatus.failed).drain<void>();
         } catch (_) {}
         throw TranscodePreloadException(resp.statusCode,
             retryAfter: retryAfter);
@@ -2673,15 +2688,13 @@ class DirectSourceManager extends ChangeNotifier {
       final buf = BytesBuilder(copy: false);
       var total = 0;
       try {
-        await for (final chunk in resp) {
+        await for (final chunk in countTrafficStream(resp, TrafficScene.preload,
+            sourceKey: 'server', songKey: s.uid, route: TrafficRoute.transcode)) {
           if (shouldAbort?.call() == true) {
             throw const PreloadAbortedException();
           }
           buf.add(chunk);
           total += chunk.length;
-          TrafficStats.instance.add(TrafficScene.preload, chunk.length,
-              sourceKey: 'server',
-              songKey: songKeyOf(s.sourceKey, s.sourceRef));
           if (buf.length >= (1 << 20)) {
             sink.writeFromSync(buf.takeBytes());
           }
@@ -2852,6 +2865,7 @@ class DirectSourceManager extends ChangeNotifier {
   /// [next] 是当前模式下接下来会播的那首（单曲循环为 null）：它要排在当前曲
   /// 元数据之后、全库后台补读之前。接线见 main.dart，由播放器算出后传入。
   void onTrackPlaying(MusicSource src, Song s, {Song? next}) {
+    _playingTraffic = TrafficContext.current ?? TrafficContext.root('play', songKey: s.uid);
     // 新曲起播：把上一首待写回的歌词按当前保存方式落到源上（异步，不阻塞）。
     _scheduleLyricWriteback();
     // 按播放装载顺序确定实际在用的缓存 key：用户缓存 → 当前设置变体 →
@@ -2882,7 +2896,8 @@ class DirectSourceManager extends ChangeNotifier {
     // 主源播放成功才触发备用补齐（备用成功的 key 与 song.sourceKey 对不上，
     // 天然跳过；避免“主挂了还从主读”做无用功）。
     if (src.key == s.sourceKey) {
-      unawaited(maybeRepairFallback(s));
+      unawaited(_playingTraffic!.child('repair', purpose: TrafficPurpose.repair)
+          .run(() => maybeRepairFallback(s)));
     }
   }
 
@@ -2907,12 +2922,14 @@ class DirectSourceManager extends ChangeNotifier {
         next.sourceRef == _playingRef;
     if (next != null && !sameSong) {
       final key = next.uid;
+      final preload = (_playingTraffic ?? TrafficContext.root('play'))
+          .child('preload', songKey: key, purpose: TrafficPurpose.preload);
       if (settings.preloadNext && next.isDirect) {
         tasks.submit(DirectTaskPriority.nextAudio,
-            key: 'nextAudio/$key', body: () => _runPreloadTask(next));
+            key: 'nextAudio/$key', body: () => preload.run(() => _runPreloadTask(next)));
       }
       tasks.submit(DirectTaskPriority.nextMeta,
-          key: 'nextMeta/$key', body: () => enrichNextSongMeta(next));
+          key: 'nextMeta/$key', body: () => preload.child('nextMeta').run(() => enrichNextSongMeta(next)));
     }
     enrichUnreadInBackground();
   }
@@ -2949,6 +2966,7 @@ class DirectSourceManager extends ChangeNotifier {
   }
 
   bool _enrichRunning = false;
+  TrafficContext? _playingTraffic;
   String? _playingSourceKey;
   String? _playingRef;
 
@@ -3058,7 +3076,9 @@ class DirectSourceManager extends ChangeNotifier {
         key: 'background/${song.uid}',
         body: () async {
       try {
-        await enrichSongMeta(index, src, song);
+        await TrafficContext.root('backgroundMeta', trigger: TrafficTrigger.automatic,
+            songKey: song.uid, purpose: TrafficPurpose.metadata)
+            .run(() => enrichSongMeta(index, src, song));
       } catch (_) {
         return; // 单首失败跳过，不标已读。
       }

@@ -12,6 +12,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -63,8 +65,10 @@ public class TrafficStatsFilter extends OncePerRequestFilter {
         final long reqBytes = declaredReq > 0 ? declaredReq : 0;
         final String method = request.getMethod();
         final String path = request.getRequestURI();
-        final String deviceId = request.getHeader("X-Client-Id") == null
-                ? "" : request.getHeader("X-Client-Id");
+        // 异步回调执行时安全上下文可能已清理。入口固定已认证身份，忽略自报设备号。
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        final String deviceId = auth != null && auth.isAuthenticated()
+                && !(auth instanceof AnonymousAuthenticationToken) ? auth.getName() : "";
         final long started = System.currentTimeMillis();
         final CountingResponse wrapped = new CountingResponse(response);
         final AtomicBoolean logged = new AtomicBoolean(false);
@@ -77,12 +81,22 @@ public class TrafficStatsFilter extends OncePerRequestFilter {
             if (serverTraffic != null) {
                 if (path.startsWith("/api/v1/transcode/stream")) {
                     // 下行到客户端字节（回源字节由 TranscodeController 另记 transcode_origin）。
-                    serverTraffic.record("transcode_down", deviceId, respBytes);
+                    serverTraffic.recordHttp("transcode_down", "transcode", deviceId, reqBytes, respBytes);
                 } else if (path.startsWith("/api/v1/sync/")
                         || path.startsWith("/api/v1/playstates/")) {
-                    serverTraffic.record("sync", deviceId, reqBytes + respBytes);
+                    String scene = switch (path) {
+                        case "/api/v1/sync/pull" -> "pull";
+                        case "/api/v1/sync/push" -> "push";
+                        case "/api/v1/sync/stream" -> "sse";
+                        case "/api/v1/playstates/latest" -> "latest";
+                        default -> "other";
+                    };
+                    serverTraffic.recordHttp("sync", scene, deviceId, reqBytes, respBytes);
                 } else {
-                    serverTraffic.record("other", deviceId, reqBytes + respBytes);
+                    String scene = path.startsWith("/api/v1/auth/") ? "auth"
+                            : path.startsWith("/api/v1/embed/") ? "embedJob"
+                            : path.startsWith("/api/v1/admin/") || path.startsWith("/api/v1/meta/") ? "admin" : "other";
+                    serverTraffic.recordHttp("other", scene, deviceId, reqBytes, respBytes);
                 }
             }
         };

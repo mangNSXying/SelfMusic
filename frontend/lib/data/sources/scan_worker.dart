@@ -8,7 +8,8 @@ import '../../services/traffic_stats.dart';
 class ScanTraffic {
   final int bytes;
   final String sourceKey;
-  const ScanTraffic(this.bytes, this.sourceKey);
+  final TrafficStatus status;
+  const ScanTraffic(this.bytes, this.sourceKey, this.status);
 }
 
 /// 扫描进度事件（worker → 主 isolate）。
@@ -111,10 +112,12 @@ Future<R> runScan<R>({
     });
   }
 
+  final scan = TrafficContext.current ?? TrafficContext.root('scan', purpose: TrafficPurpose.scan);
   final progressSub = progressPort.listen((p) {
     if (p is ScanTraffic) {
       TrafficStats.instance.add(TrafficScene.propfind, p.bytes,
-          sourceKey: p.sourceKey);
+          sourceKey: p.sourceKey, context: scan, status: p.status,
+          measurement: p.bytes > 0 ? TrafficMeasurement.observed : TrafficMeasurement.unknown);
       return;
     }
     if (p is ScanProgress && onProgress != null) onProgress(p);

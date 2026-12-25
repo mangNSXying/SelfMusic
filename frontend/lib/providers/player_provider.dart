@@ -121,6 +121,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   SongWeightStore? _weight;
   AppSettings? _appSettings;
   void Function(MusicSource src, Song s)? _onTrackStarted;
+  TrafficContext? _playTraffic;
   void Function(Song s)? _onSongMetaRefreshed;
   SelfMusicAudioHandler? _audioHandler;
 
@@ -2421,8 +2422,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       // 保位置：把绝对位置当作转码偏移透给装载（命中变体则本地 seek，
       // 命中转码流则服务端 start_sec；直连/字节流装载后仍需原生 seek）。
-      final r = await _playDirectTracked(cur, fresh,
-          alive: alive, token: token, startSec: pos.inMilliseconds / 1000.0);
+      final route = _playTraffic?.root.child('routeChange', trigger: TrafficTrigger.user) ??
+          TrafficContext.root('routeChange', songKey: cur.uid, trigger: TrafficTrigger.user);
+      final r = await route.run(() => _playDirectTracked(cur, fresh,
+          alive: alive, token: token, startSec: pos.inMilliseconds / 1000.0));
       if (!alive()) return false;
       _curSource = r.source;
       _curLine = r.line;
@@ -3636,6 +3639,29 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (manual) AppToast.show('非本设备的本地歌曲', isError: false);
       return false;
     }
+    final previous = _playTraffic;
+    final (action, trigger) = switch ((emitBreakpoint, manual)) {
+      (false, _) => ('restore', TrafficTrigger.system),
+      (true, true) => ('play', TrafficTrigger.user),
+      (true, false) => ('advance', TrafficTrigger.automatic),
+    };
+    final traffic = (fromRecovery || preserveManual) && previous?.songKey == s.uid
+        ? previous!.root.child('reload', purpose: TrafficPurpose.playback)
+        : TrafficContext.root(action, trigger: trigger,
+            songKey: s.uid, purpose: TrafficPurpose.playback);
+    _playTraffic = traffic;
+    return traffic.run(() => _loadTrack(s, source: source, play: play,
+        fromPlaylist: fromPlaylist, autoAdvanceOnFailure: autoAdvanceOnFailure,
+        manual: manual, preserveManual: preserveManual, emitBreakpoint: emitBreakpoint,
+        silentErrorToast: silentErrorToast, preloadOnly: preloadOnly,
+        fromRecovery: fromRecovery, startAt: startAt));
+  }
+
+  Future<bool> _loadTrack(Song s, {required MusicSource? source, required bool play,
+      required bool fromPlaylist, required bool autoAdvanceOnFailure,
+      required bool manual, required bool preserveManual, required bool emitBreakpoint,
+      required bool silentErrorToast, required bool preloadOnly,
+      required bool fromRecovery, required Duration? startAt}) async {
     // 连按切歌 guard：每次 _play 领一个单调令牌，后续 await 间隙若令牌过期
     //（更新的切歌已接管），静默丢弃，不报错、不覆盖、不触发副作用。
     // 解决了快速 next/prev 时旧 setUrl 的 connection abort / source error  toast 刷屏。
@@ -3833,14 +3859,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         // 走直连任务队列：它必须抢在「下一首预载」和全库后台补读前面——
         // 界面上正显示着的那一行的标题/封面，比什么都急。
         final enrichSrc = _curSource ?? src;
-        Future<void> enrichCurrent() => _enrichLazily(cur, enrichSrc);
+        final meta = TrafficContext.current!.child('currentMeta', purpose: TrafficPurpose.metadata);
+        Future<void> enrichCurrent() => meta.run(() => _enrichLazily(cur, enrichSrc));
         final submitMeta = _submitCurrentMeta;
         if (submitMeta != null) {
           submitMeta(cur.uid, enrichCurrent);
         } else {
           unawaited(enrichCurrent());
         }
-        unawaited(_loadLyrics(cur, enrichSrc));
+        unawaited(meta.child('lyrics').run(() => _loadLyrics(cur, enrichSrc)));
       }
       _sourceInvalid = false;
       _lastPlayError = null;
@@ -4009,12 +4036,16 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             }
           } else {
             // 重试轮跳过转码（首轮已试过，见 _loadOnce.skipTranscode）。
-            await _loadOnce(s, cand,
+            final parent = TrafficContext.current ?? TrafficContext.root('play', songKey: s.uid);
+            final attempt = parent.child(i > 0 ? 'retry' : c > 0 ? 'fallback' : 'load',
+                trigger: i > 0 || c > 0 ? TrafficTrigger.automatic : parent.trigger,
+                purpose: TrafficPurpose.playback);
+            await attempt.run(() => _loadOnce(s, cand,
                 alive: alive,
                 probe: probeUsable,
                 skipTranscode: i > 0,
                 startSec: startSec,
-                preloadOnly: preloadOnly);
+                preloadOnly: preloadOnly));
           }
           if (c > 0) {
             final label = line == 0 ? '主源' : '备用$line';
@@ -4136,6 +4167,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       _ensureLoadAlive(alive);
       _liveTranscode = true;
+      // 原生播放器直接连接后端，Dart 不可见其接收字节。保留未知计量次数。
+      TrafficStats.instance.add(TrafficScene.stream, 0,
+          sourceKey: 'server', songKey: s.uid, route: TrafficRoute.transcode,
+          measurement: TrafficMeasurement.unknown, status: TrafficStatus.unknown);
       _transcodeStartSec = startSec;
       return true;
     } catch (e) {
@@ -4291,12 +4326,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _ensureLoadAlive(alive);
       // WebDAV 原生直连：字节由原生播放器直接向源站请求，Dart 无法观测；
       // 按歌曲文件大小估算一次（仅此场景使用估算值）。
-      if (s.fileSize > 0) {
-        TrafficStats.instance.add(TrafficScene.stream, s.fileSize,
-            estimated: true,
-            sourceKey: src.key,
-            songKey: songKeyOf(s.sourceKey, s.sourceRef));
-      }
+      TrafficStats.instance.add(TrafficScene.stream, s.fileSize > 0 ? s.fileSize : 0,
+          measurement: s.fileSize > 0 ? TrafficMeasurement.estimated : TrafficMeasurement.unknown,
+          status: TrafficStatus.unknown, sourceKey: src.key, songKey: s.uid);
       return;
     }
     if (kMediaProxyEnabled) {
@@ -4685,7 +4717,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             await src.open(probe,
                 range: const IntRange(0, 512 * 1024),
                 scene: TrafficScene.lyric,
-                songKey: songKeyOf(src.key, s.sourceRef));
+                songKey: s.uid);
         final bytes = <int>[];
         var hitCap = false;
         await for (final chunk in opened.stream) {
@@ -6009,14 +6041,16 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final proxyUrl = src.proxyOrigin(cur);
       final tag = mediaItemOf(cur, title: displayTitle(cur));
       if (proxyUrl == null) return;
-      var ok = await _tryTranscodeLoad(cur, src, proxyUrl, tag,
-          alive: alive, startSec: ms / 1000.0);
+      final seek = _playTraffic?.root.child('seek', trigger: TrafficTrigger.user) ??
+          TrafficContext.root('seek', songKey: cur.uid, trigger: TrafficTrigger.user);
+      var ok = await seek.run(() => _tryTranscodeLoad(cur, src, proxyUrl, tag,
+          alive: alive, startSec: ms / 1000.0));
       if (!alive()) return;
       if (!ok) {
         // 新偏移起不来：回退原偏移保住不断流。
         debugPrint('[play] 转码 seek 回退原偏移《${cur.title}》');
-        ok = await _tryTranscodeLoad(cur, src, proxyUrl, tag,
-            alive: alive, startSec: prevSec);
+        ok = await seek.child('retry').run(() => _tryTranscodeLoad(cur, src, proxyUrl, tag,
+            alive: alive, startSec: prevSec));
         if (!alive()) return;
         if (!ok) {
           AppToast.show('转码 seek 失败，已保持原进度', isError: true);
@@ -8122,7 +8156,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 退出软件前清理：保存断点、停止并释放播放器（确保 mpv 等外部子进程退出）。
   Future<void> shutdown() async {
     _shuttingDown = true;
-    await TrafficStats.instance.flush(reason: 'shutdown');
     ++_playToken;
     // 中止在途恢复：否则 _verify/_probe 的轮询会在退出后继续跑。
     _recovery.abort();
@@ -8167,6 +8200,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       await _mediaProxyClient?.close();
     } catch (_) {}
     _mediaProxyClient = null;
+    await TrafficStats.instance.flush(reason: 'shutdown');
     if (p == null) return;
     try {
       await p.stop();

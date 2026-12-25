@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
+import '../../services/traffic_context.dart';
 
 import 'music_source.dart';
 import 'smb_dart_smb2.dart';
@@ -96,6 +97,7 @@ class _MediaProxyEngine {
       final basename = (msg['basename'] as String?) ?? 'audio.bin';
       await _stopSession();
       adapter = _createAdapter(config);
+      final probeStarted = DateTime.now();
       final swProbe = Stopwatch()..start();
       _log('adapter.probe.start', 'kind=${config['kind']} key=${config['sourceKey']}');
       final probe = await adapter.probe();
@@ -107,6 +109,7 @@ class _MediaProxyEngine {
       }
       final token = _newToken();
       final session = _ProxySession(
+        context: config['trafficContext'] as TrafficContext?,
         token: token,
         basename: basename,
         adapter: adapter,
@@ -119,6 +122,7 @@ class _MediaProxyEngine {
       final tail = probe.tail;
       if (tail != null && tail.isNotEmpty) {
         session.bytesWarmup = tail.length;
+        _traffic(session, 0, probeStarted, tail.length, TrafficStatus.success);
         session.setTailCache(probe.tailStart, tail);
         _log('adapter.tailCache',
             'kind=${config['kind']} key=${config['sourceKey']} start=${probe.tailStart} bytes=${tail.length}');
@@ -160,18 +164,18 @@ class _MediaProxyEngine {
     }
     _log('session.stop',
         'key=${session.sourceKey} bytes=${session.bytesSent} warmup=${session.bytesWarmup}');
-    final total = session.bytesSent + session.bytesWarmup;
-    if (total > 0) {
-      try {
-        events.send({
-          'op': 'traffic',
-          'scene': 'stream',
-          'bytes': total,
-          'sourceKey': session.sourceKey,
-          'songKey': session.songKey,
-        });
-      } catch (_) {}
-    }
+  }
+
+  // 只统计从远端适配器读到的数据。tail 缓存命中只走回环，不重复计费。
+  void _traffic(_ProxySession session, int request, DateTime startedAt,
+      int bytes, TrafficStatus? status) {
+    if (session.kind == 'file') return;
+    events.send({
+      'op': 'traffic', 'request': '${session.token}/$request', 'context': session.context,
+      'startedAt': startedAt,
+      'scene': request == 0 ? 'probe' : 'stream', 'bytes': bytes, 'status': status,
+      'sourceKey': session.sourceKey, 'songKey': session.songKey,
+    });
   }
 
   _ProxyAdapter _createAdapter(Map<String, Object?> config) {
@@ -262,12 +266,15 @@ class _MediaProxyEngine {
     final rangeLen = endExclusive - start;
     final priority = session.total - rangeLen;
     final tie = ++session.streamSeq;
+    final startedAt = DateTime.now();
     final sw = Stopwatch()..start();
     var wrote = false;
     var sent = 0;
     var aborted = false;
     var clientGone = false;
     var transferError = false;
+    var received = 0;
+    var lastReport = 0;
     try {
       final stream = await session.adapter.open(start, endExclusive,
           priority: priority, tie: tie);
@@ -280,6 +287,12 @@ class _MediaProxyEngine {
       _log('http.request',
           'key=${session.sourceKey} prio=$priority tie=$tie range=$start-$endExclusive total=${session.total}');
       await for (final chunk in stream) {
+        received += chunk.length;
+        if (sw.elapsedMilliseconds - lastReport >= 2000) {
+          _traffic(session, tie, startedAt, received, null);
+          received = 0;
+          lastReport = sw.elapsedMilliseconds;
+        }
         if (clientGone || session.closed) {
           aborted = true;
           _log('http.cancel',
@@ -311,6 +324,8 @@ class _MediaProxyEngine {
           'key=${session.sourceKey} range=$start-$endExclusive bytes=$sent ms=${sw.elapsedMilliseconds}');
     } catch (e) {
       final expected = !transferError && (aborted || clientGone || session.closed);
+      transferError = !expected;
+      aborted = expected;
       _log(expected ? 'http.abort' : 'http.error',
           'key=${session.sourceKey} range=$start-$endExclusive bytes=$sent ms=${sw.elapsedMilliseconds} e=$e');
       try {
@@ -321,6 +336,8 @@ class _MediaProxyEngine {
         await request.response.close();
       } catch (_) {}
     } finally {
+      _traffic(session, tie, startedAt, received, transferError ? TrafficStatus.failed :
+          aborted ? TrafficStatus.cancelled : TrafficStatus.success);
       session.requestDone();
     }
   }
@@ -393,6 +410,7 @@ class _MediaProxyEngine {
 
 class _ProxySession {
   _ProxySession({
+    required this.context,
     required this.token,
     required this.basename,
     required this.adapter,
@@ -404,6 +422,7 @@ class _ProxySession {
   });
 
   final String token;
+  final TrafficContext? context;
   final String basename;
   final _ProxyAdapter adapter;
   final int total;

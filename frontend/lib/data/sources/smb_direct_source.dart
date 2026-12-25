@@ -305,7 +305,7 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
     try {
       final first = await _readStream(remote, 0, 1).first;
       TrafficStats.instance.add(TrafficScene.probe, first.length,
-          sourceKey: key, songKey: songKeyOf(key, song.sourceRef));
+          sourceKey: key, songKey: song.uid);
     } on StateError catch (e) {
       // 空文件读不到首字节：连通性已确认，不算失败（与读流语义一致）。
       if (!e.toString().contains('No element')) rethrow;
@@ -344,7 +344,7 @@ class SmbDirectSource extends MusicSource implements MediaProxySource {
       contentType: smbMimeOf(smbExtOf(song.sourceRef)),
       stream: countTrafficStream(
           _readStream(remote, start, end < start ? start : end), scene,
-          sourceKey: key, songKey: songKey ?? songKeyOf(key, song.sourceRef)),
+          sourceKey: key, songKey: songKey ?? song.uid),
       totalLength: total > 0 ? total : null,
     );
   }

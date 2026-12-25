@@ -251,6 +251,7 @@ selfmusic/
 > - `V8__song_state_file_rev.sql`：`song_states.file_rev`（文件内嵌版本）
 > - `V9__play_stats_counters.sql`：`song_states` 播放统计原始计数（`start_count/skip_count/complete_count/manual_complete_count`）
 > - `V10__server_traffic_daily.sql`：服务端流量统计日桶（`day × kind × device_client_id` 累加 `bytes/ops`，由 `ServerTrafficService` 内存聚合定时 upsert；仅新增表）
+> - `V11__server_traffic_dimensions.sql`：在原日桶主键中增加 `direction / peer_type / measurement / scene`，历史记录保留，未拆分的收发方向记为 `unknown`。
 > - **发布过的 V 文件不要修改**（Flyway 校验 checksum）；后续变更新增 `V11__xxx.sql`。
 
 | 表 | 说明 |
@@ -294,7 +295,10 @@ selfmusic/
 | `breakpoint_sync_state` | 每个歌单的 v2 同步状态：`applied_head_rev / applied_history_rev / pending_head_op_id / session_id / server_epoch` |
 | `deep_lists` | 深层列表：`playlist_uuid` PK + 有界历史栈 `entries_json` |
 | `artists` / `artist_canon` / `artist_song_map` / `artist_member` | 歌手身份聚合（纯本地，不参与同步；见「[歌手身份聚合](#歌手身份聚合musicbrainz-后台解析)」） |
-| `traffic_daily` | 流量统计事实表（正交维度日桶）：`(day, category, scene, direction, source_key, song_key)` PK + `exact_bytes/ops`（旧 `estimated_bytes` 列保留、恒写 0）；由 `TrafficStats.flush()` 增量 upsert（写隔离 `trafficUpsert`），只保留最近 180 天（启动时 `trafficTrimBefore`），页面可清空（`trafficClear`）；不纳入备份/同步；空维度写 `''` 不用 NULL |
+| `traffic_action` | 产生传输的业务行为及祖先：`action_id / parent_id / root_id`、行为、触发方式、歌曲和开始时间。行为节点不存字节，明细全部归档后移除对应行为树。 |
+| `traffic_transfer` | 最近 30 天传输分段；`transfer_id × direction × day × network × measurement` 累加 `bytes / ops`。按根行为、歌曲、日期建索引。 |
+| `traffic_archive` / `traffic_facts` | 旧版历史与过期明细的多维日汇总 / 归档与明细的 `UNION ALL` 视图。保留最近 180 个本地自然日（含今天）。 |
+| `traffic_daily` | 原页面使用的兼容日桶。`exact_bytes` 包含实测和声明长度，`estimated_bytes` 为推算。不能再与 `traffic_facts` 相加。所有流量表仅在本机保存，不参与备份或同步。 |
 
 客户端建表规范：
 
@@ -370,7 +374,7 @@ selfmusic/
 | GET | `/admin/devices` · PUT/DELETE `/admin/devices/{id}` | 设备列表 / 改名 / 吊销 |
 | DELETE | `/admin/devices/{id}/purge` | 永久删除已吊销设备记录（未吊销设备拒绝，须先吊销） |
 | PUT | `/admin/settings` | 管理端改缓存建议值（仅两键；`pairing_token` 为 env 只读拒绝写入） |
-| GET | `/admin/traffic?days=30` | 服务端流量统计（1–365 天）：`{days, items:[{day, kind, device_client_id, bytes, ops}], totals:{kind: bytes}}`；kind=`transcode_down/transcode_origin/embed_down/embed_up/sync/other` |
+| GET | `/admin/traffic?days=30` | 服务端流量统计（1–365 天）：`{days, observer:'server', items:[{day, kind, device_client_id, direction, peer_type, measurement, scene, bytes, ops}], totals:{kind: bytes}}`；原 kind 汇总兼容，方向相对服务端（up 发出 / down 收入）。 |
 
 > 服务端**不提供曲库索引**：歌曲由 App 在各播放源处扫描、直接从源播放；后端仅提供认证 / 配对、状态同步与无状态转码代理。上传 / 删除走客户端 WebDAV/本地/SFTP/SMB 直写，不经服务端。
 
@@ -654,7 +658,7 @@ abstract class MusicSource {
 - **Future 语义**：需要回执的写返回 `Future`，**落库后才完成**（主连接经 WAL 立即读到已提交数据）；只有可丢失的旁路写用 `execFire`（如 `app_settings` 内存缓存回写）
 - **复合逻辑用 `op`**：读改写必须在写连接内原子完成，不能「主连接读 → 主线程算 → 写连接写」。已封装的 op：`applyWeightEvent` / `setFavorite` / `upsertPlayMeta` / `upsertSongs` / `clearMissing` / `renameSource` / `deleteSource` / `movePlaylistItem` / `updateSongUserMeta` / `apply*Snapshot` / `migrateMetaRefs` 等（完整清单见 `db_writer.dart` 的 `_runOp`）
 - **播放统计用挂钟 + 写连接累加**：`play_meta.play_sec` 由 `player_provider` 在「暂停 / 切歌 / 退出 / 位置事件」处结算（`DateTime.now` 差值，非位置采样，故后台节流不影响），经 `DbWriter.addPlaySec` 在写连接内累加；`shutdown()` 需先 flush 再关写连接。**不要为它开周期定时器**——`fake_async` 下会留下 pending timer 导致测试失败
-- **流量统计落库**：`TrafficStats` 内存按 `(day, scene, direction, source_key, song_key)` 聚合增量；`flush()` 输出日志并经 `DirectSourceManager.init` 注入的 sink → `LocalIndex.trafficUpsert` → 写隔离 `trafficUpsert` op 增量 upsert 到 `traffic_daily`（单事务、主键冲突累加）。统计是旁路数据：sink 失败只记 `traffic.persistFail`，不打断主流程；退出时 `player_provider.shutdown()` 先 `await TrafficStats.flush` 再 `index.flushWrites()`
+- **流量统计落库**：`TrafficStats.flush()` 串行提交增量，经 `DirectSourceManager.init` 注入的 `LocalIndex.trafficUpsert` 在写隔离内用同一事务写入行为、明细和兼容日桶。sink 失败只记 `traffic.persistFail`，该批增量会丢失。退出时等待 MediaProxy 收尾后再 flush。启动时 `trafficTrimBefore` 在同一事务中汇总、删除过期明细、裁剪归档与兼容日桶。清空需先 `TrafficStats.instance.reset()` 再 `await index.trafficClear()`。
 - **落库时机要显式**：`LocalIndex.flushWrites()` 在**导出 / 导入备份**（`backup_service.dart`）与**退出**（`player_provider` 的 `shutdown()`）前必须调用；进程被杀时排队中的写会丢，因此只允许把它用在可重算的派生数据上
 - **断点（`play_state`）不能高频整写**：该行含整个队列 JSON（1207 首实测约 240KB）。真机取证（2026-10-15，当时 `ohos` 写层为内联写，序列化与写库都在 UI 线程）：每 2s 一次「重编码队列 + 重写整行」= 序列化 28~61ms + 写库 9~24ms，表现为周期性掉帧。现口径：**队列 JSON 按 `Object.hashAll(_queue)` 做缓存**（`Song` 字段全 `final`，身份哈希即内容指纹；队列元素替换/增删/重排都会失效），**周期落库放宽到 `_stateSaveInterval`=10s**，切歌（`_lastSavedSongKey` 变化）/暂停/退后台/退出仍强制落库。写层现已默认后台隔离，但队列序列化仍在 UI，故保留 10s 周期；改动落库频率前先确认队列规模 × 频率的乘积
 - **数据迁移在写隔离 `init` 里跑**：历史 `play_meta` 的 `ENCODE(ref)` 脏值由 `migrateMetaRefs` 在开连接时修一次（幂等）
@@ -1379,7 +1383,7 @@ sudo nginx -t && sudo nginx -s reload
 
 ### 流量统计日志（traffic）
 
-客户端把网络读写字节写入日志并落库 `traffic_daily`（「歌曲信息 → 流量」页签与总览流量卡读取），服务端写入日志；按前缀过滤即可汇总：
+客户端、服务端分别记录应用层流量。两端可能看见同一段传输，不能将两端总量直接相加。网络协议开销、压缩和重传可能导致计费流量与应用读写量不同。
 
 **客户端**（`services/traffic_stats.dart`，`perfLog`，进 LogBuffer 可随「收集日志」导出）：
 
@@ -1387,17 +1391,32 @@ sudo nginx -t && sudo nginx -s reload
 [perf] traffic.<category> reason=<periodic|sync|shutdown|ui> bytes=<新增字节> ops=<次数> total=<累计> (<容量>)
 ```
 
-- 正交事实模型（`TrafficStats.add(scene, bytes, direction:, sourceKey:, songKey:)`，只统计精确字节）：
+- 业务行为：`TrafficContext.root(...).run(...)` 创建一次行为，子任务用 `child`。通过 Dart Zone 传播；排队任务绑定提交时的 Zone，播放器与 MediaProxy 回调显式携带上下文。举例：播放 A 自动预载 B 时，`trigger_song=A / song_key=B / root_trigger=user / trigger_type=automatic / purpose=preload`，预载 B 的封面和音频由 `resource` 区分。全库补读、合并多个 outbox 的同步轮与 SSE 独立计量。
+- `LocalIndex.trafficQuery(TrafficQuery(...))` 在后台读取已提交的事实。各维度间 AND，同一维度多个值 OR；空集合无匹配。`fromDay / throughDay` 两端均包含。使用行为 ID、传输 ID 或毫秒时间戳会自动限定在明细期，可通过 `query.usesDetails` 判断。按 `rootId` 过滤可取得整次行为的流量，`trafficActions(rootId)` 返回父子关系。ID 和时间戳不会进入日归档。例：
+
+```dart
+await TrafficStats.instance.flush(reason: 'ui');
+final groups = await index.trafficQuery(const TrafficQuery(
+  filters: {
+    TrafficDimension.network: {'cellular'},
+    TrafficDimension.purpose: {'preload'},
+    TrafficDimension.measurement: {'observed'},
+  },
+  groupBy: [TrafficDimension.librarySource, TrafficDimension.resource],
+));
+```
+
+- 计量：一次性上报用 `TrafficStats.add`；分块流用 `countTrafficStream` 或 `TrafficTransfer.add/finish`，每个方向的首段计一次 `ops`。跨日或网络类型变化时分段，结束时更新该方向所有明细的状态。网络按现有 `NetworkInfo` 接口快照采样（约 2 秒缓存），探测失败记 `unknown`。`status` 表示所观察的传输结果，例如流被提前取消；不代表整次业务成功与否。
+- 维度与兼容分类：
   - 一级分类 `TrafficCategory`：`play / sync / meta / scan / embed / update / other`（由 `scene` 派生）；
   - 二级场景 `TrafficScene`：`stream / cache / preload / probe / fallbackRepair`（play）、`pull / push / latest / sse`（sync）、`metaRead / cover / lyric / onlineLyric / onlineCover / onlineArtist / sidecar`（meta）、`propfind`（scan）、`embedDownload / embedUpload / embedVerify / embedRestore / embedJob`（embed）、`clientReleaseCheck / serverImageCheck`（update）、`auth / admin / uploadAudio / other`（other）；
   - 方向 `direction`：`down / up`（push 的请求体 up 与回执 down 分开；写回/上传为 up）；
-  - 来源 `source_key`：实际源 `MusicSource.key`，或伪来源 `server` / `online`，空串=未归属；
-  - 歌曲 `song_key`：`sourceKey|ref`，无歌曲上下文（同步/扫描/更新/上传）为空串；
-  - 度量：`exact_bytes`、`estimated_bytes`（仅 WebDAV 原生直连装载成功后按 `song.fileSize` 估算一次）与 `ops`；页面总计含估算并在概览单列「直连估算」，歌曲弹窗的估算场景以 `≈` 标注。
+  - `source_key` 是通信对象（实际源、`server` 或 `online`），`library_source` 是音乐库归属，`provider` 是第三方服务，`route` 是直连或转码。`song_key` 和 `trigger_song` 使用 `songKeyOf` 的 NUL 分隔编码，无归属用空串。网络凭据与请求体不进入统计表。
+  - `measurement`：`observed` 实际读写、`declared` 声明长度、`estimated` 推算、`unknown` 不可计量（仅次数）；历史旧版 `exact_bytes` 导入为 `legacy`。历史缺失属性置空，迁移只执行一次。
 - 输出/落库时机：每 30s 周期、同步轮结束（`reason=sync`）、退出前（`reason=shutdown`）、进入流量页签前（`reason=ui`）；`flush()` 把增量行经 `LocalIndex.trafficUpsert`（写隔离 `trafficUpsert`，主键冲突累加）写入 `traffic_daily`（按本地日 `day` 分桶；保留 180 天，页面可清空）。
-- 精确值来自 Dio 拦截器（`TrafficDioInterceptor`，按场景/来源/方向）、`open()` 流包装、MediaProxy `session.stop bytes=`、整曲缓存/预载/嵌入字节、WebDAV PROPFIND worker 回传；WebDAV 原生直连播放按 `song.fileSize` 记入 `estimated_bytes`（唯一估算场景），转码直播的精确字节由服务端视角补齐（转码下行/回源）。
+- Dio 拦截器优先使用请求级场景，响应 Content-Length 标为声明值，重新编码的 JSON 标为推算。SSE 在消费时计量。WebDAV 原生直连按文件大小估算一次；原生转码直播在本机只记录不可计量次数。MediaProxy 统计适配器实际读取和尾部预读，缓存回放不重复记账。WebDAV 目录扫描每个 PROPFIND 单独回传。
 - 页面：`screens/library_info/traffic_detail_screen.dart`（「流量」页签：时间/视角（本机/服务端）/链路筛选 + 清空；本机总计含直连估算并在概览单列「直连估算」，KPI 为总流量/播放/同步/后台与其他；「流量构成」每个一级分类一张环形图（`ColumnGrid` 按可用宽度自适应多列，扇区=二级场景并带图例），悬停/点击扇区与图例联动高亮；按日趋势按一级分类堆叠；按来源为可交互环形图（扇区=来源，图例带数值/占比）；单曲 Top 10 用条形排行（保留排名与长尾对比）并可点开歌曲信息弹窗，弹窗新增「流量」区块展示该曲累计与场景拆分（`LocalIndex.trafficSongScenes`）。服务端视角调用 `/admin/traffic`，按 kind 展示转码下行/回源、内嵌、同步、其他与按日趋势。总览页 `_TrafficCard` 复用 `LocalIndex.trafficCategoryTotals()`。
-- 服务端流量落库：`TrafficStatsFilter` 记录 `transcode_down / sync / other`，`TranscodeController` 记录 `transcode_origin`，`EmbedService` 记录 `embed_down / embed_up`；`ServerTrafficService` 内存按 key 累加、每 60s 批量 upsert `server_traffic_daily`（设备号取 `X-Client-Id` / embed ownerClientId）。
+- 服务端流量落库：`TrafficStatsFilter` 分别记录请求声明长度与响应写出量，对端为 `client`。`TranscodeController` 记录 `transcode_origin`，`EmbedService` 记录 `embed_down / embed_up`，对端为 `source`；`ServerTrafficService` 每 60s 批量 upsert `server_traffic_daily`。设备号取已认证的 principal 或任务 ownerClientId，匿名留空。旧分类 `transcode_down` 指发送给客户端，在服务端视角 `direction=up`。
 - MediaProxy worker 日志保留 `session.stop ... bytes=... warmup=...`（含 SFTP 尾部 64KB 预读）。
 
 **服务端**（`TrafficStatsFilter` + 各汇总日志）：

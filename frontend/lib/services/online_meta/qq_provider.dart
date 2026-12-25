@@ -52,6 +52,7 @@ class QqProvider {
             ))
               ..interceptors
                   .add(TrafficDioInterceptor(
+                      provider: 'qq',
                       scene: TrafficScene.onlineLyric,
                       sourceKey: 'online')));
 

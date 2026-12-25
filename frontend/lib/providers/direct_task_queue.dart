@@ -66,7 +66,8 @@ class DirectTaskQueue {
     for (final t in _pending) {
       if (t.key == key) return;
     }
-    _pending.add(_DirectTask(priority, key, body));
+    // 队列泵可能在另一首歌的 Zone 中运行，保留提交者的异步上下文。
+    _pending.add(_DirectTask(priority, key, Zone.current.bindCallback(body)));
     unawaited(_pump());
   }
 

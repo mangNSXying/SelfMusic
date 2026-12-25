@@ -29,9 +29,11 @@ import 'db_writer.dart';
 import 'index_read_worker.dart';
 import 'play_meta_sql.dart';
 import 'sql_columns.dart';
+import 'traffic_store.dart';
 import 'sql_util.dart' as sql_util;
 
 export 'play_meta_sql.dart' show PlayMetaRow;
+export 'traffic_store.dart' show TrafficQuery, TrafficGroup, TrafficDimension;
 
 /// 手动线路偏好设置项键名（`auto/primary/fb0/fb1`，按源 key 存）。
 String sourceLineSettingKey(String sourceKey) => 'source_line:$sourceKey';
@@ -2385,13 +2387,31 @@ class LocalIndex {
   List<TrafficSongSceneRow> trafficSongScenes(String songKey) =>
       trafficSongScenesOf(_db!, songKey);
 
-  /// 删除早于 [cutoffDay] 的流量日桶（保留策略，启动时调用）。
-  Future<void> trafficTrimBefore(String cutoffDay) =>
-      _writer!.exec('DELETE FROM traffic_daily WHERE day < ?', [cutoffDay]);
+  /// 查询已提交的流量；按 ID 或时间戳筛选、分组时自动限定到明细保留期。
+  Future<List<TrafficGroup>> trafficQuery(TrafficQuery query) {
+    final path = _dbPath;
+    if (path == null) return Future.value(const []);
+    return runOffThread(() {
+      final db = openIsolateDatabase(path);
+      try {
+        return queryTraffic(db, query);
+      } finally {
+        db.dispose();
+      }
+    });
+  }
+
+  /// 只返回行为节点，字节始终从明细按 actionId/rootId 聚合。
+  List<Map<String, Object?>> trafficActions(String rootId) => _db!.select(
+      'SELECT * FROM traffic_action WHERE root_id=? ORDER BY started_at, rowid',
+      [rootId]).map((row) => Map<String, Object?>.from(row)).toList();
+
+  Future<void> trafficTrimBefore(String cutoffDay, {String? detailCutoff}) =>
+      _writer!.op<void>('trafficTrim', {'cutoff': cutoffDay, 'detail': detailCutoff});
 
   /// 清空全部流量记录（页面「清空」入口）。
   Future<void> trafficClear() =>
-      _writer!.exec('DELETE FROM traffic_daily');
+      _writer!.op<void>('trafficTrim', {});
 
   /// 一级分类汇总（总览卡用；轻量聚合查询）。
   List<TrafficCategoryTotal> trafficCategoryTotals({String? fromDay}) =>
@@ -4254,17 +4274,18 @@ List<TrafficSongTotal> trafficTopSongsOf(Database db,
 }
 
 List<TrafficSongSceneRow> trafficSongScenesOf(Database db, String songKey) {
+  final legacy = songKey.replaceFirst('\u0000', '|');
   final rs = db.select('''
     SELECT scene,
            SUM(exact_bytes + estimated_bytes) AS bytes,
            SUM(estimated_bytes) AS estimated_bytes,
            SUM(ops) AS ops
     FROM traffic_daily
-    WHERE song_key = ?
+    WHERE song_key IN (?, ?)
     GROUP BY scene
     HAVING SUM(exact_bytes + estimated_bytes) > 0
     ORDER BY bytes DESC
-  ''', [songKey]);
+  ''', [songKey, legacy]);
   return [
     for (final r in rs)
       TrafficSongSceneRow(

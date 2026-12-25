@@ -121,6 +121,7 @@ class ArtistResolver extends ChangeNotifier {
             ))
               ..interceptors
                   .add(TrafficDioInterceptor(
+                      provider: 'musicbrainz',
                       scene: TrafficScene.onlineArtist,
                       sourceKey: 'online')));
 

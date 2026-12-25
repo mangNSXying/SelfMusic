@@ -34,6 +34,24 @@ class _FakePathProvider extends PathProviderPlatform {
 }
 
 final String _tempDir = '${Directory.current.parent.path}/temp';
+
+// 本地没有额外样本时，仅构造标签读写所需的容器头，不依赖音频内容。
+Future<Uint8List> _fixture({bool aiff = false}) async {
+  final file = File(aiff ? '$_tempDir/test-audio-aiff-16bit-44khz.aiff'
+      : '$_tempDir/周杰伦 - 发如雪.flac');
+  if (await file.exists()) return file.readAsBytes();
+  if (aiff) {
+    return Uint8List.fromList([
+      ...'FORM'.codeUnits, 0,0,0,46, ...'AIFFCOMM'.codeUnits, 0,0,0,18,
+      0,2, 0,0,0xac,0x44, 0,16, 0x40,0x0e,0xac,0x44,0,0,0,0,0,0,
+      ...'SSND'.codeUnits, 0,0,0,8, ...Uint8List(8),
+    ]);
+  }
+  return Uint8List.fromList([
+    ...'fLaC'.codeUnits, 0,0,0,34, 0x10,0,0x10,0, ...Uint8List(6),
+    0x0a,0xc4,0x42,0xf0, 0,0,0xac,0x44, ...Uint8List(16), 0x81,0,0,16, ...Uint8List(16),
+  ]);
+}
 const String _lyrics =
     '[ti:embed-flow]\n[00:01.00]嵌入流程歌\n[00:05.00]第二行\n';
 
@@ -168,7 +186,7 @@ void main() {
     final settings = AppSettings(index);
     final root = await Directory.systemTemp.createTemp('selfmusic_fakeroot_');
     await Directory('${root.path}/sub').create();
-    final origBytes = await File('$_tempDir/周杰伦 - 发如雪.flac').readAsBytes();
+    final origBytes = await _fixture();
     await File('${root.path}/sub/song.flac').writeAsBytes(origBytes);
     // 预置 sidecar（嵌入后应被删）。
     await File('${root.path}/sub/song.lrc').writeAsString('[00:01.00]旧\n');
@@ -213,8 +231,7 @@ void main() {
     final index = await _openIndex();
     final settings = AppSettings(index);
     final root = await Directory.systemTemp.createTemp('selfmusic_localroot_');
-    final origBytes = await File('$_tempDir/test-audio-aiff-16bit-44khz.aiff')
-        .readAsBytes();
+    final origBytes = await _fixture(aiff: true);
     await File('${root.path}/s.aiff').writeAsBytes(origBytes);
 
     const sourceKey = 'local:t';
@@ -251,7 +268,7 @@ void main() {
     final settings = AppSettings(index);
     final root = await Directory.systemTemp.createTemp('selfmusic_bigcover_');
     await Directory('${root.path}/sub').create();
-    final origBytes = await File('$_tempDir/周杰伦 - 发如雪.flac').readAsBytes();
+    final origBytes = await _fixture();
     await File('${root.path}/sub/song.flac').writeAsBytes(origBytes);
 
     // 400KB 伪 JPEG（头 FFD8＋尾 FFD9，过轻量校验；读侧不解码只验头尾）。
@@ -313,8 +330,8 @@ void main() {
     final song = index.songByRef(sourceKey, ref)!;
     final svc = TagEmbedService(index: index, settings: settings);
     final root = await Directory.systemTemp.createTemp('selfmusic_empty_');
-    expect(
-      () => svc.embedSong(song, _FakeRemoteSource(root.path)),
+    await expectLater(
+      svc.embedSong(song, _FakeRemoteSource(root.path)),
       throwsA(isA<StateError>()),
     );
     index.close();
@@ -324,8 +341,7 @@ void main() {
     final index = await _openIndex();
     final settings = AppSettings(index);
     final root = await Directory.systemTemp.createTemp('selfmusic_hooklocal_');
-    final origBytes = await File('$_tempDir/test-audio-aiff-16bit-44khz.aiff')
-        .readAsBytes();
+    final origBytes = await _fixture(aiff: true);
     await File('${root.path}/s.aiff').writeAsBytes(origBytes);
 
     const sourceKey = 'local:t';
@@ -368,7 +384,7 @@ void main() {
     final settings = AppSettings(index);
     final root = await Directory.systemTemp.createTemp('selfmusic_hookremote_');
     await Directory('${root.path}/sub').create();
-    final origBytes = await File('$_tempDir/周杰伦 - 发如雪.flac').readAsBytes();
+    final origBytes = await _fixture();
     await File('${root.path}/sub/song.flac').writeAsBytes(origBytes);
 
     const sourceKey = 'webdav:t';
@@ -407,7 +423,7 @@ void main() {
     final settings = AppSettings(index);
     final root = await Directory.systemTemp.createTemp('selfmusic_abort_');
     await Directory('${root.path}/sub').create();
-    final origBytes = await File('$_tempDir/周杰伦 - 发如雪.flac').readAsBytes();
+    final origBytes = await _fixture();
     await File('${root.path}/sub/song.flac').writeAsBytes(origBytes);
 
     const sourceKey = 'webdav:t';

@@ -7,6 +7,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/data/sources/scan_worker.dart';
 import 'package:selfmusic/data/sources/webdav_direct_source.dart';
+import 'package:selfmusic/services/traffic_stats.dart';
 import 'package:sqlite3/open.dart';
 
 /// 纯 VM 测试无 sqlite3_flutter_libs 提供原生库，回退加载系统 libsqlite3.so.0。
@@ -136,9 +137,17 @@ void main() {
       index: index,
     );
     await index.open();
-    addTearDown(index.close);
+    addTearDown(index.closeAndWait);
+    final stats = TrafficStats.instance..reset()..setPersistence(index.trafficUpsert);
+    addTearDown(() => stats..reset()..setPersistence(null));
 
     final summary = await src.scan();
+    await stats.flush();
+    final scan = await index.trafficQuery(const TrafficQuery(
+      groupBy: [TrafficDimension.rootId], filters: {TrafficDimension.operation: {'list'}},
+    ));
+    expect(scan.single.ops, 2);
+    expect(scan.single.bytes, _propfindRoot.length + _propfindFolder.length);
 
     expect(summary.added, 2);
     expect(index.countSongs(src.key), 2);
@@ -205,7 +214,7 @@ void main() {
       index: index,
     );
     await index.open();
-    addTearDown(index.close);
+    addTearDown(index.closeAndWait);
 
     final s1 = await src.scan();
     expect(s1.added, 2);
@@ -269,7 +278,7 @@ void main() {
       index: index,
     );
     await index.open();
-    addTearDown(index.close);
+    addTearDown(index.closeAndWait);
 
     final summary = await src.scan();
     expect(summary.added, 1, reason: '301 重定向的目录也应能扫描出根下音频');
@@ -322,7 +331,7 @@ void main() {
       index: index,
     );
     await index.open();
-    addTearDown(index.close);
+    addTearDown(index.closeAndWait);
 
     final s1 = await src.scan();
     expect(s1.added, 1);
@@ -382,7 +391,7 @@ void main() {
       index: index,
     );
     await index.open();
-    addTearDown(index.close);
+    addTearDown(index.closeAndWait);
 
     final s1 = await src.scan();
     expect(s1.added, 1);
@@ -439,7 +448,7 @@ void main() {
       index: index,
     );
     await index.open();
-    addTearDown(index.close);
+    addTearDown(index.closeAndWait);
 
     final s1 = await src.scan();
     expect(s1.added, 2);

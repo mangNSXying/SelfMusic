@@ -260,11 +260,12 @@ class SyncEngine {
       _sseGotReady = false;
       _sseOpenedAt = DateTime.now();
       _sseSub = parseSse(
-        countTrafficStream(
+        TrafficContext.root('sse', trigger: TrafficTrigger.automatic,
+            purpose: TrafficPurpose.sync).run(() => countTrafficStream(
           resp.data!.stream,
           TrafficScene.sse,
           sourceKey: 'server',
-        ),
+        )),
       ).listen(
         (event) => _onSseEvent(event, generation),
         onError: (Object e, StackTrace st) => _onSseError(generation, e),
@@ -654,7 +655,10 @@ class SyncEngine {
       _dirty = true;
       return inflight;
     }
-    final f = _run(pullOnly: pullOnly, force: force, pushOnly: pushOnly);
+    // 合并后的同步轮可能包含多个行为的 outbox，单独计量，避免归到某一首歌。
+    final f = TrafficContext.root('sync', purpose: TrafficPurpose.sync,
+        trigger: force ? TrafficTrigger.unknown : TrafficTrigger.automatic)
+        .run(() => _run(pullOnly: pullOnly, force: force, pushOnly: pushOnly));
     _inflight = f;
     return f.whenComplete(() {
       _inflight = null;
@@ -1330,8 +1334,9 @@ class SyncEngine {
           if (p is! Map) continue;
           final m = p.cast<String, dynamic>();
           final uuid = m['client_uuid'] as String?;
-          if (uuid == null || uuid.isEmpty || !seenPlaylists.add(uuid))
+          if (uuid == null || uuid.isEmpty || !seenPlaylists.add(uuid)) {
             continue;
+          }
           if (guard.playlists.contains(uuid)) {
             guardedPlaylists++;
             continue;

@@ -221,7 +221,7 @@ public class EmbedService {
         if (!Files.exists(original)) return;
         try {
             long restored = writeBack(uri, req, original);
-            recordTraffic("embed_up", job, restored);
+            recordTraffic("embed_restore", job, restored);
             log.info("embed restored host={} bytes={}", uri.getHost(), restored);
         } catch (Exception e) {
             log.warn("embed restore failed host={}: {}", uri.getHost(), msg(e));

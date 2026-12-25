@@ -393,7 +393,7 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
   Future<void> probe(Song song) async {
     await _transportFor().probe(_absPath(song.sourceRef));
     TrafficStats.instance.add(TrafficScene.probe, 1,
-        sourceKey: key, songKey: songKeyOf(key, song.sourceRef));
+        sourceKey: key, songKey: song.uid);
   }
 
   @override
@@ -418,7 +418,7 @@ class SftpDirectSource extends MusicSource implements MediaProxySource {
       contentLength: res.contentLength,
       contentType: audioMimeOf(audioExtOf(song.sourceRef)),
       stream: countTrafficStream(res.stream, scene,
-          sourceKey: key, songKey: songKey ?? songKeyOf(key, song.sourceRef)),
+          sourceKey: key, songKey: songKey ?? song.uid),
       totalLength: res.totalLength,
     );
   }

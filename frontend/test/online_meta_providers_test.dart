@@ -531,7 +531,7 @@ void main() {
     final qq = QqProvider(
         dio: _dioOf(
             _qqLyricMusicu(lyric: fixture.readAsStringSync(), qrcT: 12345)));
-    final candidate = OnlineLyricCandidate(
+    const candidate = OnlineLyricCandidate(
       onlineId: '001p7ZZ83R1M9z',
       source: OnlineMetaSource.qq,
       trackName: '海阔天空',
@@ -641,7 +641,7 @@ void main() {
     expect(settings.onlineMetaCoverSource, OnlineMetaCoverSource.netease);
     expect(OnlineMetaLyricSource.parse('nope'), OnlineMetaLyricSource.lrclib);
     expect(OnlineMetaCoverSource.parse('nope'), OnlineMetaCoverSource.mbCaa);
-    index.close();
+    await index.closeAndWait();
     dir.deleteSync(recursive: true);
   });
 
@@ -681,7 +681,7 @@ void main() {
     final cover = await svc.fetchTrackCover(tracks.first);
     expect(cover, isNotNull);
     expect(cover!.bytes.length, greaterThan(0));
-    index.close();
+    await index.closeAndWait();
     dir.deleteSync(recursive: true);
   });
 
@@ -707,7 +707,7 @@ void main() {
     expect(full.saveContent, contains('[00:18.466]'));
     final cover = await svc.fetchTrackCover(list.first);
     expect(cover, isNotNull);
-    index.close();
+    await index.closeAndWait();
     dir.deleteSync(recursive: true);
   });
 }

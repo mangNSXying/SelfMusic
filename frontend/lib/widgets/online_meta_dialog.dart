@@ -109,6 +109,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
     _tabs.addListener(_onTabChanged);
     final direct = context.read<DirectSourceManager>();
     _svc = OnlineMetaService(
+      targetSong: widget.song,
       index: direct.index,
       settings: direct.settings,
     );

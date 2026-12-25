@@ -12,6 +12,7 @@ import 'music_source.dart';
 class DirectAudioSource extends StreamAudioSource {
   final MusicSource source;
   final Song song;
+  final _traffic = TrafficContext.current;
 
   /// 通知栏元数据（just_audio_background 从 tag 读标题/封面，见 settings.md §3.6）。
   DirectAudioSource({required this.source, required this.song, super.tag});
@@ -24,13 +25,14 @@ class DirectAudioSource extends StreamAudioSource {
   @override
   Future<StreamAudioResponse> request([int? start, int? end]) async {
     final full = start == null && end == null;
-    final opened = await source.open(
+    Future<OpenedStream> open() => source.open(
       song,
       range: full
           ? null
           : IntRange(start ?? 0, end == null ? null : (end - (start ?? 0))),
       scene: TrafficScene.stream,
     );
+    final opened = await (_traffic?.run(open) ?? open());
     final contentLength = full ? opened.contentLength : (end != null ? (end - (start ?? 0)) : opened.contentLength);
     return StreamAudioResponse(
       sourceLength: song.fileSize > 0 ? song.fileSize : null,

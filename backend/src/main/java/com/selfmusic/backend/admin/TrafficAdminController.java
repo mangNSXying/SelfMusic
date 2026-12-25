@@ -44,6 +44,10 @@ public class TrafficAdminController {
             item.put("day", day);
             item.put("kind", kind);
             item.put("device_client_id", device);
+            item.put("direction", row.get("direction"));
+            item.put("peer_type", row.get("peer_type"));
+            item.put("measurement", row.get("measurement"));
+            item.put("scene", row.get("scene"));
             item.put("bytes", bytes);
             item.put("ops", ops);
             items.add(item);
@@ -51,6 +55,7 @@ public class TrafficAdminController {
         }
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("days", d);
+        data.put("observer", "server");
         data.put("items", items);
         data.put("totals", totals);
         return ApiResponse.ok(data);

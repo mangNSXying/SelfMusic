@@ -87,7 +87,7 @@ Future<Uint8List?> _tryReadImage(
     final opened = await src.open(probe,
         range: const IntRange(0, kCoverReadCapBytes),
         scene: TrafficScene.cover,
-        songKey: songKeyOf(src.key, song.sourceRef));
+        songKey: song.uid);
     final bytes = <int>[];
     var hitCap = false;
     await for (final chunk in opened.stream) {

@@ -5,11 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:provider/provider.dart';
+import 'package:selfmusic/data/local/app_settings.dart';
 import 'package:selfmusic/data/local/local_index.dart';
+import 'package:selfmusic/data/local/song_weight_store.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/screens/library_info/library_info_content.dart';
 import 'package:selfmusic/services/traffic_stats.dart';
+import 'package:selfmusic/utils/network_info.dart';
+import 'package:selfmusic/utils/song_key.dart';
 import 'package:sqlite3/open.dart';
 
 DynamicLibrary _openOnLinux() {
@@ -34,7 +38,10 @@ Future<DirectSourceManager> _seed() async {
   final dir = await Directory.systemTemp.createTemp('selfmusic_traffic_');
   PathProviderPlatform.instance = _FakePathProvider(dir.path);
   final mgr = DirectSourceManager();
-  await mgr.init();
+  // 只初始化页面依赖，避免后台元数据回填在测试结束后继续访问数据库。
+  await mgr.index.open();
+  mgr.settings = AppSettings(mgr.index);
+  mgr.weight = SongWeightStore(mgr.index);
   await mgr.index.upsertSongs([
     DirectSongRow(
       sourceKey: 'webdav:test',
@@ -69,30 +76,36 @@ void main() {
     mgr = await _seed();
   });
 
-  tearDown(() {
+  tearDown(() async {
     TrafficStats.instance.reset();
     TrafficStats.instance.setPersistence(null);
+    mgr.dispose();
+    await mgr.index.closeAndWait();
+    final paths = PathProviderPlatform.instance as _FakePathProvider;
+    await Directory(paths.dir).delete(recursive: true);
   });
 
-  testWidgets('流量页签：正交日桶落库后展示 KPI / 构成 / 趋势 / 明细 / 单曲',
-      (tester) async {
-    const songKey = 'webdav:test|song_0';
-    TrafficStats.instance.add(TrafficScene.stream, 10 * 1024 * 1024,
-        sourceKey: 'webdav:test', songKey: songKey);
-    TrafficStats.instance.add(TrafficScene.stream, 2 * 1024 * 1024,
-        sourceKey: 'webdav:test', songKey: songKey);
-    TrafficStats.instance.add(TrafficScene.preload, 3 * 1024 * 1024,
-        sourceKey: 'webdav:test', songKey: songKey);
-    TrafficStats.instance.add(TrafficScene.stream, 1024 * 1024,
-        estimated: true, sourceKey: 'webdav:test', songKey: songKey);
-    TrafficStats.instance.add(TrafficScene.pull, 2 * 1024 * 1024,
-        sourceKey: 'server');
-    TrafficStats.instance.add(TrafficScene.push, 128 * 1024,
-        direction: TrafficDirection.up, sourceKey: 'server');
-    TrafficStats.instance.add(TrafficScene.cover, 100 * 1024,
-        sourceKey: 'webdav:test', songKey: songKey);
-    // 写隔离回包在 FakeAsync 里不推进：落库走 runAsync 让真实事件循环跑完。
+  testWidgets('流量页签：正交日桶落库后展示 KPI / 构成 / 趋势 / 明细 / 单曲', (tester) async {
+    final songKey = songKeyOf('webdav:test', 'song_0');
+    // 计量时探测网络也涉及真实 I/O；采集和写隔离回执使用同一事件循环。
     await tester.runAsync(() async {
+      TrafficStats.instance.setPersistence(mgr.index.trafficUpsert,
+          detectNetwork: () async => NetworkKind.wifi);
+      TrafficStats.instance.add(TrafficScene.stream, 10 * 1024 * 1024,
+          sourceKey: 'webdav:test', songKey: songKey);
+      TrafficStats.instance.add(TrafficScene.stream, 2 * 1024 * 1024,
+          sourceKey: 'webdav:test', songKey: songKey);
+      TrafficStats.instance.add(TrafficScene.preload, 3 * 1024 * 1024,
+          sourceKey: 'webdav:test', songKey: songKey);
+      TrafficStats.instance.add(TrafficScene.stream, 1024 * 1024,
+          estimated: true, sourceKey: 'webdav:test', songKey: songKey);
+      TrafficStats.instance
+          .add(TrafficScene.pull, 2 * 1024 * 1024, sourceKey: 'server');
+      TrafficStats.instance.add(TrafficScene.push, 128 * 1024,
+          direction: TrafficDirection.up, sourceKey: 'server');
+      TrafficStats.instance.add(TrafficScene.cover, 100 * 1024,
+          sourceKey: 'webdav:test', songKey: songKey);
+      // 写隔离回包在 FakeAsync 里不推进：落库走 runAsync 让真实事件循环跑完。
       await TrafficStats.instance.flush(reason: 'test');
       await mgr.index.flushWrites();
     });
@@ -136,6 +149,16 @@ void main() {
     tester.view.physicalSize = const Size(420, 800);
     await tester.pumpAndSettle();
     expect(find.text('流量概览'), findsOneWidget);
+    tester.view.physicalSize = const Size(1400, 3200);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('链路：全部'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('上行'));
+    await tester.pumpAndSettle();
+    expect(find.text('直连估算'), findsNothing);
+    expect(find.text('单曲流量 Top 1'), findsNothing);
+    expect(find.text('直连流'), findsNothing);
+    expect(find.textContaining('128 KB'), findsWidgets);
   });
 
   testWidgets('流量页签空态提示', (tester) async {

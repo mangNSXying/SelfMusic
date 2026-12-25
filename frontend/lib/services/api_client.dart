@@ -221,14 +221,8 @@ class ApiClient {
   Future<Response<dynamic>> _retry(RequestOptions req) async {
     final dioForRetry =
         Dio(BaseOptions(baseUrl: dio.options.baseUrl, connectTimeout: dio.options.connectTimeout, receiveTimeout: dio.options.receiveTimeout));
-    final resp = await dioForRetry.fetch(req);
-    // fetch() 不走拦截器：重放请求的响应字节在这里单独计入。
-    final n = estimateTrafficResponseBytes(resp);
-    if (n > 0) {
-      TrafficStats.instance.add(classifyApiPath(req.path), n,
-          sourceKey: 'server');
-    }
-    return resp;
+    dioForRetry.interceptors.add(TrafficDioInterceptor());
+    return dioForRetry.fetch(req);
   }
 
   // ---------- 配对密钥（settings.md §3.5） ----------

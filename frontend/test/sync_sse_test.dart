@@ -158,7 +158,7 @@ void main() {
       await engine.syncNow();
       await Future<void>.delayed(const Duration(milliseconds: 100));
     } catch (_) {}
-    index.close();
+    await index.closeAndWait();
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   });
 

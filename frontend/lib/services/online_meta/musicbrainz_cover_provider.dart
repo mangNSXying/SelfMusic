@@ -30,6 +30,7 @@ class MusicBrainzCoverProvider {
             ))
               ..interceptors
                   .add(TrafficDioInterceptor(
+                      provider: 'musicbrainz',
                       scene: TrafficScene.onlineCover,
                       sourceKey: 'online'))),
         caa = caaDio ??
@@ -44,6 +45,7 @@ class MusicBrainzCoverProvider {
             ))
               ..interceptors
                   .add(TrafficDioInterceptor(
+                      provider: 'coverartarchive',
                       scene: TrafficScene.onlineCover,
                       sourceKey: 'online')));
 

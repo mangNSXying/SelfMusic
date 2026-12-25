@@ -40,6 +40,7 @@ class MediaProxyClient {
   SendPort? _cmd;
   ReceivePort? _events;
   final Map<int, Completer<Map<String, Object?>>> _pending = {};
+  final _transfers = <String, TrafficTransfer>{};
   int _nextId = 1;
   bool _closed = false;
   Future<void>? _starting;
@@ -59,6 +60,7 @@ class MediaProxyClient {
       return const MediaProxyStartResult(error: 'MediaProxy isolate 不可用');
     }
     final cfg = Map<String, Object?>.from(config);
+    cfg['trafficContext'] = TrafficContext.current;
     if (cfg['kind'] == 'smb') {
       await SmbInitBroker.ensureStarted();
       final broker = SmbInitBroker.port;
@@ -141,9 +143,17 @@ class MediaProxyClient {
     _cmd = null;
     _activeToken = null;
     if (cmd != null) {
-      cmd.send({'op': 'shutdown'});
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      final id = _nextId++;
+      final ack = Completer<Map<String, Object?>>();
+      _pending[id] = ack;
+      cmd.send({'op': 'shutdown', 'id': id});
+      try {
+        await ack.future.timeout(const Duration(seconds: 2));
+      } catch (_) {
+        _pending.remove(id);
+      }
     }
+    _finishTransfers();
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
     _events?.close();
@@ -213,14 +223,18 @@ class MediaProxyClient {
         perfLog('mediaProxy.worker', msg['line']);
         return;
       case 'traffic':
-        final bytes = msg['bytes'];
-        if (bytes is int && bytes > 0) {
-          TrafficStats.instance.add(
+        final key = msg['request'] as String;
+        final transfer = _transfers.putIfAbsent(key, () => TrafficTransfer(
             TrafficScene.parse(msg['scene']),
-            bytes,
-            sourceKey: (msg['sourceKey'] as String?) ?? '',
-            songKey: (msg['songKey'] as String?) ?? '',
-          );
+            context: msg['context'] as TrafficContext?,
+            startedAt: msg['startedAt'] as DateTime,
+            sourceKey: msg['sourceKey'] as String,
+            songKey: msg['songKey'] as String));
+        transfer.add(msg['bytes'] as int);
+        final status = msg['status'] as TrafficStatus?;
+        if (status != null) {
+          _transfers.remove(key);
+          transfer.finish(status);
         }
         return;
       case 'exit':
@@ -233,7 +247,15 @@ class MediaProxyClient {
     }
   }
 
+  void _finishTransfers() {
+    for (final t in _transfers.values) {
+      t.finish(TrafficStatus.cancelled);
+    }
+    _transfers.clear();
+  }
+
   void _resetIsolate() {
+    _finishTransfers();
     final wasRunning = _cmd != null || _isolate != null;
     _cmd = null;
     _isolate = null;

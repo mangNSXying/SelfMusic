@@ -158,7 +158,8 @@ class TagEmbedService {
         }
       }
     }
-    return run();
+    return TrafficContext.root('embed', songKey: song.uid,
+        purpose: TrafficPurpose.embed).run(run);
   }
 
   Future<void> _embedSongUnlocked(
@@ -298,11 +299,10 @@ class TagEmbedService {
           }
         }
 
-        await src.replaceFile(parent, leaf, chunks, length);
-        TrafficStats.instance.add(TrafficScene.embedUpload, length,
-            direction: TrafficDirection.up,
-            sourceKey: src.key,
-            songKey: songKeyOf(src.key, song.sourceRef));
+        // WebDAV MOVE 回退时会再次调用工厂，每次实际传输单独计量。
+        await src.replaceFile(parent, leaf, () => countTrafficStream(chunks(),
+            TrafficScene.embedUpload, direction: TrafficDirection.up,
+            sourceKey: src.key, songKey: song.uid), length);
         if (shouldAbort?.call() ?? false) {
           // 整传完成后才发现取消：回传原文件，保持源站与取消前一致。
           await _restoreRemote(src, parent, leaf, tmpIn);
@@ -596,12 +596,11 @@ class TagEmbedService {
       MusicSource src, String parent, String leaf, String backup) async {
     final file = File(backup);
     final length = await file.length();
-    await src.uploadFile(parent, leaf, file.openRead(), length);
     final ref = parent.isEmpty ? leaf : '$parent/$leaf';
-    TrafficStats.instance.add(TrafficScene.embedRestore, length,
+    await src.uploadFile(parent, leaf, countTrafficStream(file.openRead(), TrafficScene.embedRestore,
         direction: TrafficDirection.up,
         sourceKey: src.key,
-        songKey: songKeyOf(src.key, ref));
+        songKey: songKeyOf(src.key, ref)), length);
   }
 
   /// 内嵌成功后同步本地缓存字节，并清掉该歌的旧转码变体。

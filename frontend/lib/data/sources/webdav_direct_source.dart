@@ -191,7 +191,7 @@ class WebdavDirectSource extends MusicSource {
       try {
         final first = await resp.first;
         TrafficStats.instance.add(TrafficScene.probe, first.length,
-            sourceKey: key, songKey: songKeyOf(key, song.sourceRef));
+            sourceKey: key, songKey: song.uid);
       } on StateError {
         // 空响应体：状态码已确认可达，不算失败。
       }
@@ -221,8 +221,12 @@ class WebdavDirectSource extends MusicSource {
         debugPrint('[webdav:401] open ${webdavAuthDiag(resp, url)} '
             '${webdavCredFingerprint(username, password)}');
       }
-      await resp.drain<void>();
-      client.close(force: true);
+      try {
+        await countTrafficStream(resp, scene, sourceKey: key,
+            songKey: songKey ?? song.uid, completed: TrafficStatus.failed).drain<void>();
+      } finally {
+        client.close(force: true);
+      }
       if (resp.statusCode == 401 || resp.statusCode == 403) {
         throw SourceAuthException(WebdavStatusException(resp.statusCode, url).toString());
       }
@@ -260,20 +264,14 @@ class WebdavDirectSource extends MusicSource {
         totalLength = resp.contentLength;
       }
     }
-    final broadcast = resp.map((b) => b).asBroadcastStream();
-    // 流结束后释放 HttpClient 连接（避免跨 request 累积）。
-    broadcast.listen(
-      null,
-      onDone: () => client.close(force: true),
-      onError: (_) => client.close(force: true),
-      cancelOnError: true,
-    );
+    // 唯一的响应订阅归消费方，提前取消 Range 时同步关连接，避免后台继续下载。
     return OpenedStream(
       contentLength: contentLength,
       contentType: contentType,
-      stream: countTrafficStream(broadcast, scene,
+      stream: countTrafficStream(resp, scene,
           sourceKey: key,
-          songKey: songKey ?? songKeyOf(key, song.sourceRef)),
+          onClosed: () => client.close(force: true),
+          songKey: songKey ?? song.uid),
       totalLength: totalLength,
     );
   }
@@ -343,7 +341,9 @@ class WebdavDirectSource extends MusicSource {
       final resp = await _withDeadline(
           req.close(), _kRequestDeadline, 'WebDAV 缓存取流（${_playUrl(song)}）');
       if (resp.statusCode != 200 && resp.statusCode != 206) {
-        await resp.drain<void>();
+        await countTrafficStream(resp, kind == CacheEntryKind.preloadOrigin
+            ? TrafficScene.preload : TrafficScene.cache,
+            sourceKey: key, songKey: song.uid, completed: TrafficStatus.failed).drain<void>();
         if (resp.statusCode == 401 || resp.statusCode == 403) {
           throw SourceAuthException(
               WebdavStatusException(resp.statusCode, _playUrl(song)!).toString());
@@ -363,7 +363,7 @@ class WebdavDirectSource extends MusicSource {
                   ? TrafficScene.preload
                   : TrafficScene.cache,
               sourceKey: key,
-              songKey: songKeyOf(key, song.sourceRef)),
+              songKey: song.uid),
           kind: kind,
           shouldAbort: shouldAbort,
         ),
@@ -575,13 +575,12 @@ void _webdavWalkEntry(Map<String, Object?> msg) {
             .map((k, v) => MapEntry(k as String, v as ScanFingerprint)),
         onProgress: progress,
         isCancelled: isCancelled,
-        onScanBytes: (n) => progressPort
-            .send(ScanTraffic(n, params['key']! as String)),
+        onScanBytes: (n, status) => progressPort
+            .send(ScanTraffic(n, params['key']! as String, status)),
       ));
 }
 
-/// worker isolate 内累计的 PROPFIND 响应体字节（只在本 isolate 内有效）。
-int _scanPropfindBytes = 0;
+typedef _ScanBytes = void Function(int bytes, TrafficStatus status);
 
 /// 进入 worker isolate：递归 PROPFIND + Range 读头部元数据，返回可落库行与封面字节。
 Future<List<ScannedSong>> _webdavWalk({
@@ -594,16 +593,15 @@ Future<List<ScannedSong>> _webdavWalk({
   required Map<String, ScanFingerprint> known,
   void Function(ScanProgress)? onProgress,
   bool Function()? isCancelled,
-  void Function(int bytes)? onScanBytes,
+  required _ScanBytes onScanBytes,
 }) async {
   final client = _newClient(allowSelfSigned);
   final files = <_WebdavEntry>[];
   final out = <ScannedSong>[];
-  _scanPropfindBytes = 0;
   onProgress?.call(const ScanProgress(listing: true, done: 0, total: 0));
   try {
     await _listRecursive(client, baseUrl, files, username, password,
-        isCancelled: isCancelled);
+        isCancelled: isCancelled, onScanBytes: onScanBytes);
     if (isCancelled?.call() ?? false) return out;
     onProgress?.call(ScanProgress(listing: false, done: 0, total: files.length));
     var done = 0;
@@ -627,10 +625,6 @@ Future<List<ScannedSong>> _webdavWalk({
     }
   } finally {
     client.close(force: true);
-    if (_scanPropfindBytes > 0) {
-      onScanBytes?.call(_scanPropfindBytes);
-      _scanPropfindBytes = 0;
-    }
   }
   return out;
 }
@@ -837,12 +831,12 @@ String webdavAuthDiag(HttpClientResponse resp, String url) {
 
 Future<void> _listRecursive(HttpClient client, String url,
     List<_WebdavEntry> out, String username, String password,
-    {bool Function()? isCancelled}) async {
+    {bool Function()? isCancelled, required _ScanBytes onScanBytes}) async {
   // WebDAV 目录请求须以 '/' 结尾（如 /dav/ → 207；/dav → 部分服务器 301 重定向
   // 导致 3xx 被 _propfind 判为非 207/200 而返回空）。目录 href 已带尾斜杠，
   // 仅根 base 被 webdavNormalizeBase 去掉了尾斜杠，这里补上。
   final dirUrl = url.endsWith('/') ? url : '$url/';
-  final entries = await _propfind(client, dirUrl, username, password);
+  final entries = await _propfind(client, dirUrl, username, password, onScanBytes);
   final dirs = <String>[];
   for (final e in entries) {
     if (isCancelled?.call() ?? false) return;
@@ -860,7 +854,7 @@ Future<void> _listRecursive(HttpClient client, String url,
     if (isCancelled?.call() ?? false) return;
     try {
       await _listRecursive(client, d, out, username, password,
-          isCancelled: isCancelled);
+          isCancelled: isCancelled, onScanBytes: onScanBytes);
     } on WebdavStatusException catch (e) {
       // 子目录在遍历中途被删（404）属正常竞态，跳过该分支继续；
       // 401/5xx 等其余错误上抛终止整源扫描。
@@ -870,30 +864,40 @@ Future<void> _listRecursive(HttpClient client, String url,
 }
 
 Future<List<_WebdavEntry>> _propfind(
-    HttpClient client, String url, String username, String password) async {
+    HttpClient client, String url, String username, String password, _ScanBytes report) async {
   final req = await client.openUrl('PROPFIND', Uri.parse(url));
   req.headers.set('Depth', '1');
   _auth(req, username, password);
   final resp = await req.close().timeout(const Duration(seconds: 30));
+  var received = 0;
+  final counted = resp.map((chunk) {
+    received += chunk.length;
+    return chunk;
+  });
   if (resp.statusCode != 207 && resp.statusCode != 200) {
     if (resp.statusCode == 401 || resp.statusCode == 403) {
       // 扫描侧也留一行：与播放侧 401 对照，判断是否只有某些链路被拒。
       debugPrint('[webdav:401] propfind ${webdavAuthDiag(resp, url)} '
           '${webdavCredFingerprint(username, password)}');
     }
-    await resp.drain<void>();
+    try {
+      await counted.drain<void>();
+    } finally {
+      report(received, TrafficStatus.failed);
+    }
     // 鉴权/路径/服务端错误必须响亮失败：曾静默返回空列表，上层把整库当
     // 「全部消失」清掉（2026-09-29 真机：密码过期 401 → 扫描"成功"0 首 →
     // 清空本地曲库，且 UI 无任何报错）。
     throw WebdavStatusException(resp.statusCode, url);
   }
-  final counted = resp.map((chunk) {
-    _scanPropfindBytes += chunk.length;
-    return chunk;
-  });
-  final body =
-      await utf8.decodeStream(counted).timeout(const Duration(seconds: 30));
-  return _parsePropfind(body, url);
+  var status = TrafficStatus.failed;
+  try {
+    final body = await utf8.decodeStream(counted).timeout(const Duration(seconds: 30));
+    status = TrafficStatus.success;
+    return _parsePropfind(body, url);
+  } finally {
+    report(received, status);
+  }
 }
 
 List<_WebdavEntry> _parsePropfind(String xml, String dirUrl) {

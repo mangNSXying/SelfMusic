@@ -90,7 +90,7 @@ const List<Color> _scenePalette = [
 const Color _otherSliceColor = Color(0xFF9E9E9E);
 
 /// 歌曲信息 → 流量：按正交事实表（day×category×scene×direction×source×song）
-/// 聚合展示（只统计精确字节）。一级分类内用环形图展示二级场景构成，图例与
+/// 聚合展示（含估算）。一级分类内用环形图展示二级场景构成，图例与
 /// 扇区支持悬停/点击联动高亮；「流量构成」卡片按可用宽度自适应多列排列。
 class TrafficDetailScreen extends StatefulWidget {
   const TrafficDetailScreen({super.key});
@@ -128,7 +128,9 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
     final rows = await index.trafficDailyRowsInBackground(fromDay: fromDay);
     final songs = await index.trafficTopSongsInBackground(
         fromDay: fromDay, direction: dir, limit: 10);
-    return _Snapshot(rows, songs);
+    return _Snapshot(
+        dir == null ? rows : rows.where((r) => r.direction == dir).toList(),
+        songs);
   }
 
   @override
@@ -658,8 +660,9 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
     final mgr = context.read<DirectSourceManager>();
     final top = d.topSongs.take(10).toList();
     final maxVal = top.isEmpty ? 1 : math.max(1, top.first.$2);
+    int separator(String key) => key.contains('\u0000') ? key.indexOf('\u0000') : key.indexOf('|');
     Song? songOf(String songKey) {
-      final sep = songKey.indexOf('|');
+      final sep = separator(songKey);
       if (sep <= 0) return null;
       return mgr.index.songByRef(
           songKey.substring(0, sep), songKey.substring(sep + 1));
@@ -669,7 +672,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
       if (song != null && song.title.isNotEmpty) {
         return '${song.title}${song.artist != null && song.artist!.isNotEmpty ? ' - ${song.artist}' : ''}';
       }
-      final sep = songKey.indexOf('|');
+      final sep = separator(songKey);
       final ref = sep > 0 ? songKey.substring(sep + 1) : songKey;
       final slash = ref.lastIndexOf('/');
       return slash >= 0 && slash + 1 < ref.length
@@ -932,8 +935,7 @@ class _TrafficScreenData {
   List<TrafficCategory> get categories => TrafficCategory.values;
 
   int get total => byCategory.values.fold<int>(0, (a, b) => a + _value(b));
-  int get estimatedTotal =>
-      byCategory.values.fold<int>(0, (a, b) => a + b.estimated);
+  int get estimatedTotal => catScenes[TrafficCategory.play]?[TrafficScene.stream]?.estimated ?? 0;
 }
 
 // ---------- 分类环图面板（自发高亮 + 图例联动） ----------
