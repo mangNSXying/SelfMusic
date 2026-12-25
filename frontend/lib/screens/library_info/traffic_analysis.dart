@@ -3,6 +3,9 @@ part of 'traffic_detail_screen.dart';
 class _TrafficAnalysis extends StatefulWidget {
   const _TrafficAnalysis(
       {super.key,
+      required this.config,
+      required this.table,
+      required this.freeze,
       required this.period,
       required this.custom,
       required this.direction,
@@ -10,6 +13,8 @@ class _TrafficAnalysis extends StatefulWidget {
       required this.revision,
       required this.onRefresh,
       required this.onPeriodChanged});
+  final _AnalysisConfig config;
+  final bool table, freeze;
   final _Period period;
   final DateTimeRange? custom;
   final String? direction;
@@ -33,7 +38,7 @@ class _TrafficAnalysisState extends State<_TrafficAnalysis>
           .where((e) => widget.server == null || _serverAxes.contains(e.key));
   final presets = <String>[];
   final titles = <String, String>{};
-  var config = _AnalysisConfig();
+  _AnalysisConfig get config => widget.config;
   late Future<List<TrafficGroup>> result;
   int visible = 6;
   LocalIndex get index => context.read<DirectSourceManager>().index;
@@ -220,15 +225,50 @@ class _TrafficAnalysisState extends State<_TrafficAnalysis>
                       c.filters.remove(TrafficDimension.status);
                     }
                   })),
-          LibraryFilterButton<String>(
-              label: '图表',
-              value: c.plot?.name ?? '',
-              options: [
-                ('', '自动'),
-                for (final p in c.choices) (p.name, p.label)
+          if (widget.table) ...[
+            PopupMenuButton<TrafficDimension>(
+              tooltip: '常用组合',
+              icon: const Icon(Icons.view_list_outlined),
+              itemBuilder: (_) => [
+                const PopupMenuItem(
+                    value: TrafficDimension.day, child: Text('每日业务构成')),
+                const PopupMenuItem(
+                    value: TrafficDimension.category, child: Text('业务与链路')),
+                if (widget.server == null) ...[
+                  const PopupMenuItem(
+                      value: TrafficDimension.purpose, child: Text('用途与网络')),
+                  const PopupMenuItem(
+                      value: TrafficDimension.song, child: Text('单曲排行')),
+                ] else
+                  const PopupMenuItem(
+                      value: TrafficDimension.device, child: Text('设备排行')),
               ],
-              onChanged: (v) => setState(() =>
-                  c.plot = v.isEmpty ? null : _PlotKind.values.byName(v))),
+              onSelected: (axis) => change(() {
+                c.x = axis;
+                c.split = switch (axis) {
+                  TrafficDimension.day => TrafficDimension.category,
+                  TrafficDimension.category => TrafficDimension.direction,
+                  TrafficDimension.purpose => TrafficDimension.network,
+                  _ => null,
+                };
+                c.facet = null;
+                c.plot = null;
+              }),
+            ),
+            IconButton(
+                tooltip: '刷新流量',
+                onPressed: widget.onRefresh,
+                icon: const Icon(Icons.refresh)),
+          ] else
+            LibraryFilterButton<String>(
+                label: '图表',
+                value: c.plot?.name ?? '',
+                options: [
+                  ('', '自动'),
+                  for (final p in c.choices) (p.name, p.label)
+                ],
+                onChanged: (v) => setState(() =>
+                    c.plot = v.isEmpty ? null : _PlotKind.values.byName(v))),
           LibraryFilterButton<bool>(
               label: '显示',
               value: c.percent,
@@ -266,7 +306,20 @@ class _TrafficAnalysisState extends State<_TrafficAnalysis>
                   if (widget.direction != null) {
                     saved.filters.remove(TrafficDimension.direction);
                   }
-                  change(() => config = saved);
+                  change(() {
+                    config
+                      ..period = saved.period
+                      ..custom = saved.custom
+                      ..x = saved.x
+                      ..split = saved.split
+                      ..facet = saved.facet
+                      ..metric = saved.metric
+                      ..plot = saved.plot
+                      ..percent = saved.percent;
+                    config.filters
+                      ..clear()
+                      ..addAll(saved.filters);
+                  });
                   if (saved.period != widget.period ||
                       saved.custom != widget.custom) {
                     widget.onPeriodChanged(saved.period, saved.custom);
@@ -295,6 +348,50 @@ class _TrafficAnalysisState extends State<_TrafficAnalysis>
   Widget build(BuildContext context) {
     super.build(context);
     final c = config;
+    if (widget.table) {
+      return LayoutBuilder(
+          builder: (_, box) => Column(children: [
+                ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: box.maxHeight * 0.4),
+                    child: SingleChildScrollView(
+                        child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: kSpace16),
+                            child: SizedBox(
+                                width: double.infinity, child: controls())))),
+                Expanded(
+                    child: FutureBuilder<List<TrafficGroup>>(
+                        future: result,
+                        builder: (_, snap) {
+                          if (snap.connectionState != ConnectionState.done ||
+                              snap.hasError) {
+                            return DetailLoadingGuard(
+                                failed: snap.hasError,
+                                onRetry: () => setState(reload));
+                          }
+                          if (snap.data!.isEmpty) {
+                            return const Center(
+                                child: Text('没有符合条件的流量记录，请调整时间或筛选条件'));
+                          }
+                          return _TrafficTable(
+                              key: ObjectKey(result),
+                              config: c,
+                              groups: snap.data!,
+                              label: label,
+                              freeze: widget.freeze,
+                              onDrill: (filters) => change(() {
+                                    c.filters.addAll(filters);
+                                    if (widget.direction != null) {
+                                      c.filters
+                                          .remove(TrafficDimension.direction);
+                                    }
+                                    if (c.metric == _Measure.failed) {
+                                      c.filters.remove(TrafficDimension.status);
+                                    }
+                                  }));
+                        })),
+              ]));
+    }
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       InfoCard(
           title: '多维分析',

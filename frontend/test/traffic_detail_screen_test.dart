@@ -71,7 +71,7 @@ Future<DirectSourceManager> _seed() async {
   final mgr = _TrafficManager();
   // 只初始化页面依赖，避免后台元数据回填在测试结束后继续访问数据库。
   await mgr.index.open();
-  mgr.settings = AppSettings(mgr.index);
+  mgr.settings = AppSettings(mgr.index)..libraryInfoTable = false;
   mgr.weight = SongWeightStore(mgr.index);
   await mgr.index.upsertSongs([
     DirectSongRow(
@@ -274,6 +274,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getRect(cards.last).top - tester.getRect(cards.first).bottom,
         closeTo(kInfoCardGap, 0.01));
+  });
+
+  testWidgets('表格视图隐藏固定报表，支持透视、分面和跨视图下钻', (tester) async {
+    tester.view.physicalSize = const Size(1400, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrapNav(mgr, LibraryInfoPage.traffic));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await tester.tap(f.first);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('视角：本机'));
+    await tap(find.text('服务端'));
+    await tap(find.byTooltip('切换为表格'));
+    expect(find.byType(InfoCard), findsNothing);
+    expect(find.text('总占比'), findsOneWidget);
+    await tap(find.byTooltip('常用组合'));
+    await tap(find.text('业务与链路'));
+    expect(find.text('2 KB'), findsNWidgets(4));
+    await tap(find.text('分面轴：无'));
+    await tap(find.text('设备'));
+    await tap(find.byTooltip('展开分面'));
+    expect(find.text('设备甲'), findsOneWidget);
+    await tap(find.text('总占比'));
+    await tap(find.text('设备甲'));
+    expect(find.text('设备：设备甲'), findsOneWidget);
+    await tap(find.byTooltip('切换为卡片'));
+    expect(find.text('服务端流量'), findsOneWidget);
+    expect(find.text('主轴：业务分类'), findsOneWidget);
+    expect(find.text('设备：设备甲'), findsOneWidget);
   });
 
   testWidgets('流量页签空态提示', (tester) async {

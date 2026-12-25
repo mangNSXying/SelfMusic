@@ -13,12 +13,16 @@ import '../../theme/app_spacing.dart';
 import '../../utils/format_bytes.dart';
 import '../../widgets/column_grid.dart';
 import '../../widgets/song_info_dialog.dart';
+import '../../widgets/resizable_paginated_table.dart';
+import '../../widgets/table_columns.dart';
+import '../../widgets/table_mode_toggle.dart';
 import 'detail_shared.dart';
 
 part 'traffic_analysis.dart';
 part 'traffic_axis_labels.dart';
 part 'traffic_pivot.dart';
 part 'traffic_plot.dart';
+part 'traffic_table.dart';
 
 /// 链路筛选（下行/上行）。
 enum _DirFilter {
@@ -94,7 +98,16 @@ class TrafficDetailScreen extends StatefulWidget {
   State<TrafficDetailScreen> createState() => _TrafficDetailScreenState();
 }
 
-class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
+class _TrafficDetailScreenState extends State<TrafficDetailScreen>
+    with LibraryInfoTableState<TrafficDetailScreen> {
+  final _localConfig = _AnalysisConfig();
+  final _serverConfig = _AnalysisConfig();
+
+  @override
+  void dispose() {
+    unwatchLibraryInfoView();
+    super.dispose();
+  }
   late final DetailDataLoader<_Snapshot> _loader;
 
   _Period _period = _Period.all;
@@ -137,6 +150,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    watchLibraryInfoView();
     context.watch<DirectSourceManager>();
     _scheduleLoad();
   }
@@ -251,6 +265,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
       );
     }
     final wide = ScreenMetrics.of(context).isWide;
+    final showTable = wide && tableEnabled;
     final facts = <_Fact>[
       if (snap != null)
         for (final r in snap.rows)
@@ -299,7 +314,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
         if (!_serverMode)
           TextButton(onPressed: _confirmClear, child: const Text('清空')),
       ],
-      countLabel: _serverMode
+      countLabel: showTable ? null : _serverMode
           ? (server.total <= 0
               ? ''
               : '共 ${server.items.length} 条 · '
@@ -311,7 +326,9 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
     );
 
     final Widget body;
-    if (_serverMode) {
+    if (showTable && (!_serverMode || (_serverData != null && _serverError == null))) {
+      body = _analysis(_serverMode ? server : null, table: true);
+    } else if (_serverMode) {
       body = _serverBody(context, server);
     } else if (snap == null || (facts.isEmpty && snap.topSongs.isEmpty)) {
       body = const Center(
@@ -335,16 +352,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
             _songCard(context, d),
           ],
           const SizedBox(height: kInfoCardGap),
-          _TrafficAnalysis(
-            key: const ValueKey('local'),
-            period: _period,
-            custom: _custom,
-            direction: _dir.dbValue,
-            server: null,
-            revision: snap,
-            onRefresh: _loader.request,
-            onPeriodChanged: _changePeriod,
-          ),
+          _analysis(null),
         ],
       );
     }
@@ -357,6 +365,23 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
   }
 
   // ---------- 服务端视角 ----------
+
+  Widget _analysis(_ServerTrafficModel? server, {bool table = false}) {
+    final local = server == null;
+    return _TrafficAnalysis(
+      key: ValueKey(local),
+      table: table,
+      freeze: freezeEnabled,
+      config: local ? _localConfig : _serverConfig,
+      period: _period,
+      custom: _custom,
+      direction: local ? _dir.dbValue : null,
+      server: server,
+      revision: local ? _loader.data! : _serverData!,
+      onRefresh: local ? _loader.request : _loadServerTraffic,
+      onPeriodChanged: _changePeriod,
+    );
+  }
 
   Widget _serverBody(BuildContext context, _ServerTrafficModel? model) {
     if (_serverLoading && _serverData == null) {
@@ -496,16 +521,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
           ),
         ],
         const SizedBox(height: kInfoCardGap),
-        _TrafficAnalysis(
-          key: const ValueKey('server'),
-          period: _period,
-          custom: _custom,
-          direction: null,
-          server: model,
-          revision: _serverData!,
-          onRefresh: _loadServerTraffic,
-          onPeriodChanged: _changePeriod,
-        ),
+        _analysis(model),
       ],
     );
   }
