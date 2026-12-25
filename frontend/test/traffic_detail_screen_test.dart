@@ -10,7 +10,9 @@ import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/data/local/song_weight_store.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
+import 'package:selfmusic/screens/library_info/detail_shared.dart';
 import 'package:selfmusic/screens/library_info/library_info_content.dart';
+import 'package:selfmusic/services/api_client.dart';
 import 'package:selfmusic/services/traffic_stats.dart';
 import 'package:selfmusic/utils/network_info.dart';
 import 'package:selfmusic/utils/song_key.dart';
@@ -33,11 +35,40 @@ class _FakePathProvider extends PathProviderPlatform {
   Future<String> getApplicationCachePath() async => dir;
 }
 
+class _TrafficApi implements ApiClient {
+  @override
+  String get baseUrl => 'test';
+
+  @override
+  Future<Map<String, dynamic>?> fetchServerTraffic({int days = 30}) async => {
+        'items': [
+          for (final device in ['设备甲', '设备乙'])
+            for (final direction in ['up', 'down'])
+              {
+                'day': TrafficStats.dayOf(DateTime.now()),
+                'device_client_id': device,
+                'kind': 'sync',
+                'direction': direction,
+                'bytes': 1024,
+                'ops': 1
+              }
+        ]
+      };
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _TrafficManager extends DirectSourceManager {
+  @override
+  final ApiClient api = _TrafficApi();
+}
+
 Future<DirectSourceManager> _seed() async {
   open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
   final dir = await Directory.systemTemp.createTemp('selfmusic_traffic_');
   PathProviderPlatform.instance = _FakePathProvider(dir.path);
-  final mgr = DirectSourceManager();
+  final mgr = _TrafficManager();
   // 只初始化页面依赖，避免后台元数据回填在测试结束后继续访问数据库。
   await mgr.index.open();
   mgr.settings = AppSettings(mgr.index);
@@ -159,6 +190,90 @@ void main() {
     expect(find.text('单曲流量 Top 1'), findsNothing);
     expect(find.text('直连流'), findsNothing);
     expect(find.textContaining('128 KB'), findsWidgets);
+  });
+
+  testWidgets('多维分析：自动选图、交换轴、分面、下钻与收藏恢复', (tester) async {
+    await tester.runAsync(() async {
+      TrafficStats.instance.setPersistence(mgr.index.trafficUpsert,
+          detectNetwork: () async => NetworkKind.wifi);
+      TrafficStats.instance
+          .add(TrafficScene.stream, 3072, sourceKey: 'webdav:test');
+      TrafficStats.instance.add(TrafficScene.pull, 1024, sourceKey: 'server');
+      await TrafficStats.instance.flush(reason: 'test');
+      await mgr.index.flushWrites();
+    });
+    tester.view.physicalSize = const Size(1200, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrapNav(mgr, LibraryInfoPage.traffic));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f.last);
+      await tester.tap(f.last);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> select(String button, String item) async {
+      await tap(find.text(button));
+      await tap(find.text(item));
+    }
+
+    expect(find.text('流量概览'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('多维分析'), 300,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(find.text('时间：累计'), findsOneWidget);
+    expect(find.textContaining('折线图'), findsOneWidget);
+    await select('主轴：时间', '业务分类');
+    expect(find.textContaining('环形图'), findsOneWidget);
+    expect(find.textContaining('75.0%'), findsOneWidget);
+    await select('分解轴：无', '网络类型');
+    await tap(find.byTooltip('交换主轴与分解轴'));
+    expect(find.text('主轴：网络类型'), findsOneWidget);
+    await select('显示：绝对值', '百分比');
+    expect(find.textContaining('100%堆叠柱状图'), findsOneWidget);
+    await select('分面轴：无', '传输方向');
+    await tap(find.byTooltip('收藏当前分析'));
+    await tap(find.textContaining(' / 播放'));
+    expect(find.text('业务分类：播放'), findsOneWidget);
+    await tap(find.byTooltip('已收藏的分析'));
+    await tap(find.textContaining('累计 · 网络类型'));
+    expect(find.text('业务分类：播放'), findsNothing);
+    await select('图表：自动', '热力图');
+    for (final width in [320, 375, 768, 1024, 1440, 2560]) {
+      tester.view.physicalSize = Size(width.toDouble(), 1400);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+    await select('图表：热力图', '条形图');
+    await select('时间：累计', '近7日');
+    expect(find.text('时间：近7日'), findsOneWidget);
+    expect(find.text('图表：条形图'), findsOneWidget);
+  });
+
+  testWidgets('服务端汇总底部复用筛选，分面卡片使用总览间距', (tester) async {
+    tester.view.physicalSize = const Size(1200, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrapNav(mgr, LibraryInfoPage.traffic));
+    await tester.pumpAndSettle();
+    for (final item in ['视角：本机', '服务端', '分面轴：无', '设备']) {
+      await tester.tap(find.text(item).last);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('时间：累计'), findsOneWidget);
+    expect(find.textContaining('设备 · 2 组 · 合计 4 KB'), findsOneWidget);
+    final cards = find
+        .byWidgetPredicate((w) => w is InfoCard && w.title.startsWith('设备'));
+    expect(cards, findsNWidgets(2));
+    final a = tester.getRect(cards.first);
+    final b = tester.getRect(cards.last);
+    expect(a.top, b.top);
+    expect(b.left - a.right, closeTo(kInfoCardGap, 0.01));
+    tester.view.physicalSize = const Size(375, 3000);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(cards.last).top - tester.getRect(cards.first).bottom,
+        closeTo(kInfoCardGap, 0.01));
   });
 
   testWidgets('流量页签空态提示', (tester) async {

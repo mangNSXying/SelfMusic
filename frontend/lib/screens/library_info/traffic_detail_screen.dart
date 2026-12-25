@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -14,16 +15,10 @@ import '../../widgets/column_grid.dart';
 import '../../widgets/song_info_dialog.dart';
 import 'detail_shared.dart';
 
-/// 「流量」页签筛选：时间范围（日桶派生）。
-enum _TrafficRange {
-  today('今日'),
-  d7('近7日'),
-  d30('近30日'),
-  all('累计');
-
-  const _TrafficRange(this.label);
-  final String label;
-}
+part 'traffic_analysis.dart';
+part 'traffic_axis_labels.dart';
+part 'traffic_pivot.dart';
+part 'traffic_plot.dart';
 
 /// 链路筛选（下行/上行）。
 enum _DirFilter {
@@ -102,11 +97,14 @@ class TrafficDetailScreen extends StatefulWidget {
 class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
   late final DetailDataLoader<_Snapshot> _loader;
 
-  _TrafficRange _range = _TrafficRange.all;
+  _Period _period = _Period.all;
+  DateTimeRange? _custom;
+  int _localRevision = 0;
   _DirFilter _dir = _DirFilter.all;
 
   /// 视角：false=本机（traffic_daily），true=服务端（/admin/traffic）。
   bool _serverMode = false;
+  int _serverRequest = 0;
   bool _serverLoading = false;
   String? _serverError;
   Map<String, dynamic>? _serverData;
@@ -122,12 +120,15 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
 
   Future<_Snapshot> _loadSnapshot() async {
     final index = context.read<DirectSourceManager>().index;
-    final fromDay = _fromDayFor(_range);
+    final revision = _localRevision;
+    final query = _timeQuery;
     final dir = _dir.dbValue;
     await TrafficStats.instance.flush(reason: 'ui');
-    final rows = await index.trafficDailyRowsInBackground(fromDay: fromDay);
+    final rows = await index.trafficDailyRowsInBackground(
+        fromDay: query.fromDay, throughDay: query.throughDay);
     final songs = await index.trafficTopSongsInBackground(
-        fromDay: fromDay, direction: dir, limit: 10);
+        fromDay: query.fromDay, throughDay: query.throughDay, direction: dir, limit: 10);
+    if (revision != _localRevision) throw StateError('筛选条件已更新');
     return _Snapshot(
         dir == null ? rows : rows.where((r) => r.direction == dir).toList(),
         songs);
@@ -150,14 +151,61 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
     });
   }
 
-  int _daysFor(_TrafficRange range) => switch (range) {
-        _TrafficRange.today => 1,
-        _TrafficRange.d7 => 7,
-        _TrafficRange.d30 => 30,
-        _TrafficRange.all => 365,
-      };
+  TrafficQuery get _timeQuery => (_AnalysisConfig()
+        ..period = _period
+        ..custom = _custom)
+      .query();
+
+  DateTime _firstDate(DateTime now) => _serverMode
+      ? DateTime(now.year, now.month, now.day - 364)
+      : DateTime(2000);
+
+  Future<void> _selectPeriod(_Period period) async {
+    DateTimeRange? dates;
+    if (period == _Period.custom) {
+      final now = DateTime.now();
+      dates = await showDateRangePicker(
+        context: context,
+        firstDate: _firstDate(now),
+        lastDate: now,
+        initialDateRange: _custom,
+        helpText: '选择统计范围',
+        saveText: '应用',
+      );
+      if (!mounted || dates == null) return;
+    }
+    _changePeriod(period, dates);
+  }
+
+  void _changePeriod(_Period period, DateTimeRange? dates) {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final first = _firstDate(today);
+    if (period == _Period.custom) {
+      if (dates == null || dates.end.isBefore(first) || dates.start.isAfter(today)) {
+        period = _Period.all;
+        dates = null;
+      } else {
+        dates = DateTimeRange(
+          start: dates.start.isBefore(first) ? first : dates.start,
+          end: dates.end.isAfter(today) ? today : dates.end,
+        );
+      }
+    }
+    setState(() {
+      _period = period;
+      _custom = period == _Period.custom ? dates : null;
+      _localRevision++;
+    });
+    if (_serverMode) {
+      _loadServerTraffic();
+    } else {
+      _loader.request();
+    }
+  }
 
   Future<void> _loadServerTraffic() async {
+    final request = ++_serverRequest;
+    final query = _timeQuery;
     final api = context.read<DirectSourceManager>().api;
     if (api == null || api.baseUrl.isEmpty) {
       setState(() {
@@ -172,36 +220,24 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
       _serverError = null;
     });
     try {
-      final data = await api.fetchServerTraffic(days: _daysFor(_range));
-      if (!mounted) return;
+      final start = query.fromDay;
+      final now = DateTime.now();
+      final days = start == null ? 365 : DateTime.utc(now.year, now.month, now.day)
+          .difference(DateTime.parse('${start}T00:00:00Z')).inDays + 1;
+      final data = await api.fetchServerTraffic(days: days.clamp(1, 365).toInt());
+      if (!mounted || request != _serverRequest) return;
       setState(() {
         _serverLoading = false;
         _serverData = data;
         if (data == null) _serverError = '服务端不支持流量统计';
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _serverRequest) return;
       setState(() {
         _serverLoading = false;
         _serverData = null;
         _serverError = '获取服务端流量失败：$e';
       });
-    }
-  }
-
-  static String _today() => TrafficStats.dayOf(DateTime.now());
-
-  String? _fromDayFor(_TrafficRange range) {
-    final now = DateTime.now();
-    switch (range) {
-      case _TrafficRange.today:
-        return _today();
-      case _TrafficRange.d7:
-        return TrafficStats.dayOf(now.subtract(const Duration(days: 6)));
-      case _TrafficRange.d30:
-        return TrafficStats.dayOf(now.subtract(const Duration(days: 29)));
-      case _TrafficRange.all:
-        return null;
     }
   }
 
@@ -223,23 +259,16 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
     ];
     final data =
         snap == null ? null : _TrafficScreenData(facts, snap.topSongs);
-    final server = _ServerTrafficModel.from(_serverData);
+    final server = _ServerTrafficModel.from(_serverData, _timeQuery);
 
     final toolbar = LibraryDetailToolbar(
       actions: [
-        LibraryFilterButton<_TrafficRange>(
+        LibraryFilterButton<_Period>(
           label: '时间',
-          value: _range,
-          options: [for (final r in _TrafficRange.values) (r, r.label)],
-          active: _range != _TrafficRange.all,
-          onChanged: (v) {
-            setState(() => _range = v);
-            if (_serverMode) {
-              _loadServerTraffic();
-            } else {
-              _loader.request();
-            }
-          },
+          value: _period,
+          options: [for (final p in _Period.values) (p, p.label)],
+          active: _period != _Period.all,
+          onChanged: _selectPeriod,
         ),
         LibraryFilterButton<bool>(
           label: '视角',
@@ -248,12 +277,9 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
           active: _serverMode,
           onChanged: (v) {
             if (v == _serverMode) return;
-            setState(() => _serverMode = v);
-            if (v) {
-              _loadServerTraffic();
-            } else {
-              _loader.request();
-            }
+            _serverRequest++;
+            _serverMode = v;
+            _changePeriod(_period, _custom);
           },
         ),
         if (!_serverMode)
@@ -263,7 +289,10 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
             options: [for (final d in _DirFilter.values) (d, d.label)],
             active: _dir != _DirFilter.all,
             onChanged: (v) {
-              setState(() => _dir = v);
+              setState(() {
+                _dir = v;
+                _localRevision++;
+              });
               _loader.request();
             },
           ),
@@ -305,12 +334,23 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
             const SizedBox(height: kInfoCardGap),
             _songCard(context, d),
           ],
+          const SizedBox(height: kInfoCardGap),
+          _TrafficAnalysis(
+            key: const ValueKey('local'),
+            period: _period,
+            custom: _custom,
+            direction: _dir.dbValue,
+            server: null,
+            revision: snap,
+            onRefresh: _loader.request,
+            onPeriodChanged: _changePeriod,
+          ),
         ],
       );
     }
 
     return LibraryInfoPane(
-      maxWidth: wide ? null : kInfoContentMaxWidth,
+      maxWidth: wide ? double.infinity : kInfoContentMaxWidth,
       toolbar: toolbar,
       child: body,
     );
@@ -319,7 +359,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
   // ---------- 服务端视角 ----------
 
   Widget _serverBody(BuildContext context, _ServerTrafficModel? model) {
-    if (_serverLoading) {
+    if (_serverLoading && _serverData == null) {
       return const Center(child: CircularProgressIndicator());
     }
     if (_serverError != null) {
@@ -347,11 +387,11 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
     ];
     final dayTotals = <String, Map<String, int>>{};
     for (final it in model.items) {
+      if (it.bytes <= 0) continue;
       final m = dayTotals.putIfAbsent(it.day, () => {});
       m[it.kind] = (m[it.kind] ?? 0) + it.bytes;
     }
-    final days = dayTotals.keys.toList()..sort();
-    final trendDays = days.length <= 30 ? days : days.sublist(days.length - 30);
+    final trendDays = dayTotals.keys.toList()..sort();
 
     return ListView(
       padding: EdgeInsets.fromLTRB(
@@ -455,6 +495,17 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
             ),
           ),
         ],
+        const SizedBox(height: kInfoCardGap),
+        _TrafficAnalysis(
+          key: const ValueKey('server'),
+          period: _period,
+          custom: _custom,
+          direction: null,
+          server: model,
+          revision: _serverData!,
+          onRefresh: _loadServerTraffic,
+          onPeriodChanged: _changePeriod,
+        ),
       ],
     );
   }
@@ -593,24 +644,15 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
   }
 
   List<String> _trendDays(_TrafficScreenData d) {
-    final now = DateTime.now();
-    switch (_range) {
-      case _TrafficRange.today:
-        return [_today()];
-      case _TrafficRange.d7:
-        return [
-          for (var i = 6; i >= 0; i--)
-            TrafficStats.dayOf(now.subtract(Duration(days: i)))
-        ];
-      case _TrafficRange.d30:
-        return [
-          for (var i = 29; i >= 0; i--)
-            TrafficStats.dayOf(now.subtract(Duration(days: i)))
-        ];
-      case _TrafficRange.all:
-        final ds = d.facts.map((f) => f.day).toSet().toList()..sort();
-        return ds.length <= 30 ? ds : ds.sublist(ds.length - 30);
-    }
+    final query = _timeQuery;
+    final from = query.fromDay;
+    if (from == null) return d.dayCategory.keys.toList()..sort();
+    final start = DateTime.parse('${from}T00:00:00Z');
+    final end = DateTime.parse('${query.throughDay}T00:00:00Z');
+    return [
+      for (var day = start; !day.isAfter(end); day = day.add(const Duration(days: 1)))
+        TrafficStats.dayOf(day),
+    ];
   }
 
   // ---------- 来源分布 ----------
@@ -780,7 +822,9 @@ class _ServerItem {
   final String device;
   final int bytes;
   final int ops;
-  const _ServerItem(this.day, this.kind, this.device, this.bytes, this.ops);
+  final Map<TrafficDimension, String> dimensions;
+  const _ServerItem(this.day, this.kind, this.device, this.bytes, this.ops,
+      this.dimensions);
 }
 
 class _ServerTrafficModel {
@@ -790,7 +834,9 @@ class _ServerTrafficModel {
 
   const _ServerTrafficModel(this.items, this.totals, this.total);
 
-  factory _ServerTrafficModel.from(Map<String, dynamic>? data) {
+  factory _ServerTrafficModel.from(Map<String, dynamic>? data, TrafficQuery query) {
+    final from = query.fromDay;
+    final through = query.throughDay;
     final items = <_ServerItem>[];
     final rawItems = data?['items'];
     if (rawItems is List) {
@@ -799,23 +845,25 @@ class _ServerTrafficModel {
         final day = '${r['day'] ?? ''}';
         final kind = '${r['kind'] ?? ''}';
         final bytes = (r['bytes'] as num?)?.toInt() ?? 0;
-        if (day.isEmpty || kind.isEmpty || bytes <= 0) continue;
-        items.add(_ServerItem(day, kind, '${r['device_client_id'] ?? ''}',
-            bytes, (r['ops'] as num?)?.toInt() ?? 0));
+        if (day.isEmpty || kind.isEmpty || bytes < 0) continue;
+        if (from != null && day.compareTo(from) < 0) continue;
+        if (through != null && day.compareTo(through) > 0) continue;
+        final device = '${r['device_client_id'] ?? ''}';
+        items.add(_ServerItem(day, kind, device, bytes,
+            (r['ops'] as num?)?.toInt() ?? 0, {
+          TrafficDimension.day: day,
+          TrafficDimension.category: kind,
+          TrafficDimension.device: device,
+          TrafficDimension.direction: '${r['direction'] ?? ''}',
+          TrafficDimension.peerType: '${r['peer_type'] ?? ''}',
+          TrafficDimension.scene: '${r['scene'] ?? ''}',
+          TrafficDimension.measurement: '${r['measurement'] ?? ''}',
+        }));
       }
     }
     final totals = <String, int>{};
-    final rawTotals = data?['totals'];
-    if (rawTotals is Map) {
-      for (final e in rawTotals.entries) {
-        final v = (e.value as num?)?.toInt() ?? 0;
-        if (v > 0) totals['${e.key}'] = v;
-      }
-    }
-    if (totals.isEmpty) {
-      for (final it in items) {
-        totals[it.kind] = (totals[it.kind] ?? 0) + it.bytes;
-      }
+    for (final it in items) {
+      totals[it.kind] = (totals[it.kind] ?? 0) + it.bytes;
     }
     final total = totals.values.fold<int>(0, (a, b) => a + b);
     return _ServerTrafficModel(items, totals, total);

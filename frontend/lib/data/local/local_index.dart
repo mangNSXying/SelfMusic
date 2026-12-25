@@ -2354,13 +2354,13 @@ class LocalIndex {
 
   /// 流量日桶·后台 isolate 读（详情页入场不冻帧）。
   Future<List<TrafficDailyRow>> trafficDailyRowsInBackground(
-      {String? fromDay}) {
+      {String? fromDay, String? throughDay}) {
     final path = _dbPath;
     if (path == null) return Future.value(const <TrafficDailyRow>[]);
     return runOffThread(() {
       final db = openIsolateDatabase(path);
       try {
-        return trafficDailyRowsOf(db, fromDay: fromDay);
+        return trafficDailyRowsOf(db, fromDay: fromDay, throughDay: throughDay);
       } finally {
         db.dispose();
       }
@@ -2369,14 +2369,14 @@ class LocalIndex {
 
   /// 单曲流量 Top N（时间/链路过滤后按 song_key 聚合，SQL 排序限额）。
   Future<List<TrafficSongTotal>> trafficTopSongsInBackground(
-      {String? fromDay, String? direction, int limit = 10}) {
+      {String? fromDay, String? throughDay, String? direction, int limit = 10}) {
     final path = _dbPath;
     if (path == null) return Future.value(const <TrafficSongTotal>[]);
     return runOffThread(() {
       final db = openIsolateDatabase(path);
       try {
         return trafficTopSongsOf(db,
-            fromDay: fromDay, direction: direction, limit: limit);
+            fromDay: fromDay, throughDay: throughDay, direction: direction, limit: limit);
       } finally {
         db.dispose();
       }
@@ -4212,10 +4212,14 @@ class TrafficCategoryTotal {
   });
 }
 
-List<TrafficDailyRow> trafficDailyRowsOf(Database db, {String? fromDay}) {
-  final args = <Object?>[];
-  final where = fromDay == null ? '' : 'WHERE day >= ?';
-  if (fromDay != null) args.add(fromDay);
+List<TrafficDailyRow> trafficDailyRowsOf(Database db,
+    {String? fromDay, String? throughDay}) {
+  final clauses = [
+    if (fromDay != null) 'day >= ?',
+    if (throughDay != null) 'day <= ?',
+  ];
+  final args = [if (fromDay != null) fromDay, if (throughDay != null) throughDay];
+  final where = clauses.isEmpty ? '' : "WHERE ${clauses.join(' AND ')}";
   final rs = db.select('''
     SELECT day, category, scene, direction, source_key,
            SUM(exact_bytes) AS exact_bytes,
@@ -4243,12 +4247,16 @@ List<TrafficDailyRow> trafficDailyRowsOf(Database db, {String? fromDay}) {
 }
 
 List<TrafficSongTotal> trafficTopSongsOf(Database db,
-    {String? fromDay, String? direction, int limit = 10}) {
+    {String? fromDay, String? throughDay, String? direction, int limit = 10}) {
   final args = <Object?>[];
   final clauses = <String>["song_key <> ''"];
   if (fromDay != null) {
     clauses.add('day >= ?');
     args.add(fromDay);
+  }
+  if (throughDay != null) {
+    clauses.add('day <= ?');
+    args.add(throughDay);
   }
   if (direction != null && direction.isNotEmpty) {
     clauses.add('direction = ?');
