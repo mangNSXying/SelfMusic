@@ -226,11 +226,11 @@ class _LibraryInfoContentState extends State<LibraryInfoContent>
     final collapse = TopCollapseScope.maybeOf(context);
     final header = collapse == null
         ? tabBar
-        : ValueListenableBuilder<bool>(
+        : ValueListenableBuilder<double>(
             valueListenable: collapse,
             child: tabBar,
-            builder: (context, hidden, child) =>
-                CollapsedReveal(hidden: hidden, child: child!),
+            builder: (context, progress, child) =>
+                CollapsedReveal(progress: 1 - progress, child: child!),
           );
 
     final Widget body;

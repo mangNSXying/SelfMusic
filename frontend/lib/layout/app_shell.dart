@@ -7,6 +7,7 @@ import '../providers/navigation_provider.dart';
 import '../utils/interaction_gate.dart';
 import '../utils/motion.dart';
 import '../theme/app_surfaces.dart';
+import '../theme/app_theme.dart';
 import '../widgets/collapsible_scroll.dart';
 import '../widgets/draggable_sheet.dart';
 import 'screen_metrics.dart';
@@ -34,7 +35,8 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell>
+    with SingleTickerProviderStateMixin {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   bool _sidebarVisible = true;
   bool? _lastWide;
@@ -53,17 +55,18 @@ class _AppShellState extends State<AppShell> {
   /// 上一次构建时的队列开合态（仅用于识别宽屏伸缩边沿）。
   bool _lastQueueOpen = false;
 
-  /// 窄屏内容顶栏（搜索行 + 分组 Tab）的收起态，滚动方向驱动。
-  final ValueNotifier<bool> _topCollapsed = ValueNotifier<bool>(false);
+  /// 窄屏内容顶栏/页签栏的连续折叠进度（0 展开 / 1 收起）。
+  late final TopCollapseController _collapse;
 
-  /// 顶栏收起判定的单向滚动累计量（换向清零），口径同 CornerFabLayer。
-  double _topTravel = 0;
+  /// 上一次内容状态（分组 + 内容栈版本）：变化时复位折叠进度，
+  /// 避免从设置等页面返回时把旧页面的折叠带过来。
+  (NavSection, int)? _lastNavSignal;
 
-  /// 当前是否窄屏：顶栏收起只在窄屏生效（宽屏纵向空间充足，不动）。
-  bool _narrow = true;
-
-  /// 定向滚动累计超过该像素才切换顶栏显隐，滤掉触摸抖动与回弹。
-  static const double _topCollapseThreshold = 8;
+  @override
+  void initState() {
+    super.initState();
+    _collapse = TopCollapseController(vsync: this);
+  }
 
   @override
   void didChangeDependencies() {
@@ -82,6 +85,7 @@ class _AppShellState extends State<AppShell> {
       _nav?.removeListener(_onNavChanged);
       _nav = nav;
       _seenSidebarToggle = nav.sidebarToggleTick;
+      _lastNavSignal = (nav.section, nav.contentRevision);
       nav.addListener(_onNavChanged);
     }
   }
@@ -91,7 +95,7 @@ class _AppShellState extends State<AppShell> {
     _nav?.removeListener(_onNavChanged);
     _sheetProgress?.removeListener(_onSheetProgress);
     _queuePanelGateTimer?.cancel();
-    _topCollapsed.dispose();
+    _collapse.dispose();
     super.dispose();
   }
 
@@ -106,10 +110,16 @@ class _AppShellState extends State<AppShell> {
   void _onNavChanged() {
     final nav = _nav;
     if (nav == null || !mounted) return;
+    final signal = (nav.section, nav.contentRevision);
+    if (signal != _lastNavSignal) {
+      _lastNavSignal = signal;
+      _collapse.reset();
+    }
     final tick = nav.sidebarToggleTick;
-    if (tick == _seenSidebarToggle) return;
-    _seenSidebarToggle = tick;
-    _toggleSidebar();
+    if (tick != _seenSidebarToggle) {
+      _seenSidebarToggle = tick;
+      _toggleSidebar();
+    }
   }
 
   void _toggleSidebar() {
@@ -139,53 +149,7 @@ class _AppShellState extends State<AppShell> {
         gate.endScroll();
       }
     }
-    _trackTopCollapse(n);
     return false; // 不拦截，继续向上冒泡。
-  }
-
-  /// 窄屏顶栏跟随浏览方向收起/展开。
-  ///
-  /// 判定口径与 [CornerFabLayer] 一致：只认纵向滚动、换向清零累计、
-  /// 走满阈值才切换、停手保持。到顶继续下拉必展开——列表已在 0 位时
-  /// 没有向上的滚动量，否则顶栏会一直收着无法唤回。
-  ///
-  /// 内容不足一屏时没有 `ScrollUpdate`，拖动只产生 [OverscrollNotification]：
-  /// 同样按 overscroll 的正负累计（>0 向上拖 = 收起，<0 下拉 = 展开），
-  /// 让短内容也能折叠顶栏。短内容的列表由 `CollapsibleScroll` 提供
-  /// 「纵向始终可拖动」，否则连 overscroll 都不会发出。
-  void _trackTopCollapse(ScrollNotification n) {
-    if (!_narrow || n.metrics.axis != Axis.vertical) return;
-    if (n is ScrollStartNotification) {
-      _topTravel = 0;
-      return;
-    }
-    if (n is OverscrollNotification) {
-      _accumulateTopTravel(n.overscroll);
-      return;
-    }
-    if (n is! ScrollUpdateNotification) return;
-    if (n.metrics.pixels <= 0) {
-      _setTopCollapsed(false);
-      return;
-    }
-    _accumulateTopTravel(n.scrollDelta ?? 0);
-  }
-
-  /// 单向累计 `delta`：换向清零，走满阈值切换显隐，停手保持。
-  void _accumulateTopTravel(double delta) {
-    if (delta == 0) return;
-    if ((delta > 0) != (_topTravel > 0)) _topTravel = 0;
-    _topTravel += delta;
-    if (_topTravel > _topCollapseThreshold) {
-      _setTopCollapsed(true);
-    } else if (_topTravel < -_topCollapseThreshold) {
-      _setTopCollapsed(false);
-    }
-  }
-
-  void _setTopCollapsed(bool value) {
-    if (_topCollapsed.value == value) return;
-    _topCollapsed.value = value;
   }
 
   @override
@@ -196,11 +160,10 @@ class _AppShellState extends State<AppShell> {
     // 中间宽度会把 contentColumn 挤到不足最小宽度（迷你条横向溢出）。
     final crossingWide = _lastWide != null && _lastWide != wide;
     _lastWide = wide;
-    _narrow = !wide;
-    // 宽屏不参与顶栏收起：跨断点回宽屏后复位（postFrame 避开 build 期通知）。
-    if (wide && _topCollapsed.value) {
+    // 折叠只在窄屏生效：跨断点切到宽屏时禁用并复位（避开 build 期通知）。
+    if (_collapse.enabled != !wide) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _setTopCollapsed(false);
+        if (mounted) _collapse.setEnabled(!wide);
       });
     }
     final slotMotion = crossingWide ? Duration.zero : kPageMotion;
@@ -255,7 +218,7 @@ class _AppShellState extends State<AppShell> {
               RepaintBoundary(
                 child: TopBar(
                   onSidebarToggle: _toggleSidebar,
-                  collapsed: _topCollapsed,
+                  collapsed: _collapse,
                 ),
               ),
               Expanded(
@@ -276,7 +239,7 @@ class _AppShellState extends State<AppShell> {
                           onNotification: _onScrollNotification,
                           // 判屏口径下发给内容页：窄屏/横屏/大横屏的唯一出口。
                           child: TopCollapseScope(
-                            collapsed: _topCollapsed,
+                            controller: _collapse,
                             child: ScreenMetrics(
                               windowSize: size,
                               contentWidth: contentWidth,
@@ -289,11 +252,11 @@ class _AppShellState extends State<AppShell> {
                         ),
                       ),
                     ),
-                    Positioned(
+                    const Positioned(
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      child: const RepaintBoundary(child: MiniPlayerBar()),
+                      child: RepaintBoundary(child: MiniPlayerBar()),
                     ),
                   ],
                 ),

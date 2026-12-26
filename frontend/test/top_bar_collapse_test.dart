@@ -56,11 +56,13 @@ Widget _app(DirectSourceManager direct, {Widget? content}) => MaterialApp(
         ],
         child: AppShell(
           content: content ??
-              ListView.builder(
-                key: _listKey,
-                itemCount: 100,
-                itemExtent: 60,
-                itemBuilder: (c, i) => Text('行$i'),
+              CollapsibleScroll(
+                child: ListView.builder(
+                  key: _listKey,
+                  itemCount: 100,
+                  itemExtent: 60,
+                  itemBuilder: (c, i) => Text('行$i'),
+                ),
               ),
         ),
       ),
@@ -133,6 +135,54 @@ void main() {
     await tester.drag(find.byKey(_listKey), const Offset(0, 200));
     await tester.pumpAndSettle();
     expect(tester.getSize(bar).height, closeTo(expanded, 1));
+
+    await tester.runAsync(() async => direct.dispose());
+  });
+
+  testWidgets('窄屏：折叠进度跟随手指连续变化，松手吸附到最近端', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+    });
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_app(direct));
+    await tester.pump();
+
+    final bar = find.byType(TopBar);
+    final expanded = tester.getSize(bar).height;
+    expect(expanded, greaterThan(100));
+
+    // 按住上推一段：不松手时高度就应连续变矮（不是等阈值后播固定动画）。
+    final gesture =
+        await tester.startGesture(tester.getCenter(find.byKey(_listKey)));
+    await gesture.moveBy(const Offset(0, -70));
+    await tester.pump();
+    final half = tester.getSize(bar).height;
+    expect(half, lessThan(expanded * 0.7));
+    expect(half, greaterThan(0));
+
+    // 往回拉一点：高度实时回升。
+    await gesture.moveBy(const Offset(0, 35));
+    await tester.pump();
+    expect(tester.getSize(bar).height, greaterThan(half));
+
+    // 松手停在未过半的位置：吸附回完全展开。
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.getSize(bar).height, closeTo(expanded, 1));
+
+    // 拉过一半松手：吸附到完全收起。
+    final gesture2 =
+        await tester.startGesture(tester.getCenter(find.byKey(_listKey)));
+    await gesture2.moveBy(const Offset(0, -80));
+    await tester.pump();
+    expect(tester.getSize(bar).height, lessThan(expanded * 0.5));
+    await gesture2.up();
+    await tester.pumpAndSettle();
+    expect(tester.getSize(bar).height, closeTo(0, 0.01));
 
     await tester.runAsync(() async => direct.dispose());
   });

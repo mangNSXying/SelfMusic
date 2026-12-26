@@ -28,8 +28,8 @@ const double kTopSearchSideSlot = 48;
 class TopBar extends StatelessWidget {
   final VoidCallback onSidebarToggle;
 
-  /// 内容顶栏收起状态；null = 常显（无外壳的旧用法/测试）。
-  final ValueListenable<bool>? collapsed;
+  /// 内容顶栏折叠进度（0 展开 / 1 收起）；null = 常显（无外壳的旧用法/测试）。
+  final ValueListenable<double>? collapsed;
 
   const TopBar({
     super.key,
@@ -90,13 +90,13 @@ class TopBar extends StatelessWidget {
   }
 
   /// 有收起状态时按它收缩；没有则原样返回。
-  static Widget _collapsible(ValueListenable<bool>? collapsed, Widget child) {
+  static Widget _collapsible(ValueListenable<double>? collapsed, Widget child) {
     if (collapsed == null) return child;
-    return ValueListenableBuilder<bool>(
+    return ValueListenableBuilder<double>(
       valueListenable: collapsed,
       child: child,
-      builder: (c, hidden, body) =>
-          CollapsedReveal(hidden: hidden, child: body!),
+      builder: (c, progress, body) =>
+          CollapsedReveal(progress: 1 - progress, child: body!),
     );
   }
 }

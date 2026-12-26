@@ -18,6 +18,7 @@ import 'package:selfmusic/screens/content/app_content.dart';
 import 'package:selfmusic/screens/library_info/library_info_content.dart';
 import 'package:selfmusic/screens/library_info/meta_detail_screen.dart';
 import 'package:selfmusic/services/artist_resolver.dart';
+import 'package:selfmusic/theme/app_theme.dart';
 import 'package:selfmusic/theme/theme_provider.dart';
 import 'package:selfmusic/widgets/collapsible_scroll.dart';
 import 'package:sqlite3/open.dart';
@@ -219,5 +220,76 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getSize(bar).height, closeTo(expandedBar, 1));
     expect(tester.getSize(tabReveal).height, closeTo(expandedTabs, 1));
+  });
+
+  testWidgets('窄屏：从设置页返回不继承折叠，设置滚动也不触发折叠', (tester) async {
+    late final DirectSourceManager mgr;
+    await tester.runAsync(() async {
+      mgr = await _openDirect(songs: 60);
+    });
+    final nav = NavigationProvider();
+
+    const size = Size(400, 800);
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    Widget list(String key, int count) => ListView.builder(
+          key: ValueKey(key),
+          itemCount: count,
+          itemExtent: 60,
+          itemBuilder: (c, i) => Text('行$i'),
+        );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<NavigationProvider>.value(value: nav),
+          ChangeNotifierProvider<DirectSourceManager>.value(value: mgr),
+          ChangeNotifierProvider<PlayerProvider>(
+              create: (_) => PlayerProvider()),
+          ChangeNotifierProvider<ThemeProvider>.value(
+              value: ThemeProvider(autoLoad: false)),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: AppShell(
+              content: Consumer<NavigationProvider>(
+                builder: (context, nav, _) {
+                  // 设置页不包 CollapsibleScroll；内容页才接折叠。
+                  if (nav.inSettings) return list('settings-list', 100);
+                  return CollapsibleScroll(child: list('content-list', 100));
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final bar = find.byType(TopBar);
+    final expandedBar = tester.getSize(bar).height;
+    expect(expandedBar, greaterThan(100));
+
+    // 内容页滚到收起。
+    await tester.drag(
+        find.byKey(const ValueKey('content-list')), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(bar).height, closeTo(0, 0.01));
+
+    // 打开设置：切到设置页变体；设置自身滚动不驱动折叠也不会残留在状态里。
+    nav.openSettings(SettingsItem.appearance);
+    await tester.pumpAndSettle();
+    final settingsBar = tester.getSize(bar).height;
+    await tester.drag(
+        find.byKey(const ValueKey('settings-list')), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(bar).height, closeTo(settingsBar, 0.01));
+
+    // 返回内容页：保持展开，不继承旧折叠状态。
+    nav.backToPrevious(keepSearch: true);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(bar).height, closeTo(expandedBar, 1));
   });
 }
