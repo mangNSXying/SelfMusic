@@ -294,6 +294,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _transcodeApi = api;
     // 预热设备号：深层列表的 local 条目在恢复（同步前缀）阶段就要按设备过滤，
     // 那时 await 不了，只能读这个缓存值。
+    //
+    // `main` 已在 runApp 前 await 过 getClientId（ApiClient 内存缓存同步可读），
+    // 这里先同步取一次：恢复在 Root.initState 的同一帧同步前缀执行，等
+    // `_primeClientId` 的微任务来不及，冷启动会把 local 条目误判为「设备号未就绪」。
+    try {
+      final v = api.cachedClientId as String?;
+      if (v != null && v.isNotEmpty) _cachedClientId = v;
+    } catch (_) {}
     unawaited(_primeClientId());
   }
 
@@ -3858,16 +3866,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 抢先读走（且把 _lastBpKey 设好），等本次调用回来时又读到同一个值，
       // 于是同一次切歌推出两条 play_track——第二条带着已经增长过的 deep_list
       // 和没前进的 base，把同一格重复当成 deep_added 追加（abcd → abcdd）。
+      // 深层列表维护：歌单内播放推入末尾；外部点歌替换末尾。
+      // 恢复装载（emitBreakpoint=false）不是真实播放操作，绝不能借 pushPlayed
+      // 改写历史（容量已满且当前曲不在尾部时会把历史清空重来）。
+      //
+      // 必须先于 _saveState：后者同步捕获 _encodedQueue()/_idx 落 play_state，
+      // 反序会保存切歌前的旧融合队列与旧下标，崩溃/强杀后冷启动恢复错位。
+      if (emitBreakpoint) _trackDeepList(cur, push: fromPlaylist);
       if (emitBreakpoint) {
         _pokeSyncAfterSave(
             () => _saveState(position, intent: 'play_track', src: 'play'));
       } else {
         unawaited(_saveState(position, enqueueBreakpoint: false, src: 'play'));
       }
-      // 深层列表维护：歌单内播放推入末尾；外部点歌替换末尾。
-      // 恢复装载（emitBreakpoint=false）不是真实播放操作，绝不能借 pushPlayed
-      // 改写历史（容量已满且当前曲不在尾部时会把历史清空重来）。
-      if (emitBreakpoint) _trackDeepList(cur, push: fromPlaylist);
       _onTrackStarted?.call(_curSource ?? src, cur);
       // 恢复装载只是「把同一首重新播起来」：元数据/歌词/备用补齐都不该重跑。
       // 旧实现每次重载都会触发备用补齐，向备用槽发一次 1 字节探测——凭据失效
@@ -7050,26 +7061,36 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
               ? PlayerProvider.anchorForPlaylist(st.playlistUuid!)
               : null);
       _bindDeepList(anchorKey, listSize: _queue.length);
+      // 深层历史允许重复（复播旧歌会在前面留下旧副本）：恢复必须先保证
+      // 当前曲位于深层尾，否则重建融合队列后 indexWhere 会命中旧副本。
+      _alignDeepTailTo(storedCurrent);
       // 歌单上下文：用本机深层列表 + 当前歌单重建融合队列（不信任旧快照顺序）；
       // 找不到歌单时退回旧快照原样（融合基座为空，后续只走快照）。
       final pid = _syncPlaylistUuid == null
           ? null
           : idx.playlistIdOfUuid(_syncPlaylistUuid!);
+      final deepLen = _deepList?.length ?? 0;
       if (_syncPlaylistUuid != null && pid != null) {
         final base = _playableSongs(_resolveLiveAll(idx.playlistSongs(pid)));
         if (base.isNotEmpty) {
           _fusedBase = base;
           _queue = _fusedQueue(base);
-          var targetI = _queue.indexWhere((s) => _same(s, storedCurrent));
-          if (targetI < 0) targetI = 0;
+          // 定位优先深层尾（同 [_rebuildFusedQueue]）：同曲旧副本在前时不能取首个。
+          var targetI =
+              locateCurrentIndex(_queue, deepLen, storedCurrent, _same);
+          if (targetI < 0) {
+            targetI = deepLen > 0 ? (deepLen - 1).clamp(0, _queue.length - 1) : 0;
+          }
           _idx = targetI.clamp(0, _queue.length - 1);
           _current = _queue[_idx];
         }
       } else if (anchorKey != null) {
         // 非歌单锚定：深层历史随锚定键恢复；基座无法离线重建，沿用队列快照。
         _fusedBase = null;
-        var targetI = _queue.indexWhere((s) => _same(s, storedCurrent));
-        if (targetI < 0) targetI = 0;
+        var targetI = locateCurrentIndex(_queue, deepLen, storedCurrent, _same);
+        if (targetI < 0) {
+          targetI = deepLen > 0 ? (deepLen - 1).clamp(0, _queue.length - 1) : 0;
+        }
         _idx = targetI.clamp(0, _queue.length - 1);
         _current = _queue[_idx];
       }
@@ -7098,6 +7119,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         final atBreakpoint = resume == _idx;
         _idx = resume;
         _current = _queue[resume];
+        // 跳过无源曲后当前曲可能换了：重新对齐深层尾并让融合队列落回尾位。
+        if (_alignDeepTailTo(_current!) && _fusedBase != null) {
+          _rebuildFusedQueue(target: _current);
+        }
         final posMs = (atBreakpoint && st.positionMs > 0) ? st.positionMs : 0;
         _deferRestoreLoad(_current!, posMs);
         _lastBpPosMs = posMs;
@@ -7739,6 +7764,33 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final dl = _deepList;
     if (idx == null || key == null || dl == null) return;
     idx.saveDeepList(key, jsonEncode(dl.toJson()));
+  }
+
+  /// 恢复断点后把当前曲补到深层末尾（不变量：当前曲恒为深层尾）。
+  ///
+  /// - 尾已是当前曲：不动；
+  /// - 历史前面已有当前曲旧副本（复播留下的合法重复）：不重排历史（定位交给
+  ///   [locateCurrentIndex] 的深层尾优先），避免破坏原顺序；
+  /// - 当前曲不在历史里（落盘滞后/断点快照超前）：未满容量按播入口径追加，
+  ///   已满容量替换末尾（保持长度语义，不清空整轮历史）并落库。
+  /// 返回是否发生了改写。
+  bool _alignDeepTailTo(Song s) {
+    final dl = _deepList;
+    if (dl == null || _anchorKey == null) return false;
+    final t = dl.tail;
+    if (t != null && _same(t, s)) return false;
+    final entries = dl.entries;
+    if (entries.any((e) => _same(e, s))) return false;
+    if (dl.capacity > 0 && entries.length >= dl.capacity) {
+      dl.replaceTail(s, same: _same);
+    } else {
+      dl.pushPlayed(s, same: _same);
+    }
+    _persistDeepList();
+    perfLog('deep.state align',
+        'anchor=$_anchorKey entries=${dl.length} cap=${dl.capacity} '
+            'song=${_refTail(s.sourceRef)}');
+    return true;
   }
 
   /// 本机配对后的设备号（clientId）：深层列表里 local 条目的设备维度。

@@ -43,6 +43,12 @@ class _FakeClientIdApi {
   Future<String?> getClientId() async => 'me-device';
 }
 
+/// 模拟 main 在 runApp 前已 await 过 getClientId：内存缓存同步可读。
+class _SyncClientIdApi {
+  String? cachedClientId = 'me-device';
+  Future<String?> getClientId() async => cachedClientId;
+}
+
 class _FakeSource extends MusicSource {
   @override
   String get key => 'webdav:test';
@@ -477,6 +483,139 @@ void main() {
     await player.onBreakpointAckedOps({uuid: pendingOp!});
     expect(player.current?.sourceRef, '/x/b.flac');
     expect(index.breakpointSyncStateOf(uuid)?.appliedHeadRev, 10);
+  });
+
+  test('冷启动本机恢复：当前曲同曲旧副本在前时定位深层尾，下一次推进不乱入历史',
+      () async {
+    final refs = [
+      '/x/a.flac',
+      '/x/b.flac',
+      '/x/c.flac',
+      '/x/d.flac',
+      '/x/e.flac'
+    ];
+    final (index, player, uuid) = await setup(refs);
+    addTearDown(index.close);
+    addTearDown(player.dispose);
+    final anchor = 'playlist:$uuid';
+    // 深层历史：a 复播过一次 → 旧副本在下标 0、当前曲 a 在深层尾（下标 3）。
+    final deep = [
+      _song('/x/a.flac'),
+      _song('/x/b.flac'),
+      _song('/x/c.flac'),
+      _song('/x/a.flac'),
+    ];
+    await index.saveDeepList(
+        anchor, jsonEncode([for (final s in deep) s.toJson()]));
+    final fused = [...deep, _song('/x/e.flac')];
+    await index.savePlayState(
+      jsonEncode([for (final s in fused) s.toJson()]),
+      3,
+      12000,
+      playlistUuid: uuid,
+      anchorKey: anchor,
+    );
+
+    await player.restorePreferRemote();
+
+    expect(player.current?.sourceRef, '/x/a.flac');
+    expect(player.currentIndex, 3,
+        reason: '同曲旧副本在 0，恢复必须优先取深层尾下标 3（原 indexWhere 命中 0）');
+    expect(player.queue.map((s) => s.sourceRef).toList(),
+        ['/x/a.flac', '/x/b.flac', '/x/c.flac', '/x/a.flac', '/x/e.flac']);
+    expect(player.position.inMilliseconds, 12000);
+
+    // 切歌：play_state 必须保存切歌后的融合队列与下标（先 track 后 saveState）。
+    player.attachSyncHooks(onSyncPoke: () {});
+    await player.next();
+    expect(player.current?.sourceRef, '/x/e.flac',
+        reason: '深层尾之后应续播基座第 N+1 首，而不是旧副本后面的历史歌');
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    final saved = index.getPlayState()!;
+    final savedQueue = (jsonDecode(saved.queueJson) as List)
+        .map((e) => Song.fromJson(e as Map<String, dynamic>))
+        .toList();
+    expect(savedQueue.map((s) => s.sourceRef).toList(),
+        player.queue.map((s) => s.sourceRef).toList(),
+        reason: 'play_state 快照必须包含本次切歌后的深层/融合队列');
+    expect(saved.idx, player.currentIndex);
+  });
+
+  test('冷启动本机恢复：深层尾滞后时按当前曲对齐并重建融合队列', () async {
+    final (index, player, uuid) =
+        await setup(['/x/a.flac', '/x/b.flac', '/x/c.flac', '/x/d.flac']);
+    addTearDown(index.close);
+    addTearDown(player.dispose);
+    final anchor = 'playlist:$uuid';
+    // 落盘滞后：深层尾停在 b，但断点当前曲是 c。
+    await index.saveDeepList(
+        anchor,
+        jsonEncode([
+          _song('/x/a.flac').toJson(),
+          _song('/x/b.flac').toJson(),
+        ]));
+    await index.savePlayState(
+      jsonEncode([
+        _song('/x/a.flac').toJson(),
+        _song('/x/b.flac').toJson(),
+        _song('/x/c.flac').toJson(),
+        _song('/x/d.flac').toJson(),
+      ]),
+      2,
+      10000,
+      playlistUuid: uuid,
+      anchorKey: anchor,
+    );
+
+    await player.restorePreferRemote();
+
+    expect(player.current?.sourceRef, '/x/c.flac');
+    expect(player.queue.map((s) => s.sourceRef).toList(),
+        ['/x/a.flac', '/x/b.flac', '/x/c.flac', '/x/d.flac'],
+        reason: '当前曲补进深层尾后融合队列 = [a,b,c] ‖ 基座第 4 首起');
+    expect(player.currentIndex, 2, reason: '当前曲应落深层尾');
+    await index.flushWrites();
+    final deepRaw = index.loadDeepList(anchor)!;
+    final deep = (jsonDecode(deepRaw) as List)
+        .map((e) => Song.fromJson(e as Map<String, dynamic>))
+        .toList();
+    expect(deep.map((s) => s.sourceRef).toList(),
+        ['/x/a.flac', '/x/b.flac', '/x/c.flac'],
+        reason: '未满容量按播入口径追加当前曲，保留原历史 b');
+  });
+
+  test('冷启动镜像恢复：设备号同步缓存就绪时别机 local 占位不丢', () async {
+    final (index, player, uuid) = await setup(['/x/a.flac', '/x/b.flac']);
+    addTearDown(index.close);
+    addTearDown(player.dispose);
+    player.setBreakpointProtocolV2(true, serverEpoch: 'epoch-1');
+    // 冷启动同步前缀：attachApi 后立即恢复，不等待异步预热微任务。
+    player.attachApi(_SyncClientIdApi());
+
+    await index.upsertBreakpointMirror(
+      playlistUuid: uuid,
+      sourceRef: '/x/a.flac',
+      source: 'webdav',
+      positionMs: 5000,
+      deepListJson: '[{"source":"webdav","source_ref":"/x/a.flac"},'
+          '{"source":"local","source_ref":"/other/foreign.flac",'
+          '"device":"dev-other"}]',
+      updatedAt: DateTime.now().toIso8601String(),
+      lastEventAt: DateTime.now().toIso8601String(),
+      headRev: 2,
+      historyRev: 2,
+      headClock: '9000-0',
+      headOpId: 'op-remote',
+      headSession: 's-remote',
+      headPlaying: false,
+      headUpdatedAt: DateTime.now().toIso8601String(),
+    );
+
+    await player.restorePreferRemote();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(player.queue.where(isForeignLocalSong), hasLength(1),
+        reason: '冷启动恢复不能用「设备号未就绪」丢掉别机 local 占位（否则会覆盖截断深层）');
   });
 
   test('别机 local 深层条目保留占位，点击不改变当前曲', () async {

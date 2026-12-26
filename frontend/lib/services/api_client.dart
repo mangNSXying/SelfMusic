@@ -165,6 +165,13 @@ class ApiClient {
   Future<String?> getClientId() => _readToken(kClientId);
   Future<String?> getToken() => _readToken(kAccess);
 
+  /// 已加载到内存的设备号（同步；未加载/未配对返回 null）。
+  ///
+  /// 冷启动同步前缀（容不得 await）要靠它按设备过滤深层列表的 local 条目，
+  /// 因此 `main` 在 runApp 前先 await 过一次 [getClientId]。
+  String? get cachedClientId =>
+      _tokenCache.containsKey(kClientId) ? _tokenCache[kClientId] : null;
+
   Future<void> saveTokens({
     required String accessToken,
     required String refreshToken,

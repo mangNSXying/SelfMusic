@@ -312,6 +312,9 @@ Future<void> main() async {
     sync.applyExternalSetting = themeProvider.applyRemoteSyncValue;
     WidgetsBinding.instance.addObserver(_SyncLifecycleObserver(sync));
 
+    // 设备号必须在 runApp 前落地：断点恢复在 Root.initState 的同步前缀里
+    // 就要按设备过滤深层列表的 local 条目，那时只能读同步缓存（见 attachApi）。
+    await api.getClientId();
     debugPrint('[boot] 进入 runApp');
     perfLog('boot.preRunApp');
     // 交互门控（R-2）：聚合滚动/过渡/浮层/队列状态，交互期合帧投递数据通知；
