@@ -7,6 +7,7 @@ import '../providers/navigation_provider.dart';
 import '../utils/interaction_gate.dart';
 import '../utils/motion.dart';
 import '../theme/app_surfaces.dart';
+import '../widgets/collapsible_scroll.dart';
 import '../widgets/draggable_sheet.dart';
 import 'screen_metrics.dart';
 import 'sidebar.dart';
@@ -274,13 +275,16 @@ class _AppShellState extends State<AppShell> {
                         child: NotificationListener<ScrollNotification>(
                           onNotification: _onScrollNotification,
                           // 判屏口径下发给内容页：窄屏/横屏/大横屏的唯一出口。
-                          child: ScreenMetrics(
-                            windowSize: size,
-                            contentWidth: contentWidth,
-                            // 悬浮迷你条的占高含设备底部安全区（动态）；内容末尾
-                            // 留白、底部按钮上移都从这里取。
-                            bottomInset: miniBarOverlayHeightOf(context),
-                            child: widget.content,
+                          child: TopCollapseScope(
+                            collapsed: _topCollapsed,
+                            child: ScreenMetrics(
+                              windowSize: size,
+                              contentWidth: contentWidth,
+                              // 悬浮迷你条的占高含设备底部安全区（动态）；内容末尾
+                              // 留白、底部按钮上移都从这里取。
+                              bottomInset: miniBarOverlayHeightOf(context),
+                              child: widget.content,
+                            ),
                           ),
                         ),
                       ),

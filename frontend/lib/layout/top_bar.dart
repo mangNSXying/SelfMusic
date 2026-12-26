@@ -4,10 +4,11 @@ import 'package:provider/provider.dart';
 import '../providers/navigation_provider.dart';
 import '../services/haptics.dart';
 import '../theme/app_theme.dart';
-import '../utils/motion.dart';
 import '../theme/app_metrics.dart';
+import '../utils/motion.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_surfaces.dart';
+import '../widgets/collapsible_scroll.dart';
 import '../widgets/search_input.dart';
 import '../widgets/top_tab_bar.dart';
 
@@ -22,7 +23,8 @@ const double kTopSearchSideSlot = 48;
 ///
 /// [collapsed] 为窄屏内容页的收起状态：true 时搜索行与分组 Tab 一起收起
 /// （只留状态栏占位），由 AppShell 按滚动方向驱动，口径与右下角悬浮按钮一致
-/// （向下浏览收起、向上浏览展开、停手保持）。设置/工具页变体不参与收起。
+/// （向下浏览收起、向上浏览展开、停手保持）。设置页与无滚动区的工具页不参与收起，
+/// 歌曲统计页与内容页共用同一份收起状态。
 class TopBar extends StatelessWidget {
   final VoidCallback onSidebarToggle;
 
@@ -39,19 +41,27 @@ class TopBar extends StatelessWidget {
   Widget build(BuildContext context) {
     // 订阅收窄（T004）：顶栏只关注"设置分区 / 工具页标题"。
     final nav = context.read<NavigationProvider>();
-    final (inSettings, _, toolTitle) =
-        context.select<NavigationProvider, (bool, SettingsItem?, String?)>(
-            (n) => (n.inSettings, n.settings, n.toolPageTitle));
+    final (inSettings, _, toolTitle, inLibraryInfo) = context
+        .select<NavigationProvider, (bool, SettingsItem?, String?, bool)>((n) =>
+            (
+              n.inSettings,
+              n.settings,
+              n.toolPageTitle,
+              n.libraryInfoPage != null
+            ));
 
     final Widget bar;
     if (inSettings) {
       bar = _SettingsTopBar(nav: nav, onSidebarToggle: onSidebarToggle);
     } else if (toolTitle != null) {
-      bar = _ToolTopBar(
+      final tool = _ToolTopBar(
         nav: nav,
         title: toolTitle,
         onSidebarToggle: onSidebarToggle,
       );
+      // 歌曲统计页窄屏向下浏览可收起工具顶栏（与内容页同一套逻辑）；
+      // 关于软件没有可折叠滚动区，保持常显。
+      bar = inLibraryInfo ? _collapsible(collapsed, tool) : tool;
     } else {
       bar = _collapsible(
         collapsed,
@@ -86,33 +96,7 @@ class TopBar extends StatelessWidget {
       valueListenable: collapsed,
       child: child,
       builder: (c, hidden, body) =>
-          _CollapsedHeight(hidden: hidden, child: body!),
-    );
-  }
-}
-
-/// 在「原高 ↔ 0」之间收缩（顶部对齐裁切），时长/曲线与全 App 页面动效一致。
-///
-/// 子树保持挂载：搜索框的 controller/focus 在收起再展开后不丢。
-class _CollapsedHeight extends StatelessWidget {
-  final bool hidden;
-  final Widget child;
-  const _CollapsedHeight({required this.hidden, required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0, end: hidden ? 1 : 0),
-      duration: kPageMotion,
-      curve: kPageMotionCurve,
-      child: child,
-      builder: (c, t, body) => ClipRect(
-        child: Align(
-          alignment: Alignment.topCenter,
-          heightFactor: 1 - t,
-          child: body,
-        ),
-      ),
+          CollapsedReveal(hidden: hidden, child: body!),
     );
   }
 }
@@ -391,7 +375,7 @@ class _SettingsTopBar extends StatelessWidget {
   }
 }
 
-/// 歌曲信息等工具页的顶栏：保留侧栏入口 + 返回，不显示分组导航与搜索。
+/// 歌曲统计等工具页的顶栏：保留侧栏入口 + 返回，不显示分组导航与搜索。
 class _ToolTopBar extends StatelessWidget {
   final NavigationProvider nav;
   final String title;

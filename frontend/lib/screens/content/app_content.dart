@@ -15,7 +15,7 @@ import '../playlists/playlist_detail_view.dart';
 import 'detail_pages.dart';
 import 'section_pager.dart';
 
-/// 内容区：常驻六分组基座 + 一条内容栈（设置/歌单/源内/详情/歌曲信息）。
+/// 内容区：常驻六分组基座 + 一条内容栈（设置/歌单/源内/详情/歌曲统计）。
 class AppContent extends StatelessWidget {
   const AppContent({super.key});
 
@@ -68,9 +68,10 @@ Widget contentPageOf(BuildContext context, ContentRoute route) {
     // 设置是**一张连续滚动的页面**：分区切换靠滚动定位，不再换页，
     // 所以这里不带 keyed 子页、也不套切换动画。
     SettingsRoute(:final item) => SettingsScreen(item: item),
-    LibraryInfoRoute(:final page) => LibraryInfoContent(page: page),
+    LibraryInfoRoute(:final page) =>
+      CollapsibleScroll(child: LibraryInfoContent(page: page)),
     AboutRoute() => const AboutScreen(),
-    // 以下整页层走可折叠顶栏，套收起作用域（设置/歌曲信息/关于不套）。
+    // 以下整页层走可折叠顶栏，套收起作用域（设置/关于不套）。
     PlaylistRoute(:final id) =>
       CollapsibleScroll(child: PlaylistDetailView(playlistId: id)),
     SourceBrowseRoute(:final sourceKey, :final dir) => CollapsibleScroll(
@@ -81,4 +82,3 @@ Widget contentPageOf(BuildContext context, ContentRoute route) {
       CollapsibleScroll(child: detailPageOf(context, route)),
   };
 }
-
