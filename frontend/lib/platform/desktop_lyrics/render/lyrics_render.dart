@@ -677,7 +677,9 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     final overflow = allowOverflow ? math.max(curMain.width - areaW, 0.0) : 0.0;
     final scroll = overflow * spec.lineProgress.clamp(0.0, 1.0);
     final mainX = kLyricsPaddingH + (areaW - curMain.width) / 2 + scroll;
-    final mainY = contentTop + (contentH - curMain.height) / 2;
+    // 单句居中必须按「主句 + 译文」整栏高度居中，不能只看主句：否则带译文
+    // 时整栏会向下溢出 contentH，译文底边贴到面板边缘、底边距消失。
+    final mainY = contentTop + (contentH - columnHeight(curMain, curSub)) / 2;
     columns.add(LyricsColumnBox(
       main: curMain,
       mainDim: curDim,

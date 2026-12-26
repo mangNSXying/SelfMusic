@@ -280,7 +280,7 @@ class LyricsStyle {
     this.strokeColor = 0x00000000,
     this.strokeWidth = 0,
     this.backgroundColor = 0x7A220A35,
-    this.opacity = 0.96,
+    this.opacity = 0.6,
     this.backgroundRadius = kRadius16,
     this.backgroundPadding = kSpace16,
     this.fontFamily,
@@ -341,8 +341,7 @@ class LyricsStyle {
         'nextLineGap': nextLineGap,
         'translationScale': translationScale,
         'nextLineOpacity': nextLineOpacity,
-        'toolbarActions':
-            LyricsToolbarAction.encodeList(toolbarActions),
+        'toolbarActions': LyricsToolbarAction.encodeList(toolbarActions),
         'toolbarAutoHideSec': toolbarAutoHideSec,
       };
 

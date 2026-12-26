@@ -26,3 +26,12 @@
   - `onDetachedFromEngine` 仅清理自己持有的 messenger；
   - `OverlayService` 改为 `windowSetup.getMessenger().send(message, reply)`，
     把应答回传悬浮层。
+
+## 拖动结束后回传窗口位置
+
+- 文件：`OverlayService.java`
+- 需求：Android 桌面歌词需要记住拖动后的位置，下次显示恢复。
+- 修改：`onTouch` 的 `ACTION_UP/CANCEL` 在 `wasDragging` 时向主引擎发送
+  `{type:'position', x, y, width}`（dp，Bottom/Center 重力坐标）。主引擎
+  `AndroidLyricsPlatform.events` 已把它落为 `desktopLyricsBounds`；下次
+  `showOverlay` 通过 `startPosition` 恢复（无记录时默认 `(0, 96)`）。

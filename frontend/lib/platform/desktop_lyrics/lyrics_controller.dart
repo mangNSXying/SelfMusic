@@ -110,8 +110,10 @@ class DesktopLyricsController extends ChangeNotifier {
   /// 否则原生会先按默认位置显示，再跳一次。
   Future<void> _restoreSavedPosition() async {
     final platform = _platform;
-    if (platform is! DesktopLyricsPositioning) return;
-    final positioning = platform as DesktopLyricsPositioning;
+    if (platform is! DesktopLyricsPositioning &&
+        platform is! DesktopLyricsInitialPositioning) {
+      return;
+    }
     final raw = _settings?.desktopLyricsBounds ?? '';
     if (raw.isEmpty) return;
     final parts = raw.split(',');
@@ -120,7 +122,12 @@ class DesktopLyricsController extends ChangeNotifier {
     final y = double.tryParse(parts[1]);
     if (x == null || y == null || !x.isFinite || !y.isFinite) return;
     try {
-      await positioning.setPosition(x, y);
+      if (platform is DesktopLyricsPositioning) {
+        await (platform as DesktopLyricsPositioning).setPosition(x, y);
+      } else {
+        await (platform as DesktopLyricsInitialPositioning)
+            .setInitialPosition(x, y);
+      }
     } catch (e) {
       debugPrint('[desktop-lyrics] 恢复窗口位置失败（忽略）: $e');
     }

@@ -56,6 +56,24 @@ void main() {
     expect((center - 500).abs(), lessThan(2.0));
   });
 
+  testWidgets('单句带译文：整栏居中，译文底边保留底部内边距', (tester) async {
+    final layout = buildLyricsLayout(
+      spec(translation: '这是一行译文', showNextLine: false),
+      width: 1000,
+    );
+    final column = layout.columns.single;
+    final sub = column.sub!;
+    final subBottom = column.subOffset!.dy + sub.height;
+
+    // 以前 mainY 只按主句高度居中，整栏向下溢出，译文底边直接贴到面板边缘。
+    expect(
+        subBottom, lessThanOrEqualTo(layout.height - kLyricsPaddingV + 0.01));
+    // 整栏上下留白应对称：顶部留白与译文底部留白近似相等。
+    final topGap = column.mainOffset.dy - kLyricsPaddingV;
+    final bottomGap = layout.height - kLyricsPaddingV - subBottom;
+    expect((topGap - bottomGap).abs(), lessThan(0.5));
+  });
+
   testWidgets('双句时两栏左右分列，当前句侧可翻转', (tester) async {
     final left = buildLyricsLayout(
       spec(next: '下一句', currentOnLeft: true),
@@ -125,8 +143,7 @@ void main() {
       width: 1000,
     );
 
-    expect(shown.height, closeTo(hidden.height, 0.01),
-        reason: '工具栏显隐不应改变面板高度');
+    expect(shown.height, closeTo(hidden.height, 0.01), reason: '工具栏显隐不应改变面板高度');
     // 歌词位置也完全一致。
     expect(shown.columns.first.mainOffset.dy,
         closeTo(hidden.columns.first.mainOffset.dy, 0.01));
@@ -209,7 +226,8 @@ void main() {
     final column = layout.columns.single;
     // 有单独的淡化版供未唱段铺底，才可能做裁剪。
     expect(column.subDim, isNotNull);
-    expect(column.subDim!.text!.style!.color, isNot(column.sub!.text!.style!.color));
+    expect(column.subDim!.text!.style!.color,
+        isNot(column.sub!.text!.style!.color));
   });
 
   testWidgets('位置按钮常驻，展开第二行不改变面板高度', (tester) async {
@@ -243,9 +261,8 @@ void main() {
 
     final positionRow =
         open.buttons.take(LyricsToolbarAction.positionActions.length).toList();
-    final normalRow = open.buttons
-        .skip(LyricsToolbarAction.positionActions.length)
-        .toList();
+    final normalRow =
+        open.buttons.skip(LyricsToolbarAction.positionActions.length).toList();
     expect(positionRow.map((b) => b.action).toList(),
         LyricsToolbarAction.positionActions);
     expect(normalRow.map((b) => b.action).toList(),
@@ -396,9 +413,8 @@ void main() {
         spec(
           next: '下一句',
           toolbarVisible: toolbar,
-          toolbarActions: toolbar
-              ? const [LyricsToolbarAction.playPause]
-              : const [],
+          toolbarActions:
+              toolbar ? const [LyricsToolbarAction.playPause] : const [],
         ),
         width: 1000,
       );

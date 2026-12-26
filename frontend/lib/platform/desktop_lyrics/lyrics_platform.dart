@@ -101,11 +101,21 @@ abstract class DesktopLyricsPlatform {
   Future<void> dispose();
 }
 
+/// 可选能力：平台能接收一次「下次显示时的初始位置」（逻辑像素）。
+///
+/// Android 悬浮层没有完整的窗口对齐/位置菜单能力，但拖拽后原生会回传
+/// 位置；下次 showOverlay 时需要把记住的坐标作为 startPosition 传回去。
+/// 与 [DesktopLyricsPositioning] 分开，避免 Android 被迫实现不支持的
+/// 位置菜单/对齐方法。
+abstract interface class DesktopLyricsInitialPositioning {
+  Future<void> setInitialPosition(double x, double y);
+}
+
 /// 可选能力：桌面悬浮窗支持显式定位（逻辑像素）。
 ///
-/// 仅 Windows/Linux 的窗口级实现实现该接口；Android/鸿蒙由系统承载，
-/// 不参与本地位置记忆。控制器用 `platform is DesktopLyricsPositioning`
-/// 做能力探测，避免给所有平台加空实现。
+/// 仅 Windows/Linux 的窗口级实现实现该接口；Android 用
+/// [DesktopLyricsInitialPositioning] 只恢复拖动位置，鸿蒙由系统承载不参与
+/// 本地位置记忆。控制器用 capability 接口探测，避免给所有平台加空实现。
 abstract interface class DesktopLyricsPositioning {
   /// 恢复上次保存的窗口左上角位置；[x]/[y] 为空时不做任何事。
   Future<void> setPosition(double? x, double? y);

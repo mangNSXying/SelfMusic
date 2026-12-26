@@ -742,9 +742,7 @@ class AppSettings {
         lyricFocusIdleSec = n;
       } else if (key == kLyricShiftStepMs) {
         final n = int.tryParse(value);
-        if (n == null ||
-            n < lyricShiftStepMinMs ||
-            n > lyricShiftStepMaxMs) {
+        if (n == null || n < lyricShiftStepMinMs || n > lyricShiftStepMaxMs) {
           return false;
         }
         lyricShiftStepMs = n;
@@ -1152,10 +1150,9 @@ class AppSettings {
   set lyricShiftStepMs(int v) =>
       _syncedSet(kLyricShiftStepMs, _normalizeLyricShiftStepMs(v).toString());
 
-  static int _normalizeLyricShiftStepMs(int v) =>
-      (((v / 100).round()) * 100)
-          .clamp(lyricShiftStepMinMs, lyricShiftStepMaxMs)
-          .toInt();
+  static int _normalizeLyricShiftStepMs(int v) => (((v / 100).round()) * 100)
+      .clamp(lyricShiftStepMinMs, lyricShiftStepMaxMs)
+      .toInt();
 
   /// 歌词最大行数范围（0=不限制）。
   static const int lyricMaxLinesMin = 6;
@@ -1184,8 +1181,8 @@ class AppSettings {
       index.settingsSet(kDesktopLyricsEnabled, v ? '1' : '0');
 
   /// 悬浮歌词高亮方式（默认整行高亮）。
-  DesktopLyricHighlight get desktopLyricHighlight => DesktopLyricHighlight.parse(
-      index.settingsGet(kDesktopLyricHighlight));
+  DesktopLyricHighlight get desktopLyricHighlight =>
+      DesktopLyricHighlight.parse(index.settingsGet(kDesktopLyricHighlight));
 
   set desktopLyricHighlight(DesktopLyricHighlight v) =>
       index.settingsSet(kDesktopLyricHighlight, v.name);
@@ -1215,9 +1212,11 @@ class AppSettings {
   ///
   /// y 是**可见区域顶边**：桌面端窗口顶部还有一行透明的位置预留区，
   /// 原生在恢复/保存时会自动换算成实际窗口坐标。
-  String get desktopLyricsBounds => index.settingsGet(kDesktopLyricsBounds) ?? '';
+  String get desktopLyricsBounds =>
+      index.settingsGet(kDesktopLyricsBounds) ?? '';
 
-  set desktopLyricsBounds(String v) => index.settingsSet(kDesktopLyricsBounds, v);
+  set desktopLyricsBounds(String v) =>
+      index.settingsSet(kDesktopLyricsBounds, v);
 
   /// 悬浮歌词视觉样式（设备本地 JSON；空=用默认样式）。
   LyricsStyle get desktopLyricsStyle {
@@ -1225,6 +1224,7 @@ class AppSettings {
     if (raw == null || raw.isEmpty) return const LyricsStyle();
     try {
       final m = jsonDecode(raw) as Map<String, dynamic>;
+      final savedOpacity = (m['opacity'] as num?)?.toDouble();
       return LyricsStyle(
         fontSize: (m['fontSize'] as num?)?.toDouble() ?? 30,
         fontWeight: (m['fontWeight'] as num?)?.toInt() ??
@@ -1241,7 +1241,10 @@ class AppSettings {
         strokeWidth: (m['strokeWidth'] as num?)?.toDouble() ?? 0,
         backgroundColor:
             (m['backgroundColorArgb'] as num?)?.toInt() ?? 0x7A220A35,
-        opacity: (m['opacity'] as num?)?.toDouble() ?? 0.96,
+        // 旧默认 96%（轮盘步进 5%，用户手选只会是 95/100）迁到新默认 60%。
+        opacity: savedOpacity == null || (savedOpacity - 0.96).abs() < 0.001
+            ? 0.6
+            : savedOpacity,
         backgroundRadius: (m['backgroundRadius'] as num?)?.toDouble() ?? 16,
         backgroundPadding: (m['backgroundPadding'] as num?)?.toDouble() ?? 16,
         fontFamily: m['fontFamily'] as String?,
@@ -1253,10 +1256,9 @@ class AppSettings {
         lineGap: (m['lineGap'] as num?)?.toDouble() ?? 4,
         nextLineGap: (m['nextLineGap'] as num?)?.toDouble() ?? 8,
         translationScale: (m['translationScale'] as num?)?.toDouble() ?? 0.60,
-        nextLineOpacity:
-            (m['nextLineOpacity'] as num?)?.toDouble() ?? 0.45,
-        toolbarActions: LyricsToolbarAction.parseList(
-            m['toolbarActions'] as String?),
+        nextLineOpacity: (m['nextLineOpacity'] as num?)?.toDouble() ?? 0.45,
+        toolbarActions:
+            LyricsToolbarAction.parseList(m['toolbarActions'] as String?),
         toolbarAutoHideSec: (m['toolbarAutoHideSec'] as num?)?.toInt() ?? 1,
       );
     } catch (_) {
@@ -1425,8 +1427,7 @@ class AppSettings {
   /// 歌词页是否显示罗马音行（默认关；只有网易源取到的日语歌才有数据）。
   bool get lyricShowRomaji =>
       (index.settingsGet(kLyricShowRomaji) ?? '0') == '1';
-  set lyricShowRomaji(bool v) =>
-      _syncedSet(kLyricShowRomaji, v ? '1' : '0');
+  set lyricShowRomaji(bool v) => _syncedSet(kLyricShowRomaji, v ? '1' : '0');
 
   /// 歌词页右下角是否显示「歌词/译文/罗马音」切换按钮（默认开）。
   ///
@@ -1443,8 +1444,7 @@ class AppSettings {
   /// 整行高亮，用户无感。
   bool get lyricShowPerChar =>
       (index.settingsGet(kLyricShowPerChar) ?? '1') == '1';
-  set lyricShowPerChar(bool v) =>
-      _syncedSet(kLyricShowPerChar, v ? '1' : '0');
+  set lyricShowPerChar(bool v) => _syncedSet(kLyricShowPerChar, v ? '1' : '0');
 
   // ---------- 歌曲分区·扫描过滤（settings.md §3.4） ----------
 
@@ -1612,8 +1612,7 @@ class AppSettings {
       if (decoded is! List) return null;
       return [
         for (final e in decoded)
-          if (e is Map)
-            {'sec': e['sec'], 'factor': e['factor']},
+          if (e is Map) {'sec': e['sec'], 'factor': e['factor']},
       ];
     } catch (_) {
       return null;
@@ -1756,8 +1755,7 @@ class AppSettings {
   /// 歌曲信息子页宽屏是否用表格（默认开启）。
   ///
   /// 表格在宽屏更易横向对比，故默认 true；用户可一键切回卡片。
-  bool get libraryInfoTable =>
-      index.settingsGet(kLibraryInfoTable) != '0';
+  bool get libraryInfoTable => index.settingsGet(kLibraryInfoTable) != '0';
   set libraryInfoTable(bool v) =>
       index.settingsSet(kLibraryInfoTable, v ? '1' : '0');
 
@@ -1819,8 +1817,7 @@ class AppSettings {
   CollectionFilter? get filterFavorites => _filter(kFilterFavorites);
   set filterFavorites(CollectionFilter? v) => _setFilter(kFilterFavorites, v);
 
-  CollectionFilter? get filterPlaylistDetail =>
-      _filter(kFilterPlaylistDetail);
+  CollectionFilter? get filterPlaylistDetail => _filter(kFilterPlaylistDetail);
   set filterPlaylistDetail(CollectionFilter? v) =>
       _setFilter(kFilterPlaylistDetail, v);
 
@@ -1861,8 +1858,7 @@ class AppSettings {
       _syncedSet(kLongPressCollapseGroups, v ? '1' : '0');
 
   /// 触感反馈（默认开）：无马达设备由 Haptics 探测后自动失效。
-  bool get hapticFeedback =>
-      (index.settingsGet(kHapticFeedback) ?? '1') == '1';
+  bool get hapticFeedback => (index.settingsGet(kHapticFeedback) ?? '1') == '1';
   set hapticFeedback(bool v) =>
       index.settingsSet(kHapticFeedback, v ? '1' : '0');
 
@@ -1922,8 +1918,7 @@ class AppSettings {
       index.settingsSet(kUpdateSnoozeVersion, v);
 
   /// 已忽略提醒的版本号；空=未忽略。
-  String get updateSkipVersion =>
-      index.settingsGet(kUpdateSkipVersion) ?? '';
+  String get updateSkipVersion => index.settingsGet(kUpdateSkipVersion) ?? '';
 
   set updateSkipVersion(String v) => index.settingsSet(kUpdateSkipVersion, v);
 
@@ -2063,8 +2058,8 @@ class AppSettings {
 
   /// 兼容旧布尔口径：除「关闭」外均视为开启自动补歌。
   bool get fallbackAutoRepair => fallbackBackupMode != FallbackBackupMode.off;
-  set fallbackAutoRepair(bool v) =>
-      fallbackBackupMode = v ? FallbackBackupMode.always : FallbackBackupMode.off;
+  set fallbackAutoRepair(bool v) => fallbackBackupMode =
+      v ? FallbackBackupMode.always : FallbackBackupMode.off;
 
   /// 手动线路偏好（auto/primary/fb0/fb1，默认 auto）：按源 key 存。
   String getSourceLine(String sourceKey) =>

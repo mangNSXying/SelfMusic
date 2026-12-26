@@ -58,6 +58,64 @@ void main() {
   const frameA = LyricsFrame(current: '第一句');
   const frameB = LyricsFrame(current: '第二句');
 
+  test('记住的拖动位置作为下次 showOverlay 的 startPosition', () async {
+    final platform = makePlatform();
+    await platform.setInitialPosition(120, 240);
+    await platform.apply(
+      enabled: true,
+      visible: true,
+      locked: false,
+      style: style,
+    );
+    final show = methodCalls.firstWhere((c) => c.method == 'showOverlay');
+    expect(
+      (show.arguments as Map)['startPosition'],
+      {'x': 120, 'y': 240},
+    );
+  });
+
+  test('拖动位置事件立即用于本进程下一次 showOverlay（切换开关不跳位）', () async {
+    final platform = makePlatform();
+    final sub = platform.events.listen((_) {});
+    addTearDown(sub.cancel);
+
+    await platform.apply(
+      enabled: true,
+      visible: true,
+      locked: false,
+      style: style,
+    );
+    // 模拟原生拖动结束事件（悬浮层 → 主引擎）。
+    await messengerBinding.handlePlatformMessage(
+      'x-slayer/overlay_messenger',
+      const JSONMessageCodec().encodeMessage({
+        'type': 'position',
+        'x': 111.0,
+        'y': 222.0,
+        'width': 300.0,
+      }),
+      (_) {},
+    );
+    await Future<void>.delayed(Duration.zero);
+    methodCalls.clear();
+
+    // 关闭再开启：不能还拿启动时/默认的旧坐标。
+    await platform.apply(
+      enabled: false,
+      visible: false,
+      locked: false,
+      style: style,
+    );
+    await platform.apply(
+      enabled: true,
+      visible: true,
+      locked: false,
+      style: style,
+    );
+    final show = methodCalls.lastWhere((c) => c.method == 'showOverlay');
+    expect((show.arguments as Map)['startPosition'], {'x': 111, 'y': 222});
+  });
+
   test('首次开启：show 之前到达的首帧在 style 之后补发', () async {
     final platform = makePlatform();
 

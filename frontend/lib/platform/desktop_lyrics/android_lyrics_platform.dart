@@ -14,7 +14,8 @@ import 'lyrics_platform.dart';
 /// 所以主引擎单向推送：生命周期/样式走 `showOverlay`/`shareData`，帧走
 /// `shareData`；窗口 resize 与触摸 flag 由悬浮层引擎直接调原生（插件的
 /// 这两个方法只接在悬浮层引擎通道上，主引擎调用会 MissingPluginException）。
-class AndroidLyricsPlatform implements DesktopLyricsPlatform {
+class AndroidLyricsPlatform
+    implements DesktopLyricsPlatform, DesktopLyricsInitialPositioning {
   @override
   bool get isSupported => true;
 
@@ -58,6 +59,19 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
   /// 悬浮层收到 `pausedHidden` 只会把自己画成空内容，原生窗口仍会占着
   /// 歌词条带拦截触摸；必须让 Service 把窗口也隐藏。
   int _visibilityToken = 0;
+
+  /// 上次拖动记住的窗口坐标（逻辑像素，插件 Gravity.BOTTOM 语义）。
+  ///
+  /// 只在冷启动 restore 时由控制器写入，之后每次 showOverlay 作为
+  /// startPosition 传回原生；拖动结束的位置由原生事件回传并落盘。
+  double? _savedX;
+  double? _savedY;
+
+  @override
+  Future<void> setInitialPosition(double x, double y) async {
+    _savedX = x;
+    _savedY = y;
+  }
 
   @override
   Future<bool> hasPermission() => FlutterOverlayWindow.isPermissionGranted();
@@ -109,7 +123,11 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
           width: WindowSize.matchParent,
           alignment: OverlayAlignment.bottomCenter,
           // 离屏底偏移交给原生窗口 y：窗口只包内容，不在面板下方留透明死区。
-          startPosition: const OverlayPosition(0, kOverlayBottomInset),
+          // 有记住的拖动位置时优先恢复，否则回到底部偏移 96dp。
+          startPosition: OverlayPosition(
+            _savedX ?? 0,
+            _savedY ?? kOverlayBottomInset,
+          ),
           // 未锁定：defaultFlag（本地插件补丁 = FLAG_NOT_FOCUSABLE |
           // FLAG_NOT_TOUCH_MODAL）不抢键盘/按键焦点，窗口内仍可点（展开工具栏），
           // 窗口本身只有歌词条带高，条带外透传；显式 NOT_TOUCH_MODAL 兼容
@@ -216,9 +234,17 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
               action: LyricsToolbarAction.fromId(event['action'] as String?),
             );
           }
+          final x = (event['x'] as num?)?.toDouble();
+          final y = (event['y'] as num?)?.toDouble();
+          // 拖动结束的坐标既交给控制器落盘（跨重启），也立刻更新本进程的
+          // 初始位置缓存——否则「关闭再开启」仍用启动时读到的旧坐标。
+          if (x != null && y != null) {
+            _savedX = x;
+            _savedY = y;
+          }
           return LyricsPlatformEvent(
-            x: (event['x'] as num?)?.toDouble(),
-            y: (event['y'] as num?)?.toDouble(),
+            x: x,
+            y: y,
             width: (event['width'] as num?)?.toDouble(),
           );
         }

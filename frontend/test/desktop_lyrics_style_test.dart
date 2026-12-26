@@ -10,6 +10,8 @@ void main() {
       const s = LyricsStyle();
       expect(s.fontSize, 30);
       expect(s.fontWeight, 400);
+      // 默认底色透明度 60%（原 96% 太重）。
+      expect(s.opacity, closeTo(0.60, 1e-9));
       // 14 → 16 / 14 → 16：接入 4pt 网格（kRadius16 / kSpace16）。
       expect(s.backgroundRadius, 16);
       expect(s.backgroundPadding, 16);

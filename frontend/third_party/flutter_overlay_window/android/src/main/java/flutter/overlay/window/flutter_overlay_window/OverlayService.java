@@ -958,6 +958,22 @@ public class OverlayService extends Service implements View.OnTouchListener {
                         startTrayAnimation(params);
                     }
                 }
+                if (wasDragging && windowManager != null && windowSetup.getMessenger() != null) {
+                    // SelfMusic patch: 拖动结束把窗口坐标回传主引擎落盘，供下次
+                    // showOverlay 的 startPosition 恢复（Android 桌面歌词位置记忆）。
+                    try {
+                        WindowManager.LayoutParams lp =
+                                (WindowManager.LayoutParams) flutterView.getLayoutParams();
+                        Map<String, Object> position = new HashMap<>();
+                        position.put("type", "position");
+                        position.put("x", pxToDp(lp.x));
+                        position.put("y", pxToDp(lp.y));
+                        position.put("width", pxToDp(lp.width));
+                        windowSetup.getMessenger().send(position);
+                    } catch (Exception ignored) {
+                        // 主引擎已退出时忽略。
+                    }
+                }
                 return wasDragging;
         }
         return false;
