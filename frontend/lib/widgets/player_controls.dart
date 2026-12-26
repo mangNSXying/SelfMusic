@@ -162,7 +162,8 @@ class _PlayerSeekState extends State<PlayerSeek> {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<Duration>(
-      stream: widget.player.player.positionStream,
+      // 高频 UI 流：Android 上原生默认 positionStream 对 4 分钟歌曲只有 5Hz。
+      stream: widget.player.positionTickerStream,
       builder: (c, _) {
         // 位置/时长走 provider：断点恢复装载期返回乐观断点值（首帧进度即对），
         // 真实 seek 完成后自动切真实值；StreamBuilder 照常逐 tick 刷新播放进度。

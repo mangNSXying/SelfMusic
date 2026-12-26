@@ -421,6 +421,12 @@ class LyricsPlatformEvent {
   /// 用户在悬浮层双击复位了位置，应清空本地保存的坐标。
   final bool resetPosition;
 
+  /// 悬浮层当前句是否需要横向滚动（仅在变化时上报）。
+  ///
+  /// 整行高亮模式默认忽略纯进度变化以省 CPU；但超长句滚动依赖进度，
+  /// 悬浮层检测到溢出后通过此事件让控制器临时恢复进度帧推送。
+  final bool? scrollActive;
+
   /// 原生产生该事件时的 epoch 微秒（用于和原生日志对齐、计算派发延迟）。
   final int? nativeUs;
 
@@ -432,6 +438,7 @@ class LyricsPlatformEvent {
     this.locked,
     this.action,
     this.resetPosition = false,
+    this.scrollActive,
     this.nativeUs,
   });
 }

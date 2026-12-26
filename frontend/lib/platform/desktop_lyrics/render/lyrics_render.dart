@@ -262,6 +262,9 @@ class LyricsColumnBox {
     required this.karaoke,
     this.clipRect,
     this.charEdges = const [],
+    this.scrollBaseDx,
+    this.scrollOverflow = 0,
+    this.scrollDirection = 1,
   });
 
   /// 主色文字（已唱/整行高亮）。
@@ -292,6 +295,38 @@ class LyricsColumnBox {
   /// 空 = 本栏走线性填充（无字级时间轴，或是译文）。
   /// 长度可能小于文本字数：超长句被省略号截断时，只保留可见那几个字的边界。
   final List<double> charEdges;
+
+  /// 横向滚动几何：progress=0 时的主句 x、可滚动溢出量、随进度偏移方向。
+  ///
+  /// [mainOffset] 本身是按 build 时的 `lineProgress` 算好的；有了这三个值，
+  /// 绘制层可以只改进度重建一份轻量 column（复用全部 TextPainter），
+  /// 不必每帧重新排版。`scrollOverflow == 0` 表示该栏不滚动。
+  final double? scrollBaseDx;
+  final double scrollOverflow;
+  final double scrollDirection;
+
+  bool get scrollable => scrollOverflow > 0.01;
+
+  /// 按新的滚动进度平移主句；不滚动时原样返回，不复制对象。
+  LyricsColumnBox withScrollProgress(double progress) {
+    if (!scrollable) return this;
+    final dx = (scrollBaseDx ?? mainOffset.dx) +
+        scrollDirection * scrollOverflow * progress.clamp(0.0, 1.0);
+    return LyricsColumnBox(
+      main: main,
+      mainDim: mainDim,
+      mainOffset: Offset(dx, mainOffset.dy),
+      sub: sub,
+      subDim: subDim,
+      subOffset: subOffset,
+      karaoke: karaoke,
+      clipRect: clipRect,
+      charEdges: charEdges,
+      scrollBaseDx: scrollBaseDx,
+      scrollOverflow: scrollOverflow,
+      scrollDirection: scrollDirection,
+    );
+  }
 
   double get height => main.height + (sub == null ? 0 : sub!.height);
 }
@@ -465,6 +500,32 @@ class LyricsLayout {
   double get width => size.width;
   double get height => size.height;
 
+  /// 当前布局里是否存在需要横向滚动的栏（仅真实 Canvas 平台会置位）。
+  bool get hasScrollOverflow => columns.any((c) => c.scrollable);
+
+  /// 按新的滚动进度生成轻量绘制布局：复用全部已排版 TextPainter，
+  /// 只平移可滚动栏的主句与线性填充进度，不重新做任何文字排版。
+  LyricsLayout withScrollProgress(double progress) {
+    if (!hasScrollOverflow) return this;
+    final p = progress.clamp(0.0, 1.0);
+    return LyricsLayout(
+      size: size,
+      background: background,
+      backgroundRadius: backgroundRadius,
+      backgroundColor: backgroundColor,
+      columns: [for (final c in columns) c.withScrollProgress(p)],
+      buttons: buttons,
+      progress: p,
+      charProgress: charProgress,
+      strokeColor: strokeColor,
+      strokeWidth: strokeWidth,
+      semanticLabel: semanticLabel,
+      caughtBands: caughtBands,
+      toolbarVisible: toolbarVisible,
+      positionMenuOpen: positionMenuOpen,
+    );
+  }
+
   /// 工具栏按钮命中矩形。
   ///
   /// 即使工具栏当前不绘制也会给出（见 [toolbarVisible]）：桌面端需要用这些
@@ -621,8 +682,10 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     //
     // 这就是「播放并滚动」的语义：进度即滚动位置，不需要独立动画状态。
     final overflow = scrollable ? math.max(main.width - colW, 0.0) : 0.0;
-    final scroll = overflow * spec.lineProgress.clamp(0.0, 1.0);
-    final mainX = alignLeft ? colX - scroll : colX + colW - main.width + scroll;
+    final progress = spec.lineProgress.clamp(0.0, 1.0);
+    final baseX = alignLeft ? colX : colX + colW - main.width;
+    final direction = alignLeft ? -1.0 : 1.0;
+    final mainX = baseX + direction * overflow * progress;
     final mainY = contentTop + (contentH - columnHeight(main, sub)) / 2;
     columns.add(LyricsColumnBox(
       main: main,
@@ -642,6 +705,9 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
           ? Rect.fromLTWH(colX, mainY - 2, colW, main.height + 4)
           : null,
       charEdges: charEdges,
+      scrollBaseDx: baseX,
+      scrollOverflow: overflow,
+      scrollDirection: direction,
     ));
   }
 
@@ -675,8 +741,9 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     // 超长时同样按进度横向滚动：居中排版下滚动偏移范围是
     // `main.width - areaW`，唱到 0% 露出开头、100% 露出末尾。
     final overflow = allowOverflow ? math.max(curMain.width - areaW, 0.0) : 0.0;
-    final scroll = overflow * spec.lineProgress.clamp(0.0, 1.0);
-    final mainX = kLyricsPaddingH + (areaW - curMain.width) / 2 + scroll;
+    final progress = spec.lineProgress.clamp(0.0, 1.0);
+    final baseX = kLyricsPaddingH + (areaW - curMain.width) / 2;
+    final mainX = baseX + overflow * progress;
     // 单句居中必须按「主句 + 译文」整栏高度居中，不能只看主句：否则带译文
     // 时整栏会向下溢出 contentH，译文底边贴到面板边缘、底边距消失。
     final mainY = contentTop + (contentH - columnHeight(curMain, curSub)) / 2;
@@ -697,6 +764,9 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
           ? Rect.fromLTWH(kLyricsPaddingH, mainY - 2, areaW, curMain.height + 4)
           : null,
       charEdges: curCharEdges,
+      scrollBaseDx: baseX,
+      scrollOverflow: overflow,
+      scrollDirection: 1,
     ));
   }
 

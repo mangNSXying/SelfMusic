@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 
 import 'lyrics_style.dart';
@@ -45,9 +47,21 @@ class _OverlayLyrics extends StatefulWidget {
   State<_OverlayLyrics> createState() => _OverlayLyricsState();
 }
 
-class _OverlayLyricsState extends State<_OverlayLyrics> {
+class _OverlayLyricsState extends State<_OverlayLyrics>
+    with SingleTickerProviderStateMixin {
   StreamSubscription<dynamic>? _sub;
   Timer? _hideTimer;
+
+  /// 本地 60fps 滚动 Ticker：只驱动一个进度 ValueNotifier，不触发 build/排版。
+  late final Ticker _scrollTicker;
+  final ValueNotifier<double> _displayProgress = ValueNotifier<double>(0);
+  bool _layoutScrollable = false;
+  bool _reportedScrollActive = false;
+  bool _scrollReportPending = true;
+  double _targetProgress = 0;
+  double _targetRate = 0; // 进度/秒，由相邻目标帧估算
+  DateTime _targetAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Duration _lastTick = Duration.zero;
 
   String _current = '';
   String? _translation;
@@ -80,8 +94,21 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
   @override
   void initState() {
     super.initState();
+    _scrollTicker = createTicker(_onScrollTick);
     _sub = FlutterOverlayWindow.overlayListener.listen((event) {
       if (event is! Map) return;
+      if (event['type'] == 'frame') {
+        final text = (event['current'] as String?) ?? '';
+        final sameLine = text == _current;
+        final playing = (event['playing'] as bool?) ?? _playing;
+        final target =
+            ((event['lineProgress'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
+        _updateScrollTarget(
+          target: target,
+          sameLine: sameLine && playing,
+          playing: playing,
+        );
+      }
       setState(() {
         if (event['type'] == 'frame') {
           _current = (event['current'] as String?) ?? '';
@@ -100,6 +127,95 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
         }
       });
     });
+  }
+
+  /// 主引擎帧到达：更新滚动目标并估算真实进度速率。
+  ///
+  /// 主引擎仍约 30fps 推帧；相邻目标帧之间估算出 rate，本地 Ticker 用
+  /// 「目标 + rate × 经过时间」外推，得到连续的 60fps 显示进度。
+  void _updateScrollTarget({
+    required double target,
+    required bool sameLine,
+    required bool playing,
+  }) {
+    final now = DateTime.now();
+    if (!playing) {
+      _targetProgress = target;
+      _targetRate = 0;
+      _targetAt = now;
+      _snapDisplayProgress(target);
+      return;
+    }
+    final delta = target - _targetProgress;
+    final dtMs = now.difference(_targetAt).inMicroseconds / 1000.0;
+    // 切句 / 明显回跳 / 大幅跳转（seek）：直接对齐，不从旧位置滑过来。
+    final snap = !sameLine || delta < -0.02 || delta > 0.12;
+    if (snap) {
+      _targetRate = 0;
+      _snapDisplayProgress(target);
+    } else if (dtMs >= 8 && dtMs <= 500 && delta >= 0) {
+      final instant = delta / (dtMs / 1000.0);
+      _targetRate =
+          _targetRate == 0 ? instant : _targetRate * 0.65 + instant * 0.35;
+    }
+    _targetProgress = target;
+    _targetAt = now;
+    if (!_scrollTicker.isActive) {
+      _displayProgress.value = target;
+    }
+  }
+
+  void _snapDisplayProgress(double value) {
+    if ((_displayProgress.value - value).abs() > 0.00001) {
+      _displayProgress.value = value;
+    }
+  }
+
+  void _onScrollTick(Duration elapsed) {
+    final dtUs = _lastTick == Duration.zero
+        ? 16000
+        : (elapsed - _lastTick).inMicroseconds;
+    _lastTick = elapsed;
+    if (!_playing || !_layoutScrollable || _pausedHidden) return;
+    final sinceTarget =
+        DateTime.now().difference(_targetAt).inMicroseconds / 1000000.0;
+    final desired = (_targetProgress + _targetRate * math.max(0, sinceTarget))
+        .clamp(0.0, 1.0);
+    final dt = (dtUs / 1000000.0).clamp(0.0, 0.05);
+    // 轻量平滑：目标帧之间按速率线性外推，新目标到达时的小抖动被低通掉。
+    final alpha = 1 - math.exp(-dt / 0.035);
+    final current = _displayProgress.value;
+    var next = current + (desired - current) * alpha;
+    if ((next - desired).abs() < 0.0004) next = desired;
+    if ((next - current).abs() > 0.00001) {
+      _displayProgress.value = next.clamp(0.0, 1.0);
+    }
+  }
+
+  /// 根据当前布局/播放态启停 Ticker，并在溢出状态变化时通知主引擎。
+  void _syncScrollRuntime() {
+    if (!mounted) return;
+    if (_scrollReportPending || _layoutScrollable != _reportedScrollActive) {
+      _reportedScrollActive = _layoutScrollable;
+      _scrollReportPending = false;
+      unawaited(FlutterOverlayWindow.shareData({
+        'type': 'scroll',
+        'active': _reportedScrollActive,
+      }).catchError((_) => null));
+      if (!_reportedScrollActive) _snapDisplayProgress(_targetProgress);
+    }
+    final shouldRun =
+        _layoutScrollable && _playing && !_pausedHidden && !_locked;
+    if (shouldRun) {
+      if (!_scrollTicker.isActive) {
+        _lastTick = Duration.zero;
+        _scrollTicker.start();
+      }
+    } else {
+      if (_scrollTicker.isActive) _scrollTicker.stop();
+      _lastTick = Duration.zero;
+      if (!_playing) _snapDisplayProgress(_targetProgress);
+    }
   }
 
   /// 主引擎传过来的字体家族名（独立引擎不共享主引擎的字体设置）。
@@ -132,7 +248,11 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
     final paused = event['pausedHidden'] as bool?;
     if (paused != null) {
       _pausedHidden = paused;
-      if (paused) _toolbarVisible = false;
+      if (paused) {
+        _toolbarVisible = false;
+        if (_scrollTicker.isActive) _scrollTicker.stop();
+        _lastTick = Duration.zero;
+      }
     }
     _locked = (event['locked'] as bool?) ?? _locked;
     // 锁定 = 整窗不接收触摸（插件只有整窗级 FLAG_NOT_TOUCHABLE），
@@ -169,6 +289,8 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
   void dispose() {
     _hideTimer?.cancel();
     _heightRetryTimer?.cancel();
+    _scrollTicker.dispose();
+    _displayProgress.dispose();
     _sub?.cancel();
     super.dispose();
   }
@@ -206,6 +328,8 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
     _heightRetryCount = 0;
     _heightRetryTimer?.cancel();
     _heightRetryTimer = null;
+    // 新会话必须重新向主引擎报告一次滚动状态（引擎缓存，不能只靠变化）。
+    _scrollReportPending = true;
   }
 
   /// 把当前锁定态同步到原生窗口 flag（交互 / 完全穿透）。
@@ -364,9 +488,12 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
       width: width,
     );
 
-    // 布局算完才知道窗口该多高：放到帧末上报，避免在 build 里做副作用。
+    _layoutScrollable = layout.hasScrollOverflow;
+    // 布局算完才知道窗口该多高、是否需要滚动 Ticker：放到帧末处理。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _reportWindowHeight(layout.height);
+      if (!mounted) return;
+      _reportWindowHeight(layout.height);
+      _syncScrollRuntime();
     });
 
     return Align(
@@ -391,7 +518,7 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
           },
           child: CustomPaint(
             size: Size(width, layout.height),
-            painter: _OverlayPainter(layout),
+            painter: _OverlayPainter(layout, _displayProgress),
           ),
         ),
       ),
@@ -400,14 +527,22 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
 }
 
 class _OverlayPainter extends CustomPainter {
-  _OverlayPainter(this.layout);
+  _OverlayPainter(this.layout, this.displayProgress)
+      : super(repaint: displayProgress);
 
   final LyricsLayout layout;
 
+  /// 本地 Ticker 驱动的 60fps 显示进度；变化时只触发重绘，不触发 build。
+  final ValueNotifier<double> displayProgress;
+
   @override
-  void paint(Canvas canvas, Size size) => paintLyricsLayout(canvas, layout);
+  void paint(Canvas canvas, Size size) {
+    // 复用 layout 里已排版的 TextPainter，只按显示进度平移可滚动栏。
+    paintLyricsLayout(canvas, layout.withScrollProgress(displayProgress.value));
+  }
 
   @override
   bool shouldRepaint(covariant _OverlayPainter oldDelegate) =>
-      oldDelegate.layout != layout;
+      oldDelegate.layout != layout ||
+      oldDelegate.displayProgress != displayProgress;
 }

@@ -640,8 +640,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (!alive() || _shuttingDown || _disposed) {
         return (url: null, permanent: false, error: res.error);
       }
-      perfLog('mediaProxy.retry',
-          'kind=${cfg['kind']} key=${cfg['sourceKey']}');
+      perfLog(
+          'mediaProxy.retry', 'kind=${cfg['kind']} key=${cfg['sourceKey']}');
       await client.restart();
       if (!alive() || _shuttingDown || _disposed) {
         return (url: null, permanent: false, error: res.error);
@@ -803,12 +803,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Timer? _sleepTick;
   SleepTimerKind? _sleepKind;
-  DateTime? _sleepUntil;          // 指定时间：目标时刻（可含次日）
-  DateTime? _sleepDeadline;       // 指定时长：倒计时截止时刻
-  int _sleepCountLeft = 0;        // 指定曲数：剩余曲目数
+  DateTime? _sleepUntil; // 指定时间：目标时刻（可含次日）
+  DateTime? _sleepDeadline; // 指定时长：倒计时截止时刻
+  int _sleepCountLeft = 0; // 指定曲数：剩余曲目数
   bool _sleepPlayThrough = false; // 播放完最后的曲目（到点不中断当前曲）
   bool _sleepPendingStop = false; // play-through 已触发，等当前曲放完暂停
-  bool _sleepExitApp = false;     // 到时退出软件（落盘断点后结束进程，不驻留后台）
+  bool _sleepExitApp = false; // 到时退出软件（落盘断点后结束进程，不驻留后台）
 
   bool get sleepTimerActive => _sleepKind != null;
 
@@ -829,9 +829,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 倒计时剩余分钟（指定时长模式，随秒跳变取整）。
   int get sleepMinutes {
     if (_sleepKind == SleepTimerKind.duration && _sleepDeadline != null) {
-      final rem = _sleepDeadline!
-          .difference(DateTime.now())
-          .inMilliseconds;
+      final rem = _sleepDeadline!.difference(DateTime.now()).inMilliseconds;
       return rem <= 0 ? 0 : (rem / 60000).ceil();
     }
     return 0;
@@ -966,7 +964,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 到期执行：play-through 时等当前曲放完；否则立即停止（按开关退出/暂停）。
   Future<void> _stopForSleep({required bool atBoundary}) async {
-    if (player.playing && _sleepPlayThrough && !atBoundary && !_sleepPendingStop) {
+    if (player.playing &&
+        _sleepPlayThrough &&
+        !atBoundary &&
+        !_sleepPendingStop) {
       _sleepPendingStop = true;
       _sleepTick?.cancel();
       notifyListeners();
@@ -1080,10 +1081,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 本仓库支持的全部平台（Android/鸿蒙/Windows/Linux）都支持。
   static bool get _nativeRequestHeadersSupported =>
       !kIsWeb &&
-      (Platform.isAndroid ||
-          isOhos ||
-          Platform.isWindows ||
-          Platform.isLinux);
+      (Platform.isAndroid || isOhos || Platform.isWindows || Platform.isLinux);
 
   /// 播放器已存在、但构造时读到的音频焦点与当前设置不一致时重建。
   /// 正常路径下 [player] 延迟构造已保证一致，这里兜住「设置晚于首次使用注入」
@@ -1651,8 +1649,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// credentials：源级凭据失效 —— 冻结在当前曲并明确提示，绝不跳歌。
-  Future<void> _recoverCredentials(
-      Song song, Object error, Duration at,
+  Future<void> _recoverCredentials(Song song, Object error, Duration at,
       {required bool allowSkip}) async {
     if (_shuttingDown || _disposed) return;
     if (await _tryEnterCacheFallback(song, at, reason: '源凭据失效')) return;
@@ -1845,8 +1842,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     String? path;
     try {
-      path = await src.userCachedFilePath(song) ??
-          await src.cachedFilePath(song);
+      path =
+          await src.userCachedFilePath(song) ?? await src.cachedFilePath(song);
     } catch (_) {}
     if (path == null) return false;
     try {
@@ -2225,8 +2222,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 测试入口：并行探测全部候选线路（诊断）。
   @visibleForTesting
-  Future<List<LineProbeResult>> debugDiagnoseLines(Song s) =>
-      _diagnoseLines(s);
+  Future<List<LineProbeResult>> debugDiagnoseLines(Song s) => _diagnoseLines(s);
 
   /// 测试入口：当前是否处于缓存兜底播放。
   @visibleForTesting
@@ -2345,8 +2341,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 测试：播放器构造时套用的音频焦点开关（未构造时为 null）。
   @visibleForTesting
-  bool? get debugBuiltAudioFocus =>
-      _player == null ? null : _builtAudioFocus;
+  bool? get debugBuiltAudioFocus => _player == null ? null : _builtAudioFocus;
 
   /// 应用音频焦点设置（通话等抢占时是否暂停/恢复）：重建播放器并恢复当前曲目。
   /// 均衡器/淡入淡出不走这里。
@@ -2422,8 +2417,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       // 保位置：把绝对位置当作转码偏移透给装载（命中变体则本地 seek，
       // 命中转码流则服务端 start_sec；直连/字节流装载后仍需原生 seek）。
-      final route = _playTraffic?.root.child('routeChange', trigger: TrafficTrigger.user) ??
-          TrafficContext.root('routeChange', songKey: cur.uid, trigger: TrafficTrigger.user);
+      final route = _playTraffic?.root
+              .child('routeChange', trigger: TrafficTrigger.user) ??
+          TrafficContext.root('routeChange',
+              songKey: cur.uid, trigger: TrafficTrigger.user);
       final r = await route.run(() => _playDirectTracked(cur, fresh,
           alive: alive, token: token, startSec: pos.inMilliseconds / 1000.0));
       if (!alive()) return false;
@@ -2541,8 +2538,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   bool get _fadeOn => _appSettings?.fadeEnabled ?? false;
 
-  Duration get _fadeDuration => Duration(
-      milliseconds: _appSettings?.fadeDurationMs ?? 1000);
+  Duration get _fadeDuration =>
+      Duration(milliseconds: _appSettings?.fadeDurationMs ?? 1000);
 
   /// 平台音量调用：异常一律静默（headless 测试环境的 MissingPluginException、
   /// 播放器重建后的迟到写等），渐变状态机不因平台侧失败而中断。
@@ -3096,6 +3093,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 复本行都会亮）。[_idx] 恒被钳在队内；空队时为 0（调用方自行判空）。
   int get currentIndex => _idx;
   bool get hasCurrent => _current != null;
+
   /// 展示用当前位置：断点恢复的乐观值（[_restorePositionMs]）在装载/seek 完成前
   /// 优先——首帧进度条即停在上次位置；之后与真实播放器位置一致。
   /// 归属校验：中途切到别的歌（恢复装载期用户点播/切歌）时自动失效，不用
@@ -3103,9 +3101,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Duration get position {
     final r = _restorePositionMs;
     final c = _current;
-    if (r != null &&
-        c != null &&
-        _restorePositionKey == _positionKeyOf(c)) {
+    if (r != null && c != null && _restorePositionKey == _positionKeyOf(c)) {
       return Duration(milliseconds: r);
     }
     // 未确认的 seek 目标优先于播放器插值：重载期间原生会先报 0，若直接用
@@ -3134,6 +3130,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final sec = _current?.duration;
     return sec == null ? null : Duration(seconds: sec);
   }
+
   /// 界面/目标播放态：淡出暂停进行中（pending-pause，[_fadingPause]）时提前
   /// 翻转为 false——播放/暂停按钮点击后一帧内响应目标意图，不等音频淡出完成；
   /// 启动恢复等待期返回 [_restoreResumeTarget]（连点后的待应用目标态）；
@@ -3147,13 +3144,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (restoreTarget != null) return restoreTarget;
     return player.playing;
   }
+
   PlayMode get mode => _mode;
 
   /// 随机播放模式是否启用加权随机（默认开）。
   /// 关闭后为普通随机：池 = 完整基座 - 深层列表已播身份 - 当前曲，
   /// 按深层列表容量自然换轮（不放回抽取）。
-  bool get weightedRandomEnabled =>
-      _appSettings?.weightedRandomEnabled ?? true;
+  bool get weightedRandomEnabled => _appSettings?.weightedRandomEnabled ?? true;
 
   /// 是否为当前播放曲（按 sourceKey + sourceRef，避免多源 id 碰撞）。
   bool isCurrent(Song s) {
@@ -3249,7 +3246,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 起播一批新歌 = 换上下文：旧的「下一首播放」暂存项不再有意义。
     _nextUp = null;
     final key = contextKey ??
-        (playlistUuid != null ? PlayerProvider.anchorForPlaylist(playlistUuid) : null);
+        (playlistUuid != null
+            ? PlayerProvider.anchorForPlaylist(playlistUuid)
+            : null);
 
     if (resetAnchor) {
       // 「重播」：目标歌单的旧现场作废；切到别的歌单时先把当前现场存起来。
@@ -3288,7 +3287,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
-    if (switchAnchor && _anchorKey != null && key != null && key != _anchorKey) {
+    if (switchAnchor &&
+        _anchorKey != null &&
+        key != null &&
+        key != _anchorKey) {
       // 「播放」切到另一个歌单：恢复目标歌单自己的深层历史与现场。
       await _switchAnchorAndPlay(
         key,
@@ -3497,8 +3499,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   ///
   /// 被点的曲本身不可用时，优先落到它后面的第一首可播曲，其次前一首；
   /// 全空则返回空列表（调用方直接不起播）。
-  ({List<Song> songs, int index}) _playableQueue(
-      List<Song> songs, int index) {
+  ({List<Song> songs, int index}) _playableQueue(List<Song> songs, int index) {
     final idx = _index;
     if (idx == null || songs.isEmpty) {
       return (
@@ -3645,23 +3646,40 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       (true, true) => ('play', TrafficTrigger.user),
       (true, false) => ('advance', TrafficTrigger.automatic),
     };
-    final traffic = (fromRecovery || preserveManual) && previous?.songKey == s.uid
-        ? previous!.root.child('reload', purpose: TrafficPurpose.playback)
-        : TrafficContext.root(action, trigger: trigger,
-            songKey: s.uid, purpose: TrafficPurpose.playback);
+    final traffic =
+        (fromRecovery || preserveManual) && previous?.songKey == s.uid
+            ? previous!.root.child('reload', purpose: TrafficPurpose.playback)
+            : TrafficContext.root(action,
+                trigger: trigger,
+                songKey: s.uid,
+                purpose: TrafficPurpose.playback);
     _playTraffic = traffic;
-    return traffic.run(() => _loadTrack(s, source: source, play: play,
-        fromPlaylist: fromPlaylist, autoAdvanceOnFailure: autoAdvanceOnFailure,
-        manual: manual, preserveManual: preserveManual, emitBreakpoint: emitBreakpoint,
-        silentErrorToast: silentErrorToast, preloadOnly: preloadOnly,
-        fromRecovery: fromRecovery, startAt: startAt));
+    return traffic.run(() => _loadTrack(s,
+        source: source,
+        play: play,
+        fromPlaylist: fromPlaylist,
+        autoAdvanceOnFailure: autoAdvanceOnFailure,
+        manual: manual,
+        preserveManual: preserveManual,
+        emitBreakpoint: emitBreakpoint,
+        silentErrorToast: silentErrorToast,
+        preloadOnly: preloadOnly,
+        fromRecovery: fromRecovery,
+        startAt: startAt));
   }
 
-  Future<bool> _loadTrack(Song s, {required MusicSource? source, required bool play,
-      required bool fromPlaylist, required bool autoAdvanceOnFailure,
-      required bool manual, required bool preserveManual, required bool emitBreakpoint,
-      required bool silentErrorToast, required bool preloadOnly,
-      required bool fromRecovery, required Duration? startAt}) async {
+  Future<bool> _loadTrack(Song s,
+      {required MusicSource? source,
+      required bool play,
+      required bool fromPlaylist,
+      required bool autoAdvanceOnFailure,
+      required bool manual,
+      required bool preserveManual,
+      required bool emitBreakpoint,
+      required bool silentErrorToast,
+      required bool preloadOnly,
+      required bool fromRecovery,
+      required Duration? startAt}) async {
     // 连按切歌 guard：每次 _play 领一个单调令牌，后续 await 间隙若令牌过期
     //（更新的切歌已接管），静默丢弃，不报错、不覆盖、不触发副作用。
     // 解决了快速 next/prev 时旧 setUrl 的 connection abort / source error  toast 刷屏。
@@ -3859,8 +3877,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         // 走直连任务队列：它必须抢在「下一首预载」和全库后台补读前面——
         // 界面上正显示着的那一行的标题/封面，比什么都急。
         final enrichSrc = _curSource ?? src;
-        final meta = TrafficContext.current!.child('currentMeta', purpose: TrafficPurpose.metadata);
-        Future<void> enrichCurrent() => meta.run(() => _enrichLazily(cur, enrichSrc));
+        final meta = TrafficContext.current!
+            .child('currentMeta', purpose: TrafficPurpose.metadata);
+        Future<void> enrichCurrent() =>
+            meta.run(() => _enrichLazily(cur, enrichSrc));
         final submitMeta = _submitCurrentMeta;
         if (submitMeta != null) {
           submitMeta(cur.uid, enrichCurrent);
@@ -4036,9 +4056,16 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             }
           } else {
             // 重试轮跳过转码（首轮已试过，见 _loadOnce.skipTranscode）。
-            final parent = TrafficContext.current ?? TrafficContext.root('play', songKey: s.uid);
-            final attempt = parent.child(i > 0 ? 'retry' : c > 0 ? 'fallback' : 'load',
-                trigger: i > 0 || c > 0 ? TrafficTrigger.automatic : parent.trigger,
+            final parent = TrafficContext.current ??
+                TrafficContext.root('play', songKey: s.uid);
+            final attempt = parent.child(
+                i > 0
+                    ? 'retry'
+                    : c > 0
+                        ? 'fallback'
+                        : 'load',
+                trigger:
+                    i > 0 || c > 0 ? TrafficTrigger.automatic : parent.trigger,
                 purpose: TrafficPurpose.playback);
             await attempt.run(() => _loadOnce(s, cand,
                 alive: alive,
@@ -4092,7 +4119,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (!alive() || _shuttingDown) return done(cand, line, c);
       if (!isLast) {
-        debugPrint('[play] 线路${c == 0 ? '主源' : '备用$c'}失败，试下一线路《${s.title}》: $last');
+        debugPrint(
+            '[play] 线路${c == 0 ? '主源' : '备用$c'}失败，试下一线路《${s.title}》: $last');
       }
     }
     throw last ?? StateError('装载失败');
@@ -4136,8 +4164,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final String format = q.codec;
       final String loudnorm = settings.transcodeLoudnorm;
       final String? turl = api.transcodeStreamUrl(originUrl, bitrate,
-              format: format, loudnorm: loudnorm, startSec: startSec)
-          as String?;
+          format: format, loudnorm: loudnorm, startSec: startSec) as String?;
       if (turl == null) return false;
       final headers = <String, String>{};
       try {
@@ -4169,8 +4196,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _liveTranscode = true;
       // 原生播放器直接连接后端，Dart 不可见其接收字节。保留未知计量次数。
       TrafficStats.instance.add(TrafficScene.stream, 0,
-          sourceKey: 'server', songKey: s.uid, route: TrafficRoute.transcode,
-          measurement: TrafficMeasurement.unknown, status: TrafficStatus.unknown);
+          sourceKey: 'server',
+          songKey: s.uid,
+          route: TrafficRoute.transcode,
+          measurement: TrafficMeasurement.unknown,
+          status: TrafficStatus.unknown);
       _transcodeStartSec = startSec;
       return true;
     } catch (e) {
@@ -4243,8 +4273,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           if (startSec > 0) {
             // 保位置重载命中变体：本地文件直接 seek，无需流式。
             try {
-              await player.seek(
-                  Duration(milliseconds: (startSec * 1000).round()));
+              await player
+                  .seek(Duration(milliseconds: (startSec * 1000).round()));
             } catch (_) {}
           }
           return;
@@ -4326,9 +4356,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _ensureLoadAlive(alive);
       // WebDAV 原生直连：字节由原生播放器直接向源站请求，Dart 无法观测；
       // 按歌曲文件大小估算一次（仅此场景使用估算值）。
-      TrafficStats.instance.add(TrafficScene.stream, s.fileSize > 0 ? s.fileSize : 0,
-          measurement: s.fileSize > 0 ? TrafficMeasurement.estimated : TrafficMeasurement.unknown,
-          status: TrafficStatus.unknown, sourceKey: src.key, songKey: s.uid);
+      TrafficStats.instance.add(
+          TrafficScene.stream, s.fileSize > 0 ? s.fileSize : 0,
+          measurement: s.fileSize > 0
+              ? TrafficMeasurement.estimated
+              : TrafficMeasurement.unknown,
+          status: TrafficStatus.unknown,
+          sourceKey: src.key,
+          songKey: s.uid);
       return;
     }
     if (kMediaProxyEnabled) {
@@ -4339,8 +4374,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         perfLog('mediaProxy.configFail', 'kind=${src.kind} e=$e');
       }
       if (cfg == null && src is MediaProxySource) {
-        perfLog('mediaProxy.configUnavailable',
-            'kind=${src.kind} key=${src.key}');
+        perfLog(
+            'mediaProxy.configUnavailable', 'kind=${src.kind} key=${src.key}');
       }
       if (cfg != null) {
         perfLog('mediaProxy.pick',
@@ -4358,9 +4393,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             _ensureLoadAlive(alive);
             return;
           } catch (e) {
-            if (!alive() ||
-                _shuttingDown ||
-                e is PlayerInterruptedException) {
+            if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
               rethrow;
             }
             perfLog('mediaProxy.loadFail',
@@ -4389,8 +4422,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     debugPrint('[play] ${src.kind} 自建字节流: ${s.title}');
     _ensureLoadAlive(alive);
-    await player.setAudioSource(
-        DirectAudioSource(source: src, song: s, tag: tag));
+    await player
+        .setAudioSource(DirectAudioSource(source: src, song: s, tag: tag));
     _ensureLoadAlive(alive);
   }
 
@@ -4457,8 +4490,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       await enrichSongMeta(idx, src, s);
       final updated = idx.songByRef(s.sourceKey, s.sourceRef);
       if (updated != null) {
-        final coverChanged =
-            coverStampOf(updated.coverPath) != coverBefore;
+        final coverChanged = coverStampOf(updated.coverPath) != coverBefore;
         final changed = updated.title != s.title ||
             updated.artist != s.artist ||
             updated.albumName != s.albumName ||
@@ -4542,10 +4574,35 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 不能直接读底层播放器。
   Duration _lastLyricPos = Duration.zero;
 
+  /// UI 高频位置流缓存（按播放器实例失效）。
+  ///
+  /// just_audio 默认 `positionStream` 的周期 = 时长/800，夹在 16~200ms；
+  /// 4 分钟歌曲就是 200ms（5Hz），Android ExoPlayer 的 playbackEvent 又
+  /// 不附带高频位置事件，导致歌词页逐字/进度条/悬浮歌词目标进度全部发顿。
+  /// Windows(mpv)/鸿蒙(AVPlayer) 后端自身事件更密，所以只有 Android 明显。
+  AudioPlayer? _uiPositionPlayer;
+  Stream<Duration>? _uiPositionStreamCache;
+
+  Stream<Duration> _uiPositionStream(AudioPlayer p) {
+    if (!Platform.isAndroid) return p.positionStream;
+    if (!identical(_uiPositionPlayer, p)) {
+      _uiPositionPlayer = p;
+      _uiPositionStreamCache = p.createPositionStream(
+        steps: 800,
+        minPeriod: const Duration(milliseconds: 16),
+        maxPeriod: const Duration(milliseconds: 16),
+      );
+    }
+    return _uiPositionStreamCache!;
+  }
+
+  /// 供进度条等纯 UI 使用的高频位置流（Android 约 60Hz，其它端沿用原流）。
+  Stream<Duration> get positionTickerStream => _uiPositionStream(player);
+
   /// 歌词页位置流（生产走 [player]，懒构造不额外建播放器）。
   /// 直播转码态叠加服务端偏移（歌词按绝对时间轴对齐）。
   Stream<Duration> get lyricPositionStream {
-    final base = lyricsPositionOverride ?? player.positionStream;
+    final base = lyricsPositionOverride ?? _uiPositionStream(player);
     return base.map((p) {
       final s = _transcodeStartSec;
       final out = (_liveTranscode && s > 0)
@@ -4572,7 +4629,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 测试注入逐字数据（生产走 `song_lyrics.tokens`）。
   @visibleForTesting
-  Future<void> debugApplyTokens(String? enhanced) async => _applyTokens(enhanced);
+  Future<void> debugApplyTokens(String? enhanced) async =>
+      _applyTokens(enhanced);
 
   static String _songKey(Song s) => s.uid;
 
@@ -4713,11 +4771,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           fileSize: 0,
           format: 'lrc',
         );
-        final opened =
-            await src.open(probe,
-                range: const IntRange(0, 512 * 1024),
-                scene: TrafficScene.lyric,
-                songKey: s.uid);
+        final opened = await src.open(probe,
+            range: const IntRange(0, 512 * 1024),
+            scene: TrafficScene.lyric,
+            songKey: s.uid);
         final bytes = <int>[];
         var hitCap = false;
         await for (final chunk in opened.stream) {
@@ -4867,8 +4924,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       var landed = (_idx + 1) % _queue.length;
       final cur = _current;
       if (cur != null) {
-        landed = skipSeamDupIndex(landed, _deepList?.length ?? 0, _queue,
-                cur, _same,
+        landed = skipSeamDupIndex(
+                landed, _deepList?.length ?? 0, _queue, cur, _same,
                 anchored: _fusedBase != null && _deepList != null) %
             _queue.length;
       }
@@ -4889,8 +4946,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     var landed = _idx + 1;
     final curSeq = _current;
     if (curSeq != null) {
-      landed = skipSeamDupIndex(landed, _deepList?.length ?? 0, _queue,
-          curSeq, _same,
+      landed = skipSeamDupIndex(
+          landed, _deepList?.length ?? 0, _queue, curSeq, _same,
           anchored: _fusedBase != null && _deepList != null);
     }
     landed = _skipForeignLocalForward(landed, wrap: false);
@@ -5042,8 +5099,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _nextUp = null;
     }
     if (_mode == PlayMode.weighted) {
-      await _playRandom(
-          autoAdvanceOnFailure: autoAdvanceOnFailure, play: play);
+      await _playRandom(autoAdvanceOnFailure: autoAdvanceOnFailure, play: play);
       return;
     }
     if (_mode == PlayMode.loopList) {
@@ -5052,8 +5108,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final prev = _current;
       var landed = (_idx + 1) % _queue.length;
       if (prev != null) {
-        landed = skipSeamDupIndex(landed, _deepList?.length ?? 0, _queue,
-                prev, _same,
+        landed = skipSeamDupIndex(
+                landed, _deepList?.length ?? 0, _queue, prev, _same,
                 anchored: _fusedBase != null && _deepList != null) %
             _queue.length;
       }
@@ -5074,8 +5130,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     var landed = _idx + 1;
     final prevSeq = _current;
     if (prevSeq != null) {
-      landed = skipSeamDupIndex(landed, _deepList?.length ?? 0, _queue,
-          prevSeq, _same,
+      landed = skipSeamDupIndex(
+          landed, _deepList?.length ?? 0, _queue, prevSeq, _same,
           anchored: _fusedBase != null && _deepList != null);
     }
     landed = _skipForeignLocalForward(landed, wrap: false);
@@ -5229,8 +5285,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 普通随机不需要额外落账：实际播放成功后 [_trackDeepList] 会把本曲
     // 推入深层列表，池 = 基座 - 深层列表自然前移；深层满容量时自动换轮。
     // 定位优先深层尾（同 [_rebuildFusedQueue]；播后重建还会再纠一次）。
-    final i = locateCurrentIndex(
-        _queue, _deepList?.length ?? 0, picked, _same);
+    final i = locateCurrentIndex(_queue, _deepList?.length ?? 0, picked, _same);
     _idx = i < 0 ? 0 : i;
     await _play(picked,
         source: _curSource,
@@ -5239,7 +5294,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 按当前随机算法抽一首。
-  Song? _pickRandom() => weightedRandomEnabled ? _pickWeighted() : _pickShuffle();
+  Song? _pickRandom() =>
+      weightedRandomEnabled ? _pickWeighted() : _pickShuffle();
 
   /// 按权重随机抽一首（排除当前曲；只剩当前曲时允许重播）。
   Song? _pickWeighted() {
@@ -5333,8 +5389,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 规则2 窗口 = 列表长度 × 设置比例（默认 20%；比例 0=关闭规则2）；
     // 冷却集合 = 深层列表（持久化播放历史）末尾 window 条，直接从候选池剔除
     // （窗口覆盖整表时保留全量，交由规则1 兜底）。
-    final cooldown = _appSettings?.weightedDrawCooldown ??
-        WeightedDrawCooldown.normal;
+    final cooldown =
+        _appSettings?.weightedDrawCooldown ?? WeightedDrawCooldown.normal;
     final ratio = _appSettings?.weightedCountCooldownRatio ??
         AppSettings.defaultWeightedCountCooldownRatio;
     final window = (pool.length * ratio).round();
@@ -5342,13 +5398,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final cooldownKeys = useHistoryCooldown && dl != null
         ? PlayerProvider.weightedCooldownWindowOf(dl.entries, window)
         : const <String>{};
-    candidates =
-        PlayerProvider.excludeCooldownCandidates(candidates, pool, cooldownKeys);
+    candidates = PlayerProvider.excludeCooldownCandidates(
+        candidates, pool, cooldownKeys);
     final store = _weight;
     // 整队一次性取回权重行（按 sourceKey 分组批量查询），循环内不再逐首同步查库。
     final rows = store == null
-        ? const <
-            String,
+        ? const <String,
             Map<
                 String,
                 ({
@@ -5363,8 +5418,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final skipTier = _appSettings?.skipFeedbackTier ?? WeightFeedbackTier.off;
     final completeTier =
         _appSettings?.completeFeedbackTier ?? WeightFeedbackTier.off;
-    final pointTier =
-        _appSettings?.pointFeedbackTier ?? WeightFeedbackTier.off;
+    final pointTier = _appSettings?.pointFeedbackTier ?? WeightFeedbackTier.off;
     final feedbackEnabled = skipTier != WeightFeedbackTier.off ||
         completeTier != WeightFeedbackTier.off ||
         pointTier != WeightFeedbackTier.off;
@@ -5637,7 +5691,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 播放器没有有效音源（上次装载失败/断网）：playing 可能仍是残留的 true，
     // 此时按按钮若走“暂停”分支等于空转（用户以为点了没反应）。直接按“播放”
     // 语义重新装载并从最后位置继续。
-    if (_loadingToken == null && _sourceInvalid && _current != null && _curSource != null) {
+    if (_loadingToken == null &&
+        _sourceInvalid &&
+        _current != null &&
+        _curSource != null) {
       await _resumeOrReplay();
       notifyListeners();
       _syncSystemMedia();
@@ -6041,15 +6098,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final proxyUrl = src.proxyOrigin(cur);
       final tag = mediaItemOf(cur, title: displayTitle(cur));
       if (proxyUrl == null) return;
-      final seek = _playTraffic?.root.child('seek', trigger: TrafficTrigger.user) ??
-          TrafficContext.root('seek', songKey: cur.uid, trigger: TrafficTrigger.user);
+      final seek =
+          _playTraffic?.root.child('seek', trigger: TrafficTrigger.user) ??
+              TrafficContext.root('seek',
+                  songKey: cur.uid, trigger: TrafficTrigger.user);
       var ok = await seek.run(() => _tryTranscodeLoad(cur, src, proxyUrl, tag,
           alive: alive, startSec: ms / 1000.0));
       if (!alive()) return;
       if (!ok) {
         // 新偏移起不来：回退原偏移保住不断流。
         debugPrint('[play] 转码 seek 回退原偏移《${cur.title}》');
-        ok = await seek.child('retry').run(() => _tryTranscodeLoad(cur, src, proxyUrl, tag,
+        ok = await seek.child('retry').run(() => _tryTranscodeLoad(
+            cur, src, proxyUrl, tag,
             alive: alive, startSec: prevSec));
         if (!alive()) return;
         if (!ok) {
@@ -6118,10 +6178,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 诊断：谁发起的这一次落盘（play 即时 / 位置流 / 强制），以及显式 intent。
     // 本轮秒数随断点一起落盘：冷启动恢复同一首时接着累计。
     _settlePlaySecWindow();
-    perfLog('bp.saveState',
+    perfLog(
+        'bp.saveState',
         'src=$src intent=${intent ?? '-'} '
-        'pos=${pos.inMilliseconds}ms round=${_roundPlayedSec}s '
-        'entries=${_deepList?.length ?? -1}');
+            'pos=${pos.inMilliseconds}ms round=${_roundPlayedSec}s '
+            'entries=${_deepList?.length ?? -1}');
     await idx.savePlayState(
       _encodedQueue(),
       _idx,
@@ -6150,8 +6211,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {
       return;
     }
-    _pokeSyncAfterSave(
-        () => _saveState(pos, forceBreakpoint: true, intent: intent, src: 'forced'));
+    _pokeSyncAfterSave(() =>
+        _saveState(pos, forceBreakpoint: true, intent: intent, src: 'forced'));
   }
 
   /// 关闸（启动恢复发起时）：见 [_bootConverged]。兜底超时防「同步从未
@@ -6197,9 +6258,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _logBpSkip(cur == null ? '无当前曲' : '无归属歌单（未绑定已同步歌单）');
       return;
     }
-    if (cur.source.isEmpty ||
-        cur.source == 'server' ||
-        cur.sourceRef.isEmpty) {
+    if (cur.source.isEmpty || cur.source == 'server' || cur.sourceRef.isEmpty) {
       _logBpSkip('歌曲无同步身份（source/sourceRef 空）');
       return;
     }
@@ -6217,9 +6276,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     perfLog(
         'bp.intent',
         'param=$intent bpIntent=$bpIntent '
-        'lastBpKeyHit=${_lastBpKey == key} '
-        'sinceLastMs=${nowMs - _lastBpAtMs} pos=${pos.inMilliseconds}ms '
-        'force=$force entries=${_deepList?.length ?? -1}');
+            'lastBpKeyHit=${_lastBpKey == key} '
+            'sinceLastMs=${nowMs - _lastBpAtMs} pos=${pos.inMilliseconds}ms '
+            'force=$force entries=${_deepList?.length ?? -1}');
     // occurred_at 语义=「最后操作时间」：非强制的落盘补写（回前台/退后台/退出
     // 落盘、周期保存）只在断点**真的变了**（切歌/位置前进）时才入队；暂停态
     // 原样补写直接跳过——否则会把本机陈旧断点盖上 now 推上服务端。
@@ -6233,10 +6292,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _logBpSkip('断点无变化（补写不刷新 occurred_at）');
       return;
     }
-    final throttled = !force && key == _lastBpKey && nowMs - _lastBpAtMs <= 25000;
-    final allowed = _breakpointV2
-        ? (bpIntent != 'progress' || !throttled)
-        : !throttled;
+    final throttled =
+        !force && key == _lastBpKey && nowMs - _lastBpAtMs <= 25000;
+    final allowed =
+        _breakpointV2 ? (bpIntent != 'progress' || !throttled) : !throttled;
     if (allowed) {
       _lastBpKey = key;
       _lastBpPosMs = pos.inMilliseconds;
@@ -6272,7 +6331,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final appendMode = hasBase && deepListStartsWith(base, deepList);
       // 历史与已确认 base 完全一致且无待剪枝项：v2 不再背整份 deep_list（位置/进度
       // 心跳绝大多数落在这里）；服务端按「无历史字段」走不改历史，只刷新 head/进度。
-      final historyUnchanged = deepRemoved.isEmpty && sameDeepList(base, deepList);
+      final historyUnchanged =
+          deepRemoved.isEmpty && sameDeepList(base, deepList);
       final omitHistory = _breakpointV2 && historyUnchanged;
       final payload = <String, dynamic>{
         'playlist_uuid': uuid,
@@ -6284,9 +6344,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         // 本机锚定歌单长度（含 local）：服务端取各设备最大值作为深层容量。
         'deep_capacity': _deepList?.capacity ?? _fusedBase?.length ?? 0,
         // 本机该歌单已应用的历史版本：服务端据此在历史未变时省略回执 deep_list。
-        if (_breakpointV2) 'known_history_rev': _appliedHistoryRevFor(idx, uuid),
+        if (_breakpointV2)
+          'known_history_rev': _appliedHistoryRevFor(idx, uuid),
         if (!omitHistory) 'deep_list': deepList,
-        if (!omitHistory && appendMode) 'deep_added': deepList.sublist(base.length),
+        if (!omitHistory && appendMode)
+          'deep_added': deepList.sublist(base.length),
         if (!omitHistory && hasBase && !appendMode) 'base_deep_list': base,
         if (deepRemoved.isNotEmpty) 'deep_removed': deepRemoved,
       };
@@ -6414,15 +6476,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         // 同一歌单按版本判断。
         preferMirror = best.headRev > (state?.appliedHeadRev ?? 0);
       } else {
-        final rawBest = isV2 &&
-                best.headUpdatedAt != null &&
-                best.headUpdatedAt!.isNotEmpty
-            ? best.headUpdatedAt!
-            : best.compareClock;
+        final rawBest =
+            isV2 && best.headUpdatedAt != null && best.headUpdatedAt!.isNotEmpty
+                ? best.headUpdatedAt!
+                : best.compareClock;
         final bestAt = DateTime.tryParse(rawBest);
-        final localAt = local == null ? null : DateTime.tryParse(local.updatedAt);
-        preferMirror = bestAt != null &&
-            (localAt == null || bestAt.isAfter(localAt));
+        final localAt =
+            local == null ? null : DateTime.tryParse(local.updatedAt);
+        preferMirror =
+            bestAt != null && (localAt == null || bestAt.isAfter(localAt));
       }
     }
     if (preferMirror && best != null) {
@@ -6537,7 +6599,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (m.deepListJson == null) {
       // 服务端没有完整 deep_list：按“不改历史”处理，也不推进已应用版本，
       // 等带完整列表的快照（同 history_rev 也会被重新处理）。
-      perfLog('bp.historyOnly', '缺 deep_list 不改历史 uuid=${m.playlistUuid} rev=${m.historyRev}');
+      perfLog('bp.historyOnly',
+          '缺 deep_list 不改历史 uuid=${m.playlistUuid} rev=${m.historyRev}');
       return;
     }
     if (_deepList == null || _fusedBase == null) return;
@@ -6545,9 +6608,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final base = parseDeepEntries(baseRaw);
     final snapshot = <String, dynamic>{
       'client_uuid': m.playlistUuid,
-      'deep_list': m.deepListJson == null
-          ? null
-          : jsonDecode(m.deepListJson!),
+      'deep_list': m.deepListJson == null ? null : jsonDecode(m.deepListJson!),
       'history_rev': m.historyRev,
       'updated_at': m.updatedAt,
       'last_event_at': m.lastEventAt,
@@ -6626,10 +6687,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         // 为什么取 server 而非本地 merged：push 在途期间新播的 X 只在本地，
         // base=merged+X 会让下一轮误判成「无新增」而永远不把 X 推上去；
         // base=server 时下一轮正好把 X 作为后缀补推。
-        await idx.setBreakpointBaseDeepList(
-            uuid,
-            jsonEncode(server),
-            historyRev: historyRev ?? (snapshot['history_rev'] as num?)?.toInt());
+        await idx.setBreakpointBaseDeepList(uuid, jsonEncode(server),
+            historyRev:
+                historyRev ?? (snapshot['history_rev'] as num?)?.toInt());
       } catch (_) {}
     }
   }
@@ -6866,16 +6926,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           // 本机还有待确认的 head 操作：先把服务端快照让给 push 回执裁决。
           // 否则 pull 的旧 head（包括别的歌单）可能在我们 push 前把本地新
           // head 套掉。
-          if (_pendingHeadOpId != null &&
-              best.headOpId != _pendingHeadOpId) {
+          if (_pendingHeadOpId != null && best.headOpId != _pendingHeadOpId) {
             perfLog('mirror.apply skip',
                 '本机 head 待确认 pending=$_pendingHeadOpId remote=${best.headOpId}');
             return;
           }
-          final appliedHead =
-              _appliedHeadRevFor(idx, best.playlistUuid);
-          final appliedHistory =
-              _appliedHistoryRevFor(idx, best.playlistUuid);
+          final appliedHead = _appliedHeadRevFor(idx, best.playlistUuid);
+          final appliedHistory = _appliedHistoryRevFor(idx, best.playlistUuid);
           final headNewer = best.headRev > appliedHead;
           final historyNewer = best.historyRev > appliedHistory;
           if (!headNewer && !historyNewer) {
@@ -6987,11 +7044,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _bindDeepList(anchorKey, listSize: _queue.length);
       // 歌单上下文：用本机深层列表 + 当前歌单重建融合队列（不信任旧快照顺序）；
       // 找不到歌单时退回旧快照原样（融合基座为空，后续只走快照）。
-      final pid =
-          _syncPlaylistUuid == null ? null : idx.playlistIdOfUuid(_syncPlaylistUuid!);
+      final pid = _syncPlaylistUuid == null
+          ? null
+          : idx.playlistIdOfUuid(_syncPlaylistUuid!);
       if (_syncPlaylistUuid != null && pid != null) {
-        final base =
-            _playableSongs(_resolveLiveAll(idx.playlistSongs(pid)));
+        final base = _playableSongs(_resolveLiveAll(idx.playlistSongs(pid)));
         if (base.isNotEmpty) {
           _fusedBase = base;
           _queue = _fusedQueue(base);
@@ -7033,8 +7090,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         final atBreakpoint = resume == _idx;
         _idx = resume;
         _current = _queue[resume];
-        final posMs =
-            (atBreakpoint && st.positionMs > 0) ? st.positionMs : 0;
+        final posMs = (atBreakpoint && st.positionMs > 0) ? st.positionMs : 0;
         _deferRestoreLoad(_current!, posMs);
         _lastBpPosMs = posMs;
         preloadPosMs = posMs;
@@ -7101,8 +7157,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 复用基座判定（D）：本机已绑定同一歌单时暂存旧基座；引用一致则跳过
     // 整队 resolve（单设备自回显的常见情形，1262 首 ~670ms UI 线程）。
     // 深层历史/融合队列/seek 照常按镜像重建，仅省掉 DB 查询与行映射。
-    final prevBase =
-        (_syncPlaylistUuid == m.playlistUuid) ? _fusedBase : null;
+    final prevBase = (_syncPlaylistUuid == m.playlistUuid) ? _fusedBase : null;
     _suppressAutoMirror.remove(m.playlistUuid);
     _syncPlaylistUuid = m.playlistUuid;
     _bindV2State(m.playlistUuid);
@@ -7133,8 +7188,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // base 只跟本机实际采用的深层列表对齐（空镜像=服务端明确清空）。
       // 直接取镜像原始条目（保留栈的重复与 local 的 device），只滤掉本机无法
       // 表示的——经 Song 重建会丢这两样。
-      adoptedBaseJson = jsonEncode(
-          _deepEntriesFromMirror(rawDeep, songs, refIndex));
+      adoptedBaseJson =
+          jsonEncode(_deepEntriesFromMirror(rawDeep, songs, refIndex));
     }
     final swResolve = Stopwatch()..start();
     if (prevBase != null && _sameSongRefs(songs, prevBase)) {
@@ -7207,8 +7262,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 写隔离阻塞，否则会先闪占位再跳曲。base 仍只跟本机实际采用的列表对齐。
     if (adoptedBaseJson != null) {
       try {
-        await idx.setBreakpointBaseDeepList(
-            m.playlistUuid, adoptedBaseJson,
+        await idx.setBreakpointBaseDeepList(m.playlistUuid, adoptedBaseJson,
             historyRev: m.historyRev > 0 ? m.historyRev : null);
       } catch (_) {
         // base 是同步优化元数据，写失败不应阻断本次恢复；下一轮按全量/
@@ -7292,12 +7346,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
         // 不去重：深层列表是「有界历史栈」，同一首歌的多次播放是合法记录
         // （DEVELOPER.md:1164）。这里只做 local 的设备归属过滤。
-        final entryKey =
-            deepEntryKey(<String, dynamic>{
-              if (kind is String) 'source': kind,
-              'source_ref': ref,
-              if (e['device'] is String) 'device': e['device'],
-            });
+        final entryKey = deepEntryKey(<String, dynamic>{
+          if (kind is String) 'source': kind,
+          'source_ref': ref,
+          if (e['device'] is String) 'device': e['device'],
+        });
         if (entryKey == null) continue;
         final i = _refIndexOf(refIndex, ref);
         if (i >= 0) {
@@ -7313,8 +7366,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           droppedRefs.add((kind: kind is String ? kind : null, ref: ref));
           // 逐条打印：定位「本地历史长度恒少几」时要知道丢的是谁——
           // 是已删的歌、还是本机未配置的源的歌，两者处置完全不同。
-          perfLog('deep.drop',
-              'kind=${kind is String ? kind : '-'} ref=$ref');
+          perfLog('deep.drop', 'kind=${kind is String ? kind : '-'} ref=$ref');
         }
       }
       if (dropped > 0) {
@@ -7629,7 +7681,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 绑定（或解绑）当前锚定列表的深层列表；同一锚定重复绑定仅更新容量。
   /// [listSize]：锚定列表当前歌曲总数（容量；>0 时更新）。
   /// [reset]：切换锚定（播放/重播）——清空深层历史后按空栈重建。
-  void _bindDeepList(String? anchorKey, {int listSize = 0, bool reset = false}) {
+  void _bindDeepList(String? anchorKey,
+      {int listSize = 0, bool reset = false}) {
     if (anchorKey == null) {
       // 解锚后 [_queue] 保留（其中已含「下一首播放」实际位置），暂存区必须清空：
       // 否则 [_nextUpOffset] 会退化成 0，推进时跳回队首。
@@ -7656,21 +7709,20 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     _deepList = DeepListController(
-        capacity: listSize > 0 ? listSize : entries.length,
-        entries: entries);
+        capacity: listSize > 0 ? listSize : entries.length, entries: entries);
     // 旧断点/深层历史里可能残留扫描后已 missing 的曲：恢复时一并过滤，
     // 避免下次重建融合队列时把死引用带回队列。
     if (entries.isNotEmpty) {
-      final dead = _index?.unavailableKeys(entries) ??
-          const <(String, String)>{};
+      final dead =
+          _index?.unavailableKeys(entries) ?? const <(String, String)>{};
       if (dead.isNotEmpty) {
-        _deepList!
-            .removeIf((s) => dead.contains((s.sourceKey, s.sourceRef)));
+        _deepList!.removeIf((s) => dead.contains((s.sourceKey, s.sourceRef)));
         _persistDeepList();
       }
     }
     if (reset) _persistDeepList();
-    _logDeepState('bind', detail: 'anchor=$anchorKey listSize=$listSize reset=$reset');
+    _logDeepState('bind',
+        detail: 'anchor=$anchorKey listSize=$listSize reset=$reset');
   }
 
   void _persistDeepList() {
@@ -7749,9 +7801,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     perfLog(
         'deep.state',
         'op=$op entries=${dl?.length ?? -1} cap=${dl?.capacity ?? -1} '
-        'queue=${_queue.length} idx=$_idx base=${_fusedBase?.length ?? -1} '
-        'tail=${_refTail(tail?.sourceRef)} cur=${_refTail(cur?.sourceRef)} '
-        'tailIsCur=$sameTail${detail == null ? '' : ' $detail'}');
+            'queue=${_queue.length} idx=$_idx base=${_fusedBase?.length ?? -1} '
+            'tail=${_refTail(tail?.sourceRef)} cur=${_refTail(cur?.sourceRef)} '
+            'tailIsCur=$sameTail${detail == null ? '' : ' $detail'}');
   }
 
   /// ref 的文件名部分：日志可读性用，完整 ref 过长。
@@ -7795,9 +7847,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _queue = [...dl.entries, if (_nextUp != null) _nextUp!, ...rest];
     final t = target ?? _current;
     // 定位优先深层尾：刚播完的歌恒为深层尾，旧复本在前时不再指回旧行。
-    final i = t == null
-        ? -1
-        : locateCurrentIndex(_queue, dl.length, t, _same);
+    final i = t == null ? -1 : locateCurrentIndex(_queue, dl.length, t, _same);
     if (i >= 0) {
       _idx = i;
       _current = _queue[i];
@@ -7978,8 +8028,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 融合基座与「下一首播放」槽。源本身仍在，故不作废 `source:<key>` 锚定。
   Future<void> onSongsMissing(String sourceKey, Set<String> refs) async {
     if (refs.isEmpty) return;
-    bool dead(Song s) =>
-        s.sourceKey == sourceKey && refs.contains(s.sourceRef);
+    bool dead(Song s) => s.sourceKey == sourceKey && refs.contains(s.sourceRef);
     final cur = _current;
     final currentRemoved = cur != null && dead(cur);
     // 拷贝旧基座：下面会原地 removeWhere，续播定位必须基于删除前的顺序。
@@ -8304,4 +8353,3 @@ class _WaitingState {
   /// 恢复失败后是否允许自动跳下一首（手动点播为 false）。
   final bool allowSkip;
 }
-

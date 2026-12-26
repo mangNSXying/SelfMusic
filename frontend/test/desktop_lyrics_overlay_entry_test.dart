@@ -116,6 +116,23 @@ void main() {
     final unlockedResize = calls.lastWhere((c) => c.method == 'resizeOverlay');
     expect((unlockedResize.arguments as Map)['enableDrag'], true);
 
+    // 超长句 + 播放中：启动本地滚动 Ticker，连续推进目标进度不应抛异常。
+    await pushToOverlay({
+      'type': 'frame',
+      'current': '这是一句非常非常非常非常非常非常非常非常非常非常长的歌词用来触发本地滚动',
+      'lineProgress': 0.30,
+      'playing': true,
+    });
+    await tester.pump(const Duration(milliseconds: 50));
+    await pushToOverlay({
+      'type': 'frame',
+      'current': '这是一句非常非常非常非常非常非常非常非常非常非常长的歌词用来触发本地滚动',
+      'lineProgress': 0.33,
+      'playing': true,
+    });
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.takeException(), isNull);
+
     // 测试结束前把根节点换掉，释放悬浮层 State。
     await tester.pumpWidget(const SizedBox.shrink());
   });

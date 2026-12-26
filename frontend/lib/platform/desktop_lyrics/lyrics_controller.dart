@@ -58,6 +58,12 @@ class DesktopLyricsController extends ChangeNotifier {
   /// 已下发的最后一帧（去重基准）。
   LyricsFrame? _lastFrame;
 
+  /// 悬浮层当前句是否溢出需要横向滚动（由平台事件更新）。
+  ///
+  /// 为 true 时即使整行高亮模式也要按进度推帧，否则本地 Ticker 没有
+  /// 新的目标进度可以校准。
+  bool _scrollProgressActive = false;
+
   /// 最近一次见过的歌词列表（对象身份变化即视为歌词变了）。
   List<LyricLine>? _lastLines;
 
@@ -145,6 +151,7 @@ class DesktopLyricsController extends ChangeNotifier {
     _lastFrame = null;
     _lastSongKey = null;
     _lastPlaying = null;
+    _scrollProgressActive = false;
     _posSub = player.lyricPositionStream.listen(
       _onPosition,
       onError: (Object e) => debugPrint('[desktop-lyrics] 位置流错误: $e'),
@@ -247,7 +254,18 @@ class DesktopLyricsController extends ChangeNotifier {
     LyricsFrame last,
     LyricsFrame next, {
     required bool karaoke,
+    bool scrollActive = false,
   }) {
+    // 超长句正在滚动：整行高亮也要跟进度，且滚动看的是 lineProgress，
+    // 不能按逐字模式拿 charProgress 的 1/8 字阈值来去重。
+    if (scrollActive && !karaoke) {
+      return !last.sameAs(
+            next,
+            ignoreProgress: false,
+            progressEpsilon: 0.005,
+          ) ||
+          (last.lineProgress - next.lineProgress).abs() >= 0.005;
+    }
     final epsilon = next.perChar ? 0.125 : 0.005;
     return !last.sameAs(
       next,
@@ -380,7 +398,13 @@ class DesktopLyricsController extends ChangeNotifier {
     // `progressOnly` 不需要额外判断：needsRepaint 已是同口径的严格版本。
     final karaoke = highlight == DesktopLyricHighlight.karaoke;
     final last = _lastFrame;
-    if (last != null && !needsRepaint(last, frame, karaoke: karaoke)) {
+    if (last != null &&
+        !needsRepaint(
+          last,
+          frame,
+          karaoke: karaoke,
+          scrollActive: _scrollProgressActive,
+        )) {
       return;
     }
 
@@ -509,6 +533,8 @@ class DesktopLyricsController extends ChangeNotifier {
       _lastFrame = null;
       _lastIndex = -2;
       await _push();
+    } else {
+      _scrollProgressActive = false;
     }
     await _applyConfig();
     notifyListeners();
@@ -674,6 +700,9 @@ class DesktopLyricsController extends ChangeNotifier {
       }
       if (e.x != null && e.y != null) {
         _settings?.desktopLyricsBounds = '${e.x},${e.y},${e.width ?? 0}';
+      }
+      if (e.scrollActive != null) {
+        _scrollProgressActive = e.scrollActive!;
       }
       if (e.visible != null && e.visible != _visible) {
         _visible = e.visible!;

@@ -204,6 +204,31 @@ void main() {
       );
     });
 
+    test('整行模式 + 超长句滚动中：进度变化仍要推帧校准', () {
+      const a = LyricsFrame(current: 'x', lineProgress: 0.10);
+      const b = LyricsFrame(current: 'x', lineProgress: 0.12);
+      expect(
+        DesktopLyricsController.needsRepaint(a, b,
+            karaoke: false, scrollActive: true),
+        isTrue,
+      );
+      // 即使带字级时间轴（perChar=true），滚动也看 lineProgress。
+      const pa = LyricsFrame(
+          current: 'x', lineProgress: 0.10, perChar: true, charProgress: 1.0);
+      const pb = LyricsFrame(
+          current: 'x', lineProgress: 0.12, perChar: true, charProgress: 1.0);
+      expect(
+        DesktopLyricsController.needsRepaint(pa, pb,
+            karaoke: false, scrollActive: true),
+        isTrue,
+      );
+      // 非滚动且非逐字：维持原有省 CPU 策略。
+      expect(
+        DesktopLyricsController.needsRepaint(a, b, karaoke: false),
+        isFalse,
+      );
+    });
+
     test('两种模式下：文本/译文/下一句/播放态变化都要重绘', () {
       const base = LyricsFrame(current: 'x', lineProgress: 0.5);
       for (final karaoke in [false, true]) {
@@ -214,16 +239,13 @@ void main() {
           isTrue,
         );
         expect(
-          DesktopLyricsController.needsRepaint(
-              base,
-              const LyricsFrame(
-                  current: 'x', next: 'next', lineProgress: 0.5),
+          DesktopLyricsController.needsRepaint(base,
+              const LyricsFrame(current: 'x', next: 'next', lineProgress: 0.5),
               karaoke: karaoke),
           isTrue,
         );
         expect(
-          DesktopLyricsController.needsRepaint(
-              base,
+          DesktopLyricsController.needsRepaint(base,
               const LyricsFrame(current: 'x', playing: true, lineProgress: 0.5),
               karaoke: karaoke),
           isTrue,

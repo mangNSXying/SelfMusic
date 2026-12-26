@@ -43,8 +43,7 @@ void main() {
     final layout = _layout(text: longText, progress: 0, textScroll: false);
     final col = layout.columns.first;
     expect(col.clipRect, isNull, reason: '位图管线不能滚动，不该有窗口');
-    expect(col.main.width, lessThanOrEqualTo(400),
-        reason: '截断后宽度不超过面板');
+    expect(col.main.width, lessThanOrEqualTo(400), reason: '截断后宽度不超过面板');
   });
 
   test('滚动位置随进度线性推进：0% 句首，100% 句尾', () {
@@ -60,12 +59,11 @@ void main() {
         reason: '进度推进应向左滚动（居中偏移增大）');
     expect(atEnd.mainOffset.dx, greaterThan(atMid.mainOffset.dx));
 
-    final overflow = atStart.main.width -
-        (400 - 2 * kLyricsPaddingH);
+    final overflow = atStart.main.width - (400 - 2 * kLyricsPaddingH);
     expect(overflow, greaterThan(0));
     // 端点精确对齐：0% 与 100% 相差正好一个 overflow。
-    expect((atEnd.mainOffset.dx - atStart.mainOffset.dx),
-        closeTo(overflow, 0.01));
+    expect(
+        (atEnd.mainOffset.dx - atStart.mainOffset.dx), closeTo(overflow, 0.01));
   });
 
   test('短句不产生滚动窗口（不受影响）', () {
@@ -75,6 +73,25 @@ void main() {
     final centered = _layout(text: '短句', progress: 0, textScroll: true);
     expect(col.mainOffset.dx, centered.columns.first.mainOffset.dx,
         reason: '短句不该随进度移动');
+  });
+
+  test('本地滚动只平移：withScrollProgress 复用排版结果，不重新创建 TextPainter', () {
+    final base = _layout(text: longText, progress: 0.1, textScroll: true);
+    final expected = _layout(text: longText, progress: 0.9, textScroll: true);
+    final moved = base.withScrollProgress(0.9);
+
+    expect(base.hasScrollOverflow, isTrue);
+    expect(identical(moved.columns.first.main, base.columns.first.main), isTrue,
+        reason: '滚动帧必须复用已排版的 TextPainter');
+    expect(identical(moved.columns.first.mainDim, base.columns.first.mainDim),
+        isTrue);
+    expect(moved.columns.first.mainOffset.dx,
+        closeTo(expected.columns.first.mainOffset.dx, 0.01));
+    expect(moved.columns.first.clipRect, base.columns.first.clipRect,
+        reason: '裁剪窗口固定，只有文字位置变化');
+    // 短句没有滚动溢出，必须原样返回，避免无意义复制。
+    final short = _layout(text: '短句', progress: 0.5, textScroll: true);
+    expect(identical(short.withScrollProgress(0.9), short), isTrue);
   });
 
   test('换句重置：同一文本在不同进度下都从同一窗口观察', () {

@@ -234,6 +234,11 @@ class AndroidLyricsPlatform
               action: LyricsToolbarAction.fromId(event['action'] as String?),
             );
           }
+          if (event['type'] == 'scroll') {
+            return LyricsPlatformEvent(
+              scrollActive: event['active'] as bool?,
+            );
+          }
           final x = (event['x'] as num?)?.toDouble();
           final y = (event['y'] as num?)?.toDouble();
           // 拖动结束的坐标既交给控制器落盘（跨重启），也立刻更新本进程的
