@@ -200,14 +200,20 @@ class _ContentStackState extends State<ContentStack>
     for (var i = 0; i < entries.length; i++) {
       final (key, page) = entries[i];
       Widget layer = page;
-      if (_flying && i == top) {
+      // 路由层的动画包装结构必须全程一致：入场/退场动画结束时只切
+      // animation（_curved ↔ 恒等完成态），不能增删包装 widget，
+      // 否则 Flutter 会销毁并重建整棵路由子树，页面 State 丢失、异步
+      // 数据加载被丢弃后重来。base 层永不参与动画，保持原样。
+      if (i > 0) {
+        final Animation<double> anim =
+            (_flying && i == top) ? _curved : kAlwaysCompleteAnimation;
         layer = AnimatedBuilder(
-          animation: _curved,
+          animation: anim,
           child: layer,
           builder: (context, child) => pageTransition(
             widget.transition,
             child!,
-            _curved,
+            anim,
             slideOffset: _offset,
           ),
         );

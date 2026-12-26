@@ -171,6 +171,10 @@ class _AlbumSongsViewState extends State<AlbumSongsView> {
   /// 无快照时为 true：标题栏与返回键先出，列表位置给进度。
   bool _loading = false;
 
+  /// 首份曲库快照尚未发布导致查询为空，等 loadedOnce 翻转后只补一次。
+  bool _retryOnReady = false;
+  bool _retryScheduled = false;
+
   @override
   void initState() {
     super.initState();
@@ -187,6 +191,7 @@ class _AlbumSongsViewState extends State<AlbumSongsView> {
   }
 
   void _apply(List<Song> songs) {
+    _retryOnReady = false;
     if (songs.isNotEmpty) {
       _songs = songs;
       _loading = false;
@@ -199,15 +204,37 @@ class _AlbumSongsViewState extends State<AlbumSongsView> {
 
   Future<void> _load(Album album) async {
     final lib = context.read<LibraryProvider>();
+    // 冷启动恢复的详情路由可能先于任何曲库分组页挂载：主动触发首份快照加载，
+    // 不再依赖“恰好有别的页面调过 startup”。
+    if (!lib.loadedOnce) {
+      await lib.ensureLoaded();
+      if (!mounted || album.groupKey != widget.album.groupKey) return;
+    }
     final songs = await lib.albumSongsAsync(album);
     if (!mounted || album.groupKey != widget.album.groupKey) return;
     if (songs.isEmpty && !lib.loadedOnce) {
-      // 冷启动恢复：曲库首份快照还没发布，保持加载态，等通知后由 build 再补。
+      // 冷启动恢复：曲库首份快照还没发布，保持加载态，等 loadedOnce
+      // 翻转后补一次（不要在 build 里每次重建都重发请求）。
+      _retryOnReady = true;
+      if (lib.loadedOnce) _scheduleRetry();
       return;
     }
+    _retryOnReady = false;
     setState(() {
       _songs = songs;
       _loading = false;
+    });
+  }
+
+  void _scheduleRetry() {
+    if (_retryScheduled) return;
+    _retryScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _retryScheduled = false;
+      if (!mounted || !_loading || !_retryOnReady) return;
+      if (!context.read<LibraryProvider>().loadedOnce) return;
+      _retryOnReady = false;
+      _load(widget.album);
     });
   }
 
@@ -215,12 +242,8 @@ class _AlbumSongsViewState extends State<AlbumSongsView> {
   Widget build(BuildContext context) {
     // 订阅收窄：只看「首份快照是否已发布」，库内其它通知不重建本页。
     final libReady = context.select<LibraryProvider, bool>((l) => l.loadedOnce);
-    // 快照发布后补一次（曲库为空时也补，避免一直停在加载态）。
-    if (_loading && libReady) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _loading) _load(widget.album);
-      });
-    }
+    // 仅在因首份快照未发布而提前返回后，等它发布再补一次。
+    if (_loading && _retryOnReady && libReady) _scheduleRetry();
     return EntrySongsView(
       songs: _songs ?? const <Song>[],
       scrollCtrl: widget.scrollCtrl,

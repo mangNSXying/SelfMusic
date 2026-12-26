@@ -105,6 +105,53 @@ void main() {
     expect(find.text('settings-appearance'), findsNothing);
   });
 
+  testWidgets('入场/退场动画结束不重建路由子树（State 与异步加载不丢失）',
+      (tester) async {
+    var inits = 0;
+    var disposes = 0;
+    Widget counterHost(List<ContentRoute> routes) => MaterialApp(
+          home: Scaffold(
+            body: ContentStack(
+              base: const Text('base'),
+              routes: routes,
+              builder: (context, route) => _StateProbe(
+                key: ObjectKey(route),
+                label: labelOf(route),
+                onInit: () => inits++,
+                onDispose: () => disposes++,
+              ),
+              transition: PlayerTransition.slide,
+              baseKey: 'songs/full',
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(
+        counterHost(const [LibraryInfoRoute(LibraryInfoPage.overview)]));
+    await tester.pumpAndSettle();
+    expect(inits, 1);
+    expect(disposes, 0);
+
+    // 再压一层：新页面入场动画结束时原地保留，旧页面退居底层也不重建。
+    await tester.pumpWidget(counterHost(const [
+      LibraryInfoRoute(LibraryInfoPage.overview),
+      AboutRoute(),
+    ]));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(inits, 2);
+    await tester.pumpAndSettle();
+    expect(inits, 2, reason: '入场动画结束不能重建路由子树');
+    expect(disposes, 0);
+
+    // 返回：弹出页退场、底层页重新成为顶层，底层 State 仍保留。
+    await tester.pumpWidget(
+        counterHost(const [LibraryInfoRoute(LibraryInfoPage.overview)]));
+    await tester.pumpAndSettle();
+    expect(inits, 2);
+    expect(disposes, 1, reason: '只应销毁被弹出的那一层');
+  });
+
   testWidgets('关闭动画：同层换页直接定格', (tester) async {
     await tester
         .pumpWidget(host(const [LibraryInfoRoute(LibraryInfoPage.meta)],
@@ -118,4 +165,37 @@ void main() {
     expect(leftOf(tester, 'about'), 0);
     expect(find.text('info-meta'), findsNothing);
   });
+}
+
+class _StateProbe extends StatefulWidget {
+  const _StateProbe({
+    super.key,
+    required this.label,
+    required this.onInit,
+    required this.onDispose,
+  });
+
+  final String label;
+  final VoidCallback onInit;
+  final VoidCallback onDispose;
+
+  @override
+  State<_StateProbe> createState() => _StateProbeState();
+}
+
+class _StateProbeState extends State<_StateProbe> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onInit();
+  }
+
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(widget.label);
 }

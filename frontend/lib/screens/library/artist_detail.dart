@@ -82,6 +82,10 @@ class _ArtistSongsViewState extends State<ArtistSongsView> {
   /// 无歌曲快照时为 true：标题栏与返回键先出，列表位置给进度。
   bool _loading = false;
 
+  /// 无身份键且首份曲库快照尚未发布导致匹配为空，等 loadedOnce 翻转后只补一次。
+  bool _retrySongsOnReady = false;
+  bool _retrySongsScheduled = false;
+
   String get _key => widget.artist.identityKey ?? widget.artist.name;
 
   @override
@@ -102,6 +106,7 @@ class _ArtistSongsViewState extends State<ArtistSongsView> {
   void _apply(List<Song> songs) {
     final artist = widget.artist;
     _detail = null;
+    _retrySongsOnReady = false;
     if (songs.isNotEmpty) {
       _songs = songs;
       _albums = Album.fromSongs(songs);
@@ -117,16 +122,41 @@ class _ArtistSongsViewState extends State<ArtistSongsView> {
 
   Future<void> _loadSongs(Artist artist) async {
     final lib = context.read<LibraryProvider>();
+    // 无身份键时退回内存曲库匹配：冷启动需主动等首份快照，不能只等别人加载。
+    if (artist.identityKey == null && !lib.loadedOnce) {
+      await lib.ensureLoaded();
+      if (!mounted || (artist.identityKey ?? artist.name) != _key) return;
+    }
     final songs = await lib.artistSongsAsync(artist);
     if (!mounted || (artist.identityKey ?? artist.name) != _key) return;
     if (songs.isEmpty && artist.identityKey == null && !lib.loadedOnce) {
-      // 冷启动恢复（无身份键，退回曲库内存匹配）：等首份快照再补。
+      // 冷启动恢复（无身份键，退回曲库内存匹配）：等首份快照发布后补一次。
+      _retrySongsOnReady = true;
+      if (lib.loadedOnce) _scheduleSongsRetry();
       return;
     }
+    _retrySongsOnReady = false;
     setState(() {
       _songs = songs;
       _albums = Album.fromSongs(songs);
       _loading = false;
+    });
+  }
+
+  void _scheduleSongsRetry() {
+    if (_retrySongsScheduled) return;
+    _retrySongsScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _retrySongsScheduled = false;
+      if (!mounted ||
+          !_loading ||
+          !_retrySongsOnReady ||
+          widget.artist.identityKey != null) {
+        return;
+      }
+      if (!context.read<LibraryProvider>().loadedOnce) return;
+      _retrySongsOnReady = false;
+      _loadSongs(widget.artist);
     });
   }
 
@@ -145,11 +175,12 @@ class _ArtistSongsViewState extends State<ArtistSongsView> {
   Widget build(BuildContext context) {
     // 订阅收窄：只看「首份快照是否已发布」，库内其它通知不重建本页。
     final libReady = context.select<LibraryProvider, bool>((l) => l.loadedOnce);
-    // 冷启动恢复（无快照、无身份键）：曲库首份快照发布后补一次。
-    if (_loading && widget.artist.identityKey == null && libReady) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _loading) _loadSongs(widget.artist);
-      });
+    // 冷启动恢复（无快照、无身份键）：仅在因首份快照未发布而提前返回后补一次。
+    if (_loading &&
+        _retrySongsOnReady &&
+        widget.artist.identityKey == null &&
+        libReady) {
+      _scheduleSongsRetry();
     }
     final songs = _songs ?? const <Song>[];
     final detail = _detail;

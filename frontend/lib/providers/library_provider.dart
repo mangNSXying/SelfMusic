@@ -72,6 +72,10 @@ class LibraryProvider extends ChangeNotifier {
   bool _loadedOnce = false;
   String? _lastQuery;
 
+  /// 首份曲库快照的等待者（详情页等在首帧可能早于任何分组页触发 startup）。
+  Completer<void>? _firstSnapshot;
+  Future<void>? _ensureLoadedChain;
+
   /// 全量快照的世代号：后台读完成时若已被更新的加载接管，丢弃旧结果。
   int _snapshotToken = 0;
   final SingleFlight _refresh = SingleFlight();
@@ -170,6 +174,35 @@ class LibraryProvider extends ChangeNotifier {
     await loadSongs(query: query);
   }
 
+  /// 保证首份曲库快照已发布，返回的 Future 在 [loadedOnce] 置真后完成。
+  ///
+  /// 冷启动直接停在播放页 / 歌单页时，曲库分组页尚未挂载、没人调用
+  /// [startup]；恢复的专辑/歌手详情若只被动等 loadedOnce 翻转就会永远转圈。
+  /// 这里由需求方主动触发一次启动（延迟到当前帧结束后，避免在
+  /// build/initState 里同步 notifyListeners），并发调用共享同一份等待。
+  Future<void> ensureLoaded() {
+    if (_loadedOnce) return Future.value();
+    final pending = _firstSnapshot ??= Completer<void>();
+    if (_ensureLoadedChain == null && !loading) {
+      _ensureLoadedChain = Future<void>.delayed(Duration.zero, () async {
+        var initiated = false;
+        try {
+          if (_loadedOnce || loading) return;
+          initiated = true;
+          await startup();
+        } finally {
+          _ensureLoadedChain = null;
+          if (initiated || _loadedOnce || !loading) {
+            final c = _firstSnapshot;
+            _firstSnapshot = null;
+            if (c != null && !c.isCompleted) c.complete();
+          }
+        }
+      });
+    }
+    return pending.future;
+  }
+
   /// 从磁盘恢复上次曲库快照（曲库缓存，上次 launch 成功加载后落盘）。
   /// 旧版本快照可能含已废弃的服务端歌曲，恢复时直接过滤。
   /// 读文件与 JSON 解析都在后台 isolate，UI isolate 不做同步 IO/解码。
@@ -245,6 +278,9 @@ class LibraryProvider extends ChangeNotifier {
       _lastQuery = query;
     }
     _loadedOnce = true;
+    final first = _firstSnapshot;
+    _firstSnapshot = null;
+    if (first != null && !first.isCompleted) first.complete();
     unawaited(_saveCache());
     loading = false;
     notifyListeners();
