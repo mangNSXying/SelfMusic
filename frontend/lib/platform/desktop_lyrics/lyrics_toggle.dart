@@ -1,6 +1,57 @@
 import '../../widgets/app_toast.dart';
 import 'lyrics_controller.dart';
 
+/// 播放页桌面歌词按钮的三态：隐藏 → 显示 → 锁定 → 隐藏。
+enum DesktopLyricsButtonState { hidden, visible, locked }
+
+DesktopLyricsButtonState desktopLyricsButtonState(
+  DesktopLyricsController lyrics,
+) {
+  if (!lyrics.enabled) return DesktopLyricsButtonState.hidden;
+  return lyrics.locked
+      ? DesktopLyricsButtonState.locked
+      : DesktopLyricsButtonState.visible;
+}
+
+/// 三态循环：隐藏 → 显示（未锁定）→ 锁定（点击穿透）→ 隐藏。
+///
+/// 「隐藏」= 关闭桌面歌词；「锁定」= 保持显示但整窗点击穿透、不可拖动。
+/// 权限只在「隐藏 → 显示」这一步需要，失败时保持隐藏并提示。
+Future<DesktopLyricsButtonState?> cycleDesktopLyrics(
+    {bool notify = true}) async {
+  final lyrics = DesktopLyricsController.instance;
+  if (!lyrics.isSupported) return null;
+
+  final state = desktopLyricsButtonState(lyrics);
+  switch (state) {
+    case DesktopLyricsButtonState.hidden:
+      final granted = await lyrics.ensurePermission();
+      if (!granted) {
+        if (notify) {
+          AppToast.show('未获得悬浮窗权限，无法显示桌面歌词', isError: true);
+        }
+        return null;
+      }
+      // 上次锁定状态可能残留，进入「显示」态时先解锁，保证可拖动/可点。
+      if (lyrics.locked) await lyrics.setLocked(false);
+      await lyrics.setEnabled(true);
+      if (notify) AppToast.show('桌面歌词已显示', isError: false);
+
+    case DesktopLyricsButtonState.visible:
+      await lyrics.setLocked(true);
+      if (notify) {
+        AppToast.show('桌面歌词已锁定（点击穿透，可在设置中解锁）', isError: false);
+      }
+
+    case DesktopLyricsButtonState.locked:
+      await lyrics.setEnabled(false);
+      // 隐藏时顺手清掉锁定，下一次「显示」直接回到可交互态。
+      if (lyrics.locked) await lyrics.setLocked(false);
+      if (notify) AppToast.show('桌面歌词已隐藏', isError: false);
+  }
+  return desktopLyricsButtonState(lyrics);
+}
+
 /// 桌面歌词开关的统一入口（播放页按钮 / 托盘菜单 / 全局快捷键共用）。
 ///
 /// 三处曾各写一遍「确保权限 → setEnabled」，逻辑容易漂移：任意一处忘记

@@ -113,10 +113,11 @@ class LyricsPage extends StatelessWidget {
                               child: Text('暂无歌曲',
                                   style: TextStyle(
                                       fontSize: kSpace16 * scale,
-                                      color: cs.onSurface
-                                          .withValues(alpha: 0.5))),
+                                      color:
+                                          cs.onSurface.withValues(alpha: 0.5))),
                             )
-                          : LyricsView(player: player, scale: scale, align: 0.42),
+                          : LyricsView(
+                              player: player, scale: scale, align: 0.42),
                     ),
                     SizedBox(height: kSpace8 * scale),
                   ],
@@ -509,17 +510,33 @@ class ToolRow extends StatelessWidget {
           listenable: DesktopLyricsController.instance,
           builder: (context, _) {
             final lyrics = DesktopLyricsController.instance;
-            final on = lyrics.enabled;
+            final state = desktopLyricsButtonState(lyrics);
+            final (iconData, tooltip) = switch (state) {
+              DesktopLyricsButtonState.hidden => (
+                  Icons.lyrics_outlined,
+                  '显示桌面歌词',
+                ),
+              DesktopLyricsButtonState.visible => (
+                  Icons.lyrics,
+                  '锁定桌面歌词（点击穿透）',
+                ),
+              DesktopLyricsButtonState.locked => (
+                  Icons.lock_outline,
+                  '隐藏桌面歌词（当前已锁定）',
+                ),
+            };
             return _toolButton(
               context,
-              icon: on ? Icons.lyrics : Icons.lyrics_outlined,
+              icon: iconData,
               iconSize: icon,
-              color: on ? cs.primary : cs.onSurface.withValues(alpha: 0.55),
-              tooltip: on ? '关闭桌面歌词' : '开启桌面歌词',
+              color: state == DesktopLyricsButtonState.hidden
+                  ? cs.onSurface.withValues(alpha: 0.55)
+                  : cs.primary,
+              tooltip: tooltip,
               onPressed: () {
                 Haptics.fire(HapticStrength.light);
-                // 与托盘/快捷键同一入口（权限处理收口在 toggleDesktopLyrics）。
-                toggleDesktopLyrics();
+                // 播放页三态循环：隐藏 → 显示 → 锁定 → 隐藏。
+                cycleDesktopLyrics();
               },
             );
           },
