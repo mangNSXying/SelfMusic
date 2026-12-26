@@ -326,8 +326,10 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
     try {
       await FlutterOverlayWindow.shareData(
           {'type': 'action', 'action': action.id});
-    } catch (_) {
+      debugPrint('[dl-overlay] action ${action.id} 已回传主引擎');
+    } catch (e) {
       // 主引擎不在（进程被回收）时忽略。
+      debugPrint('[dl-overlay] action ${action.id} 回传失败: $e');
     }
     _armHideTimer();
   }

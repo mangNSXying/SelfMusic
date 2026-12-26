@@ -171,7 +171,9 @@ public class OverlayService extends Service implements View.OnTouchListener {
             }
         });
         overlayMessageChannel.setMessageHandler((message, reply) -> {
-            windowSetup.getMessenger().send(message);
+            // 转发给主引擎，并把主引擎的应答回传给悬浮层（否则悬浮层
+            // shareData/await 永远不返回，点击后的自动隐藏计时也不会启动）。
+            windowSetup.getMessenger().send(message, reply);
         });
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
 

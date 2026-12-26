@@ -57,8 +57,13 @@ public class FlutterOverlayWindowPlugin implements
                 JSONMessageCodec.INSTANCE);
         messenger.setMessageHandler(this);
 
-        windowSetup.setMessenger(messenger);
-        windowSetup.getMessenger().setMessageHandler(this);
+        // SelfMusic patch: 悬浮层引擎也会注册本插件；不能让它覆盖主引擎的
+        // messenger，否则悬浮层回传的工具栏 action 会被转发回悬浮层自己。
+        // 主引擎实例会在 onAttachedToActivity 里显式认领 messenger。
+        if (windowSetup.getMessenger() == null) {
+            windowSetup.setMessenger(messenger);
+            windowSetup.getMessenger().setMessageHandler(this);
+        }
     }
 
     @RequiresApi(api = Build.VERSION_CODES.N)
@@ -177,7 +182,12 @@ public class FlutterOverlayWindowPlugin implements
     @Override
     public void onDetachedFromEngine(@NonNull FlutterPluginBinding binding) {
         channel.setMethodCallHandler(null);
-        windowSetup.getMessenger().setMessageHandler(null);
+        // 只有 messenger 的当前持有者（主引擎）才清理，避免悬浮层引擎解绑时
+        // 把主引擎的消息处理器清掉。
+        if (windowSetup.getMessenger() == messenger) {
+            windowSetup.getMessenger().setMessageHandler(null);
+            windowSetup.setMessenger(null);
+        }
     }
 
     @Override
@@ -212,6 +222,10 @@ public class FlutterOverlayWindowPlugin implements
         activityBinding = binding;
         mActivity = binding.getActivity();
         binding.addActivityResultListener(this);
+        // 只有主引擎实例会绑定 Activity：在此认领 WindowSetup 的 messenger
+        // （含 Activity 重建后的新主引擎）。
+        windowSetup.setMessenger(messenger);
+        messenger.setMessageHandler(this);
     }
 
     private void detachFromActivity() {

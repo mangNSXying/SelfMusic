@@ -44,15 +44,14 @@ class DesktopLyricsController extends ChangeNotifier {
   /// （设置页据此隐藏相关项）。
   static DesktopLyricsController? _instance;
 
-  static DesktopLyricsController get instance =>
-      _instance ??= DesktopLyricsController(platform: const LyricsPlatformStub());
+  static DesktopLyricsController get instance => _instance ??=
+      DesktopLyricsController(platform: const LyricsPlatformStub());
 
   final DesktopLyricsPlatform _platform;
   final AppSettings? _settings;
 
   PlayerProvider? _player;
   StreamSubscription<Duration>? _posSub;
-
 
   StreamSubscription<LyricsPlatformEvent>? _eventSub;
 
@@ -258,8 +257,7 @@ class DesktopLyricsController extends ChangeNotifier {
 
   /// 本帧当前句应落在哪侧。`left`/`right` 固定，`auto` 每换一句翻转。
   bool _resolveCurrentOnLeft(String current) {
-    switch (_settings?.desktopLyricsStyle.currentSide ??
-        _style.currentSide) {
+    switch (_settings?.desktopLyricsStyle.currentSide ?? _style.currentSide) {
       case LyricsCurrentSide.right:
         return false;
       case LyricsCurrentSide.auto:
@@ -361,7 +359,8 @@ class DesktopLyricsController extends ChangeNotifier {
     await _pushNowInner(pos, () {});
   }
 
-  Future<void> _pushNowInner(Duration? pos, void Function() markSubmitted) async {
+  Future<void> _pushNowInner(
+      Duration? pos, void Function() markSubmitted) async {
     final player = _player!;
     final lines = player.lyricLines;
     final frame = _buildFrame(player, lines, pos ?? player.position);
@@ -457,7 +456,8 @@ class DesktopLyricsController extends ChangeNotifier {
     return p.clamp(0.0, 1.0);
   }
 
-  LyricsFrame _buildFrame(PlayerProvider player, List<LyricLine> lines, Duration pos) {
+  LyricsFrame _buildFrame(
+      PlayerProvider player, List<LyricLine> lines, Duration pos) {
     final song = player.current;
     final title = song == null
         ? ''
@@ -613,8 +613,7 @@ class DesktopLyricsController extends ChangeNotifier {
   ///
   /// 两者语义不同，必须分开保存：暂停隐藏是临时状态，恢复播放后要自动
   /// 恢复，不能污染用户手动设的 [visible]。
-  bool get _pausedHidden =>
-      hideWhenPaused && !(_player?.playing ?? false);
+  bool get _pausedHidden => hideWhenPaused && !(_player?.playing ?? false);
 
   bool get _effectiveVisible => _visible && !_pausedHidden;
 
@@ -667,8 +666,7 @@ class DesktopLyricsController extends ChangeNotifier {
         _settings?.desktopLyricsBounds = '';
       }
       if (e.x != null && e.y != null) {
-        _settings?.desktopLyricsBounds =
-            '${e.x},${e.y},${e.width ?? 0}';
+        _settings?.desktopLyricsBounds = '${e.x},${e.y},${e.width ?? 0}';
       }
       if (e.visible != null && e.visible != _visible) {
         _visible = e.visible!;
@@ -685,9 +683,8 @@ class DesktopLyricsController extends ChangeNotifier {
         LyricsTrace.event('action_dispatch', fields: {
           'action': action.id,
           'native_us': e.nativeUs,
-          'lag_us': e.nativeUs == null
-              ? null
-              : LyricsTrace.nowUs() - e.nativeUs!,
+          'lag_us':
+              e.nativeUs == null ? null : LyricsTrace.nowUs() - e.nativeUs!,
         });
         handleToolbarAction(action);
       }
@@ -731,6 +728,7 @@ class DesktopLyricsController extends ChangeNotifier {
   ///
   /// 任何一步失败都只记日志——歌词层的误操作不该影响播放。
   Future<void> handleToolbarAction(LyricsToolbarAction action) async {
+    debugPrint('[desktop-lyrics] 执行工具栏动作: ${action.id}');
     final player = _player;
     final startUs = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
     var failed = false;

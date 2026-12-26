@@ -9,3 +9,20 @@
   触摸，但部分 ROM 要求显式 `FLAG_NOT_TOUCH_MODAL` 才把窗口内触摸交给悬浮层。
 - 修改：`defaultFlag` 改为 `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL`。
   仍然不抢输入焦点，同时窗口内可点击/拖动；`clickThrough` 行为不变。
+
+## 工具栏 action 回传主引擎（不绕回悬浮层）
+
+- 文件：
+  - `FlutterOverlayWindowPlugin.java`
+  - `OverlayService.java`
+- 现象：工具栏按钮可见，但点击无反应；日志里 `action` 又回到悬浮层引擎。
+- 原因：悬浮层引擎也注册了插件实例，`onAttachedToEngine` 把全局
+  `WindowSetup.messenger` 从主引擎覆盖成悬浮层引擎；`OverlayService`
+  转发 action 时又发回悬浮层。另：Service 转发时没有把主引擎的应答回传，
+  悬浮层的 `shareData()` 永远不完成，点击后的自动隐藏计时也不会启动。
+- 修改：
+  - `onAttachedToEngine` 只在 messenger 为空时设置，不覆盖已有主引擎；
+  - 主引擎在 `attachToActivity` 显式认领 messenger（兼容 Activity 重建）；
+  - `onDetachedFromEngine` 仅清理自己持有的 messenger；
+  - `OverlayService` 改为 `windowSetup.getMessenger().send(message, reply)`，
+    把应答回传悬浮层。
