@@ -178,8 +178,8 @@ class _SettingsListState extends State<_SettingsList> {
                     // 高亮跟随「当前看到的分区」；首次同步前用路由里请求的那个。
                     final selected = inView ?? widget.selected;
                     return ListView(
-                      padding: kSidebarRowInset.add(
-                          const EdgeInsets.symmetric(vertical: kSpace4)),
+                      padding: kSidebarRowInset
+                          .add(const EdgeInsets.symmetric(vertical: kSpace4)),
                       children: [
                         for (final item in SettingsItem.values)
                           ListTile(
@@ -220,7 +220,8 @@ class _SettingsListState extends State<_SettingsList> {
       );
     }
     return ListView(
-      padding: kSidebarRowInset.add(const EdgeInsets.symmetric(vertical: kSpace4)),
+      padding:
+          kSidebarRowInset.add(const EdgeInsets.symmetric(vertical: kSpace4)),
       children: [
         for (final entry in results)
           ListTile(
@@ -259,8 +260,7 @@ class _SettingsListState extends State<_SettingsList> {
 ///
 /// 取 8 是为了让行签和上方搜索框的图标对齐：搜索框外边距 12 + 图标内边距 12
 /// = 24；行签 8 + `ListTile` 的 16 = 24。
-const EdgeInsets kSidebarRowInset =
-    EdgeInsets.symmetric(horizontal: kSpace8);
+const EdgeInsets kSidebarRowInset = EdgeInsets.symmetric(horizontal: kSpace8);
 
 class _BottomBar extends StatelessWidget {
   final ThemeProvider theme;
@@ -277,8 +277,8 @@ class _BottomBar extends StatelessWidget {
           ListTile(
             dense: true,
             leading: const Icon(Icons.bar_chart_outlined),
-            title: const Text('歌曲信息'),
-            subtitle: const Text('歌曲信息统计与分布', style: TextStyle(fontSize: 11)),
+            title: const Text('歌曲统计'),
+            subtitle: const Text('歌曲统计与分布', style: TextStyle(fontSize: 11)),
             onTap: () {
               Haptics.fire(HapticStrength.selection);
               // 移动端先收起抽屉，再打开内容区工具页。

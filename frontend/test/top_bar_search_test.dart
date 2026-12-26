@@ -169,7 +169,7 @@ void main() {
     await tester.pump();
 
     expect(find.byType(TextField), findsNothing, reason: '工具页不显示分组导航与搜索');
-    expect(find.text('歌曲信息'), findsOneWidget);
+    expect(find.text('歌曲统计'), findsOneWidget);
 
     await tester.tap(find.byTooltip('返回'));
     await tester.pump();

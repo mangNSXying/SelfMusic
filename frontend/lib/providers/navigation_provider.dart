@@ -9,9 +9,9 @@ import '../utils/enum_parse.dart';
 import '../utils/perf_log.dart';
 import '../utils/source_folders.dart';
 
-/// 「歌曲信息」工具页的子页（内容栈 L2）。
+/// 「歌曲统计」工具页的子页（内容栈 L2）。
 enum LibraryInfoPage {
-  overview('歌曲信息', '总览'),
+  overview('歌曲统计', '总览'),
   meta('元数据信息', '元数据'),
   artists('歌手信息', '歌手'),
   formats('格式分布', '格式'),
@@ -35,7 +35,7 @@ enum ContentFamily { playlist, source, albumArtist }
 
 /// 内容区路由（底 → 顶由 [NavigationProvider.contentRoutes] 持有）。
 ///
-/// 设置、歌单详情、源内目录、专辑/歌手详情、歌曲信息全部走这一条栈：
+/// 设置、歌单详情、源内目录、专辑/歌手详情、歌曲统计全部走这一条栈：
 /// 返回就是弹一层，不再按类型分支。
 sealed class ContentRoute {
   const ContentRoute();
@@ -119,7 +119,7 @@ class ArtistDetailRoute extends ContentRoute {
 /// ── 层级模型 ─────────────────────────────────────────────────────────
 /// L0 首页：播放页（根）；播放器横滑带里的歌单页/歌词页是首页子页。
 /// L1 内容基座：六分组 SectionPager（常驻保活）。
-/// L2 内容栈：设置 / 歌单详情 / 源内目录 / 专辑·歌手详情 / 歌曲信息。
+/// L2 内容栈：设置 / 歌单详情 / 源内目录 / 专辑·歌手详情 / 歌曲统计。
 /// L3 模态浮层：窄屏队列弹层（宽屏队列面板是常驻 chrome，不参与返回）。
 /// L4 路由：对话框 / 菜单 / 设置子页 / 窄屏歌曲弹层（Navigator 先 pop）。
 ///
@@ -168,7 +168,7 @@ class NavigationProvider extends ChangeNotifier {
   /// 返回键要求首页横滑带回播放页（PlayerScreen 监听并播放动画）。
   final ValueNotifier<int> homeBandRequests = ValueNotifier<int>(0);
 
-  /// 内容栈（底 → 顶）：设置 / 歌单 / 源内目录 / 专辑·歌手 / 歌曲信息。
+  /// 内容栈（底 → 顶）：设置 / 歌单 / 源内目录 / 专辑·歌手 / 歌曲统计。
   final List<ContentRoute> _content = <ContentRoute>[];
 
   // 从播放页进入的详情临时叠在原内容上，不替换底层歌单/目录或分栏选中项。
@@ -263,19 +263,19 @@ class NavigationProvider extends ChangeNotifier {
   /// 是否正在设置页（设置必须是栈顶，否则被工具页盖住）。
   bool get inSettings => settings != null;
 
-  /// 当前歌曲信息子页，null 表示不在歌曲信息页（仅看栈顶）。
+  /// 当前歌曲统计子页，null 表示不在歌曲统计页（仅看栈顶）。
   LibraryInfoPage? get libraryInfoPage {
     final top = contentTop;
     return top is LibraryInfoRoute ? top.page : null;
   }
 
-  /// 当前工具页标题（歌曲信息 / 关于软件）；null = 非工具页。
+  /// 当前工具页标题（歌曲统计 / 关于软件）；null = 非工具页。
   ///
   /// 顶栏据此切换为「菜单 + 返回 + 标题」变体，不显示分组导航与搜索。
   String? get toolPageTitle {
     final top = contentTop;
-    // 子页由页签表达；顶栏标题稳定为「歌曲信息」，避免每个页签都换标题。
-    if (top is LibraryInfoRoute) return '歌曲信息';
+    // 子页由页签表达；顶栏标题稳定为「歌曲统计」，避免每个页签都换标题。
+    if (top is LibraryInfoRoute) return '歌曲统计';
     if (top is AboutRoute) return '关于软件';
     return null;
   }
@@ -752,7 +752,7 @@ class NavigationProvider extends ChangeNotifier {
     _notifyContent();
   }
 
-  /// 打开歌曲信息工具页（L2 内容栈，保留侧栏）。
+  /// 打开歌曲统计工具页（L2 内容栈，保留侧栏）。
   ///
   /// 五个子页（总览 / 元数据 / 歌手 / 格式 / 播放）完全平级：切页签只替换
   /// 栈顶，不把总览垫在明细下面；从任意页签返回都直接回下层内容。
