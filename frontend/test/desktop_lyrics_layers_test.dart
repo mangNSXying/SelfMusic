@@ -39,9 +39,8 @@ void main() {
         karaoke: true,
         currentOnLeft: true,
         toolbarVisible: toolbarVisible,
-        toolbarActions: toolbarVisible
-            ? const [LyricsToolbarAction.playPause]
-            : const [],
+        toolbarActions:
+            toolbarVisible ? const [LyricsToolbarAction.playPause] : const [],
       );
 
   /// 按原生侧同口径把 top 的 `[0, split)` 合成到 base 上（预乘 RGBA）。
@@ -53,7 +52,8 @@ void main() {
     List<LyricsCaughtBand> bands,
     double progress,
   ) {
-    final b32 = ByteData.view(base.buffer, base.offsetInBytes, base.lengthInBytes);
+    final b32 =
+        ByteData.view(base.buffer, base.offsetInBytes, base.lengthInBytes);
     final t32 = ByteData.view(top.buffer, top.offsetInBytes, top.lengthInBytes);
     for (final band in bands) {
       final split = (band.textLeft + band.textWidth * progress).round();
@@ -84,8 +84,8 @@ void main() {
     }
   }
 
-  Future<ByteData> raster(LyricsLayout layout, LyricsBitmapLayer layer,
-      double ratio) async {
+  Future<ByteData> raster(
+      LyricsLayout layout, LyricsBitmapLayer layer, double ratio) async {
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     canvas.scale(ratio);
@@ -138,7 +138,8 @@ void main() {
         // 成片差异或明显的颜色偏差。
         final ratioDiff = diff / fullBytes.length;
         expect(ratioDiff, lessThan(0.01),
-            reason: 'progress=$progress 时合成与单图差 ${(ratioDiff * 100).toStringAsFixed(2)}% 像素');
+            reason:
+                'progress=$progress 时合成与单图差 ${(ratioDiff * 100).toStringAsFixed(2)}% 像素');
         expect(maxDelta, lessThanOrEqualTo(2),
             reason: 'progress=$progress 时最大通道差 $maxDelta');
       }
@@ -172,8 +173,7 @@ void main() {
 
   testWidgets('已唱带几何与 karaoke 栏一一对应', (tester) async {
     final layout = buildLyricsLayout(spec(progress: 0.4), width: 900);
-    final karaokeColumns =
-        layout.columns.where((c) => c.karaoke).length;
+    final karaokeColumns = layout.columns.where((c) => c.karaoke).length;
     expect(karaokeColumns, 1, reason: '双栏里只有当前句是 karaoke');
 
     // 有译文时主句 + 译文各一条带。
@@ -283,8 +283,7 @@ void main() {
       expect(hidden.buttons, hasLength(1), reason: '收起时仍保留锁按钮热区');
       expect(hidden.toolbarVisible, isFalse);
       expect(shown.toolbarVisible, isTrue);
-      expect(hidden.height, closeTo(shown.height, 0.01),
-          reason: '显隐不应改变面板高度');
+      expect(hidden.height, closeTo(shown.height, 0.01), reason: '显隐不应改变面板高度');
 
       final rect = hidden.buttons.single.rect;
       final hiddenImg = await raster(hidden, LyricsBitmapLayer.full, 1.0);
@@ -303,8 +302,38 @@ void main() {
       }
 
       expect(opaqueIn(hiddenImg, w, rect), 0, reason: '收起时不应绘制锁图标');
-      expect(opaqueIn(shownImg, w, rect), greaterThan(0),
-          reason: '展开时应绘制锁图标');
+      expect(opaqueIn(shownImg, w, rect), greaterThan(0), reason: '展开时应绘制锁图标');
+    });
+  });
+
+  testWidgets('超长句滚动裁剪不会裁掉工具栏按钮（save/restore 配平）', (tester) async {
+    await tester.runAsync(() async {
+      // 没有译文 + 超长句：走 `_paintColumn` 里 `sub == null` 的提前返回分支；
+      // 该分支漏 restore 会把随后绘制的工具栏一起裁进当前句文字区域。
+      final longLayout = buildLyricsLayout(
+        LyricsRenderSpec(
+          style: style.copyWith(showTranslation: false, showNextLine: false),
+          current: '这是一句非常非常长的歌词，用来确保滚动裁剪矩形一定生效，'
+              '否则工具栏被裁掉的问题根本复现不出来，所以还要再长一点再长一点',
+          lineProgress: 0.5,
+          textScroll: true,
+          toolbarVisible: true,
+          toolbarActions: const [LyricsToolbarAction.playPause],
+        ),
+        width: 280,
+      );
+      expect(longLayout.columns.single.clipRect, isNotNull);
+      final image = await raster(longLayout, LyricsBitmapLayer.full, 1.0);
+      final bytes = image.buffer.asUint8List(image.offsetInBytes);
+      final w = longLayout.width.round();
+      final rect = longLayout.buttons.single.rect;
+      var painted = 0;
+      for (var y = rect.top.ceil(); y < rect.bottom.floor(); y++) {
+        for (var x = rect.left.ceil(); x < rect.right.floor(); x++) {
+          if (bytes[(y * w + x) * 4 + 3] != 0) painted++;
+        }
+      }
+      expect(painted, greaterThan(0), reason: '工具栏按钮应绘制在自身命中矩形内');
     });
   });
 }

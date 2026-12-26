@@ -528,9 +528,8 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
   // 当前句是否完整排版（不截断）：只有真实 Canvas 平台能滚动，位图管线
   // 必须继续截断，否则超出画布的部分在光栅化时就被裁掉。
   final allowOverflow = spec.textScroll;
-  final curMain =
-      layoutText(mainText, mainStyle.copyWith(color: mainColor),
-          allowOverflow: allowOverflow);
+  final curMain = layoutText(mainText, mainStyle.copyWith(color: mainColor),
+      allowOverflow: allowOverflow);
   final curDim = layoutText(mainText, mainStyle.copyWith(color: dimColor),
       allowOverflow: allowOverflow);
   // 当前句的译文跟随高亮：整行模式下直接用主色；伪逐字模式下也有一份
@@ -553,8 +552,9 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
   //
   // 在布局阶段算一次（每行只算一次，不是每帧），之后绘制与原生合成都只
   // 用这组固定边界 + 一个标量进度。
-  final curCharEdges =
-      (spec.karaoke && spec.perChar) ? _charEdgesOf(curMain, mainText) : const <double>[];
+  final curCharEdges = (spec.karaoke && spec.perChar)
+      ? _charEdgesOf(curMain, mainText)
+      : const <double>[];
 
   double columnHeight(TextPainter main, TextPainter? sub) =>
       main.height + (sub == null ? 0 : style.lineGap + sub.height);
@@ -577,8 +577,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
   // 复用同一行画六个对齐动作。这样展开/收起不会重排歌词，也不会移动窗口。
   final reserveToolbar = toolbarActions.isNotEmpty || spec.showPositionButton;
   final toolbarRows = spec.showPositionButton ? 2 : 1;
-  final toolbarH =
-      reserveToolbar ? kLyricsToolbarHeight * toolbarRows : 0.0;
+  final toolbarH = reserveToolbar ? kLyricsToolbarHeight * toolbarRows : 0.0;
   final contentTop = kLyricsPaddingV + toolbarH;
   final height = contentTop + contentH + kLyricsPaddingV;
 
@@ -675,8 +674,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     //
     // 超长时同样按进度横向滚动：居中排版下滚动偏移范围是
     // `main.width - areaW`，唱到 0% 露出开头、100% 露出末尾。
-    final overflow =
-        allowOverflow ? math.max(curMain.width - areaW, 0.0) : 0.0;
+    final overflow = allowOverflow ? math.max(curMain.width - areaW, 0.0) : 0.0;
     final scroll = overflow * spec.lineProgress.clamp(0.0, 1.0);
     final mainX = kLyricsPaddingH + (areaW - curMain.width) / 2 + scroll;
     final mainY = contentTop + (contentH - curMain.height) / 2;
@@ -694,8 +692,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
             ),
       karaoke: spec.karaoke,
       clipRect: overflow > 0
-          ? Rect.fromLTWH(
-              kLyricsPaddingH, mainY - 2, areaW, curMain.height + 4)
+          ? Rect.fromLTWH(kLyricsPaddingH, mainY - 2, areaW, curMain.height + 4)
           : null,
       charEdges: curCharEdges,
     ));
@@ -1006,7 +1003,13 @@ void _paintColumn(
   final sub = column.sub;
   final subOffset = column.subOffset;
   final subDim = column.subDim;
-  if (sub == null || subOffset == null) return;
+  if (sub == null || subOffset == null) {
+    // 没有译文时也要还原上面的滚动裁剪。漏掉 restore 会把后续绘制的
+    // 工具栏按钮（以及任何后画内容）一起裁到当前句文字区域内——表现就是
+    // 超长句触发滚动后工具栏完全看不见（Pixel/Honor 都会中招）。
+    if (clip != null) canvas.restore();
+    return;
+  }
 
   switch (layer) {
     case LyricsBitmapLayer.top:
@@ -1024,7 +1027,8 @@ void _paintColumn(
       if (column.karaoke && subDim != null && layout.progress < 0.999) {
         subDim.paint(canvas, subOffset);
         // 与主句同理：裁剪位置取整，保证与原生分层合成逐像素一致。
-        final split = (subOffset.dx + sub.width * layout.progress).roundToDouble();
+        final split =
+            (subOffset.dx + sub.width * layout.progress).roundToDouble();
         if (split > subOffset.dx) {
           canvas.save();
           canvas.clipRect(Rect.fromLTRB(
@@ -1093,9 +1097,8 @@ Future<({ByteData base, ByteData top})> renderLyricsBitmapLayers(
   LyricsLayout layout, {
   double pixelRatio = 1.0,
 }) async {
-  final base =
-      await renderLyricsBitmapLayer(layout, LyricsBitmapLayer.base,
-          pixelRatio: pixelRatio);
+  final base = await renderLyricsBitmapLayer(layout, LyricsBitmapLayer.base,
+      pixelRatio: pixelRatio);
   final top = await renderLyricsBitmapLayer(layout, LyricsBitmapLayer.top,
       pixelRatio: pixelRatio);
   return (base: base, top: top);
@@ -1135,10 +1138,9 @@ Future<ByteData> renderLyricsToolbarStrip({
   bool positionMenuOpen = false,
   bool reservePositionRow = false,
 }) async {
-  final resolvedActions =
-      !locked && showPositionButton
-          ? LyricsToolbarAction.withPositionButton(actions)
-          : actions;
+  final resolvedActions = !locked && showPositionButton
+      ? LyricsToolbarAction.withPositionButton(actions)
+      : actions;
   final stripHeight = lyricsToolbarStripHeight(
     reservePositionRow: reservePositionRow,
     positionMenuOpen: positionMenuOpen && !locked,

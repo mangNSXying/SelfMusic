@@ -84,6 +84,11 @@ void main() {
       OverlayFlag.defaultFlag.name,
       reason: '交互态必须用不抢焦点的 defaultFlag',
     );
+    expect(
+      (show.arguments as Map)['startPosition'],
+      {'x': 0, 'y': 96},
+      reason: '离屏底偏移交给原生窗口 y，窗口高度只包内容',
+    );
 
     expect(shared.map((m) => m['type']).toList(), ['style', 'frame']);
     expect(shared.first['session'], 1);

@@ -116,10 +116,10 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
                 '桌面歌词高亮',
                 SettingsTile.value(
                   title: '高亮方式',
-                  description:
-                      _settings.desktopLyricHighlight == DesktopLyricHighlight.karaoke
-                          ? '已唱的字逐个点亮；歌曲没有逐字时间轴时按整行进度推进'
-                          : '当前句整行点亮',
+                  description: _settings.desktopLyricHighlight ==
+                          DesktopLyricHighlight.karaoke
+                      ? '已唱的字逐个点亮；歌曲没有逐字时间轴时按整行进度推进'
+                      : '当前句整行点亮',
                   value: _settings.desktopLyricHighlight.label,
                   onTap: _pickHighlight,
                 ),
@@ -202,12 +202,11 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
               '桌面歌词显示下一句',
               SettingsTile.toggle(
                 title: '显示下一句',
-                description: multiColumn
-                    ? '在当前句下方淡化显示下一句'
-                    : '本平台固定单句显示',
+                description: multiColumn ? '在当前句下方淡化显示下一句' : '本平台固定单句显示',
                 value: multiColumn && style.showNextLine,
-                onChanged:
-                    multiColumn ? (v) => _apply(style.copyWith(showNextLine: v)) : null,
+                onChanged: multiColumn
+                    ? (v) => _apply(style.copyWith(showNextLine: v))
+                    : null,
               ),
             ),
             widget.anchor(
@@ -252,7 +251,6 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
             ),
           ],
         ),
-
         SettingsControlBlock(
           child: Align(
             alignment: Alignment.centerLeft,
@@ -334,8 +332,8 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
     final picked = await showNumberWheelDialog(
       context: context,
       title: '桌面歌词字号',
-      value: current.clamp(20, 72),
-      values: wheelRange(20, 72, 2),
+      value: current.clamp(8, 72),
+      values: wheelRange(8, 72, 2),
       labelOf: (n) => '$n',
     );
     if (picked == null || picked == current || !mounted) return;

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 
 import 'lyrics_frame.dart';
+import 'lyrics_overlay_entry.dart' show kOverlayBottomInset;
 import 'lyrics_platform.dart';
 
 /// Android 悬浮歌词：`SYSTEM_ALERT_WINDOW` + 前台 Service + 独立 Flutter 引擎。
@@ -107,8 +108,12 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
           height: (_initialOverlayHeightDp * dpr).round(),
           width: WindowSize.matchParent,
           alignment: OverlayAlignment.bottomCenter,
-          // 未锁定：defaultFlag 只含 FLAG_NOT_FOCUSABLE，不抢键盘/按键焦点，
-          // 窗口内仍可点（展开工具栏）；窗口本身只有歌词条带高，条带外透传。
+          // 离屏底偏移交给原生窗口 y：窗口只包内容，不在面板下方留透明死区。
+          startPosition: const OverlayPosition(0, kOverlayBottomInset),
+          // 未锁定：defaultFlag（本地插件补丁 = FLAG_NOT_FOCUSABLE |
+          // FLAG_NOT_TOUCH_MODAL）不抢键盘/按键焦点，窗口内仍可点（展开工具栏），
+          // 窗口本身只有歌词条带高，条带外透传；显式 NOT_TOUCH_MODAL 兼容
+          // Honor 等只认该标志的 ROM。
           // 锁定：clickThrough（FLAG_NOT_TOUCHABLE），完全穿透。
           // 不用 focusPointer：插件给它的 flag 缺 FLAG_NOT_FOCUSABLE，会抢焦点。
           flag: locked ? OverlayFlag.clickThrough : OverlayFlag.defaultFlag,

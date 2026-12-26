@@ -6,10 +6,12 @@ import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'lyrics_style.dart';
 import 'render/lyrics_render.dart';
 
-/// 悬浮层距屏幕底部的整体偏移。
+/// 悬浮层距屏幕底部的整体偏移（原生窗口 y 偏移，逻辑像素）。
 ///
 /// 让开系统手势条与常见桌面 Dock；属**定位量**而非内部间距，因此不进
 /// 4pt 网格（同 app_toast 的底部安全区，见 DEVELOPER.md 允许清单约定）。
+/// 不能做成 Flutter 侧的 Padding：那会把这段空白也算进原生窗口高度，
+/// 形成一条位于面板下方、可拖拽却透明的死区。
 const double kOverlayBottomInset = 96;
 
 /// Android 悬浮歌词的独立引擎入口。
@@ -208,8 +210,8 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
 
   /// 把当前锁定态同步到原生窗口 flag（交互 / 完全穿透）。
   ///
-  /// `defaultFlag` 只含 FLAG_NOT_FOCUSABLE：不抢输入焦点，但窗口内仍可点；
-  /// 窗口本身只有歌词条带高，条带外触摸照常透传。
+  /// `defaultFlag`（本地插件补丁：FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL）
+  /// 不抢输入焦点，但窗口内仍可点；窗口只有歌词条带高，条带外触摸照常透传。
   Future<void> _syncNativeFlag() async {
     final flag = _locked ? OverlayFlag.clickThrough : OverlayFlag.defaultFlag;
     try {
@@ -225,7 +227,10 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
   /// （服务刚起来/尚未 attach）短延迟重试，不能静默丢弃——否则窗口会
   /// 永远停在初始高度，歌词被底部留白挤出可视区。
   void _reportWindowHeight(double height) {
-    final target = height + kOverlayBottomInset;
+    // 窗口本身只包内容（含预留的工具栏行）；离屏幕底部的 96dp 交给原生
+    // 窗口 y 偏移（showOverlay.startPosition），不再用 Padding 塞在窗口内，
+    // 否则窗口会多出一整条透明死区（且向面板下方延伸）。
+    final target = height;
     _desiredHeight = target;
     final applied = _appliedHeight;
     if (!_heightDirty && applied != null && (target - applied).abs() < 1) {
@@ -292,8 +297,20 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
     // 锁定 = 整层不响应交互（插件只支持整窗级 FLAG_NOT_TOUCHABLE），
     // 所以锁定态下工具栏出不来，解锁要回设置页。
     if (_locked) return;
+    _hideTimer?.cancel();
     setState(() => _toolbarVisible = true);
-    _armHideTimer();
+    // 点歌词唤出的工具栏先保持显示，等用户操作或再点歌词收起；
+    // 「工具栏隐藏」计时从点击某个按钮（_onAction）后才开始，否则默认
+    // 1 秒在手机上来不及看清（桌面端有悬停，不依赖这个计时唤出）。
+  }
+
+  void _toggleToolbar() {
+    if (_toolbarVisible) {
+      _hideTimer?.cancel();
+      setState(() => _toolbarVisible = false);
+    } else {
+      _showToolbar();
+    }
   }
 
   void _armHideTimer() {
@@ -352,33 +369,27 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
 
     return Align(
       alignment: Alignment.bottomCenter,
-      child: Padding(
-        // 距屏幕底部的整体偏移（让开系统手势条与常见 Dock）。
-        // 属定位量而非内部间距，故不由 4pt 网格推导，见 DEVELOPER.md
-        // 「间距与圆角 token」的孤例约定。
-        padding: const EdgeInsets.only(bottom: kOverlayBottomInset),
-        // 原生窗口高度跟随排版结果（见 [_reportWindowHeight]）。这里再裁
-        // 一层兜底：窗口还没 resize 完的那一帧可能比内容矮。
-        child: ClipRect(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (details) {
-              // 命中已显示的工具栏按钮则执行动作，否则展开工具栏。
-              // 命中矩形在隐藏时也会生成（桌面端复用布局），这里按可见性门控，
-              // 避免点歌词本体时误触发看不见的按钮。
-              final action = _toolbarVisible
-                  ? layout.hitTestToolbar(details.localPosition)
-                  : null;
-              if (action != null) {
-                _onAction(action);
-              } else {
-                _showToolbar();
-              }
-            },
-            child: CustomPaint(
-              size: Size(width, layout.height),
-              painter: _OverlayPainter(layout),
-            ),
+      // 原生窗口高度跟随排版结果（见 [_reportWindowHeight]）。这里再裁
+      // 一层兜底：窗口还没 resize 完的那一帧可能比内容矮。
+      child: ClipRect(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (details) {
+            // 命中已显示的工具栏按钮则执行动作，否则展开工具栏。
+            // 命中矩形在隐藏时也会生成（桌面端复用布局），这里按可见性门控，
+            // 避免点歌词本体时误触发看不见的按钮。
+            final action = _toolbarVisible
+                ? layout.hitTestToolbar(details.localPosition)
+                : null;
+            if (action != null) {
+              _onAction(action);
+            } else {
+              _toggleToolbar();
+            }
+          },
+          child: CustomPaint(
+            size: Size(width, layout.height),
+            painter: _OverlayPainter(layout),
           ),
         ),
       ),

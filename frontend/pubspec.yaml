@@ -77,8 +77,10 @@ dependencies:
   # 的传递依赖（同一原生插件），主代码直接 import 需显式声明。
   screen_retriever: ^0.2.2
   # Android 桌面悬浮歌词（SYSTEM_ALERT_WINDOW 跨应用悬浮层，独立引擎渲染）。
-  # 仅声明 android 平台，其它平台构建自动忽略（见 platform/desktop_lyrics/）。
-  flutter_overlay_window: ^1.0.2
+  # vendored fork：defaultFlag 显式带 FLAG_NOT_TOUCH_MODAL（Honor/Android 12
+  # 只靠 NOT_FOCUSABLE 时整窗收不到触摸，见 WindowSetup.java 注释）。
+  flutter_overlay_window:
+    path: third_party/flutter_overlay_window
   # 桌面悬浮歌词（Windows/Linux 原生分层窗口，D2D/DirectWrite + GTK/cairo）。
   # vendored fork：加了双行渲染与整行/伪逐字高亮，见 third_party/desktop_lyrics/PATCHES.md。
   desktop_lyrics:
