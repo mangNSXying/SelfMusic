@@ -907,7 +907,7 @@ abstract class MusicSource {
 | 状态 | `NavigationProvider.contentRoutes`（`details` / `browsingPlaylistId` / `browsingSourceKey` 为最近层派生） | 分栏不新增"选中态"：右栏直接消费内容栈状态，跨断点切换不丢"当前在看什么" |
 
 - **内容区宽度必须用目标值**：`AppShell` 按 `窗口宽 − 侧栏 260 − 队列 360`（都是**目标**宽度，不是 300ms 伸缩动画中的实时值）算好经 `ScreenMetrics` 下发，否则分栏会在阈值附近来回抖。手机横屏（800−260=540）因此不会误分栏。
-- **内容栈与分栏**：`ContentStack` 的基座永远是 `SectionPager`；分栏时歌单/源内/专辑/歌手层由右栏渲染（`_isInlineRoute` 过滤），设置/歌曲信息仍作为整页层压在基座之上。分栏切换只换右栏、列表/卡片只换页内形态，不重建 `SectionPager`。
+- **内容栈与分栏**：`ContentStack` 的基座永远是 `SectionPager`；分栏时歌单/源内/专辑/歌手层由右栏渲染（`_isInlineRoute` 过滤），设置/歌曲统计仍作为整页层压在基座之上。分栏切换只换右栏、列表/卡片只换页内形态，不重建 `SectionPager`。
 - **搜索词保留**：分栏时搜索框就是左栏的过滤器，`enterPlaylist / enterAlbum / enterArtist / enterSource / exitDetail / exitPlaylist / exitSource / backToPrevious` 都带 `keepSearch`，由调用点按 `splitDetailActive` 传值；非分栏沿用"进/出详情清空搜索"的旧口径。
 - **源内返回链**：每层目录一条 `SourceBrowseRoute`（不再是单独 `sourceDir` 字段）；`setSourceDir` 按公共前缀重建，保留共同前缀的路由对象（State/滚动不重建），`backToPrevious` 弹一层目录、到源根再退出源内；搜索态下目录不可见，返回直接退出源内。
 - **自动扫描节流**：打开源触发的增量扫描经 `DirectSourceManager.claimAutoScan`（同一源 60s 一次），分栏里来回点源不会反复扫描；手动「扫描」不经过该节流。
@@ -926,14 +926,14 @@ abstract class MusicSource {
 |------|------|------|
 | L0 首页 | 播放页根；歌词页 / 歌单页是首页子页 | 子页 → 播放页；播放页根 → 移动端转后台、桌面不动作（桌面 Esc 在根上是「进入内容」的独立动作，不属于返回链） |
 | L1 内容基座 | `SectionPager`（六分组，常驻保活） | 展开首页 |
-| L2 内容栈 | 设置 / 歌单详情 / 源内目录（每层一条）/ 专辑·歌手详情 / 歌曲信息 / 关于软件 | 弹一层 |
+| L2 内容栈 | 设置 / 歌单详情 / 源内目录（每层一条）/ 专辑·歌手详情 / 歌曲统计 / 关于软件 | 弹一层 |
 | L3 模态浮层 | 窄屏队列弹层（`AppSheetLauncher`） | 先关浮层 |
 | L4 路由 | 对话框 / 菜单 / 设置子页 / 窄屏歌曲弹层（`Navigator`） | 框架先 pop |
 
 - **单栈事实源**：`NavigationProvider.contentRoutes`（`ContentRoute` sealed：`SettingsRoute / PlaylistRoute / SourceBrowseRoute / AlbumDetailRoute / ArtistDetailRoute / LibraryInfoRoute / AboutRoute`）。`backToPrevious` 只做「弹内容栈 / 首页子页 / 离场」，不再按类型分支；`areaKey` / `areaLevel` / `slideOffset` / `DetailStack` / `AreaSwitcher` 已删除，内容层动画由 `widgets/content_stack.dart` 按 push/pop 驱动。
 - **首页是根**：`openPlayer` 不弹内容栈、不关设置；首页展开时返回不会弹下面看不见的内容栈（首页子页 → 播放页，再离场）。
 - **队列**：窄屏队列弹层是根悬浮层（非路由），`main.dart` 的系统返回与 `app_shortcuts.dart` 的返回快捷键都先关它；宽屏队列面板是常驻 chrome，不参与返回（关闭用面板按钮 / 队列快捷键）。
-- **歌曲信息 / 关于软件**：`LibraryInfoRoute` 与 `AboutRoute` 都是 L2 工具页（歌曲信息含总览 + 元数据 / 歌手 / 格式 / 播放四个明细页），保留侧栏、占内容区；顶栏切换为工具页变体（菜单 + 返回 + 标题）。进出走 `ContentStack` 的全局页面切换动画（关闭/淡入/滑动/缩放），与设置/歌单详情一致。
+- **歌曲统计 / 关于软件**：`LibraryInfoRoute` 与 `AboutRoute` 都是 L2 工具页（歌曲统计含总览 + 元数据 / 歌手 / 格式 / 播放 / 流量五个明细页），保留侧栏、占内容区；顶栏切换为工具页变体（菜单 + 返回 + 标题）。进出走 `ContentStack` 的全局页面切换动画（关闭/淡入/滑动/缩放），与设置/歌单详情一致。歌曲统计子页支持横滑切换（滑动档跟手 `PageView`，其它档按「切换动画」过渡），窄屏纵向滚动时工具顶栏与页签栏共用 AppShell 的折叠状态（`CollapsibleScroll` / `TopCollapseScope`）。
 - **同一个「弹层」不再混层**：队列弹层在播放页之上、路由之下；歌手 / 专辑歌曲弹层是 modal 路由（最顶）。
 - **设置**：`openSettings` 压栈/同分区替换，不再清掉下层详情；从专辑详情进设置，返回回到原详情。
 - **歌手去重**：同一歌手已在栈内但不在栈顶时，点回它会回退到那一层，不再有「最多两层」裁剪。
@@ -951,7 +951,7 @@ abstract class MusicSource {
 | 歌单详情 | 歌单内歌曲 | 搜索歌单内歌曲 |
 | 专辑 / 歌手列表 | 专辑名/艺术家、歌手名 | 搜索专辑 / 艺术家、搜索歌手 |
 | 歌曲 / 喜欢 | 标题/艺术家 | 搜索标题 / 艺术家 |
-| 设置 / 歌曲信息 / 关于软件 / 队列 / 播放页 | 不参与（顶栏不可见或无列表） | — |
+| 设置 / 歌曲统计 / 关于软件 / 队列 / 播放页 | 不参与（顶栏不可见或无列表） | — |
 
 生命周期：六个顶级分区之间切换**保留**搜索词（便于跨页找同一批内容）；进入或离开源内、歌单详情、宽屏专辑/歌手详情栈时**清空**（详情页的搜索对象与分区不同，带着旧词会让目标页看起来被莫名过滤）。例外是**大横屏分栏**（见上一节）：左栏就是该分组的列表，搜索框仍是它的过滤器，进出右栏详情保留搜索词。清空与路由变更合并在同一次 `notifyListeners()` 中，不得额外通知。源内浏览不得再加本地搜索框；`SongList` 在顶栏可见的页面用 `globalSearch: true`，仅播放器附着的歌单页因顶栏不可见保留 `globalSearch: false` 的本地输入框。
 
@@ -1257,7 +1257,7 @@ tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）
 
 **未播增益**（设置 → 播放·随机权重：`unplayed_weight_boost`，默认 1.0=不启用，有效域 1.0~1.5）：给**全库累计从未播放**的歌一点抽样加成，避免新入库的歌永远排不进加权随机的第一轮。判定与生效口径三条：
 
-- **未播 = `play_meta.play_sec == 0`**（无行也算未播），与「歌曲信息 → 播放数据」的「未播放」档同口径。播满 1 秒即失去资格（`addPlaySec` 只累加 `>=1s` 的增量）。
+- **未播 = `play_meta.play_sec == 0`**（无行也算未播），与「歌曲统计 → 播放数据」的「未播放」档同口径。播满 1 秒即失去资格（`addPlaySec` 只累加 `>=1s` 的增量）。
 - **只作用于 base factor 恰为 1.0 的歌**（`PlayerProvider.boostedBaseFactor`）：已被自动调权 / 手动喜欢 / 不喜欢的歌本身已有明确信号，不再被「没听过」这一无关维度改写。这也保证 `1.0 × 1.5 = 1.5` 恰好落在既有权重上界内，外层钳制不会吃掉增益。
 - **与时长削弱乘性叠加**：`effective = boost(factor) × curve(duration)` 再钳回 [0.5,1.5]；「不喜欢」锁定态仍恒 0.1、优先命中例外分支。
 
@@ -1295,7 +1295,7 @@ tracked 事件（complete/skip 带 `progress_pct`、manual 带 `tracked:true`）
 
 **播放统计计数与比率**：`start_count`（正常开播）、`skip_count`（`<30%` 离开；加载失败跳歌不记）、`complete_count`（`>95%` 自然完播）、`manual_complete_count`（点播/「下一首播放」自然完播）四项原始计数落 `play_meta` / `song_states`；派生比率不落库：跳过率=`skip_count/start_count`、完播率=`complete_count/start_count`、点播率=`manual_complete_count/start_count`、净完播率=`(complete_count-skip_count)/start_count`（百分比 0~100；净完播率可为负；`start_count=0` 时均为 null）。开播只在加载成功且真正起播时记一次（同轮暂停恢复/恢复重载/预载不计，失败跳歌不记）；排序/筛选/专辑歌手组内中位与「播放时长/中位进度」同口径接入。权重影响留待后续版本。
 
-**播放指标统一顺序**：展示/筛选/排序顺序的唯一来源是 `frontend/lib/models/play_stat_metric.dart` 的 `PlayStatMetric`：`时长 → 权重 → 开播次数 → 播放次数 → 播放时长 → 跳过率 → 完播率 → 净完播率 → 中位进度 → 点播率`。筛选菜单/并列顺序（`orderedFilterMetrics`）、排序菜单字段（`playStatSortFieldsAsc`）、播放数据详情列/卡片与歌曲信息统计行都直接按该枚举派生，不再各页手写顺序。
+**播放指标统一顺序**：展示/筛选/排序顺序的唯一来源是 `frontend/lib/models/play_stat_metric.dart` 的 `PlayStatMetric`：`时长 → 权重 → 开播次数 → 播放次数 → 播放时长 → 跳过率 → 完播率 → 净完播率 → 中位进度 → 点播率`。筛选菜单/并列顺序（`orderedFilterMetrics`）、排序菜单字段（`playStatSortFieldsAsc`）、播放数据详情列/卡片与歌曲统计行都直接按该枚举派生，不再各页手写顺序。
 
 **深层列表**（`data/deep_list.dart`，隐藏能力）：锚定列表的「仅可修改末尾值」有界历史栈，容量 = 该列表歌曲总数。手动点播一律替换末尾（不增长）；自动推进（自然播完 / 失败跳歌 / 随机抽样）才推入末尾（超容量视为播完一轮，清空后从当前曲重来）；「上一首」弹出末尾。队列面板形态恒为「深层 ‖ 基座续播段」。不影响「下一首」语义——未来播放顺序仍由队列与随机算法决定；普通随机直接把深层列表当作本轮已播集合（池 = 基座 - 深层）。顺序模式播到队尾则深层清零、从头播放；非锚定普通队列仍收尾停止。
 
