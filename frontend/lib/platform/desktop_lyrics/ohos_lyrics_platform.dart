@@ -30,6 +30,9 @@ class OhosLyricsPlatform implements DesktopLyricsPlatform {
   /// 系统侧状态回传（可见性/锁定变化），由桥的事件流注入。
   final Stream<LyricsPlatformEvent>? eventSource;
 
+  /// 探测完成回调（控制器据此刷新依赖 [isSupported] 的界面监听者）。
+  void Function()? onSupportChanged;
+
   bool _supported = false;
   bool _probed = false;
 
@@ -75,16 +78,21 @@ class OhosLyricsPlatform implements DesktopLyricsPlatform {
     if (_probed) return _supported;
     _probed = true;
     final probe = probeSupport;
-    if (probe == null) return _supported = false;
-    try {
-      _supported = await probe();
-    } catch (_) {
+    if (probe == null) {
       _supported = false;
+    } else {
+      try {
+        _supported = await probe();
+      } catch (_) {
+        _supported = false;
+      }
     }
     final source = eventSource;
     if (source != null && _eventSub == null) {
       _eventSub = source.listen(emitEvent);
     }
+    // 能力探测完成：通知控制器监听者重建依赖 isSupported 的界面。
+    onSupportChanged?.call();
     return _supported;
   }
 

@@ -195,15 +195,28 @@ void main() {
       c.dispose();
     });
 
-    test('action 为空但带可见性变化时，两者都正确处理', () async {
+    test('action 为空但带可见性变化时，未启用/无播放器的 false 被忽略', () async {
       final platform = _EventPlatform();
       final c = DesktopLyricsController(platform: platform);
       c.listenPlatformEvents();
 
       platform.emit(const LyricsPlatformEvent(visible: false));
       await Future<void>.delayed(Duration.zero);
+      expect(c.visible, isTrue);
 
-      expect(c.visible, isFalse);
+      await c.setEnabled(true);
+      // 无播放器 → 视作暂停隐藏，系统侧 false 不能污染用户可见意图。
+      platform.emit(const LyricsPlatformEvent(visible: false));
+      await Future<void>.delayed(Duration.zero);
+      expect(c.visible, isTrue);
+
+      // 系统侧真实开启仍同步（同帧带 action 也照常分发）。
+      await c.setVisible(false);
+      platform.emit(const LyricsPlatformEvent(
+          visible: true, action: LyricsToolbarAction.lock));
+      await Future<void>.delayed(Duration.zero);
+      expect(c.visible, isTrue);
+      expect(c.locked, isTrue);
       c.dispose();
     });
   });

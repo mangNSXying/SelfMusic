@@ -94,6 +94,12 @@ class DesktopLyricsController extends ChangeNotifier {
 
   /// 是否支持多栏排版（「显示下一句」「当前句位置」）。
   bool get supportsMultiColumn => _platform.supportsMultiColumn;
+
+  /// 平台能力探测晚到（如鸿蒙 `isDesktopLyricSupported` 异步返回）后通知界面。
+  void notifyPlatformCapabilityChanged() {
+    if (!_disposed) notifyListeners();
+  }
+
   bool get enabled => _enabled;
   bool get visible => _visible;
   bool get locked => _locked;
@@ -526,10 +532,27 @@ class DesktopLyricsController extends ChangeNotifier {
 
   /// 用户开关桌面歌词。
   Future<void> setEnabled(bool value) async {
-    if (value == _enabled) return;
+    if (value == _enabled) {
+      // 已启用但可见意图为 false（系统侧隐藏/旧版回声残留）时，用户再次
+      // 主动开启仍要恢复可见，不能因总开关未变直接返回。
+      if (value && !_visible) {
+        _visible = true;
+        _settings?.desktopLyricsVisible = true;
+        _lastFrame = null;
+        _lastIndex = -2;
+        await _push();
+        await _applyConfig();
+        notifyListeners();
+      }
+      return;
+    }
     _enabled = value;
     _settings?.desktopLyricsEnabled = value;
     if (value) {
+      // 用户主动开启总是把可见意图恢复为 true：设备上可能残留被旧版回声
+      // 逻辑写成 false 的 desktopLyricsVisible，不能让它继续挡住悬浮窗。
+      _visible = true;
+      _settings?.desktopLyricsVisible = true;
       _lastFrame = null;
       _lastIndex = -2;
       await _push();
@@ -705,9 +728,17 @@ class DesktopLyricsController extends ChangeNotifier {
         _scrollProgressActive = e.scrollActive!;
       }
       if (e.visible != null && e.visible != _visible) {
-        _visible = e.visible!;
-        _settings?.desktopLyricsVisible = _visible;
-        notifyListeners();
+        final next = e.visible!;
+        // 鸿蒙系统可见性回调（系统侧用户操作）：只把「已启用、播放中、
+        // 此前确实可见」时收到的 false 当作用户隐藏；暂停隐藏/未启用/
+        // 未绑定播放器期间的 false 是临时态或回声，不能污染持久化意图。
+        final accept = next ||
+            (_enabled && _player != null && !_pausedHidden && _visible);
+        if (accept) {
+          _visible = next;
+          _settings?.desktopLyricsVisible = _visible;
+          notifyListeners();
+        }
       }
       if (e.locked != null && e.locked != _locked) {
         _locked = e.locked!;

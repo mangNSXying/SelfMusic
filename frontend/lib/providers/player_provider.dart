@@ -4538,6 +4538,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 当前歌词加载目标（sourceKey\0sourceRef）：异步结果回填时的切歌竞态守卫。
   String? _lyricsKey;
 
+  /// 最近一次应用到播放器的歌词原文：判断歌词是否变化，变化后补推系统媒体。
+  String? _lyricRawContent;
+
   List<LyricLine> get lyricLines => _lyricLines;
   String? get plainLyrics => _plainLyrics;
   List<String> get lyricHeader => _lyricHeader;
@@ -4716,6 +4719,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _applyLyrics(String? content) {
+    final lyricChanged = content != _lyricRawContent;
+    _lyricRawContent = content;
     if (content == null || content.isEmpty) {
       _lyricLines = const [];
       _plainLyrics = null;
@@ -4729,6 +4734,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _lyricsLoading = false;
     _rescanLyricContentFlags();
     notifyListeners();
+    // 歌词晚到/在线回填/时间轴平移后补推系统媒体：鸿蒙播控卡与桌面歌词
+    // 读取 metadata.lyric，不重推会停留在空歌词或旧歌词。
+    if (lyricChanged) _syncSystemMedia();
   }
 
   /// 并入罗马音（网易 `romalrc` 单独存的列，不进 LRC 正文）。

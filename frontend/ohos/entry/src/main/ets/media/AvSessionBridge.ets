@@ -21,6 +21,22 @@ const AV_CHANNEL = 'selfmusic/avsession';
 const BUNDLE_NAME = 'com.shamiko.selfmusic';
 const ABILITY_NAME = 'EntryAbility';
 
+/** 桌面歌词最新目标状态（Dart 侧最近一次下发的三态）。 */
+interface DesktopLyricTarget {
+  enabled: boolean;
+  visible: boolean;
+  locked: boolean;
+}
+
+/** 自己下发的桌面歌词状态期望回声（带登记时间，过期丢弃）。 */
+interface DesktopLyricEcho {
+  value: boolean;
+  at: number;
+}
+
+/** 自己下发后等待系统回声的有效窗口：超时视为回调丢失，避免残留误吞外部操作。 */
+const DESKTOP_LYRIC_ECHO_TTL_MS = 1000;
+
 /**
  * AVSession 媒体播控桥（2026-09-29 定稿设计）：
  *
@@ -73,10 +89,27 @@ export default class AvSessionBridge implements MethodCallHandler {
   /** 封面任务票据（快速切歌竞态：仅最新任务可生效）。 */
   private coverJob: number = 0;
 
-  /** 桌面歌词待应用状态（会话未建时暂存，start 成功后补应用）。 */
-  private pendingDesktopLyricEnabled: boolean = false;
-  private pendingDesktopLyricVisible: boolean = true;
-  private pendingDesktopLyricLocked: boolean = false;
+  /**
+   * 桌面歌词最新目标状态（会话未建/重建期间也常驻；每次 Dart 下发覆盖旧值，
+   * 所有 apply 走串行队列，start 成功后按最新值补应用——取代旧的 pending*
+   * 三字段：旧实现补应用后不清除、且与后续 Dart 下发并发乱序）。
+   */
+  private desktopLyricTarget: DesktopLyricTarget = {
+    enabled: false,
+    visible: true,
+    locked: false
+  };
+  /** 是否收到过桌面歌词目标状态（首次下发前无需补应用）。 */
+  private hasDesktopLyricTarget: boolean = false;
+  /** 当前会话已应用的系统状态（同值去重；会话销毁/重建时清空）。 */
+  private appliedDesktopLyricEnabled: boolean | null = null;
+  private appliedDesktopLyricVisible: boolean | null = null;
+  private appliedDesktopLyricLocked: boolean | null = null;
+  /** 桌面歌词系统调用串行链：所有 apply 排队，避免快速「暂停→播放」乱序。 */
+  private desktopLyricChain: Promise<void> = Promise.resolve();
+  /** 自己下发的可见性/锁定值待系统回声队列（识别并过滤自身调用回调）。 */
+  private expectedDesktopLyricVisibleEchoes: Array<DesktopLyricEcho> = [];
+  private expectedDesktopLyricLockedEchoes: Array<DesktopLyricEcho> = [];
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -134,6 +167,7 @@ export default class AvSessionBridge implements MethodCallHandler {
     this.lastCoverKey = null;
     this.coverJob++;
     this.releaseCover();
+    this.resetAppliedDesktopLyric();
     if (this.backgroundRunning) {
       this.backgroundRunning = false;
       backgroundTaskManager.stopBackgroundRunning(this.context)
@@ -207,6 +241,7 @@ export default class AvSessionBridge implements MethodCallHandler {
     avSession.createAVSession(this.context, 'SelfMusic', 'audio')
       .then(async (session: avSession.AVSession): Promise<void> => {
         this.session = session;
+        this.resetAppliedDesktopLyric();
         this.registerCommands(session);
         await session.setAVMetadata(this.buildMetadata(call));
         await session.setAVPlaybackState(this.buildPlaybackState(call));
@@ -221,14 +256,13 @@ export default class AvSessionBridge implements MethodCallHandler {
         }
         await this.startBackgroundTask();
         Log.i(TAG, `AVSession 已激活（assetId=${AvSessionBridge.argString(call, 'assetId') ?? ''}）`);
-        // 桌面歌词：注册系统侧状态回调，并补应用会话建立前暂存的开关意图。
+        // 桌面歌词：注册系统侧状态回调，并按最新目标状态补应用（会话重建后
+        // 也重新下发最新值；串行队列保证后续 Dart 下发不会与补应用乱序）。
         this.registerDesktopLyricCallbacks(session);
-        if (this.pendingDesktopLyricEnabled) {
-          this.applyDesktopLyric(session, this.pendingDesktopLyricEnabled,
-              this.pendingDesktopLyricVisible, this.pendingDesktopLyricLocked)
-            .catch((): void => {
-              // applyDesktopLyric 内部已记录失败，此处仅为满足 Promise 必须处理。
-            });
+        if (this.hasDesktopLyricTarget) {
+          this.enqueueApplyDesktopLyric().catch((): void => {
+            // applyDesktopLyricNow 内部已记录失败，此处仅为满足 Promise 必须处理。
+          });
         }
         result.success(null);
         this.updateCover(call).catch((): void => {
@@ -308,68 +342,168 @@ export default class AvSessionBridge implements MethodCallHandler {
    *
    * 系统自己承载悬浮窗并解析 metadata.lyric（已在 buildMetadata 中下发），
    * 应用侧只控制使能与显示，不做任何渲染。
+   *
+   * 无论会话是否已建都先覆盖「最新目标状态」：会话未建时由 start 补应用；
+   * 已建时经串行队列下发，快速连点时后续目标会覆盖前值且不会乱序。
    */
   private handleSetDesktopLyric(call: MethodCall, result: MethodResult): void {
-    const session = this.session;
-    if (!session) {
-      // 会话未建（未开始播放/已销毁）：记录意图，待下次 start 时应用。
-      this.pendingDesktopLyricEnabled =
-          AvSessionBridge.argBool(call, 'enabled') ?? false;
-      this.pendingDesktopLyricVisible =
-          AvSessionBridge.argBool(call, 'visible') ?? true;
-      this.pendingDesktopLyricLocked =
-          AvSessionBridge.argBool(call, 'locked') ?? false;
+    this.desktopLyricTarget = {
+      enabled: AvSessionBridge.argBool(call, 'enabled') ?? false,
+      visible: AvSessionBridge.argBool(call, 'visible') ?? true,
+      locked: AvSessionBridge.argBool(call, 'locked') ?? false
+    };
+    this.hasDesktopLyricTarget = true;
+    if (!this.session) {
       result.success(null);
       return;
     }
-    this.applyDesktopLyric(session,
-        AvSessionBridge.argBool(call, 'enabled') ?? false,
-        AvSessionBridge.argBool(call, 'visible') ?? true,
-        AvSessionBridge.argBool(call, 'locked') ?? false)
+    this.enqueueApplyDesktopLyric()
       .then((): void => {
         result.success(null);
       })
       .catch((err: BusinessError): void => {
+        // applyDesktopLyricNow 内部已吞掉系统接口异常，这里仅兜底 Promise。
         Log.w(TAG, `设置桌面歌词失败：${err.code} ${err.message}`);
         result.success(null);
       });
   }
 
+  /** 串行队列入口：按入队顺序逐个应用「执行时刻的最新目标状态」。 */
+  private enqueueApplyDesktopLyric(): Promise<void> {
+    const next = this.desktopLyricChain.then((): Promise<void> => {
+      return this.applyDesktopLyricNow();
+    });
+    this.desktopLyricChain = next.then((): void => {
+    }, (): void => {
+    });
+    return next;
+  }
+
   /** 实际调用系统接口；任何一步失败都只记日志（歌词不应影响播放）。 */
-  private async applyDesktopLyric(session: avSession.AVSession,
-      enabled: boolean, visible: boolean, locked: boolean): Promise<void> {
-    try {
-      // 使能返回 Promise；失败（低版本 6600111）后后续可见性调用也会失败，
-      // 因此这里失败即返回。
-      await session.enableDesktopLyric(enabled);
-    } catch (err) {
-      const e = err as BusinessError;
-      Log.w(TAG, `enableDesktopLyric 失败：${e.code} ${e.message}`);
+  private async applyDesktopLyricNow(): Promise<void> {
+    const session = this.session;
+    if (session == null || !this.hasDesktopLyricTarget) {
       return;
     }
-    try {
-      await session.setDesktopLyricVisible(enabled && visible);
-    } catch (err) {
-      const e = err as BusinessError;
-      Log.w(TAG, `setDesktopLyricVisible 失败：${e.code} ${e.message}`);
+    const target = this.desktopLyricTarget;
+    if (this.appliedDesktopLyricEnabled !== target.enabled) {
+      try {
+        // 使能返回 Promise；失败（低版本 6600111）后后续可见性调用也会失败，
+        // 因此这里失败即返回。
+        await session.enableDesktopLyric(target.enabled);
+      } catch (err) {
+        const e = err as BusinessError;
+        Log.w(TAG, `enableDesktopLyric 失败：${e.code} ${e.message}`);
+        return;
+      }
+      if (this.session !== session) {
+        return;
+      }
+      this.appliedDesktopLyricEnabled = target.enabled;
+      // 使能切换后可见性/锁定子状态不保留：禁用期间系统会拒绝
+      // setDesktopLyricVisible/State（6600110），旧记录若沿用会让重新启用时
+      // 被同值去重跳过，悬浮窗再也发不出 true。清空后启用时重新下发。
+      this.appliedDesktopLyricVisible = null;
+      this.appliedDesktopLyricLocked = null;
     }
-    try {
-      await session.setDesktopLyricState({ isLocked: locked });
-    } catch (err) {
-      const e = err as BusinessError;
-      Log.w(TAG, `setDesktopLyricState 失败：${e.code} ${e.message}`);
+    if (!target.enabled) {
+      // 未启用时无需且不能下发可见性/锁定（系统直接报功能未启用）。
+      return;
     }
+    const effectiveVisible = target.enabled && target.visible;
+    if (this.appliedDesktopLyricVisible !== effectiveVisible) {
+      // 先登记期望回声再调用：系统回调可能早于 Promise 完成。
+      const echo: DesktopLyricEcho = { value: effectiveVisible, at: Date.now() };
+      this.expectedDesktopLyricVisibleEchoes.push(echo);
+      try {
+        await session.setDesktopLyricVisible(effectiveVisible);
+        if (this.session === session) {
+          this.appliedDesktopLyricVisible = effectiveVisible;
+        }
+      } catch (err) {
+        this.removePendingEcho(this.expectedDesktopLyricVisibleEchoes, echo);
+        const e = err as BusinessError;
+        Log.w(TAG, `setDesktopLyricVisible 失败：${e.code} ${e.message}`);
+      }
+      if (this.session !== session) {
+        return;
+      }
+    }
+    if (this.appliedDesktopLyricLocked !== target.locked) {
+      const echo: DesktopLyricEcho = { value: target.locked, at: Date.now() };
+      this.expectedDesktopLyricLockedEchoes.push(echo);
+      try {
+        await session.setDesktopLyricState({ isLocked: target.locked });
+        if (this.session === session) {
+          this.appliedDesktopLyricLocked = target.locked;
+        }
+      } catch (err) {
+        this.removePendingEcho(this.expectedDesktopLyricLockedEchoes, echo);
+        const e = err as BusinessError;
+        Log.w(TAG, `setDesktopLyricState 失败：${e.code} ${e.message}`);
+      }
+    }
+  }
+
+  /** 会话更换/销毁后清空已应用记录，保证新会话按最新目标重新下发。 */
+  private resetAppliedDesktopLyric(): void {
+    this.appliedDesktopLyricEnabled = null;
+    this.appliedDesktopLyricVisible = null;
+    this.appliedDesktopLyricLocked = null;
+  }
+
+  private removePendingEcho(queue: Array<DesktopLyricEcho>,
+      echo: DesktopLyricEcho): void {
+    const index = queue.indexOf(echo);
+    if (index >= 0) {
+      queue.splice(index, 1);
+    }
+  }
+
+  /**
+   * 识别并消费自己调用 setDesktopLyricVisible/State 触发的系统回声。
+   *
+   * 系统对应用自身的设置调用也会回调 onDesktopLyricVisibilityChanged/
+   * StateChanged：若当作用户操作转发给 Dart，会把「暂停时隐藏」下发的 false
+   * 写回持久化可见性意图，导致恢复播放后再也发不出 true。记录每次下发的
+   * 期望值（FIFO + 过期），匹配到就丢弃；不匹配才是用户在系统侧的真实操作。
+   */
+  private consumeDesktopLyricEcho(queue: Array<DesktopLyricEcho>,
+      value: boolean): boolean {
+    const now = Date.now();
+    while (queue.length > 0 &&
+        now - queue[0].at > DESKTOP_LYRIC_ECHO_TTL_MS) {
+      queue.shift();
+    }
+    for (let i = 0; i < queue.length; i++) {
+      if (queue[i].value === value) {
+        queue.splice(i, 1);
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
    * 注册系统侧桌面歌词状态回调。
    *
    * 必须响应：用户在系统设置/歌词组件里关掉或锁定歌词时，应用内开关要
-   * 跟着变，否则两边状态不一致（方案硬性要求）。
+   * 跟着变，否则两边状态不一致（方案硬性要求）。自身下发的回声先过滤掉。
    */
   private registerDesktopLyricCallbacks(session: avSession.AVSession): void {
     try {
       session.onDesktopLyricVisibilityChanged((isVisible: boolean): void => {
+        if (this.session !== session) {
+          return;
+        }
+        if (this.consumeDesktopLyricEcho(
+            this.expectedDesktopLyricVisibleEchoes, isVisible)) {
+          Log.i(TAG, `忽略桌面歌词可见性回声：${isVisible}`);
+          return;
+        }
+        // 系统侧真实改变：同步当前系统值，确保外部隐藏后应用再点开启
+        // 不会被同值去重跳过。
+        this.appliedDesktopLyricVisible = isVisible;
         Log.i(TAG, `桌面歌词可见性变化：${isVisible}`);
         this.channel?.invokeMethod('desktopLyricVisibilityChanged', isVisible);
       });
@@ -379,6 +513,15 @@ export default class AvSessionBridge implements MethodCallHandler {
     }
     try {
       session.onDesktopLyricStateChanged((state: avSession.DesktopLyricState): void => {
+        if (this.session !== session) {
+          return;
+        }
+        if (this.consumeDesktopLyricEcho(
+            this.expectedDesktopLyricLockedEchoes, state.isLocked)) {
+          Log.i(TAG, `忽略桌面歌词锁定状态回声：${state.isLocked}`);
+          return;
+        }
+        this.appliedDesktopLyricLocked = state.isLocked;
         Log.i(TAG, `桌面歌词锁定状态变化：${state.isLocked}`);
         this.channel?.invokeMethod('desktopLyricStateChanged', state.isLocked);
       });

@@ -165,47 +165,56 @@ class _DesktopLyricsGroupState extends State<_DesktopLyricsGroup> {
   @override
   Widget build(BuildContext context) {
     final lyrics = DesktopLyricsController.instance;
-    if (!lyrics.isSupported) return const SizedBox.shrink();
-    // 锁定开关只对自绘端有意义：鸿蒙的锁定 UI 归系统组件所有，我们
-    // 再放一个开关只会与系统重复（`locked` 本身是能下发的）。
-    final showLock = lyrics.isSelfDrawn;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SettingsSectionHeader('桌面歌词'),
-        // 组说明紧跟组标题（放到组末尾会被读成"上一行"的注脚）。
-        SettingsGroupNote(
-          Platform.isAndroid ? '首次开启需在系统设置中允许显示在其他应用上层' : '可在托盘菜单或快捷键快速开关',
-        ),
-        // 两个开关同质；没有锁定项的平台（系统接管）只剩一项，容器自动退整行宽。
-        SettingsColumns(
+    // 能力探测（鸿蒙异步）与系统侧可见性变化都要驱动这个分组重建。
+    return ListenableBuilder(
+      listenable: lyrics,
+      builder: (context, _) {
+        if (!lyrics.isSupported) return const SizedBox.shrink();
+        // 锁定开关只对自绘端有意义：鸿蒙的锁定 UI 归系统组件所有，我们
+        // 再放一个开关只会与系统重复（`locked` 本身是能下发的）。
+        final showLock = lyrics.isSelfDrawn;
+        final active = lyrics.enabled && lyrics.visible;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _systemAnchor(
-              '桌面歌词',
-              SettingsTile.toggle(
-                title: '桌面歌词',
-                description: lyrics.enabled
-                    ? '在桌面上显示当前歌词，切到其它应用时仍可见'
-                    : '关闭后不显示桌面歌词',
-                value: lyrics.enabled,
-                onChanged: _busy ? null : _toggle,
-              ),
+            const SettingsSectionHeader('桌面歌词'),
+            // 组说明紧跟组标题（放到组末尾会被读成"上一行"的注脚）。
+            SettingsGroupNote(
+              Platform.isAndroid
+                  ? '首次开启需在系统设置中允许显示在其他应用上层'
+                  : '可在托盘菜单或快捷键快速开关',
             ),
-            if (showLock)
-              _systemAnchor(
-                '锁定桌面歌词',
-                SettingsTile.toggle(
-                  title: '锁定桌面歌词',
-                  description: lyrics.locked
-                      ? '已锁定：不可拖动，点击穿透'
-                      : '可拖动调整位置',
-                  value: lyrics.locked,
-                  onChanged: (v) => lyrics.setLocked(v),
+            // 两个开关同质；没有锁定项的平台（系统接管）只剩一项，容器自动退整行宽。
+            SettingsColumns(
+              children: [
+                _systemAnchor(
+                  '桌面歌词',
+                  SettingsTile.toggle(
+                    title: '桌面歌词',
+                    description: active
+                        ? '在桌面上显示当前歌词，切到其它应用时仍可见'
+                        : '关闭后不显示桌面歌词',
+                    value: active,
+                    onChanged: _busy ? null : _toggle,
+                  ),
                 ),
-              ),
+                if (showLock)
+                  _systemAnchor(
+                    '锁定桌面歌词',
+                    SettingsTile.toggle(
+                      title: '锁定桌面歌词',
+                      description: lyrics.locked
+                          ? '已锁定：不可拖动，点击穿透'
+                          : '可拖动调整位置',
+                      value: lyrics.locked,
+                      onChanged: (v) => lyrics.setLocked(v),
+                    ),
+                  ),
+              ],
+            ),
           ],
-        ),
-      ],
+        );
+      },
     );
   }
 

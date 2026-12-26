@@ -202,15 +202,26 @@ class OhosMediaSessionBridge {
     _invoke('updateState', _stateMap(p, s));
   }
 
-  /// 同曲元数据去重键：曲目 id + 文案 + 封面展示路径。
-  /// 只比封面会让「编辑标题/歌手/专辑」被吞（`_syncSystemMedia` 已触发也不推）。
-  static String _metaKeyOf(Song s, MediaItem item) => <String>[
+  /// 同曲元数据去重键：曲目 id + 文案 + 封面展示路径 + 歌词。
+  /// 只比封面会让「编辑标题/歌手/专辑」被吞（`_syncSystemMedia` 已触发也不推）；
+  /// 歌词晚到/编辑/平移也要重推 metadata.lyric（鸿蒙桌面歌词靠它显示），
+  /// 否则同曲歌词变化会被去重吞掉。
+  String _metaKeyOf(Song s, MediaItem item) => <String>[
         item.id,
         item.title,
         item.artist ?? '',
         item.album ?? '',
         _coverKey(s),
+        _lyricKey(s),
       ].join('\u0000');
+
+  /// 歌词去重口径：索引中的原始歌词（与 [_metadataMap] 的 `lyric` 同源）。
+  /// 用长度 + 哈希避免每次同步拼接整段长歌词。
+  String _lyricKey(Song s) {
+    final lyric = _direct.index.lyricsOf(s.sourceKey, s.sourceRef);
+    if (lyric == null || lyric.isEmpty) return '';
+    return '${lyric.length}:${lyric.hashCode}';
+  }
 
   /// 封面去重/变化检出口径（与 [_metadataMap] 的 coverPath 一致）：
   /// 用展示路径（缩略图优先）比较，空表示无图。注意 [mediaItemOf] 的 artUri
@@ -369,6 +380,7 @@ class OhosMediaSessionBridge {
         break;
       case 'desktopLyricVisibilityChanged':
         // 用户在系统侧（设置/歌词组件）改变了可见性：同步应用内开关。
+        // 应用自身下发触发的系统回声已在 ArkTS 侧过滤，这里只转发真实外部变化。
         desktopLyricEvents.add(
             LyricsPlatformEvent(visible: call.arguments as bool? ?? false));
         break;

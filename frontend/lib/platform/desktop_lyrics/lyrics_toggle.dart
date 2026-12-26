@@ -7,7 +7,11 @@ enum DesktopLyricsButtonState { hidden, visible, locked }
 DesktopLyricsButtonState desktopLyricsButtonState(
   DesktopLyricsController lyrics,
 ) {
-  if (!lyrics.enabled) return DesktopLyricsButtonState.hidden;
+  // 可见意图为 false（如鸿蒙系统侧把歌词隐藏/旧版回声残留）也算隐藏态，
+  // 否则按钮仍显示已开启、点击只会进锁定态，用户无法一键重新开启。
+  if (!lyrics.enabled || !lyrics.visible) {
+    return DesktopLyricsButtonState.hidden;
+  }
   return lyrics.locked
       ? DesktopLyricsButtonState.locked
       : DesktopLyricsButtonState.visible;
@@ -64,9 +68,12 @@ Future<bool?> toggleDesktopLyrics({bool notify = true}) async {
   final lyrics = DesktopLyricsController.instance;
   if (!lyrics.isSupported) return null;
 
+  // 以「启用且可见」判定当前是否已打开：被系统侧隐藏时也视为未打开，
+  // 再次切换走开启分支并恢复可见意图。
+  final active = lyrics.enabled && lyrics.visible;
   // 仅在「打开」时需要权限：Android 的 SYSTEM_ALERT_WINDOW 首次要走系统
   // 设置页；关闭不需要任何权限。
-  if (!lyrics.enabled) {
+  if (!active) {
     final granted = await lyrics.ensurePermission();
     if (!granted) {
       if (notify) {
@@ -76,8 +83,8 @@ Future<bool?> toggleDesktopLyrics({bool notify = true}) async {
     }
   }
 
-  await lyrics.setEnabled(!lyrics.enabled);
-  final enabled = lyrics.enabled;
+  await lyrics.setEnabled(!active);
+  final enabled = lyrics.enabled && lyrics.visible;
   if (notify) {
     AppToast.show(enabled ? '桌面歌词已开启' : '桌面歌词已关闭', isError: false);
   }

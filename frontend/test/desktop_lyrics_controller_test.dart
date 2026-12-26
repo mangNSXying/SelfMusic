@@ -25,6 +25,22 @@ class _PositioningPlatform extends _RecordingPlatform
   }
 }
 
+/// 可手动推平台事件的记录平台（验证系统侧可见性同步）。
+class _EventRecordingPlatform extends _RecordingPlatform {
+  final _events = StreamController<LyricsPlatformEvent>.broadcast();
+
+  void emit(LyricsPlatformEvent e) => _events.add(e);
+
+  @override
+  Stream<LyricsPlatformEvent> get events => _events.stream;
+
+  @override
+  Future<void> dispose() async {
+    await _events.close();
+    await super.dispose();
+  }
+}
+
 class _RecordingPlatform implements DesktopLyricsPlatform {
   final frames = <LyricsFrame>[];
   int applyCount = 0;
@@ -293,6 +309,67 @@ void main() {
       await c.applyStyle(c.style);
       expect(platform.lastVisible, isFalse);
       expect(platform.lastPaused, isTrue);
+      c.dispose();
+    });
+  });
+
+  group('系统可见性同步与毒化状态恢复', () {
+    test('主动开启会把残留的 visible=false 恢复为 true', () async {
+      final platform = _RecordingPlatform();
+      final c = DesktopLyricsController(platform: platform);
+      c.hideWhenPausedOverride = false;
+      await c.setVisible(false);
+      expect(c.visible, isFalse);
+
+      await c.setEnabled(true);
+      expect(c.enabled, isTrue);
+      expect(c.visible, isTrue);
+      expect(platform.lastVisible, isTrue);
+      c.dispose();
+    });
+
+    test('已启用但 visible=false 时再次 setEnabled(true) 也会恢复可见', () async {
+      final platform = _RecordingPlatform();
+      final c = DesktopLyricsController(platform: platform);
+      c.hideWhenPausedOverride = false;
+      await c.setEnabled(true);
+      await c.setVisible(false);
+      expect(c.visible, isFalse);
+
+      await c.setEnabled(true);
+      expect(c.visible, isTrue);
+      expect(platform.lastVisible, isTrue);
+      c.dispose();
+    });
+
+    test('未启用/未绑定播放器时忽略系统侧 visible=false，不污染意图', () async {
+      final platform = _EventRecordingPlatform();
+      final c = DesktopLyricsController(platform: platform);
+      c.hideWhenPausedOverride = false;
+      c.listenPlatformEvents();
+
+      platform.emit(const LyricsPlatformEvent(visible: false));
+      await Future<void>.delayed(Duration.zero);
+      expect(c.visible, isTrue);
+
+      await c.setEnabled(true);
+      // 无播放器 → 视为暂停隐藏，false 同样忽略。
+      platform.emit(const LyricsPlatformEvent(visible: false));
+      await Future<void>.delayed(Duration.zero);
+      expect(c.visible, isTrue);
+      c.dispose();
+    });
+
+    test('系统侧 visible=true 会同步回可见意图', () async {
+      final platform = _EventRecordingPlatform();
+      final c = DesktopLyricsController(platform: platform);
+      c.listenPlatformEvents();
+      await c.setVisible(false);
+      expect(c.visible, isFalse);
+
+      platform.emit(const LyricsPlatformEvent(visible: true));
+      await Future<void>.delayed(Duration.zero);
+      expect(c.visible, isTrue);
       c.dispose();
     });
   });

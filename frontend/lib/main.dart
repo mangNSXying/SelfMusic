@@ -257,9 +257,10 @@ Future<void> main() async {
     // 鸿蒙：系统 AVSession 桌面歌词组件（API 23+），能力与开关都由播控桥
     // 承载（不新建通道）。探测结果是异步的，设置页按 isSupported 条件显示。
     DesktopLyricsPlatform lyricsPlatform;
+    OhosLyricsPlatform? ohosLyricsPlatform;
     if (!kIsWeb && isOhos && ohosMediaSession != null) {
       final bridge = ohosMediaSession;
-      lyricsPlatform = OhosLyricsPlatform(
+      ohosLyricsPlatform = OhosLyricsPlatform(
         probeSupport: bridge.probeDesktopLyricSupport,
         applyToSession: (enabled, visible, locked) => bridge.setDesktopLyric(
           enabled: enabled,
@@ -268,7 +269,7 @@ Future<void> main() async {
         ),
         eventSource: bridge.desktopLyricEvents.stream,
       );
-      unawaited((lyricsPlatform as OhosLyricsPlatform).probe());
+      lyricsPlatform = ohosLyricsPlatform;
     } else {
       lyricsPlatform = createDesktopLyricsPlatform();
     }
@@ -276,6 +277,12 @@ Future<void> main() async {
       platform: lyricsPlatform,
       settings: direct.settings,
     );
+    // 探测结果是异步的：完成后通知控制器监听者（设置页/按钮据此显隐）。
+    ohosLyricsPlatform?.onSupportChanged =
+        desktopLyrics.notifyPlatformCapabilityChanged;
+    if (ohosLyricsPlatform != null) {
+      unawaited(ohosLyricsPlatform.probe());
+    }
     // 恢复持久化状态（开关/锁定/样式）；失败仅记日志，不影响启动。
     unawaited(desktopLyrics.restore());
 
