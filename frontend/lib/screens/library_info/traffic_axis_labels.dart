@@ -1,30 +1,76 @@
 part of 'traffic_detail_screen.dart';
 
 const Map<TrafficDimension, String> _axisNames = {
-  TrafficDimension.day: '时间',
-  TrafficDimension.category: '业务分类',
-  TrafficDimension.scene: '业务场景',
+  TrafficDimension.day: '日期',
+  TrafficDimension.category: '功能',
+  TrafficDimension.scene: '功能明细',
   TrafficDimension.direction: '传输方向',
-  TrafficDimension.network: '网络类型',
-  TrafficDimension.purpose: '业务用途',
-  TrafficDimension.resource: '资源类型',
-  TrafficDimension.operation: '操作类型',
-  TrafficDimension.librarySource: '音乐源',
-  TrafficDimension.peer: '通信对象',
-  TrafficDimension.peerType: '通信对象类型',
-  TrafficDimension.provider: '服务提供商',
-  TrafficDimension.protocol: '传输协议',
-  TrafficDimension.route: '传输路径',
-  TrafficDimension.song: '歌曲',
+  TrafficDimension.network: '网络',
+  TrafficDimension.purpose: '使用目的',
+  TrafficDimension.resource: '传输内容',
+  TrafficDimension.operation: '操作',
+  TrafficDimension.librarySource: '曲库来源',
+  TrafficDimension.peer: '对端',
+  TrafficDimension.peerType: '对端类型',
+  TrafficDimension.provider: '在线服务',
+  TrafficDimension.protocol: '协议',
+  TrafficDimension.route: '传输方式',
+  TrafficDimension.song: '归属歌曲',
   TrafficDimension.triggerSong: '触发歌曲',
-  TrafficDimension.rootAction: '根动作',
-  TrafficDimension.action: '当前动作',
-  TrafficDimension.trigger: '触发方式',
-  TrafficDimension.rootTrigger: '根触发方式',
-  TrafficDimension.measurement: '计量方式',
-  TrafficDimension.status: '传输状态',
+  TrafficDimension.rootAction: '主任务',
+  TrafficDimension.action: '当前步骤',
+  TrafficDimension.trigger: '当前触发方式',
+  TrafficDimension.rootTrigger: '主任务触发方式',
+  TrafficDimension.measurement: '计量口径',
+  TrafficDimension.status: '传输结果',
   TrafficDimension.device: '设备',
 };
+
+/// 菜单分组与顺序；仅用于展示，不改变查询维度本身。
+const List<(String, List<TrafficDimension>)> _axisGroups = [
+  ('时间与网络', [
+    TrafficDimension.day,
+    TrafficDimension.network,
+    TrafficDimension.device,
+  ]),
+  ('用途', [
+    TrafficDimension.category,
+    TrafficDimension.scene,
+    TrafficDimension.purpose,
+  ]),
+  ('传输', [
+    TrafficDimension.direction,
+    TrafficDimension.route,
+    TrafficDimension.protocol,
+    TrafficDimension.resource,
+    TrafficDimension.operation,
+    TrafficDimension.measurement,
+    TrafficDimension.status,
+  ]),
+  ('对象', [
+    TrafficDimension.peer,
+    TrafficDimension.peerType,
+    TrafficDimension.provider,
+    TrafficDimension.librarySource,
+  ]),
+  ('归属与行为', [
+    TrafficDimension.song,
+    TrafficDimension.triggerSong,
+    TrafficDimension.rootAction,
+    TrafficDimension.action,
+    TrafficDimension.trigger,
+    TrafficDimension.rootTrigger,
+  ]),
+];
+
+final Map<TrafficDimension, String> _axisGroupOf = {
+  for (final (group, axes) in _axisGroups)
+    for (final axis in axes) axis: group,
+};
+
+List<TrafficDimension> get _orderedAxes => [
+      for (final (_, axes) in _axisGroups) ...axes,
+    ];
 
 String _axisValue(BuildContext context, TrafficDimension axis, String value) {
   if (value.isEmpty) return '未归属';
@@ -130,7 +176,7 @@ String _axisValue(BuildContext context, TrafficDimension axis, String value) {
           value;
     case TrafficDimension.peerType:
       return const {
-            'source': '音乐源',
+            'source': '播放源',
             'server': '服务端',
             'online': '在线服务',
           }[value] ??

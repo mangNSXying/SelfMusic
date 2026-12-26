@@ -533,6 +533,9 @@ class LibraryFilterButton<T> extends StatelessWidget {
   final ValueChanged<T> onChanged;
   final bool active;
 
+  /// 可选分组名；连续同组选项前插入不可选的分组标题。
+  final String Function(T value)? groupOf;
+
   const LibraryFilterButton({
     super.key,
     required this.label,
@@ -540,6 +543,7 @@ class LibraryFilterButton<T> extends StatelessWidget {
     required this.options,
     required this.onChanged,
     this.active = false,
+    this.groupOf,
   });
 
   @override
@@ -557,9 +561,26 @@ class LibraryFilterButton<T> extends StatelessWidget {
         Haptics.fire(HapticStrength.light);
         onChanged(v);
       },
-      itemBuilder: (context) => [
-        for (final option in options)
-          PopupMenuItem<T>(
+      itemBuilder: (context) {
+        String? group;
+        final items = <PopupMenuEntry<T>>[];
+        for (final option in options) {
+          final g = groupOf?.call(option.$1);
+          if (groupOf != null && g != group) {
+            group = g;
+            items.add(PopupMenuItem<T>(
+              enabled: false,
+              height: 30,
+              child: Text(
+                g ?? '',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: cs.onSurface.withValues(alpha: 0.55),
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+            ));
+          }
+          items.add(PopupMenuItem<T>(
             value: option.$1,
             height: 40,
             child: Row(
@@ -582,8 +603,10 @@ class LibraryFilterButton<T> extends StatelessWidget {
                 ),
               ],
             ),
-          ),
-      ],
+          ));
+        }
+        return items;
+      },
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: kSpace4),
         child: _InfoPill(

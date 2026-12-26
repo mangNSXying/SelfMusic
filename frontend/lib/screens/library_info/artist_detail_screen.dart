@@ -245,7 +245,7 @@ class _ArtistDetailScreenState extends State<ArtistDetailScreen>
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(
-                kSpace16, kSpace8, kSpace16, kSpace8),
+                kSpace16, kSpace12, kSpace16, kSpace12),
             child: summary,
           ),
           Expanded(

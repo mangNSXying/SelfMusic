@@ -347,7 +347,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
   Widget _narrowCards(List<PlayDetailRow> rows) {
     final cs = Theme.of(context).colorScheme;
     return ListView.builder(
-      padding: EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16,
+      padding: EdgeInsets.fromLTRB(kSpace16, kSpace12, kSpace16,
           kSpace24 + contentBottomInsetOf(context)),
       itemCount: rows.length,
       itemBuilder: (context, i) {

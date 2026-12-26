@@ -299,7 +299,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen>
         ),
         if (!_serverMode)
           LibraryFilterButton<_DirFilter>(
-            label: '链路',
+            label: '方向',
             value: _dir,
             options: [for (final d in _DirFilter.values) (d, d.label)],
             active: _dir != _DirFilter.all,
@@ -337,7 +337,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen>
     } else {
       final d = data!;
       body = ListView(
-        padding: EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16,
+        padding: EdgeInsets.fromLTRB(kSpace16, kSpace12, kSpace16,
             kSpace24 + contentBottomInsetOf(context)),
         children: [
           _kpiCard(context, d),
@@ -358,7 +358,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen>
     }
 
     return LibraryInfoPane(
-      maxWidth: wide ? double.infinity : kInfoContentMaxWidth,
+      maxWidth: showTable ? null : kInfoContentMaxWidth,
       toolbar: toolbar,
       child: body,
     );
@@ -420,7 +420,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen>
 
     return ListView(
       padding: EdgeInsets.fromLTRB(
-          kSpace16, kSpace4, kSpace16, kSpace24 + contentBottomInsetOf(context)),
+          kSpace16, kSpace12, kSpace16, kSpace24 + contentBottomInsetOf(context)),
       children: [
         InfoCard(
           title: '服务端流量',
@@ -705,7 +705,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen>
     if (otherVal > 0) slices.add(_PieSlice('其他', otherVal, _otherSliceColor));
 
     return InfoCard(
-      title: '按来源',
+      title: '按对端',
       child: keys.isEmpty
           ? const Text('暂无数据')
           : _SourcePiePanel(slices: slices, grandTotal: d.total),

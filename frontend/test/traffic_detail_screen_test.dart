@@ -182,7 +182,7 @@ void main() {
     expect(find.text('流量概览'), findsOneWidget);
     tester.view.physicalSize = const Size(1400, 3200);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('链路：全部'));
+    await tester.tap(find.text('方向：全部'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('上行'));
     await tester.pumpAndSettle();
@@ -224,21 +224,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('时间：累计'), findsOneWidget);
     expect(find.textContaining('折线图'), findsOneWidget);
-    await select('主轴：时间', '业务分类');
+    await select('行（分组）：日期', '功能');
     expect(find.textContaining('环形图'), findsOneWidget);
     expect(find.textContaining('75.0%'), findsOneWidget);
-    await select('分解轴：无', '网络类型');
-    await tap(find.byTooltip('交换主轴与分解轴'));
-    expect(find.text('主轴：网络类型'), findsOneWidget);
+    await select('列（展开）：无', '网络');
+    await tap(find.byTooltip('交换行与列'));
+    expect(find.text('行（分组）：网络'), findsOneWidget);
     await select('显示：绝对值', '百分比');
     expect(find.textContaining('100%堆叠柱状图'), findsOneWidget);
-    await select('分面轴：无', '传输方向');
+    await select('筛选：无', '传输方向');
     await tap(find.byTooltip('收藏当前分析'));
     await tap(find.textContaining(' / 播放'));
-    expect(find.text('业务分类：播放'), findsOneWidget);
+    expect(find.text('功能：播放'), findsOneWidget);
     await tap(find.byTooltip('已收藏的分析'));
-    await tap(find.textContaining('累计 · 网络类型'));
-    expect(find.text('业务分类：播放'), findsNothing);
+    await tap(find.textContaining('累计 · 网络'));
+    expect(find.text('功能：播放'), findsNothing);
     await select('图表：自动', '热力图');
     for (final width in [320, 375, 768, 1024, 1440, 2560]) {
       tester.view.physicalSize = Size(width.toDouble(), 1400);
@@ -257,7 +257,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(_wrapNav(mgr, LibraryInfoPage.traffic));
     await tester.pumpAndSettle();
-    for (final item in ['视角：本机', '服务端', '分面轴：无', '设备']) {
+    for (final item in ['视角：本机', '服务端', '筛选：无', '设备']) {
       await tester.tap(find.text(item).last);
       await tester.pumpAndSettle();
     }
@@ -293,9 +293,9 @@ void main() {
     expect(find.byType(InfoCard), findsNothing);
     expect(find.text('总占比'), findsOneWidget);
     await tap(find.byTooltip('常用组合'));
-    await tap(find.text('业务与链路'));
+    await tap(find.text('功能与传输方向'));
     expect(find.text('2 KB'), findsNWidgets(4));
-    await tap(find.text('分面轴：无'));
+    await tap(find.text('筛选：无'));
     await tap(find.text('设备'));
     await tap(find.byTooltip('展开分面'));
     expect(find.text('设备甲'), findsOneWidget);
@@ -304,7 +304,7 @@ void main() {
     expect(find.text('设备：设备甲'), findsOneWidget);
     await tap(find.byTooltip('切换为卡片'));
     expect(find.text('服务端流量'), findsOneWidget);
-    expect(find.text('主轴：业务分类'), findsOneWidget);
+    expect(find.text('行（分组）：功能'), findsOneWidget);
     expect(find.text('设备：设备甲'), findsOneWidget);
   });
 

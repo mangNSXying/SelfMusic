@@ -33,9 +33,11 @@ class _TrafficAnalysisState extends State<_TrafficAnalysis>
   String get _key => widget.server == null
       ? 'traffic_analysis_presets_v1'
       : 'server_traffic_analysis_presets_v1';
-  Iterable<MapEntry<TrafficDimension, String>> get dimensions =>
-      _axisNames.entries
-          .where((e) => widget.server == null || _serverAxes.contains(e.key));
+  Iterable<MapEntry<TrafficDimension, String>> get dimensions => [
+        for (final axis in _orderedAxes)
+          if (widget.server == null || _serverAxes.contains(axis))
+            MapEntry(axis, _axisNames[axis]!),
+      ];
   final presets = <String>[];
   final titles = <String, String>{};
   _AnalysisConfig get config => widget.config;
@@ -167,6 +169,9 @@ class _TrafficAnalysisState extends State<_TrafficAnalysis>
         label: title,
         value: current?.name ?? '',
         active: current != null,
+        groupOf: (v) => v.isEmpty
+            ? '轴'
+            : _axisGroupOf[_axisNames.keys.byName(v)] ?? '轴',
         options: [
           if (optional) ('', '无'),
           for (final e in dimensions)
@@ -197,9 +202,9 @@ class _TrafficAnalysisState extends State<_TrafficAnalysis>
         spacing: kSpace8,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          axisButton('主轴', c.x, (d) => c.x = d!),
+          axisButton('行（分组）', c.x, (d) => c.x = d!),
           IconButton(
-              tooltip: '交换主轴与分解轴',
+              tooltip: '交换行与列',
               onPressed: c.split == null
                   ? null
                   : () => change(() {
@@ -209,8 +214,8 @@ class _TrafficAnalysisState extends State<_TrafficAnalysis>
                         c.plot = null;
                       }),
               icon: const Icon(Icons.swap_horiz)),
-          axisButton('分解轴', c.split, (d) => c.split = d, optional: true),
-          axisButton('分面轴', c.facet, (d) => c.facet = d, optional: true),
+          axisButton('列（展开）', c.split, (d) => c.split = d, optional: true),
+          axisButton('筛选', c.facet, (d) => c.facet = d, optional: true),
           LibraryFilterButton<_Measure>(
               label: '指标',
               value: c.metric,
@@ -231,9 +236,9 @@ class _TrafficAnalysisState extends State<_TrafficAnalysis>
               icon: const Icon(Icons.view_list_outlined),
               itemBuilder: (_) => [
                 const PopupMenuItem(
-                    value: TrafficDimension.day, child: Text('每日业务构成')),
+                    value: TrafficDimension.day, child: Text('每日功能构成')),
                 const PopupMenuItem(
-                    value: TrafficDimension.category, child: Text('业务与链路')),
+                    value: TrafficDimension.category, child: Text('功能与传输方向')),
                 if (widget.server == null) ...[
                   const PopupMenuItem(
                       value: TrafficDimension.purpose, child: Text('用途与网络')),
@@ -278,14 +283,41 @@ class _TrafficAnalysisState extends State<_TrafficAnalysis>
               tooltip: '添加筛选',
               icon: const Icon(Icons.filter_alt_outlined),
               onSelected: filter,
-              itemBuilder: (_) => [
-                    for (final e in dimensions)
-                      if ((widget.direction == null ||
-                              e.key != TrafficDimension.direction) &&
-                          (c.metric != _Measure.failed ||
-                              e.key != TrafficDimension.status))
-                        PopupMenuItem(value: e.key, child: Text(e.value))
-                  ]),
+              itemBuilder: (_) {
+                final entries = dimensions
+                    .where((e) =>
+                        (widget.direction == null ||
+                            e.key != TrafficDimension.direction) &&
+                        (c.metric != _Measure.failed ||
+                            e.key != TrafficDimension.status))
+                    .toList();
+                String? group;
+                final items = <PopupMenuEntry<TrafficDimension>>[];
+                for (final e in entries) {
+                  final g = _axisGroupOf[e.key] ?? '';
+                  if (g != group) {
+                    group = g;
+                    items.add(PopupMenuItem<TrafficDimension>(
+                      enabled: false,
+                      height: 30,
+                      child: Text(g,
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelSmall
+                              ?.copyWith(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurface
+                                    .withValues(alpha: 0.55),
+                                fontWeight: FontWeight.w600,
+                              )),
+                    ));
+                  }
+                  items.add(
+                      PopupMenuItem(value: e.key, child: Text(e.value)));
+                }
+                return items;
+              }),
           IconButton(
               tooltip: saved ? '取消收藏' : '收藏当前分析',
               icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border),
