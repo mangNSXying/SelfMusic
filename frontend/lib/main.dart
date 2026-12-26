@@ -11,6 +11,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'platform/app_background.dart';
 import 'platform/desktop_lyrics/desktop_lyrics_factory.dart';
 import 'platform/desktop_lyrics/lyrics_controller.dart';
+import 'platform/desktop_lyrics/lyrics_overlay_entry.dart';
 import 'platform/desktop_lyrics/lyrics_platform.dart';
 import 'platform/desktop_lyrics/ohos_lyrics_platform.dart';
 import 'platform/desktop_tray.dart';
@@ -69,6 +70,15 @@ import 'utils/interaction_gate.dart';
 /// **待 Phase 5 真机验证**：在目标机型上对比峰值内存 / GC 停顿 / 重解码次数。
 const int kImageCacheMaxBytes = 512 << 20;
 const int kImageCacheMaxCount = 4096;
+
+/// 桌面歌词悬浮层的独立引擎入口。
+///
+/// **必须定义在根库 `main.dart` 里**：插件按入口名 `overlayMain` 启动引擎，
+/// 不传 libraryUri；debug/JIT 下只在根库解析该名字，放在别的库会报
+/// `Could not resolve main entrypoint function.`，悬浮层只剩透明窗口。
+/// 另外根库真实调用 [runOverlayApp] 也能保证入口库不被 AOT 裁掉。
+@pragma('vm:entry-point')
+void overlayMain() => runOverlayApp();
 
 Future<void> main() async {
   // 初始化应用内日志缓冲（先于其他初始化，确保能捕获全部启动日志）。
@@ -462,7 +472,8 @@ class SelfMusicApp extends StatelessWidget {
         resolveTranscodeCache: direct.cachedTranscodePath,
       )
       ..attachAudioHandlerIfAny(audioHandler);
-    direct.onSyncMetaRefresh = () => unawaited(player.refreshCurrentMetaIfStale());
+    direct.onSyncMetaRefresh =
+        () => unawaited(player.refreshCurrentMetaIfStale());
     // 删源（本机删除 / 其它设备同步删除）统一出口：播放器清掉队列、融合基座、
     // 深层历史里属于该源的死引用——否则播到即抛「找不到该歌曲的播放源」，
     // 断点快照还会把死引用写回库。库侧清理由 LocalIndex.deleteSource 收口。
@@ -496,8 +507,8 @@ class SelfMusicApp extends StatelessWidget {
     };
     // 悬浮层字体：由 Dart 绘制后直接用 Flutter 侧家族名（主题里已注册），
     // 不再需要给原生传「文件路径 + 文件内真实家族名」。
-    desktopLyrics.fontFamilyReader =
-        () => direct.settings.customFontFamily.isEmpty
+    desktopLyrics.fontFamilyReader = () =>
+        direct.settings.customFontFamily.isEmpty
             ? null
             : direct.settings.customFontFamily;
     // 强调色：主句/未唱色未手动指定时跟随它（手动指定后不再被覆盖）。
@@ -508,8 +519,8 @@ class SelfMusicApp extends StatelessWidget {
       await DesktopTray.instance.showWindow();
       nav.openSettings(SettingsItem.appearance);
       // 跳到「显示 → 桌面歌词」首个样式项（锚点口径与设置页一致）。
-      settingsFocus.request(
-          settingsAnchorId(SettingsItem.appearance, '桌面歌词字号'));
+      settingsFocus
+          .request(settingsAnchorId(SettingsItem.appearance, '桌面歌词字号'));
     };
     desktopLyrics.listenPlatformEvents();
 

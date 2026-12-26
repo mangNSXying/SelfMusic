@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 
 import 'lyrics_frame.dart';
@@ -8,7 +10,9 @@ import 'lyrics_platform.dart';
 /// Android 悬浮歌词：`SYSTEM_ALERT_WINDOW` + 前台 Service + 独立 Flutter 引擎。
 ///
 /// 悬浮层跑在独立引擎里（`lyrics_overlay_entry.dart`），**拿不到 provider**，
-/// 所以主引擎单向推送：配置走 `showOverlay`/`updateFlag`，帧走 `shareData`。
+/// 所以主引擎单向推送：生命周期/样式走 `showOverlay`/`shareData`，帧走
+/// `shareData`；窗口 resize 与触摸 flag 由悬浮层引擎直接调原生（插件的
+/// 这两个方法只接在悬浮层引擎通道上，主引擎调用会 MissingPluginException）。
 class AndroidLyricsPlatform implements DesktopLyricsPlatform {
   @override
   bool get isSupported => true;
@@ -29,17 +33,30 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
 
   bool _showing = false;
 
-  /// 当前锁定态（resize 时需与之一致）。
-  bool _locked = false;
-
   /// 悬浮窗**初始**高度（逻辑像素）。
   ///
-  /// 真实高度由悬浮层算完布局后自报（见 [_resizeTo]），这里只是创建窗口
-  /// 时的占位值——首次 `showOverlay` 必须给一个尺寸，不能等回报。
+  /// 真实高度由悬浮层算完布局后自己调 `resizeOverlay` 调整，这里只是创建
+  /// 窗口时的占位值——首次 `showOverlay` 必须给一个尺寸，不能等回报。
+  /// 取单句带译文的上界附近，避免首帧比内容矮。
+  static const int _initialOverlayHeightDp = 190;
+
+  /// 每次 `showOverlay` 递增的会话号。
   ///
-  /// 取单句带译文的上界附近，避免首帧比内容矮导致文字被临时裁掉；
-  /// 随后一帧内就会被 resize 到精确值。
-  static const int _initialOverlayHeight = 190;
+  /// 插件会缓存悬浮层引擎（关闭窗口不销毁 Dart 状态），悬浮层靠会话号
+  /// 识别「重新打开」，清掉上次成功的高度并重新测量。
+  int _session = 0;
+
+  /// 窗口尚未显示时到达的最新帧。
+  ///
+  /// 开启桌面歌词时控制器先推帧、再 apply（showOverlay）；此时 `_showing`
+  /// 仍为 false。以前直接丢弃会让第一帧丢失，必须暂存到窗口创建后补发。
+  LyricsFrame? _pendingFrame;
+
+  /// 暂停隐藏时把原生窗口真正收起（宽高置 0 + GONE）的尝试令牌。
+  ///
+  /// 悬浮层收到 `pausedHidden` 只会把自己画成空内容，原生窗口仍会占着
+  /// 歌词条带拦截触摸；必须让 Service 把窗口也隐藏。
+  int _visibilityToken = 0;
 
   @override
   Future<bool> hasPermission() => FlutterOverlayWindow.isPermissionGranted();
@@ -58,10 +75,16 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
     required LyricsStyle style,
     bool paused = false,
   }) async {
-    // 记录锁定态：resize 时要与它保持一致（漏传会把可拖动行为改回默认）。
-    _locked = locked;
     // 彻底关闭（或用户手动隐藏）：销毁悬浮层。
-    if (!enabled || (!visible && !paused)) {
+    //
+    // 暂停隐藏时：
+    // - 窗口已在显示：保留 Service/引擎，只把原生窗口收起来（恢复更快）；
+    // - 窗口还没显示：根本不要创建，等恢复播放时再 show。
+    // 注意控制器传进来的 visible 是「有效可见性」（暂停时恒为 false），
+    // 不能用 `!visible` 一刀切，否则暂停时也会先 show 再隐藏。
+    if (!enabled || (!paused && !visible) || (paused && !_showing)) {
+      _visibilityToken++;
+      _pendingFrame = null;
       if (_showing) {
         try {
           await FlutterOverlayWindow.closeOverlay();
@@ -72,26 +95,31 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
     }
     if (!_showing) {
       try {
+        // 插件首次创建窗口时把 height 当**物理像素**用（只有 resizeOverlay
+        // 才按 dp 换算），这里先按设备密度换算，避免首帧窗口比底部留白还矮。
+        final views = PlatformDispatcher.instance.views;
+        final dpr = views.isEmpty ? 1.0 : views.first.devicePixelRatio;
         await FlutterOverlayWindow.showOverlay(
-          // **不要用 matchParent**：那会创建一个铺满屏幕的透明窗口，
-          // `defaultFlag` 只含 FLAG_NOT_FOCUSABLE（不含 NOT_TOUCHABLE），
-          // 整块透明区域都会吃掉触摸——用户点哪里都没反应。
-          //
+          // **不要用 matchParent**：那会创建一个铺满屏幕的透明窗口。
           // 高度取「单句歌词 + 工具栏」的估算值，配合下方 Alignment 贴底，
-          // 把窗口限制在真正有内容的条带内。
-          height: _initialOverlayHeight,
+          // 把窗口限制在真正有内容的条带内；精确高度由悬浮层测量后自己
+          // 调 resizeOverlay 调整（见 lyrics_overlay_entry.dart）。
+          height: (_initialOverlayHeightDp * dpr).round(),
           width: WindowSize.matchParent,
           alignment: OverlayAlignment.bottomCenter,
-          // 未锁定：FLAG_NOT_TOUCH_MODAL，窗口内可点（展开工具栏）、
-          // 窗口外透传给下层应用。
+          // 未锁定：defaultFlag 只含 FLAG_NOT_FOCUSABLE，不抢键盘/按键焦点，
+          // 窗口内仍可点（展开工具栏）；窗口本身只有歌词条带高，条带外透传。
           // 锁定：clickThrough（FLAG_NOT_TOUCHABLE），完全穿透。
-          flag: locked ? OverlayFlag.clickThrough : OverlayFlag.focusPointer,
+          // 不用 focusPointer：插件给它的 flag 缺 FLAG_NOT_FOCUSABLE，会抢焦点。
+          flag: locked ? OverlayFlag.clickThrough : OverlayFlag.defaultFlag,
           enableDrag: !locked,
           overlayTitle: '桌面歌词',
           overlayContent: '正在显示歌词',
         );
         _showing = true;
-      } catch (_) {
+        _session++;
+      } catch (e) {
+        debugPrint('[dl-platform] showOverlay 失败（忽略）: $e');
         return;
       }
     }
@@ -105,20 +133,71 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
       'locked': locked,
       // 暂停隐藏：悬浮层收到后自行收起，不销毁引擎（恢复时无需重建）。
       'pausedHidden': paused,
+      // 悬浮层据此识别每次重新显示，重置高度缓存并重新测量。
+      'session': _session,
     });
+    // 补发 showOverlay 之前到达的首帧（首帧丢失会导致开启后要等下一句）。
+    final pending = _pendingFrame;
+    if (pending != null) {
+      _pendingFrame = null;
+      await _send(_framePayload(pending));
+    }
+    // 原生窗口显隐：暂停时收起（成功前可能 Service 尚未就绪，带令牌重试），
+    // 非暂停时确保恢复显示；首次 show 本来就是可见，调用是无害的幂等操作。
+    if (paused) {
+      unawaited(_hideNativeOverlay());
+    } else {
+      _visibilityToken++;
+      await _setNativeVisible(true);
+    }
+  }
+
+  Future<void> _setNativeVisible(bool visible) async {
+    try {
+      await FlutterOverlayWindow.setOverlayVisible(visible: visible);
+    } catch (e) {
+      // Service 已销毁 / 尚未就绪：忽略。
+      debugPrint('[dl-platform] setOverlayVisible($visible) 失败（忽略）: $e');
+    }
+  }
+
+  /// 收起原生窗口。Service 刚创建时 `instance` 可能还没赋值，短延迟重试。
+  Future<void> _hideNativeOverlay() async {
+    final token = ++_visibilityToken;
+    for (var attempt = 0; attempt < 20; attempt++) {
+      if (token != _visibilityToken || !_showing) return;
+      try {
+        final hidden =
+            await FlutterOverlayWindow.setOverlayVisible(visible: false);
+        if (hidden == true) return;
+      } catch (_) {
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
   }
 
   @override
   Future<void> renderFrame(LyricsFrame frame) async {
-    if (!_showing) return;
-    await _send({'type': 'frame', ...frame.toMap()});
+    if (!_showing) {
+      // 先暂存：setEnabled(true) 是「先推帧、再 apply(showOverlay)」。
+      _pendingFrame = frame;
+      return;
+    }
+    await _send(_framePayload(frame));
   }
+
+  Map<String, Object?> _framePayload(LyricsFrame frame) => {
+        'type': 'frame',
+        ...frame.toMap(),
+      };
 
   Future<void> _send(Map<String, Object?> payload) async {
     try {
       await FlutterOverlayWindow.shareData(payload);
-    } catch (_) {
+    } catch (e) {
       // 悬浮层消失（用户手动关闭/系统回收）时忽略。
+      debugPrint('[dl-platform] shareData(${payload['type']}) 失败（忽略）: $e');
     }
   }
 
@@ -126,16 +205,6 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
   Stream<LyricsPlatformEvent> get events =>
       FlutterOverlayWindow.overlayListener.map((event) {
         if (event is Map) {
-          // 悬浮层自报窗口高度：独立引擎算完布局才知道真实需要多高
-          // （字号、译文、工具栏显隐都会影响）。窗口必须跟着变——留大了
-          // 就是一大块透明死区吃掉触摸，留小了会裁掉文字。
-          if (event['type'] == 'resize') {
-            final h = (event['height'] as num?)?.toDouble();
-            if (h != null && h > 0) {
-              unawaited(_resizeTo(h));
-            }
-            return const LyricsPlatformEvent();
-          }
           // 悬浮层工具栏点击：`{type: 'action', action: '<id>'}`。
           if (event['type'] == 'action') {
             return LyricsPlatformEvent(
@@ -151,32 +220,10 @@ class AndroidLyricsPlatform implements DesktopLyricsPlatform {
         return const LyricsPlatformEvent();
       });
 
-  /// 已应用的窗口高度，避免重复 resize（插件调用跨平台通道，不便宜）。
-  int? _appliedHeight;
-
-  /// 按悬浮层自报的高度调整原生窗口（逻辑像素，插件内部转 dp）。
-  ///
-  /// 宽度保持 matchParent：贴底居中，宽度交满屏不会挡住别的区域（高度
-  /// 才是决定遮挡范围的因素）。`enableDrag` 与当前锁定态保持一致——
-  /// 漏传会把手势行为意外改回默认可拖动。
-  Future<void> _resizeTo(double logicalHeight) async {
-    final h = logicalHeight.round();
-    if (h <= 0 || h == _appliedHeight) return;
-    _appliedHeight = h;
-    try {
-      await FlutterOverlayWindow.resizeOverlay(
-        WindowSize.matchParent,
-        h,
-        !_locked,
-      );
-    } catch (_) {
-      // 悬浮层已销毁：忽略，下次 showOverlay 会用新高度重来。
-      _appliedHeight = null;
-    }
-  }
-
   @override
   Future<void> dispose() async {
+    _visibilityToken++;
+    _pendingFrame = null;
     if (!_showing) return;
     try {
       await FlutterOverlayWindow.closeOverlay();

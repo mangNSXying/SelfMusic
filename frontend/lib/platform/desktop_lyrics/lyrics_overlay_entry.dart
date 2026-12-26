@@ -24,9 +24,12 @@ const double kOverlayBottomInset = 96;
 ///
 /// 渲染与桌面端**共用** `render/lyrics_render.dart`：这里只负责把布局贴到
 /// 屏幕上、处理点击与工具栏显隐，不重复实现任何样式逻辑。
-@pragma('vm:entry-point')
-void overlayMain() {
+/// 启动悬浮层 UI。
+///
+/// 真正的 `overlayMain` 入口必须定义在根库 `main.dart`（见那里的注释）。
+void runOverlayApp() {
   WidgetsFlutterBinding.ensureInitialized();
+  debugPrint('[dl-overlay] overlayMain start');
   runApp(const MaterialApp(
     debugShowCheckedModeBanner: false,
     home: _OverlayLyrics(),
@@ -101,6 +104,7 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
   String? _fontFamily;
 
   void _applyStyle(Map event) {
+    final wasLocked = _locked;
     _style = _style.copyWith(
       fontSize: (event['fontSize'] as num?)?.toDouble(),
       fontWeight: (event['fontWeight'] as num?)?.toInt(),
@@ -139,35 +143,149 @@ class _OverlayLyricsState extends State<_OverlayLyrics> {
     if (actions is String) {
       _toolbarActions = LyricsToolbarAction.parseList(actions);
     }
+    // 重新显示：插件缓存悬浮层引擎，上次成功的高度/重试次数不能沿用，
+    // 否则第二次打开会跳过 resize，窗口又回到初始的矮条带。
+    final session = (event['session'] as num?)?.toInt();
+    if (session != null && session != _session) {
+      _session = session;
+      _beginDisplaySession();
+    }
+    // 锁定态变化必须真正改原生窗口 flag：只改 Dart 侧只会让工具栏消失，
+    // 透明条带仍会拦住下层应用的触摸（或解锁后永远点不到）。
+    if (_locked != wasLocked) {
+      unawaited(_syncNativeFlag());
+      // resizeOverlay 同时负责把 enableDrag 改回新锁态；高度没变也要再调
+      // 一次，否则「以锁定态开启、之后再解锁」时窗口仍拖不动。
+      if (_desiredHeight > 0) {
+        _heightDirty = true;
+        _startHeightSync();
+      }
+    }
   }
 
   @override
   void dispose() {
     _hideTimer?.cancel();
+    _heightRetryTimer?.cancel();
     _sub?.cancel();
     super.dispose();
   }
 
-  /// 上次回报给主引擎的窗口高度（逻辑像素，含贴底偏移）。
+  /// 上次**成功应用**到原生窗口的高度（逻辑像素，含贴底偏移）。
   ///
   /// 独立引擎才知道真实排版高度（字号、译文、工具栏显隐都影响它），
   /// 原生窗口必须跟着变，否则要么裁掉文字、要么留一大块透明死区
   /// （那正是「全屏吞触摸」的由来）。
-  double? _reportedHeight;
-
-  /// 排版后把「需要多高」回报给主引擎，由它调 `resizeOverlay`。
   ///
-  /// 只在变化超过 1px 时上报，避免每帧抖动引起频繁 resize。
+  /// 必须在悬浮层引擎里直接调 `resizeOverlay`：插件只把这个方法接在
+  /// 悬浮层引擎的通道上，主引擎调用会 `MissingPluginException`。
+  double? _appliedHeight;
+
+  /// 当前排版期望的窗口高度。
+  double _desiredHeight = 0;
+
+  bool _resizeInFlight = false;
+
+  /// 当前一次 resize 尚未返回时又来了新的高度。
+  bool _heightDirty = false;
+
+  int _heightRetryCount = 0;
+  Timer? _heightRetryTimer;
+
+  /// 每次重新显示递增；在途 resize 返回时据此丢弃旧会话结果。
+  int _session = -1;
+  int _resizeGeneration = 0;
+
+  /// 新的显示会话：清空上轮高度缓存并允许重新上报。
+  void _beginDisplaySession() {
+    _resizeGeneration++;
+    _appliedHeight = null;
+    _heightDirty = true;
+    _heightRetryCount = 0;
+    _heightRetryTimer?.cancel();
+    _heightRetryTimer = null;
+  }
+
+  /// 把当前锁定态同步到原生窗口 flag（交互 / 完全穿透）。
+  ///
+  /// `defaultFlag` 只含 FLAG_NOT_FOCUSABLE：不抢输入焦点，但窗口内仍可点；
+  /// 窗口本身只有歌词条带高，条带外触摸照常透传。
+  Future<void> _syncNativeFlag() async {
+    final flag = _locked ? OverlayFlag.clickThrough : OverlayFlag.defaultFlag;
+    try {
+      await FlutterOverlayWindow.updateFlag(flag);
+    } catch (e) {
+      debugPrint('[dl-overlay] updateFlag ${flag.name} 失败（忽略）: $e');
+    }
+  }
+
+  /// 排版后把「需要多高」应用到原生窗口。
+  ///
+  /// 只在变化超过 1px 时上报，避免每帧抖动引起频繁 resize。失败时
+  /// （服务刚起来/尚未 attach）短延迟重试，不能静默丢弃——否则窗口会
+  /// 永远停在初始高度，歌词被底部留白挤出可视区。
   void _reportWindowHeight(double height) {
     final target = height + kOverlayBottomInset;
-    final last = _reportedHeight;
-    if (last != null && (target - last).abs() < 1) return;
-    _reportedHeight = target;
-    // fire-and-forget：窗口尺寸变化不影响绘制，失败也没关系。
-    unawaited(FlutterOverlayWindow.shareData({
-      'type': 'resize',
-      'height': target,
-    }).catchError((_) => null));
+    _desiredHeight = target;
+    final applied = _appliedHeight;
+    if (!_heightDirty && applied != null && (target - applied).abs() < 1) {
+      return;
+    }
+    _startHeightSync();
+  }
+
+  void _startHeightSync() {
+    if (!mounted) return;
+    if (_resizeInFlight) {
+      _heightDirty = true;
+      return;
+    }
+    _heightRetryTimer?.cancel();
+    _heightRetryTimer = null;
+    final target = _desiredHeight;
+    final generation = _resizeGeneration;
+    _resizeInFlight = true;
+    _heightDirty = false;
+    unawaited(_syncHeight(target, generation));
+  }
+
+  Future<void> _syncHeight(double target, int generation) async {
+    bool ok = false;
+    try {
+      ok = await FlutterOverlayWindow.resizeOverlay(
+            WindowSize.matchParent,
+            target.round(),
+            !_locked,
+          ) ??
+          false;
+    } catch (e) {
+      debugPrint('[dl-overlay] resizeOverlay 失败（将重试）: $e');
+      ok = false;
+    }
+    _resizeInFlight = false;
+    if (!mounted) return;
+
+    // 会话已切换：这次结果是旧窗口的，按最新期望重新来。
+    if (generation != _resizeGeneration) {
+      if (_heightDirty || _appliedHeight == null) _startHeightSync();
+      return;
+    }
+    if (ok) {
+      _appliedHeight = target;
+      _heightRetryCount = 0;
+      // 此时能 resize 说明 Service 已就绪，顺手把原生 flag 对齐到当前锁态。
+      unawaited(_syncNativeFlag());
+      if (_heightDirty || (_desiredHeight - target).abs() >= 1) {
+        _startHeightSync();
+      }
+      return;
+    }
+    if (_heightRetryCount >= 6) return;
+    _heightRetryCount++;
+    _heightRetryTimer?.cancel();
+    _heightRetryTimer = Timer(const Duration(milliseconds: 80), () {
+      if (mounted) _startHeightSync();
+    });
   }
 
   void _showToolbar() {
