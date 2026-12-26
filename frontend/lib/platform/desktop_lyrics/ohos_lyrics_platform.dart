@@ -52,8 +52,9 @@ class OhosLyricsPlatform implements DesktopLyricsPlatform {
 
   /// 系统 AVSession 组件承载：观感与位置都不由我们决定。
   ///
-  /// 但 `locked` 是生效的（下发到 `setDesktopLyricState`），只是锁定 UI
-  /// 归系统所有，所以设置页不另放开关。
+  /// `locked` 本身是生效的（下发到 `setDesktopLyricState`，系统侧锁定
+  /// 按钮的变化也会回传同步），所以设置页的锁定开关对鸿蒙开放；但样式类
+  /// 设置与锁定 UI 的呈现仍归系统所有。
   @override
   bool get isSelfDrawn => false;
 

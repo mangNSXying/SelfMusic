@@ -44,7 +44,9 @@ Future<DesktopLyricsButtonState?> cycleDesktopLyrics(
     case DesktopLyricsButtonState.visible:
       await lyrics.setLocked(true);
       if (notify) {
-        AppToast.show('桌面歌词已锁定（点击穿透，可在设置中解锁）', isError: false);
+        // 点击穿透是自绘端的锁定语义；系统组件（鸿蒙）由系统呈现锁定态。
+        final hint = lyrics.isSelfDrawn ? '点击穿透，可在设置中解锁' : '可在设置中解锁';
+        AppToast.show('桌面歌词已锁定（$hint）', isError: false);
       }
 
     case DesktopLyricsButtonState.locked:

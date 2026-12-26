@@ -67,11 +67,20 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
   @override
   Widget build(BuildContext context) {
     final lyrics = DesktopLyricsController.instance;
-    // 鸿蒙走系统 AVSession 组件：样式/工具栏/位置都由系统决定，这些设置
-    // 在本机不生效。
+    // 能力探测（鸿蒙异步）完成后，「暂停时隐藏」的可交互态要随之刷新。
+    return ListenableBuilder(
+      listenable: lyrics,
+      builder: (context, _) => _buildGroup(context, lyrics),
+    );
+  }
+
+  Widget _buildGroup(BuildContext context, DesktopLyricsController lyrics) {
+    // 鸿蒙走系统 AVSession 组件：样式/工具栏/位置都由系统决定，这些样式项
+    // 在本机不生效，继续置灰展示（不隐藏：用户能看到这里有哪些可调项，也
+    // 明白换到其它平台就有；直接隐藏会让人以为应用没有这个能力）。
     //
-    // 不隐藏而是**整组置灰**：用户能看到这里有哪些可调项，也明白换到其它
-    // 平台就有；直接隐藏会让人以为应用没有这个能力。
+    // 「暂停时隐藏」不同：由应用按播放态开关系统组件可见性，鸿蒙上真实生效，
+    // 所以它不置灰、保持可交互，不再把整组统一 IgnorePointer。
     final available = lyrics.isSelfDrawn;
     // 单栏平台（Android）固定单句：排版类设置（下一句 / 当前句位置）置灰。
     final multiColumn = lyrics.supportsMultiColumn;
@@ -81,213 +90,229 @@ class _DesktopLyricsStyleGroupState extends State<DesktopLyricsStyleGroup> {
     // 否则用户看到的色点与悬浮层不符。
     final accent = Theme.of(context).colorScheme.primary;
     final resolved = style.resolveColors(accent);
+    // 「暂停时隐藏」是应用侧行为，只要平台支持桌面歌词就生效（含鸿蒙系统
+    // 组件），单独作为可交互项；其余样式项只在自绘平台可交互。
+    final hideWhenPaused = widget.anchor(
+      '桌面歌词暂停时隐藏',
+      SettingsTile.toggle(
+        title: '暂停时隐藏',
+        description: '暂停播放时收起悬浮歌词，继续播放后自动恢复',
+        value: _settings.desktopLyricsHideWhenPaused,
+        onChanged: _setHideWhenPaused,
+      ),
+    );
+
     // 整组都是同一种「行」，宽屏并成一行多列（窄屏仍是一行一列）。
     // 顺序即阅读顺序：字号 → 字重 → 高亮 → 颜色 → 版面 → 开关 → 描边 → 工具栏；
     // 网格按行优先排，左右读下来仍是原来的先后。
-    final content = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SettingsColumns(
-          children: [
-            widget.anchor(
-              '桌面歌词字号',
-              SettingsTile.value(
-                title: '字号',
-                description: '主句字号，译文与下一句按比例缩小',
-                value: '${style.fontSize.round()}',
-                onTap: _pickFontSize,
-              ),
-            ),
-            widget.anchor(
-              '桌面歌词字重',
-              SettingsTile.value(
-                title: '字重',
-                description: '主句粗细；译文与下一句保持常规',
-                value: _fontWeightLabel(style.fontWeight),
-                onTap: _pickFontWeight,
-              ),
-            ),
-            // 高亮方式归入本分区（原本在「动效」下，与其它悬浮层设置分散）。
-            //
-            // 用 `available` 而不是 `supportsHighlightSetting`：鸿蒙时整组是
-            // 置灰展示的，这里若单独跳过会让分区少一项、看起来像漏了。
-            if (available)
-              widget.anchor(
-                '桌面歌词高亮',
-                SettingsTile.value(
-                  title: '高亮方式',
-                  description: _settings.desktopLyricHighlight ==
-                          DesktopLyricHighlight.karaoke
-                      ? '已唱的字逐个点亮；歌曲没有逐字时间轴时按整行进度推进'
-                      : '当前句整行点亮',
-                  value: _settings.desktopLyricHighlight.label,
-                  onTap: _pickHighlight,
-                ),
-              ),
-            widget.anchor(
-              '桌面歌词颜色',
-              _colorTile(
-                title: '主句颜色',
-                description: style.textColorCustom
-                    ? '当前句已唱部分的颜色'
-                    : '当前句已唱部分的颜色（默认跟随强调色）',
-                color: Color(resolved.textColor),
-                onPick: _pickTextColor,
-              ),
-            ),
-            widget.anchor(
-              '桌面歌词未唱颜色',
-              _colorTile(
-                title: '未唱颜色',
-                description: style.inactiveColorCustom
-                    ? '逐字高亮时未唱的字，也是译文的基色'
-                    : '逐字高亮时未唱的字（默认跟随强调色）',
-                color: Color(resolved.inactiveColor),
-                onPick: _pickInactiveColor,
-              ),
-            ),
-            widget.anchor(
-              '桌面歌词背景色',
-              _colorTile(
-                title: '背景色',
-                description: '歌词面板底色',
-                color: Color(style.backgroundColor),
-                onPick: _pickBackgroundColor,
-              ),
-            ),
-            widget.anchor(
-              '桌面歌词背景透明度',
-              SettingsTile.value(
-                title: '背景透明度',
-                description: '0% 为完全透明（只剩文字）',
-                value: '${(style.opacity * 100).round()}%',
-                onTap: _pickOpacity,
-              ),
-            ),
-            widget.anchor(
-              '桌面歌词宽度',
-              SettingsTile.value(
-                title: '宽度',
-                description: '占屏幕宽度的比例，按分辨率自适应',
-                value: '${(style.widthPercent * 100).round()}%',
-                onTap: _pickWidth,
-              ),
-            ),
-            // 单栏平台（Android）固定单句：这两项置灰，避免用户调了却没效果。
-            // 用 `enabled` 而非隐藏——让用户知道该能力存在，只是本平台不适用。
-            widget.anchor(
-              '桌面歌词当前句位置',
-              SettingsTile.value(
-                title: '当前句位置',
-                description: multiColumn
-                    ? (style.currentSide == LyricsCurrentSide.auto
-                        ? '每换一句左右互换'
-                        : '左右双栏中当前句固定在一侧')
-                    : '本平台固定单句显示，无左右分栏',
-                value: multiColumn ? style.currentSide.label : '单句',
-                onTap: multiColumn ? _pickCurrentSide : null,
-                enabled: multiColumn,
-              ),
-            ),
-            widget.anchor(
-              '桌面歌词显示译文',
-              SettingsTile.toggle(
-                title: '显示译文',
-                description: '在当前句下方显示译文行',
-                value: style.showTranslation,
-                onChanged: (v) => _apply(style.copyWith(showTranslation: v)),
-              ),
-            ),
-            widget.anchor(
-              '桌面歌词显示下一句',
-              SettingsTile.toggle(
-                title: '显示下一句',
-                description: multiColumn ? '在当前句下方淡化显示下一句' : '本平台固定单句显示',
-                value: multiColumn && style.showNextLine,
-                onChanged: multiColumn
-                    ? (v) => _apply(style.copyWith(showNextLine: v))
-                    : null,
-              ),
-            ),
-            widget.anchor(
-              '桌面歌词暂停时隐藏',
-              SettingsTile.toggle(
-                title: '暂停时隐藏',
-                description: '暂停播放时收起悬浮歌词，继续播放后自动恢复',
-                value: _settings.desktopLyricsHideWhenPaused,
-                onChanged: _setHideWhenPaused,
-              ),
-            ),
-            widget.anchor(
-              '桌面歌词描边',
-              SettingsTile.value(
-                title: '描边',
-                description: '文字描边能让浅色壁纸下更清晰',
-                value: style.strokeWidth <= 0
-                    ? '关闭'
-                    : style.strokeWidth.toStringAsFixed(1),
-                onTap: _pickStroke,
-              ),
-            ),
-
-            // ---- 工具栏 ----
-            widget.anchor(
-              '桌面歌词工具栏按钮',
-              SettingsTile.value(
-                title: '工具栏按钮',
-                description: '选择悬浮层工具栏显示哪些按钮',
-                value: _toolbarSummary(),
-                onTap: _pickToolbarActions,
-              ),
-            ),
-            widget.anchor(
-              '桌面歌词工具栏隐藏',
-              SettingsTile.value(
-                title: '工具栏隐藏',
-                description: '停止操作后多久自动收起',
-                value: _toolbarAutoHideLabel(),
-                onTap: _pickToolbarAutoHide,
-              ),
-            ),
-          ],
+    final styleBeforePause = <Widget>[
+      widget.anchor(
+        '桌面歌词字号',
+        SettingsTile.value(
+          title: '字号',
+          description: '主句字号，译文与下一句按比例缩小',
+          value: '${style.fontSize.round()}',
+          onTap: _pickFontSize,
         ),
-        SettingsControlBlock(
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              icon: const Icon(Icons.restart_alt, size: 18),
-              label: const Text('恢复默认样式'),
-              onPressed: _resetStyle,
-            ),
+      ),
+      widget.anchor(
+        '桌面歌词字重',
+        SettingsTile.value(
+          title: '字重',
+          description: '主句粗细；译文与下一句保持常规',
+          value: _fontWeightLabel(style.fontWeight),
+          onTap: _pickFontWeight,
+        ),
+      ),
+      // 高亮方式归入本分区（原本在「动效」下，与其它悬浮层设置分散）。
+      //
+      // 用 `available` 而不是 `supportsHighlightSetting`：鸿蒙时整组是
+      // 置灰展示的，这里若单独跳过会让分区少一项、看起来像漏了。
+      if (available)
+        widget.anchor(
+          '桌面歌词高亮',
+          SettingsTile.value(
+            title: '高亮方式',
+            description: _settings.desktopLyricHighlight ==
+                    DesktopLyricHighlight.karaoke
+                ? '已唱的字逐个点亮；歌曲没有逐字时间轴时按整行进度推进'
+                : '当前句整行点亮',
+            value: _settings.desktopLyricHighlight.label,
+            onTap: _pickHighlight,
           ),
         ),
-      ],
-    );
+      widget.anchor(
+        '桌面歌词颜色',
+        _colorTile(
+          title: '主句颜色',
+          description: style.textColorCustom
+              ? '当前句已唱部分的颜色'
+              : '当前句已唱部分的颜色（默认跟随强调色）',
+          color: Color(resolved.textColor),
+          onPick: _pickTextColor,
+        ),
+      ),
+      widget.anchor(
+        '桌面歌词未唱颜色',
+        _colorTile(
+          title: '未唱颜色',
+          description: style.inactiveColorCustom
+              ? '逐字高亮时未唱的字，也是译文的基色'
+              : '逐字高亮时未唱的字（默认跟随强调色）',
+          color: Color(resolved.inactiveColor),
+          onPick: _pickInactiveColor,
+        ),
+      ),
+      widget.anchor(
+        '桌面歌词背景色',
+        _colorTile(
+          title: '背景色',
+          description: '歌词面板底色',
+          color: Color(style.backgroundColor),
+          onPick: _pickBackgroundColor,
+        ),
+      ),
+      widget.anchor(
+        '桌面歌词背景透明度',
+        SettingsTile.value(
+          title: '背景透明度',
+          description: '0% 为完全透明（只剩文字）',
+          value: '${(style.opacity * 100).round()}%',
+          onTap: _pickOpacity,
+        ),
+      ),
+      widget.anchor(
+        '桌面歌词宽度',
+        SettingsTile.value(
+          title: '宽度',
+          description: '占屏幕宽度的比例，按分辨率自适应',
+          value: '${(style.widthPercent * 100).round()}%',
+          onTap: _pickWidth,
+        ),
+      ),
+      // 单栏平台（Android）固定单句：这两项置灰，避免用户调了却没效果。
+      // 用 `enabled` 而非隐藏——让用户知道该能力存在，只是本平台不适用。
+      widget.anchor(
+        '桌面歌词当前句位置',
+        SettingsTile.value(
+          title: '当前句位置',
+          description: multiColumn
+              ? (style.currentSide == LyricsCurrentSide.auto
+                  ? '每换一句左右互换'
+                  : '左右双栏中当前句固定在一侧')
+              : '本平台固定单句显示，无左右分栏',
+          value: multiColumn ? style.currentSide.label : '单句',
+          onTap: multiColumn ? _pickCurrentSide : null,
+          enabled: multiColumn,
+        ),
+      ),
+      widget.anchor(
+        '桌面歌词显示译文',
+        SettingsTile.toggle(
+          title: '显示译文',
+          description: '在当前句下方显示译文行',
+          value: style.showTranslation,
+          onChanged: (v) => _apply(style.copyWith(showTranslation: v)),
+        ),
+      ),
+      widget.anchor(
+        '桌面歌词显示下一句',
+        SettingsTile.toggle(
+          title: '显示下一句',
+          description: multiColumn ? '在当前句下方淡化显示下一句' : '本平台固定单句显示',
+          value: multiColumn && style.showNextLine,
+          onChanged: multiColumn
+              ? (v) => _apply(style.copyWith(showNextLine: v))
+              : null,
+        ),
+      ),
+    ];
+    // 样式项（后段：描边 → 工具栏）。
+    final styleAfterPause = <Widget>[
+      widget.anchor(
+        '桌面歌词描边',
+        SettingsTile.value(
+          title: '描边',
+          description: '文字描边能让浅色壁纸下更清晰',
+          value: style.strokeWidth <= 0
+              ? '关闭'
+              : style.strokeWidth.toStringAsFixed(1),
+          onTap: _pickStroke,
+        ),
+      ),
 
-    // 本机用系统组件时整组置灰：仍然可见（让用户知道有哪些能力），但不可
-    // 交互。`IgnorePointer` 挡住点击、`Opacity` 让置灰观感与 SettingsTile
-    // 的 disabled 态一致。
-    //
+      // ---- 工具栏 ----
+      widget.anchor(
+        '桌面歌词工具栏按钮',
+        SettingsTile.value(
+          title: '工具栏按钮',
+          description: '选择悬浮层工具栏显示哪些按钮',
+          value: _toolbarSummary(),
+          onTap: _pickToolbarActions,
+        ),
+      ),
+      widget.anchor(
+        '桌面歌词工具栏隐藏',
+        SettingsTile.value(
+          title: '工具栏隐藏',
+          description: '停止操作后多久自动收起',
+          value: _toolbarAutoHideLabel(),
+          onTap: _pickToolbarAutoHide,
+        ),
+      ),
+    ];
+    final resetRow = SettingsControlBlock(
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: OutlinedButton.icon(
+          icon: const Icon(Icons.restart_alt, size: 18),
+          label: const Text('恢复默认样式'),
+          onPressed: _resetStyle,
+        ),
+      ),
+    );
+    final styleGrid = SettingsColumns(children: [
+      ...styleBeforePause,
+      // 自绘平台按原顺序把「暂停时隐藏」放在样式网格里；不支持的平台（含
+      // 未探测通过）留在网格内随整组置灰，不让用户点到无效开关。
+      if (available || !lyrics.isSupported) hideWhenPaused,
+      ...styleAfterPause,
+    ]);
+
     // 分区标题与说明文字放在置灰层**外面**：标题不该跟着变淡，说明解释的
     // 正是「为什么灰」，一起变淡就不好读了。
     final header = [
       const SettingsSectionHeader('桌面歌词'),
       if (!available)
         const SettingsGroupNote(
-          '当前平台由系统接管桌面歌词（系统组件自绘并自行决定样式与位置），以下设置不适用',
+          '当前平台由系统组件显示桌面歌词，样式与位置由系统决定；置灰设置不适用',
         ),
     ];
     if (available) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [...header, content],
+        children: [...header, styleGrid, resetRow],
       );
     }
+    // 系统组件平台（如鸿蒙）：平台支持桌面歌词时「暂停时隐藏」单独放在
+    // 可交互区，其余样式类设置继续整块置灰（IgnorePointer 挡住点击、
+    // Opacity 与 SettingsTile 的 disabled 态观感一致）；不支持时连
+    // 「暂停时隐藏」也留在置灰区。
+    final supported = lyrics.isSupported;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         ...header,
-        IgnorePointer(child: Opacity(opacity: 0.38, child: content)),
+        if (supported) SettingsColumns(children: [hideWhenPaused]),
+        IgnorePointer(
+          child: Opacity(
+            opacity: 0.38,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [styleGrid, resetRow],
+            ),
+          ),
+        ),
       ],
     );
   }

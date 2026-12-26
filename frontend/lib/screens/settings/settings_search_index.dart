@@ -231,7 +231,9 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     group: '桌面歌词',
     label: '桌面歌词暂停时隐藏',
     aliases: ['暂停时隐藏', '暂停隐藏', '桌面歌词暂停'],
-    visible: () => DesktopLyricsController.instance.isSelfDrawn,
+    // 应用侧行为设置：系统组件平台（鸿蒙）同样生效，所有支持桌面歌词的
+    // 平台都可见。
+    visible: () => DesktopLyricsController.instance.isSupported,
   ),
   SettingsSearchEntry(
     section: SettingsItem.appearance,

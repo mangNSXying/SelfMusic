@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:selfmusic/platform/desktop_lyrics/lyrics_controller.dart';
 import 'package:selfmusic/platform/desktop_lyrics/lyrics_frame.dart';
 import 'package:selfmusic/platform/desktop_lyrics/lyrics_platform.dart';
+import 'package:selfmusic/platform/desktop_lyrics/ohos_lyrics_platform.dart';
 
 /// 记录下发的帧，供节流断言使用。
 class _PositioningPlatform extends _RecordingPlatform
@@ -370,6 +371,37 @@ void main() {
       platform.emit(const LyricsPlatformEvent(visible: true));
       await Future<void>.delayed(Duration.zero);
       expect(c.visible, isTrue);
+      c.dispose();
+    });
+  });
+
+  group('系统组件平台（鸿蒙）可开放设置', () {
+    test('暂停时隐藏与锁定都会下发到系统组件', () async {
+      final calls = <List<Object?>>[];
+      final platform = OhosLyricsPlatform(
+        probeSupport: () async => true,
+        applyToSession: (enabled, visible, locked) async {
+          calls.add([enabled, visible, locked]);
+        },
+      );
+      await platform.probe();
+      expect(platform.isSelfDrawn, isFalse);
+      expect(platform.supportsHighlightSetting, isFalse);
+      expect(platform.isSupported, isTrue);
+
+      final c = DesktopLyricsController(platform: platform);
+      c.hideWhenPausedOverride = false;
+      await c.setEnabled(true);
+      expect(calls.last, [true, true, false]);
+
+      // 开启暂停时隐藏：未绑定播放器（按暂停处理）→ 系统组件可见性下发 false。
+      c.hideWhenPausedOverride = true;
+      await c.applyStyle(c.style);
+      expect(calls.last, [true, false, false]);
+
+      // 锁定同样可下发（系统组件锁按钮状态也可回传）。
+      await c.setLocked(true);
+      expect(calls.last, [true, false, true]);
       c.dispose();
     });
   });

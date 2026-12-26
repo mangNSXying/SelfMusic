@@ -170,9 +170,9 @@ class _DesktopLyricsGroupState extends State<_DesktopLyricsGroup> {
       listenable: lyrics,
       builder: (context, _) {
         if (!lyrics.isSupported) return const SizedBox.shrink();
-        // 锁定开关只对自绘端有意义：鸿蒙的锁定 UI 归系统组件所有，我们
-        // 再放一个开关只会与系统重复（`locked` 本身是能下发的）。
-        final showLock = lyrics.isSelfDrawn;
+        // 锁定态四端都能下发：鸿蒙走 `setDesktopLyricState`，系统组件锁定
+        // 按钮的变化也会回传同步，因此锁定开关对所有支持桌面歌词的平台
+        // 开放（文案用通用描述，不绑定自绘端的点击穿透语义）。
         final active = lyrics.enabled && lyrics.visible;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -184,7 +184,7 @@ class _DesktopLyricsGroupState extends State<_DesktopLyricsGroup> {
                   ? '首次开启需在系统设置中允许显示在其他应用上层'
                   : '可在托盘菜单或快捷键快速开关',
             ),
-            // 两个开关同质；没有锁定项的平台（系统接管）只剩一项，容器自动退整行宽。
+            // 两个开关同质，容器按列排布。
             SettingsColumns(
               children: [
                 _systemAnchor(
@@ -198,18 +198,17 @@ class _DesktopLyricsGroupState extends State<_DesktopLyricsGroup> {
                     onChanged: _busy ? null : _toggle,
                   ),
                 ),
-                if (showLock)
-                  _systemAnchor(
-                    '锁定桌面歌词',
-                    SettingsTile.toggle(
-                      title: '锁定桌面歌词',
-                      description: lyrics.locked
-                          ? '已锁定：不可拖动，点击穿透'
-                          : '可拖动调整位置',
-                      value: lyrics.locked,
-                      onChanged: (v) => lyrics.setLocked(v),
-                    ),
+                _systemAnchor(
+                  '锁定桌面歌词',
+                  SettingsTile.toggle(
+                    title: '锁定桌面歌词',
+                    description: lyrics.locked
+                        ? '已锁定：悬浮歌词固定，不可拖动'
+                        : '可拖动调整位置',
+                    value: lyrics.locked,
+                    onChanged: (v) => lyrics.setLocked(v),
                   ),
+                ),
               ],
             ),
           ],
