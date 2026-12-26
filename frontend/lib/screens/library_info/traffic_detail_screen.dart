@@ -6,13 +6,11 @@ import 'package:provider/provider.dart';
 
 import '../../data/local/local_index.dart';
 import '../../layout/screen_metrics.dart';
-import '../../models/song.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../services/traffic_stats.dart';
 import '../../theme/app_spacing.dart';
 import '../../utils/format_bytes.dart';
 import '../../widgets/column_grid.dart';
-import '../../widgets/song_info_dialog.dart';
 import '../../widgets/resizable_paginated_table.dart';
 import '../../widgets/table_columns.dart';
 import '../../widgets/table_mode_toggle.dart';
@@ -48,8 +46,7 @@ class _Bucket {
 
 class _Snapshot {
   final List<TrafficDailyRow> rows;
-  final List<TrafficSongTotal> topSongs;
-  const _Snapshot(this.rows, this.topSongs);
+  const _Snapshot(this.rows);
 }
 
 class _Fact {
@@ -139,12 +136,9 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen>
     await TrafficStats.instance.flush(reason: 'ui');
     final rows = await index.trafficDailyRowsInBackground(
         fromDay: query.fromDay, throughDay: query.throughDay);
-    final songs = await index.trafficTopSongsInBackground(
-        fromDay: query.fromDay, throughDay: query.throughDay, direction: dir, limit: 10);
     if (revision != _localRevision) throw StateError('筛选条件已更新');
     return _Snapshot(
-        dir == null ? rows : rows.where((r) => r.direction == dir).toList(),
-        songs);
+        dir == null ? rows : rows.where((r) => r.direction == dir).toList());
   }
 
   @override
@@ -272,8 +266,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen>
           _Fact(TrafficScene.parse(r.scene), r.day, r.sourceKey, r.exactBytes,
               r.estimatedBytes, r.ops)
     ];
-    final data =
-        snap == null ? null : _TrafficScreenData(facts, snap.topSongs);
+    final data = snap == null ? null : _TrafficScreenData(facts);
     final server = _ServerTrafficModel.from(_serverData, _timeQuery);
 
     final toolbar = LibraryDetailToolbar(
@@ -330,7 +323,7 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen>
       body = _analysis(_serverMode ? server : null, table: true);
     } else if (_serverMode) {
       body = _serverBody(context, server);
-    } else if (snap == null || (facts.isEmpty && snap.topSongs.isEmpty)) {
+    } else if (snap == null || facts.isEmpty) {
       body = const Center(
         child: Text('暂无流量记录\n播放、同步或补读元数据后会自动累计'),
       );
@@ -347,10 +340,6 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen>
           _trendCard(context, d, wide),
           const SizedBox(height: kInfoCardGap),
           _sourceCard(context, d),
-          if (d.topSongs.isNotEmpty) ...[
-            const SizedBox(height: kInfoCardGap),
-            _songCard(context, d),
-          ],
           const SizedBox(height: kInfoCardGap),
           _analysis(null),
         ],
@@ -712,104 +701,6 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen>
     );
   }
 
-  // ---------- 单曲 Top ----------
-
-  Widget _songCard(BuildContext context, _TrafficScreenData d) {
-    final mgr = context.read<DirectSourceManager>();
-    final top = d.topSongs.take(10).toList();
-    final maxVal = top.isEmpty ? 1 : math.max(1, top.first.$2);
-    int separator(String key) => key.contains('\u0000') ? key.indexOf('\u0000') : key.indexOf('|');
-    Song? songOf(String songKey) {
-      final sep = separator(songKey);
-      if (sep <= 0) return null;
-      return mgr.index.songByRef(
-          songKey.substring(0, sep), songKey.substring(sep + 1));
-    }
-
-    String titleOf(String songKey, Song? song) {
-      if (song != null && song.title.isNotEmpty) {
-        return '${song.title}${song.artist != null && song.artist!.isNotEmpty ? ' - ${song.artist}' : ''}';
-      }
-      final sep = separator(songKey);
-      final ref = sep > 0 ? songKey.substring(sep + 1) : songKey;
-      final slash = ref.lastIndexOf('/');
-      return slash >= 0 && slash + 1 < ref.length
-          ? ref.substring(slash + 1)
-          : ref;
-    }
-
-    return InfoCard(
-      title: '单曲流量 Top ${top.length}',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < top.length; i++) ...[
-            if (i > 0) const SizedBox(height: kSpace4),
-            Builder(builder: (context) {
-              final song = songOf(top[i].$1);
-              final row = Padding(
-                padding: const EdgeInsets.symmetric(vertical: kSpace4),
-                child: Row(
-                  children: [
-                    SizedBox(
-                        width: 24,
-                        child: Text('${i + 1}',
-                            style: Theme.of(context).textTheme.bodySmall)),
-                    Expanded(
-                      flex: 4,
-                      child: Text(titleOf(top[i].$1, song),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall),
-                    ),
-                    const SizedBox(width: kSpace8),
-                    Expanded(
-                      flex: 3,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(kRadius4),
-                        child: LinearProgressIndicator(
-                          value: (top[i].$2 / maxVal).clamp(0.0, 1.0),
-                          minHeight: 4,
-                          backgroundColor: Theme.of(context)
-                              .colorScheme
-                              .primary
-                              .withValues(alpha: 0.12),
-                          color: _categoryColors[TrafficCategory.play],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: kSpace8),
-                    SizedBox(
-                      width: 72,
-                      child: Text(
-                        formatBytes(top[i].$2, minUnit: ByteUnit.b),
-                        textAlign: TextAlign.right,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodySmall
-                            ?.copyWith(fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-              if (song == null) return row;
-              return InkWell(
-                borderRadius: BorderRadius.circular(kRadius8),
-                onTap: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => SongInfoDialog(song: song),
-                ),
-                child: row,
-              );
-            }),
-          ],
-        ],
-      ),
-    );
-  }
 }
 
 // ---------- 服务端流量模型 ----------
@@ -937,7 +828,7 @@ class _ServerTrendRow extends StatelessWidget {
 // ---------- 聚合模型 ----------
 
 class _TrafficScreenData {
-  _TrafficScreenData(this.facts, List<TrafficSongTotal> topSongs) {
+  _TrafficScreenData(this.facts) {
     for (final f in facts) {
       final c = f.scene.category;
       _add(byCategory, c, f);
@@ -950,9 +841,6 @@ class _TrafficScreenData {
       final byDay = dayCategory.putIfAbsent(f.day, () => {});
       _add(byDay, c, f);
     }
-    for (final s in topSongs) {
-      if (s.bytes > 0) this.topSongs.add((s.songKey, s.bytes));
-    }
   }
 
   final List<_Fact> facts;
@@ -962,7 +850,6 @@ class _TrafficScreenData {
   final Map<String, Map<TrafficCategory, _Bucket>> sourceCategory = {};
   final Map<String, _Bucket> sourceTotal = {};
   final Map<String, Map<TrafficCategory, _Bucket>> dayCategory = {};
-  final List<(String, int)> topSongs = [];
 
   static void _add<K>(Map<K, _Bucket> map, K key, _Fact f) {
     _addBucket(map.putIfAbsent(key, () => _Bucket()), f);

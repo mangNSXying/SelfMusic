@@ -3555,6 +3555,10 @@ class PlayDetailRow {
   final int completeCount;
   final int manualCompleteCount;
 
+  /// 该曲累计流量（含估算），按保留期内全部带歌曲归属的传输汇总。
+  final int trafficBytes;
+  final int trafficEstimatedBytes;
+
   const PlayDetailRow({
     required this.sourceKey,
     required this.ref,
@@ -3567,6 +3571,8 @@ class PlayDetailRow {
     this.skipCount = 0,
     this.completeCount = 0,
     this.manualCompleteCount = 0,
+    this.trafficBytes = 0,
+    this.trafficEstimatedBytes = 0,
   });
 
   PlayCounters get counters => PlayCounters(
@@ -4115,6 +4121,32 @@ List<Song> querySongs(
 /// 播放数据明细查询（详情页；后台 isolate 读共用，见
 /// [LocalIndex.playDetailRowsInBackground]）。排序在 UI 侧完成。
 List<PlayDetailRow> playDetailRowsOf(Database db) {
+  // 单曲流量：旧库 `source|ref` 与新 `source\0ref` 统一成 NUL 键后合并。
+  final traffic = <String, (int, int)>{};
+  final trafficRows = db.select('''
+    SELECT song_key,
+           SUM(exact_bytes + estimated_bytes) AS bytes,
+           SUM(estimated_bytes) AS estimated
+    FROM traffic_daily
+    WHERE song_key <> ''
+    GROUP BY song_key
+  ''');
+  for (final r in trafficRows) {
+    final raw = (r['song_key'] as String?) ?? '';
+    if (raw.isEmpty) continue;
+    var key = raw;
+    if (!key.contains('\u0000')) {
+      final i = key.indexOf('|');
+      if (i > 0) key = '${key.substring(0, i)}\u0000${key.substring(i + 1)}';
+    }
+    final bytes = (r['bytes'] as num?)?.toInt() ?? 0;
+    final estimated = (r['estimated'] as num?)?.toInt() ?? 0;
+    final old = traffic[key];
+    traffic[key] = (
+      (old?.$1 ?? 0) + bytes,
+      (old?.$2 ?? 0) + estimated,
+    );
+  }
   final rs = db.select('''
     SELECT i.source_key AS source_key, i.ref AS ref, i.title AS title,
            i.artist AS artist, i.duration AS duration,
@@ -4145,6 +4177,9 @@ List<PlayDetailRow> playDetailRowsOf(Database db) {
         completeCount: (r['complete_count'] as num?)?.toInt() ?? 0,
         manualCompleteCount:
             (r['manual_complete_count'] as num?)?.toInt() ?? 0,
+        trafficBytes: traffic['${r['source_key']}\u0000${r['ref']}']?.$1 ?? 0,
+        trafficEstimatedBytes:
+            traffic['${r['source_key']}\u0000${r['ref']}']?.$2 ?? 0,
       ),
   ];
 }

@@ -164,18 +164,6 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('直连流'), findsWidgets);
 
-    expect(find.text('单曲流量 Top 1'), findsOneWidget);
-    expect(find.textContaining('流量测试歌'), findsOneWidget);
-
-    // 点单曲排行打开歌曲信息弹窗，流量区块展示累计与场景拆分。
-    await tester.tap(find.textContaining('流量测试歌'));
-    await tester.pumpAndSettle();
-    expect(find.text('歌曲信息'), findsOneWidget);
-    expect(find.text('累计流量'), findsOneWidget);
-    expect(find.text('直连流'), findsWidgets);
-    await tester.tap(find.text('关闭').last);
-    await tester.pumpAndSettle();
-
     // 窄屏不溢出：缺省宽度卡片态渲染。
     tester.view.physicalSize = const Size(420, 800);
     await tester.pumpAndSettle();
@@ -187,7 +175,6 @@ void main() {
     await tester.tap(find.text('上行'));
     await tester.pumpAndSettle();
     expect(find.text('直连估算'), findsNothing);
-    expect(find.text('单曲流量 Top 1'), findsNothing);
     expect(find.text('直连流'), findsNothing);
     expect(find.textContaining('128 KB'), findsWidgets);
   });
@@ -306,6 +293,29 @@ void main() {
     expect(find.text('服务端流量'), findsOneWidget);
     expect(find.text('行（分组）：功能'), findsOneWidget);
     expect(find.text('设备：设备甲'), findsOneWidget);
+  });
+
+  testWidgets('播放子页展示全部歌曲的单曲流量并支持排序筛选', (tester) async {
+    await tester.runAsync(() async {
+      TrafficStats.instance.setPersistence(mgr.index.trafficUpsert,
+          detectNetwork: () async => NetworkKind.wifi);
+      TrafficStats.instance.add(TrafficScene.stream, 2 * 1024 * 1024,
+          sourceKey: 'webdav:test', songKey: songKeyOf('webdav:test', 'song_0'));
+      await TrafficStats.instance.flush(reason: 'test');
+      await mgr.index.flushWrites();
+    });
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrapNav(mgr, LibraryInfoPage.play));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('切换为表格'));
+    await tester.pumpAndSettle();
+    expect(find.text('流量'), findsWidgets);
+    expect(find.text('仅看有流量'), findsOneWidget);
+    await tester.tap(find.text('仅看有流量'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 MB'), findsOneWidget);
   });
 
   testWidgets('流量页签空态提示', (tester) async {

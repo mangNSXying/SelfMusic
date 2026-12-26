@@ -5,6 +5,7 @@ import '../../data/local/local_index.dart';
 import '../../layout/screen_metrics.dart';
 import '../../models/play_stat_metric.dart';
 import '../../providers/direct_source_manager.dart';
+import '../../utils/format_bytes.dart';
 import '../../utils/play_progress.dart';
 import '../../utils/play_stats.dart';
 import '../../utils/zh_variant.dart';
@@ -21,7 +22,8 @@ final List<PlayStatMetric> _detailMetrics = [
     if (m != PlayStatMetric.weight && m != PlayStatMetric.duration) m,
 ];
 const int _detailStatsStart = 2;
-final int _detailSourceColumn = _detailStatsStart + _detailMetrics.length;
+final int _detailTrafficColumn = _detailStatsStart + _detailMetrics.length;
+final int _detailSourceColumn = _detailTrafficColumn + 1;
 int _detailColumnOf(PlayStatMetric m) =>
     _detailStatsStart + _detailMetrics.indexOf(m);
 
@@ -40,6 +42,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
 
   String _query = '';
   bool _onlyWithPlay = false;
+  bool _onlyWithTraffic = false;
 
   /// 0=歌曲名，1=歌手，中间按 [_detailMetrics] 统一顺序，末尾为播放源。
   int _sortColumn = _detailColumnOf(PlayStatMetric.playCount);
@@ -54,6 +57,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
     (1, '歌手'),
     for (var i = 0; i < _detailMetrics.length; i++)
       (_detailStatsStart + i, _detailMetrics[i].shortLabel),
+    (_detailTrafficColumn, '流量'),
     (_detailSourceColumn, '源'),
   ];
 
@@ -99,6 +103,15 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
         rightPadding: 16,
         sortable: true),
     for (final m in _detailMetrics) _statColumn(m),
+    const TableColumnSpec(
+        id: 'traffic',
+        label: '流量',
+        defaultWeight: 100,
+        minWeight: 50,
+        minWidth: 80,
+        rightPadding: 16,
+        align: TextAlign.right,
+        sortable: true),
     const TableColumnSpec(
         id: 'source',
         label: '播放源',
@@ -229,6 +242,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
     final q = zhSearchFold(_query.trim()).toLowerCase();
     var rows = all.where((r) {
       if (_onlyWithPlay && r.playSec <= 0) return false;
+      if (_onlyWithTraffic && r.trafficBytes <= 0) return false;
       if (q.isEmpty) return true;
       final t = zhSearchFold(r.title).toLowerCase().contains(q);
       final a = zhSearchFold(r.artist).toLowerCase().contains(q);
@@ -247,6 +261,8 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
             .compareTo(zhDisplay(b.artist ?? '').toLowerCase());
       } else if (_sortColumn == _detailSourceColumn) {
         c = a.sourceKey.toLowerCase().compareTo(b.sourceKey.toLowerCase());
+      } else if (_sortColumn == _detailTrafficColumn) {
+        c = a.trafficBytes.compareTo(b.trafficBytes);
       } else {
         final m = _detailMetrics[_sortColumn - _detailStatsStart];
         c = _metricSortValue(a, m).compareTo(_metricSortValue(b, m));
@@ -286,6 +302,12 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
             selected: _onlyWithPlay,
             icon: Icons.play_circle_outline,
             onChanged: (v) => setState(() => _onlyWithPlay = v),
+          ),
+          LibraryTogglePill(
+            label: '仅看有流量',
+            selected: _onlyWithTraffic,
+            icon: Icons.data_usage,
+            onChanged: (v) => setState(() => _onlyWithTraffic = v),
           ),
           // 排序入口互斥：表格态点表头，卡片态用下拉。
           if (!showTable)
@@ -338,6 +360,10 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
         );
     if (column == 0) return text(zhDisplay(r.title));
     if (column == 1) return text(zhDisplay(r.artist ?? ''));
+    if (column == _detailTrafficColumn) {
+      return text(formatBytes(r.trafficBytes, minUnit: ByteUnit.b, zero: '—'),
+          align: TextAlign.right);
+    }
     if (column == _detailSourceColumn) return text(r.sourceKey);
     final metric = _detailMetrics[column - _detailStatsStart];
     return text(_metricText(r, metric), align: TextAlign.right);
@@ -386,6 +412,8 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
             children: [
               for (final m in _detailMetrics)
                 _infoLine(m.detailLabel, _metricText(r, m)),
+              _infoLine('流量',
+                  formatBytes(r.trafficBytes, minUnit: ByteUnit.b, zero: '—')),
               _infoLine('播放源', r.sourceKey),
               _infoLine(
                   '歌曲时长',
