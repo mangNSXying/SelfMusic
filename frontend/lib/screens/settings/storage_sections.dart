@@ -17,6 +17,7 @@ import '../../theme/app_metrics.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/format_bytes.dart';
 import '../../widgets/app_toast.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/inline_spinner.dart';
 import '../../widgets/row_action_button.dart';
 import '../../widgets/settings_layout.dart';
@@ -95,7 +96,7 @@ class _CacheDirTileState extends State<CacheDirTile> {
         mainAxisSize: MainAxisSize.min,
         children: [
           RowActionIconButton(
-            icon: Icons.copy_outlined,
+            appIcon: AppIconData.copy,
             tooltip: '复制路径',
             onPressed: () {
               Clipboard.setData(ClipboardData(text: index.cacheDir));
@@ -111,7 +112,7 @@ class _CacheDirTileState extends State<CacheDirTile> {
                   ),
                 )
               : RowActionIconButton(
-                  icon: Icons.edit_outlined,
+                  appIcon: AppIconData.edit,
                   tooltip: '更改目录（迁移已有缓存）',
                   onPressed: _changeDir,
                 ),

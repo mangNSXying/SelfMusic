@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../theme/app_spacing.dart';
 import 'app_dialog_actions.dart';
+import 'app_icons.dart';
 import 'app_toast.dart';
 import 'row_action_button.dart';
 
@@ -247,7 +248,7 @@ class UpdateCommandBlock extends StatelessWidget {
             if (linkLabel != null && onLink != null)
               RowActionTextButton(label: linkLabel!, onPressed: onLink),
             RowActionIconButton(
-              icon: Icons.copy_outlined,
+              appIcon: AppIconData.copy,
               tooltip: '复制命令',
               onPressed: () {
                 Clipboard.setData(ClipboardData(text: commands.join('\n')));
@@ -307,20 +308,23 @@ class UpdateDialogNotice extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final (background, foreground, icon) = switch (tone) {
+    final (background, foreground, appIcon, icon) = switch (tone) {
       UpdateNoticeTone.info => (
           cs.onSurface.withValues(alpha: 0.06),
           cs.onSurfaceVariant,
-          Icons.info_outline,
+          AppIconData.info,
+          null,
         ),
       UpdateNoticeTone.warning => (
           cs.onSurface.withValues(alpha: 0.06),
           cs.onSurface,
+          null,
           Icons.warning_amber_rounded,
         ),
       UpdateNoticeTone.error => (
           cs.errorContainer,
           cs.onErrorContainer,
+          null,
           Icons.error_outline,
         ),
     };
@@ -337,7 +341,10 @@ class UpdateDialogNotice extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 18, color: foreground),
+          if (appIcon != null)
+            AppIcon(icon: appIcon, size: 18, color: foreground)
+          else
+            Icon(icon, size: 18, color: foreground),
           const SizedBox(width: kSpace8),
           Expanded(
             child: Text(

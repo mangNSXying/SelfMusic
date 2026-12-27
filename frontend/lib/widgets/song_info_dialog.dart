@@ -21,6 +21,7 @@ import '../utils/play_stats.dart';
 import '../utils/url_display.dart';
 import '../utils/zh_variant.dart';
 import 'app_dialog_actions.dart';
+import 'app_icons.dart';
 import 'app_toast.dart';
 import 'embed_progress_dialog.dart';
 import 'online_meta_dialog.dart';
@@ -637,8 +638,10 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
                   horizontal: kSpace8, vertical: kSpace4),
               child: Row(
                 children: [
-                  Icon(Icons.lyrics_outlined,
-                      size: 16, color: cs.onSurface.withValues(alpha: 0.55)),
+                  AppIcon(
+                      icon: AppIconData.lyrics,
+                      size: 16,
+                      color: cs.onSurface.withValues(alpha: 0.55)),
                   const SizedBox(width: kSpace8),
                   Expanded(
                     child: Text(
@@ -671,13 +674,13 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
           children: [
             TextButton.icon(
               onPressed: _saving ? null : _openOnline,
-              icon: const Icon(Icons.cloud_download_outlined, size: 18),
+              icon: const AppIcon(icon: AppIconData.cloudDownload, size: 18),
               label: const Text('在线获取'),
             ),
             if (canEmbed)
               TextButton.icon(
                 onPressed: _saving ? null : _openEmbed,
-                icon: const Icon(Icons.file_upload_outlined, size: 18),
+                icon: const AppIcon(icon: AppIconData.upload, size: 18),
                 label: const Text('嵌入文件'),
               ),
           ],
@@ -773,11 +776,17 @@ class _CoverHead extends StatelessWidget {
             child: Row(
               children: [
                 if (states.contains('喜欢'))
-                  const Icon(Icons.favorite, size: 16, color: Colors.pink),
+                  const AppIcon(
+                      icon: AppIconData.heartFilled,
+                      size: 16,
+                      color: Colors.pink),
                 if (states.contains('喜欢') && states.contains('不喜欢'))
                   const SizedBox(width: kSpace4),
                 if (states.contains('不喜欢'))
-                  const Icon(Icons.thumb_down, size: 16, color: Colors.orange),
+                  const AppIcon(
+                      icon: AppIconData.thumbDownFilled,
+                      size: 16,
+                      color: Colors.orange),
               ],
             ),
           ),
@@ -808,11 +817,19 @@ class _CoverHead extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(
-            unread ? Icons.image_not_supported_outlined : Icons.music_note,
-            size: size * 0.30,
-            color: cs.primary.withValues(alpha: 0.5),
-          ),
+          if (unread)
+            Icon(
+              Icons.image_not_supported_outlined,
+              size: size * 0.30,
+              color: cs.primary.withValues(alpha: 0.5),
+            )
+          else
+            AppIcon(
+              icon: AppIconData.musicNoteFilled,
+              size: size * 0.30,
+              color: cs.primary.withValues(alpha: 0.5),
+              padding: size * 0.02,
+            ),
           if (unread) ...[
             SizedBox(height: size * 0.05),
             Text(

@@ -4,6 +4,7 @@ import '../layout/screen_metrics.dart' show contentBottomInsetOf;
 import '../services/haptics.dart';
 import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
+import 'app_icons.dart';
 
 /// 页面右下角圆角矩形悬浮按钮（歌单/喜欢/播放源的新建入口，歌手页的重新解析入口）。
 ///
@@ -12,15 +13,26 @@ import '../theme/app_spacing.dart';
 class CornerAddButton extends StatelessWidget {
   final VoidCallback onPressed;
   final String tooltip;
-  final IconData icon;
+  final IconData? icon;
+  final AppIconData? appIcon;
   final String? label;
   const CornerAddButton({
     super.key,
     required this.onPressed,
     required this.tooltip,
-    this.icon = Icons.add,
+    this.icon,
+    this.appIcon,
     this.label,
-  });
+  }) : assert(icon == null || appIcon == null);
+
+  Widget _iconWidget(Color color, double size) =>
+      appIcon != null || icon == null
+          ? AppIcon(
+              icon: appIcon ?? AppIconData.plus,
+              color: color,
+              size: size,
+            )
+          : Icon(icon, color: color, size: size);
 
   @override
   Widget build(BuildContext context) {
@@ -46,11 +58,11 @@ class CornerAddButton extends StatelessWidget {
                   vertical: kSpace12,
                 ),
             child: text == null
-                ? Icon(icon, color: scheme.onPrimary, size: 26)
+                ? _iconWidget(scheme.onPrimary, 26)
                 : Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(icon, color: scheme.onPrimary, size: 22),
+                      _iconWidget(scheme.onPrimary, 22),
                       const SizedBox(width: kSpace8),
                       Text(text,
                           style: TextStyle(

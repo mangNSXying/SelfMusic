@@ -11,6 +11,7 @@ import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/utils/song_groups.dart';
+import 'package:selfmusic/widgets/app_icons.dart';
 import 'package:selfmusic/widgets/song_collection_view.dart';
 import 'package:sqlite3/open.dart';
 
@@ -304,7 +305,8 @@ void main() {
     // 文件夹递归播放：A 下两首（含 deep）。
     await tester.tap(find.descendant(
       of: find.widgetWithText(ListTile, 'FolderA'),
-      matching: find.byIcon(Icons.play_arrow),
+      matching: find.byWidgetPredicate(
+          (w) => w is AppIcon && w.icon == AppIconData.play),
     ));
     await tester.pump(const Duration(milliseconds: 20));
     expect(played?.map((s) => s.title), ['A一', 'A二']);

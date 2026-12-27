@@ -12,6 +12,7 @@ import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
 import '../services/online_meta/online_meta_service.dart';
 import 'app_dialog_actions.dart';
+import 'app_icons.dart';
 import 'app_toast.dart';
 import 'lyric_section_tabs.dart';
 import 'online_meta_dialog.dart';
@@ -154,7 +155,7 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
                 Expanded(
                   child: OutlinedButton.icon(
                     onPressed: (_busy || _saving) ? null : _pickFile,
-                    icon: const Icon(Icons.folder_open_outlined, size: 18),
+                    icon: const AppIcon(icon: AppIconData.folderOpen, size: 18),
                     label: Text(_busy ? '处理中…' : '选择封面'),
                   ),
                 ),
@@ -162,7 +163,8 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
                 Expanded(
                   child: FilledButton.icon(
                     onPressed: (_busy || _saving) ? null : _openOnline,
-                    icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                    icon: const AppIcon(
+                        icon: AppIconData.cloudDownload, size: 18),
                     label: const Text('在线获取'),
                   ),
                 ),
@@ -880,7 +882,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
                 Expanded(
                   child: OutlinedButton.icon(
                     onPressed: _busy ? null : _pickFile,
-                    icon: const Icon(Icons.folder_open_outlined, size: 18),
+                    icon: const AppIcon(icon: AppIconData.folderOpen, size: 18),
                     label: const Text('选择歌词'),
                   ),
                 ),
@@ -888,7 +890,8 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
                 Expanded(
                   child: FilledButton.icon(
                     onPressed: _busy ? null : _openOnline,
-                    icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                    icon: const AppIcon(
+                        icon: AppIconData.cloudDownload, size: 18),
                     label: const Text('在线获取'),
                   ),
                 ),

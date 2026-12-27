@@ -17,6 +17,7 @@ import '../services/update_checker.dart';
 import '../utils/app_version.dart';
 import '../utils/build_stamp.dart';
 import '../widgets/app_dialog_actions.dart';
+import '../widgets/app_icons.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/row_action_button.dart';
 import '../theme/app_spacing.dart';
@@ -122,7 +123,7 @@ class AboutScreen extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               RowActionIconButton(
-                icon: Icons.copy_outlined,
+                appIcon: AppIconData.copy,
                 tooltip: '复制反馈邮箱',
                 onPressed: () => _copyEmail(context),
               ),

@@ -14,6 +14,7 @@ import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/theme/theme_provider.dart';
+import 'package:selfmusic/widgets/app_icons.dart';
 import 'package:selfmusic/widgets/app_volume_control.dart';
 import 'package:selfmusic/widgets/player_controls.dart';
 import 'package:selfmusic/widgets/player_sheet_anim.dart';
@@ -138,8 +139,9 @@ void main() {
     expect(volumeRect.left - modeRect.right, kMiniToolGap);
     expect(queueRect.left - volumeRect.right, kMiniToolGap);
     expect(tester.getSize(find.byType(AppVolumeIcon)).width, kMiniToolIconSize);
-    expect(tester.getSize(find.byIcon(Icons.playlist_play_rounded)).width,
-        kMiniToolIconSize);
+    final modeIcon = find.byWidgetPredicate(
+        (w) => w is AppIcon && w.icon == AppIconData.playlistPlay);
+    expect(tester.getSize(modeIcon).width, kMiniToolIconSize);
     // 面板顶部内容必须让开状态栏（2026-09-30 真机：顶部留白不足）。
     expect(tester.getTopLeft(find.text('播放队列')).dy, greaterThanOrEqualTo(60));
   });

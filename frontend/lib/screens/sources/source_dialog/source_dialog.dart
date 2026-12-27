@@ -11,6 +11,7 @@ import '../../../providers/direct_source_manager.dart';
 import '../../../providers/player_provider.dart';
 import '../../../utils/url_input.dart';
 import '../../../widgets/app_dialog_actions.dart';
+import '../../../widgets/app_icons.dart';
 import '../../../widgets/app_toast.dart';
 import '../../../widgets/single_choice_group.dart';
 
@@ -520,11 +521,11 @@ class _KindChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final (IconData icon, String label) = switch (kind) {
-      SourceKind.local => (Icons.folder_outlined, '本地'),
-      SourceKind.smb => (Icons.dns_outlined, 'SMB'),
-      SourceKind.webdav => (Icons.cloud_outlined, 'WebDAV'),
-      SourceKind.sftp => (Icons.storage_outlined, 'SFTP'),
+    final (AppIconData icon, String label) = switch (kind) {
+      SourceKind.local => (AppIconData.folder, '本地'),
+      SourceKind.smb => (AppIconData.server, 'SMB'),
+      SourceKind.webdav => (AppIconData.cloud, 'WebDAV'),
+      SourceKind.sftp => (AppIconData.storage, 'SFTP'),
     };
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(kRadiusPill),
@@ -540,7 +541,7 @@ class _KindChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 14, color: cs.onPrimaryContainer),
+            AppIcon(icon: icon, size: 14, color: cs.onPrimaryContainer),
             const SizedBox(width: kSpace4),
             Text(
               label,

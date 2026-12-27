@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_surfaces.dart';
+import 'app_icons.dart';
 
 /// 内容页「左列表 / 右详情」分栏容器（大横屏 + 列表模式）。
 ///
@@ -63,10 +64,11 @@ class DetailPane extends StatelessWidget {
     super.key,
     required this.detail,
     required this.detailKey,
-    required this.emptyIcon,
+    this.emptyIcon,
+    this.emptyAppIcon,
     required this.emptyText,
     this.duration = Duration.zero,
-  });
+  }) : assert(emptyIcon != null || emptyAppIcon != null);
 
   /// 详情页本体；null = 右侧还没有选中任何条目。
   final Widget? detail;
@@ -74,7 +76,8 @@ class DetailPane extends StatelessWidget {
   /// 详情标识（变化时播栏内过渡）。
   final Object? detailKey;
 
-  final IconData emptyIcon;
+  final IconData? emptyIcon;
+  final AppIconData? emptyAppIcon;
 
   /// 空态文案（可用 `\n` 折行）。
   final String emptyText;
@@ -88,7 +91,12 @@ class DetailPane extends StatelessWidget {
   Widget build(BuildContext context) {
     final body = detail;
     final child = body == null
-        ? _DetailPaneEmpty(key: _emptyKey, icon: emptyIcon, text: emptyText)
+        ? _DetailPaneEmpty(
+            key: _emptyKey,
+            icon: emptyIcon,
+            appIcon: emptyAppIcon,
+            text: emptyText,
+          )
         // 用详情标识做 Key：换条目时旧页淡出、新页淡入，不混用 State。
         : KeyedSubtree(key: ObjectKey(detailKey ?? body), child: body);
     if (duration == Duration.zero) return child;
@@ -121,21 +129,31 @@ class DetailPane extends StatelessWidget {
 }
 
 class _DetailPaneEmpty extends StatelessWidget {
-  const _DetailPaneEmpty({super.key, required this.icon, required this.text});
+  const _DetailPaneEmpty({
+    super.key,
+    this.icon,
+    this.appIcon,
+    required this.text,
+  });
 
-  final IconData icon;
+  final IconData? icon;
+  final AppIconData? appIcon;
   final String text;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final color = cs.primary.withValues(alpha: 0.30);
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(kSpace24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 56, color: cs.primary.withValues(alpha: 0.30)),
+            if (appIcon != null)
+              AppIcon(icon: appIcon!, size: 56, color: color, padding: 4)
+            else
+              Icon(icon, size: 56, color: color),
             const SizedBox(height: kSpace12),
             Text(
               text,

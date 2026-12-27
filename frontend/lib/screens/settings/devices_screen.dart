@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../services/api_client.dart';
 import '../../theme/app_metrics.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/app_panel.dart';
 import '../../widgets/confirm_dialog.dart';
@@ -469,7 +470,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
               PopupMenuButton<String>(
                 key: ValueKey('deviceMenu-${d['id']}'),
                 tooltip: '更多操作',
-                icon: Icon(Icons.more_vert,
+                icon: AppIcon(icon: AppIconData.moreVert,
                     size: 20, color: scheme.onSurfaceVariant),
                 iconSize: 20,
                 padding: EdgeInsets.zero,

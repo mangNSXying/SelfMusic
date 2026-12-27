@@ -14,6 +14,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/app_surfaces.dart';
 import '../../utils/collection_sort.dart';
 import '../../widgets/app_dialog_actions.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/context_menu.dart';
 import '../../widgets/corner_add_button.dart';
 import '../../widgets/count_header.dart';
@@ -161,7 +162,7 @@ class _PlaylistsViewState extends State<PlaylistsView>
               onCancel: () => setState(_sel.cancel),
               actions: [
                 SelectionAction(
-                  icon: Icons.delete,
+                  appIcon: AppIconData.delete,
                   label: '删除选中',
                   onPressed: _sel.of(playlists.map((p) => p.id)).isEmpty
                       ? null
@@ -233,7 +234,7 @@ class _PlaylistsViewState extends State<PlaylistsView>
                 presentation: DetailPresentation.pane,
               ),
         detailKey: selectedId,
-        emptyIcon: Icons.queue_music,
+        emptyAppIcon: AppIconData.queueMusicFilled,
         emptyText: '从左侧选择歌单查看歌曲',
         duration: direct.settings.playerTransition == PlayerTransition.none
             ? Duration.zero
@@ -267,7 +268,7 @@ class _PlaylistsViewState extends State<PlaylistsView>
                 selected: _sel.contains(p.id),
                 onTap: () => _toggleSelect(p.id),
               )
-            : const Icon(Icons.queue_music),
+            : const AppIcon(icon: AppIconData.queueMusicFilled),
         title: Text(p.name,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -292,7 +293,7 @@ class _PlaylistsViewState extends State<PlaylistsView>
     return SquareCard(
       title: p.name,
       subtitle: '${provider.countOf(p.id)} 首',
-      fallbackIcon: Icons.queue_music,
+      fallbackAppIcon: AppIconData.queueMusicFilled,
       onTap: _sel.active
           ? () => _toggleSelect(p.id)
           : () => _openPlaylist(context, p.id),

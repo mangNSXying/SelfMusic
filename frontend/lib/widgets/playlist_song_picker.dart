@@ -9,6 +9,7 @@ import '../providers/library_provider.dart';
 import '../providers/playlists_provider.dart';
 import '../utils/song_key.dart';
 import '../utils/song_search.dart';
+import 'app_icons.dart';
 import 'app_toast.dart';
 import 'corner_add_button.dart';
 import 'draggable_sheet.dart';
@@ -51,7 +52,7 @@ class PlaylistAddSongsButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return CornerAddButton(
-      icon: Icons.playlist_add,
+      appIcon: AppIconData.playlistAdd,
       label: '添加歌曲',
       tooltip: '添加歌曲',
       onPressed: () => addSongsToPlaylist(context, playlistId),

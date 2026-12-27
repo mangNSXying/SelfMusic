@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../data/sources/music_source.dart';
 import '../../../theme/app_spacing.dart';
+import '../../../widgets/app_icons.dart';
 import '../../../widgets/app_panel.dart';
 import '../../../widgets/single_choice_group.dart';
 import '../../../widgets/status_chip.dart';
@@ -124,7 +125,7 @@ class SourceFallbackPanel extends StatelessWidget {
             padding: const EdgeInsets.only(top: kSpace8),
             child: OutlinedButton.icon(
               onPressed: enabled ? onAdd : null,
-              icon: const Icon(Icons.add, size: 18),
+              icon: const AppIcon(icon: AppIconData.plus, size: 18),
               label: Text(slots.isEmpty ? '添加备用源' : '再添加一个备用源'),
             ),
           )

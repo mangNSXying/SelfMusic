@@ -8,6 +8,7 @@ import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
 import 'add_to_playlist.dart';
 import 'app_dialog_actions.dart';
+import 'app_icons.dart';
 import 'app_toast.dart';
 import 'selection_bar.dart';
 
@@ -21,7 +22,7 @@ List<SelectionAction> collectionPlayAddActions(
 }) =>
     [
       SelectionAction(
-        icon: Icons.play_arrow,
+        appIcon: AppIconData.play,
         label: '播放选中',
         onPressed: selected.isEmpty
             ? null
@@ -32,7 +33,7 @@ List<SelectionAction> collectionPlayAddActions(
       ),
       if (addToPlaylist)
         SelectionAction(
-          icon: Icons.playlist_add,
+          appIcon: AppIconData.playlistAdd,
           label: '加入歌单',
           onPressed: selected.isEmpty
               ? null
@@ -66,9 +67,9 @@ List<SelectionAction> songSelectionActions(
 
   return [
     SelectionAction(
-      icon: favorite == FavoriteAction.unlike
-          ? Icons.favorite
-          : Icons.favorite_border,
+      appIcon: favorite == FavoriteAction.unlike
+          ? AppIconData.heartFilled
+          : AppIconData.heart,
       label: favorite == FavoriteAction.unlike ? '取消喜欢' : '喜欢',
       onPressed: selected.isEmpty
           ? null
@@ -81,13 +82,13 @@ List<SelectionAction> songSelectionActions(
               ),
     ),
     SelectionAction(
-      icon: Icons.thumb_down_outlined,
+      appIcon: AppIconData.thumbDown,
       label: '不喜欢',
       onPressed:
           selected.isEmpty ? null : () => _setDisliked(direct, selected, clear),
     ),
     SelectionAction(
-      icon: Icons.download,
+      appIcon: AppIconData.download,
       label: '缓存',
       onPressed: cacheable.isEmpty
           ? null
@@ -99,7 +100,7 @@ List<SelectionAction> songSelectionActions(
               ),
     ),
     SelectionAction(
-      icon: Icons.delete_outline,
+      appIcon: AppIconData.delete,
       label: '删除',
       onPressed: deletable.isEmpty
           ? null

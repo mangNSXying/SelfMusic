@@ -101,6 +101,16 @@ void main() {
     expect(find.text('播放队列（2/3）'), findsOneWidget,
         reason: '标题按 1 基播放下标显示位置');
 
+    // 顶部动作行（定位/排序/筛选/清空）统一为 36×36 工具条按钮规格。
+    final actionButtons = find.descendant(
+      of: find.byType(AppBar),
+      matching: find.byType(IconButton),
+    );
+    expect(actionButtons, findsNWidgets(4));
+    for (var i = 0; i < 4; i++) {
+      expect(tester.getSize(actionButtons.at(i)), const Size(36, 36));
+    }
+
     // 搜索只改展示序：当前曲被过滤掉，标题仍是第 2 / 共 3 首。
     await tester.enterText(find.byType(TextField), '队列歌曲 3');
     await tester.pumpAndSettle();

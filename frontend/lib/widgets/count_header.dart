@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../theme/app_metrics.dart';
 import '../utils/motion.dart';
 import '../theme/app_spacing.dart';
+import 'app_icons.dart';
 import 'row_list.dart' show contentInsetLeft;
 
 /// 内容页共用计数头（改进 B6-U5 / 效果修复）：图标 + 「共 N …」一行。
@@ -25,6 +26,7 @@ class CountHeader extends StatelessWidget {
 
   /// 自定义图标（为空时按 [unit] 推导）。
   final IconData? icon;
+  final AppIconData? appIcon;
 
   /// 本栏下方列表的滚动控制器：非空时双击整条计数栏回到列表顶部。
   final ScrollController? scrollCtrl;
@@ -36,6 +38,7 @@ class CountHeader extends StatelessWidget {
     this.trailing,
     this.label,
     this.icon,
+    this.appIcon,
     this.scrollCtrl,
   });
 
@@ -49,14 +52,12 @@ class CountHeader extends StatelessWidget {
         _ => '共 $count 首歌曲',
       };
 
-  IconData get _icon =>
-      icon ??
-      switch (unit) {
-        '张' => Icons.album,
-        '位' => Icons.person_outline,
-        '个歌单' => Icons.queue_music,
-        '个播放源' => Icons.storage,
-        _ => Icons.music_note,
+  AppIconData get _unitAppIcon => switch (unit) {
+        '张' => AppIconData.albumFilled,
+        '位' => AppIconData.personFilled,
+        '个播放源' => AppIconData.storageFilled,
+        '个歌单' => AppIconData.queueMusicFilled,
+        _ => AppIconData.musicNoteFilled,
       };
 
   @override
@@ -67,9 +68,19 @@ class CountHeader extends StatelessWidget {
     // 总高与多选栏一致（[kListHeaderHeight]）：上下内边距 + 工具条按钮。
     const inner = kToolbarButtonSize;
     final ctrl = scrollCtrl;
+    final Widget headerIcon;
+    if (icon != null) {
+      headerIcon = Icon(icon, size: 17, color: muted);
+    } else {
+      headerIcon = AppIcon(
+        icon: appIcon ?? _unitAppIcon,
+        size: 17,
+        color: muted,
+      );
+    }
     Widget leading = Row(
       children: [
-        Icon(_icon, size: 17, color: muted),
+        headerIcon,
         const SizedBox(width: kSpace8),
         Expanded(
           child: Text(

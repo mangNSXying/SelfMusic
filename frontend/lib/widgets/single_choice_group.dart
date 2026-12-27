@@ -3,17 +3,20 @@ import 'package:flutter/material.dart';
 import '../services/haptics.dart';
 import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
+import 'app_icons.dart';
 
 /// 单选组中的一个选项。
 class SingleChoiceOption<T> {
   final T value;
   final String label;
   final IconData? icon;
+  final AppIconData? appIcon;
 
   const SingleChoiceOption({
     required this.value,
     required this.label,
     this.icon,
+    this.appIcon,
   });
 }
 
@@ -121,7 +124,10 @@ class _SingleChoiceButton<T> extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (option.icon != null) ...[
+                  if (option.appIcon != null) ...[
+                    AppIcon(icon: option.appIcon!, size: 18, color: fg),
+                    const SizedBox(width: kSpace8),
+                  ] else if (option.icon != null) ...[
                     Icon(option.icon, size: 18, color: fg),
                     const SizedBox(width: kSpace8),
                   ],

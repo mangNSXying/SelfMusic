@@ -7,6 +7,7 @@ import '../providers/player_provider.dart';
 import '../providers/playlists_provider.dart';
 import '../utils/song_title_format.dart';
 import 'app_dialog_actions.dart';
+import 'app_icons.dart';
 import 'app_toast.dart';
 import 'section_title.dart' show secondaryTextStyle;
 import '../theme/app_spacing.dart';
@@ -151,7 +152,7 @@ class _AddToPlaylistSheet extends StatelessWidget {
                             style: Theme.of(context).textTheme.bodyMedium),
                         const SizedBox(height: kSpace12),
                         FilledButton.icon(
-                          icon: const Icon(Icons.add),
+                          icon: const AppIcon(icon: AppIconData.plus),
                           label: const Text('新建歌单'),
                           onPressed: createAndAdd,
                         ),
@@ -163,14 +164,11 @@ class _AddToPlaylistSheet extends StatelessWidget {
                     children: [
                       for (final p in playlists)
                         ListTile(
-                          leading: Icon(
-                            editMode && containing.contains(p.id)
-                                ? Icons.check_circle
-                                : Icons.queue_music,
-                            color: editMode && containing.contains(p.id)
-                                ? Theme.of(context).colorScheme.primary
-                                : null,
-                          ),
+                          leading: editMode && containing.contains(p.id)
+                              ? Icon(Icons.check_circle,
+                                  color: Theme.of(context).colorScheme.primary)
+                              : const AppIcon(
+                                  icon: AppIconData.queueMusicFilled),
                           title: Text(p.name,
                               maxLines: 1, overflow: TextOverflow.ellipsis),
                           subtitle: Text('${provider.countOf(p.id)} 首',
@@ -184,7 +182,7 @@ class _AddToPlaylistSheet extends StatelessWidget {
                           onTap: () => pick(p.id),
                         ),
                       ListTile(
-                        leading: const Icon(Icons.add),
+                        leading: const AppIcon(icon: AppIconData.plus),
                         title: const Text('新建歌单'),
                         onTap: createAndAdd,
                       ),

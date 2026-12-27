@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'app_metrics.dart';
 import 'app_surfaces.dart';
 import '../theme/app_spacing.dart';
+import '../widgets/app_icons.dart';
 
 /// 模块化主题核心：基于语义化颜色 token 生成 ThemeData。
 ///
@@ -90,30 +91,38 @@ class AppColorPalette {
 
 /// 主导航 Section（顶栏下层导航）。
 enum NavSection {
-  playlists('歌单', Icons.queue_music),
-  liked('喜欢', Icons.favorite),
-  sources('播放源', Icons.storage),
-  songs('歌曲', Icons.music_note),
-  albums('专辑', Icons.album),
-  artists('歌手', Icons.person);
+  playlists('歌单', Icons.queue_music, AppIconData.queueMusicFilled),
+  liked('喜欢', Icons.favorite, AppIconData.heartFilled),
+  sources('播放源', Icons.storage, AppIconData.storageFilled),
+  songs('歌曲', Icons.music_note, AppIconData.musicNoteFilled),
+  albums('专辑', Icons.album, AppIconData.albumFilled),
+  artists('歌手', Icons.person, AppIconData.personFilled);
 
-  const NavSection(this.label, this.icon);
+  const NavSection(this.label, this.icon, [this.appIcon]);
   final String label;
+
+  /// Material 图标兜底（未替换项继续使用）。
   final IconData icon;
+
+  /// 统一矢量图标；非空时渲染优先。
+  final AppIconData? appIcon;
 }
 
 /// 侧边栏设置分区条目。
 enum SettingsItem {
   appearance('界面', Icons.palette_outlined),
-  playback('播放', Icons.play_circle_outline),
+  playback('播放', Icons.play_circle_outline, AppIconData.playCircleOutline),
   songs('歌曲', Icons.library_music_outlined),
-  storage('存储', Icons.storage_outlined),
-  network('网络', Icons.dns_outlined),
+  storage('存储', Icons.storage_outlined, AppIconData.storage),
+  network('网络', Icons.dns_outlined, AppIconData.server),
   system('系统', Icons.settings_outlined);
 
-  const SettingsItem(this.label, this.icon);
+  const SettingsItem(this.label, this.icon, [this.appIcon]);
   final String label;
   final IconData icon;
+
+  /// 统一矢量图标；非空时渲染优先。
+  final AppIconData? appIcon;
 }
 
 class AppTheme {

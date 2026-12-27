@@ -18,6 +18,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/app_surfaces.dart';
 import '../../utils/collection_sort.dart';
 import '../../widgets/app_dialog_actions.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/context_menu.dart';
 import '../../widgets/corner_add_button.dart';
@@ -164,7 +165,7 @@ class _SourcesScreenState extends State<SourcesScreen>
                 presentation: DetailPresentation.pane,
               ),
         detailKey: selectedKey,
-        emptyIcon: Icons.storage,
+        emptyAppIcon: AppIconData.storageFilled,
         emptyText: '从左侧选择播放源浏览',
         duration: direct.settings.playerTransition == PlayerTransition.none
             ? Duration.zero
@@ -208,9 +209,12 @@ class _SourceKindIcon extends StatelessWidget {
     final primary = Theme.of(context).colorScheme.primary;
     final Widget content;
     if (kind == SourceKind.local) {
-      content = Icon(Icons.storage_outlined,
-          size: framed ? size * 0.6 : size,
-          color: primary.withValues(alpha: framed ? 1.0 : 0.6));
+      content = AppIcon(
+        icon: AppIconData.storageFilled,
+        size: framed ? size * 0.6 : size,
+        color: primary.withValues(alpha: framed ? 1.0 : 0.6),
+        padding: framed ? 1 : 2,
+      );
     } else {
       final label = switch (kind) {
         SourceKind.webdav => 'WebDAV',

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/haptics.dart';
 import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
+import 'app_icons.dart';
 
 /// 列表行、设置行、单选行右侧的紧凑图标按钮。
 ///
@@ -10,23 +11,40 @@ import '../theme/app_spacing.dart';
 /// [kRowActionIconSize]，避免多个动作并排时挤占标题/副标题宽度。页面级
 /// AppBar 动作仍用原生 [IconButton]（48 命中区），不要混用。
 class RowActionIconButton extends StatelessWidget {
-  final IconData icon;
+  final IconData? icon;
+  final AppIconData? appIcon;
   final String tooltip;
   final VoidCallback? onPressed;
   final Color? color;
 
+  /// 图标尺寸；为空时使用 [kRowActionIconSize]。
+  final double? iconSize;
+
+  /// 统一矢量图标的光学内边距（Material 图标不使用）。
+  final double iconPadding;
+
   const RowActionIconButton({
     super.key,
-    required this.icon,
+    this.icon,
+    this.appIcon,
     required this.tooltip,
     required this.onPressed,
     this.color,
-  });
+    this.iconSize,
+    this.iconPadding = 0,
+  }) : assert(icon != null || appIcon != null);
 
   @override
   Widget build(BuildContext context) {
+    final resolvedIconSize = iconSize ?? kRowActionIconSize;
     return IconButton(
-      icon: Icon(icon, size: kRowActionIconSize),
+      icon: appIcon != null
+          ? AppIcon(
+              icon: appIcon!,
+              size: resolvedIconSize,
+              padding: iconPadding,
+            )
+          : Icon(icon, size: resolvedIconSize),
       tooltip: tooltip,
       onPressed: onPressed == null
           ? null

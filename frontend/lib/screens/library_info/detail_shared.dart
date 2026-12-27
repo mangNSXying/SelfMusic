@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/haptics.dart';
 import '../../theme/app_spacing.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/row_list.dart' show rowListInsetOf;
 import '../../widgets/app_panel.dart';
 
@@ -447,15 +448,17 @@ String infoCountLabel(int got, int total, String unit) =>
     '$got $unit · ${infoPercent(got, total)}';
 
 class _InfoPill extends StatelessWidget {
-  final IconData icon;
+  final IconData? icon;
+  final AppIconData? appIcon;
   final String text;
   final bool active;
 
   const _InfoPill({
-    required this.icon,
+    this.icon,
+    this.appIcon,
     required this.text,
     required this.active,
-  });
+  }) : assert(icon != null || appIcon != null);
 
   @override
   Widget build(BuildContext context) {
@@ -473,7 +476,10 @@ class _InfoPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 16, color: color),
+          if (appIcon != null)
+            AppIcon(icon: appIcon!, size: 16, color: color)
+          else
+            Icon(icon, size: 16, color: color),
           const SizedBox(width: kSpace4),
           Text(
             text,
@@ -494,16 +500,18 @@ class _InfoPill extends StatelessWidget {
 class LibraryTogglePill extends StatelessWidget {
   final String label;
   final bool selected;
-  final IconData icon;
+  final IconData? icon;
+  final AppIconData? appIcon;
   final ValueChanged<bool> onChanged;
 
   const LibraryTogglePill({
     super.key,
     required this.label,
     required this.selected,
-    required this.icon,
+    this.icon,
+    this.appIcon,
     required this.onChanged,
-  });
+  }) : assert(icon != null || appIcon != null);
 
   @override
   Widget build(BuildContext context) {
@@ -516,7 +524,8 @@ class LibraryTogglePill extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: kSpace4),
         child: _InfoPill(
-          icon: selected ? Icons.check : icon,
+          icon: selected ? Icons.check : (appIcon == null ? icon : null),
+          appIcon: selected ? null : appIcon,
           text: label,
           active: selected,
         ),

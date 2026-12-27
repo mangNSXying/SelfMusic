@@ -18,6 +18,7 @@ import '../../utils/media_kinds.dart';
 import '../../utils/song_groups.dart';
 import '../../utils/source_folders.dart';
 import '../../utils/zh_variant.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/inline_spinner.dart';
 import '../../widgets/detail_presentation.dart';
@@ -26,6 +27,7 @@ import '../../widgets/song_collection_view.dart';
 import '../../widgets/song_selection_actions.dart';
 import '../../widgets/text_input_dialog.dart';
 import '../../widgets/toolbar_icon_button.dart';
+import '../../theme/app_metrics.dart';
 import '../../theme/app_spacing.dart';
 
 /// 源内浏览组件：在 AppContent 内容区原地渲染。
@@ -482,7 +484,7 @@ class _SourceBrowseViewState extends State<SourceBrowseView>
                                 ? <Widget>[
                                     ToolbarPopupMenuButton<String>(
                                       tooltip: '更多操作',
-                                      icon: Icons.more_vert,
+                                      appIcon: AppIconData.moreVert,
                                       onSelected: (v) {
                                         if (_scanning) return;
                                         if (v == 'upload') {
@@ -496,7 +498,7 @@ class _SourceBrowseViewState extends State<SourceBrowseView>
                                           value: 'upload',
                                           child: Row(
                                             children: [
-                                              Icon(Icons.upload_file_outlined),
+                                              AppIcon(icon: AppIconData.upload),
                                               SizedBox(width: kSpace12),
                                               Text('上传音频到当前文件夹'),
                                             ],
@@ -506,8 +508,8 @@ class _SourceBrowseViewState extends State<SourceBrowseView>
                                           value: 'mkdir',
                                           child: Row(
                                             children: [
-                                              Icon(Icons
-                                                  .create_new_folder_outlined),
+                                              AppIcon(
+                                                  icon: AppIconData.folderAdd),
                                               SizedBox(width: kSpace12),
                                               Text('在当前文件夹新建'),
                                             ],
@@ -518,14 +520,14 @@ class _SourceBrowseViewState extends State<SourceBrowseView>
                                   ]
                                 : <Widget>[
                                     ToolbarIconButton(
-                                      icon: Icons.upload_file_outlined,
+                                      appIcon: AppIconData.upload,
                                       tooltip: '上传音频到当前文件夹',
                                       onPressed: _scanning
                                           ? null
                                           : () => _upload(source),
                                     ),
                                     ToolbarIconButton(
-                                      icon: Icons.create_new_folder_outlined,
+                                      appIcon: AppIconData.folderAdd,
                                       tooltip: '在当前文件夹新建',
                                       onPressed: _scanning
                                           ? null
@@ -547,9 +549,11 @@ class _SourceBrowseViewState extends State<SourceBrowseView>
                                       : nav.exitSource,
                             ),
                             const SizedBox(width: kSpace4),
-                            Icon(Icons.folder_outlined,
-                                size: 20,
-                                color: Theme.of(context).colorScheme.primary),
+                            AppIcon(
+                              icon: AppIconData.folder,
+                              size: 20,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
                             const SizedBox(width: kSpace8),
                             Expanded(
                               child: Text(
@@ -562,7 +566,11 @@ class _SourceBrowseViewState extends State<SourceBrowseView>
                             if (playable) ...[
                               HeaderActionButton(
                                 primary: true,
-                                icon: const Icon(Icons.play_arrow),
+                                icon: const AppIcon(
+                                  icon: AppIconData.play,
+                                  size: kContentPlayIconSize,
+                                  padding: kContentPlayIconPadding,
+                                ),
                                 label: '播放',
                                 onPressed: () =>
                                     _playAll(context, source, songs),

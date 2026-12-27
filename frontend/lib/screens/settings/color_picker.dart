@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../widgets/app_dialog_actions.dart';
+import '../../widgets/app_icons.dart';
 import '../../theme/app_spacing.dart';
 
 class ColorDot extends StatelessWidget {
@@ -10,12 +11,14 @@ class ColorDot extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final IconData? icon;
+  final AppIconData? appIcon;
   final bool isCustom;
   const ColorDot(
       {required this.color,
       required this.selected,
       required this.onTap,
       this.icon,
+      this.appIcon,
       this.isCustom = false});
 
   @override
@@ -38,7 +41,10 @@ class ColorDot extends StatelessWidget {
           ),
         ),
         child: isCustom
-            ? Center(child: Icon(icon, color: color))
+            ? Center(
+                child: appIcon != null
+                    ? AppIcon(icon: appIcon!, color: color)
+                    : Icon(icon, color: color))
             : (selected
                 ? const Icon(Icons.check, color: Colors.white, size: 20)
                 : null),

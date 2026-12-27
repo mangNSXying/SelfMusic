@@ -13,6 +13,7 @@ import '../services/online_meta/online_meta_service.dart';
 import '../utils/duration_format.dart';
 import '../utils/zh_variant.dart';
 import 'app_dialog_actions.dart';
+import 'app_icons.dart';
 import 'app_toast.dart';
 import 'online_meta_detail_dialog.dart';
 import '../theme/app_spacing.dart';
@@ -841,7 +842,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
 
   /// 候选行尾的「查看」按钮（打开独立详情窗）。
   Widget _detailButton(VoidCallback? onPressed, String tooltip) => IconButton(
-        icon: const Icon(Icons.open_in_new, size: 18),
+        icon: const AppIcon(icon: AppIconData.openInNew, size: 18),
         tooltip: tooltip,
         visualDensity: VisualDensity.compact,
         onPressed: onPressed,

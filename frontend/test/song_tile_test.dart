@@ -11,6 +11,7 @@ import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/player_provider.dart';
+import 'package:selfmusic/widgets/app_icons.dart';
 import 'package:selfmusic/widgets/app_toast.dart';
 import 'package:selfmusic/widgets/selection_badge.dart';
 import 'package:selfmusic/widgets/song_list.dart';
@@ -301,31 +302,34 @@ void main() {
     // 专辑歌手紧跟歌手；时长由秒换算为 mm:ss。
     expect(find.text('曲目歌手、专辑歌手 · 测试专辑'), findsOneWidget);
     expect(find.text('03:20'), findsOneWidget);
+    Finder appIcon(AppIconData icon) =>
+        find.byWidgetPredicate((w) => w is AppIcon && w.icon == icon);
+
     // 列表行不再直接放置喜欢按钮。
-    expect(find.byIcon(Icons.favorite_border), findsNothing);
+    expect(appIcon(AppIconData.heart), findsNothing);
 
     Future<void> openMenu() async {
-      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.tap(appIcon(AppIconData.moreVert));
       await tester.pumpAndSettle();
     }
 
     await openMenu();
     expect(find.text('喜欢'), findsOneWidget);
-    expect(find.byIcon(Icons.favorite_border), findsOneWidget);
+    expect(appIcon(AppIconData.heart), findsOneWidget);
 
     await tester.tap(find.text('喜欢'));
     await settleWriter(tester);
 
-    expect(find.byIcon(Icons.favorite), findsOneWidget);
+    expect(appIcon(AppIconData.heartFilled), findsOneWidget);
 
     await openMenu();
     expect(find.text('取消喜欢'), findsOneWidget);
-    expect(find.byIcon(Icons.favorite), findsNWidgets(2));
+    expect(appIcon(AppIconData.heartFilled), findsNWidgets(2));
 
     await tester.tap(find.text('取消喜欢'));
     await settleWriter(tester);
 
-    expect(find.byIcon(Icons.favorite), findsNothing);
+    expect(appIcon(AppIconData.heartFilled), findsNothing);
 
     await openMenu();
     expect(find.text('喜欢'), findsOneWidget);
@@ -333,16 +337,16 @@ void main() {
     await tester.tap(find.text('不喜欢'));
     await settleWriter(tester);
 
-    expect(find.byIcon(Icons.thumb_down), findsOneWidget);
+    expect(appIcon(AppIconData.thumbDownFilled), findsOneWidget);
 
     await openMenu();
     expect(find.text('取消不喜欢'), findsOneWidget);
-    expect(find.byIcon(Icons.thumb_down), findsNWidgets(2));
+    expect(appIcon(AppIconData.thumbDownFilled), findsNWidgets(2));
 
     await tester.tap(find.text('取消不喜欢'));
     await settleWriter(tester);
 
-    expect(find.byIcon(Icons.thumb_down), findsNothing);
+    expect(appIcon(AppIconData.thumbDownFilled), findsNothing);
 
     await tester.runAsync(() async {
       direct.dispose();
@@ -393,10 +397,12 @@ void main() {
     );
     await tester.pump();
 
-    await tester.tap(find.byIcon(Icons.more_vert));
+    Finder appIcon(AppIconData icon) =>
+        find.byWidgetPredicate((w) => w is AppIcon && w.icon == icon);
+    await tester.tap(appIcon(AppIconData.moreVert));
     await tester.pumpAndSettle();
     expect(find.text('下一首播放'), findsOneWidget);
-    expect(find.byIcon(Icons.playlist_play), findsOneWidget);
+    expect(appIcon(AppIconData.playlistPlay), findsOneWidget);
 
     await tester.tap(find.text('下一首播放'));
     await tester.pump();

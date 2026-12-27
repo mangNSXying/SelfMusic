@@ -9,6 +9,7 @@ import '../../models/song.dart';
 import '../../models/album.dart';
 import '../../utils/zh_variant.dart';
 import '../../theme/app_surfaces.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/detail_presentation.dart';
 import '../../widgets/draggable_sheet.dart';
 import '../../widgets/section_title.dart' show secondaryTextStyle;
@@ -68,8 +69,10 @@ class AlbumListTile extends StatelessWidget {
     return ListTile(
       // 底色与 hover 形状同源：两者都由 `listTileTheme.shape` 裁剪。
       tileColor: active ? surfacesOf(context).selectedFill : null,
-      leading:
-          CoverThumb(coverPath: album.coverPath, fallbackIcon: Icons.album),
+      leading: CoverThumb(
+        coverPath: album.coverPath,
+        fallbackAppIcon: AppIconData.albumFilled,
+      ),
       title: Text(zhDisplay(album.album),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
@@ -107,7 +110,7 @@ class AlbumCard extends StatelessWidget {
       subtitle: '${parts.map(zhDisplay).join('、')} · ${album.trackCount}首',
       subtitleSpan: albumSubtitleSpan(context, album),
       coverPath: album.coverPath,
-      fallbackIcon: Icons.album,
+      fallbackAppIcon: AppIconData.albumFilled,
       onTap: onTap ?? () => openAlbum(context, album),
     );
   }

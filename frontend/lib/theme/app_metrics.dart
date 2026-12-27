@@ -56,6 +56,13 @@ const double kRowActionButtonSize = 32;
 /// 列表行/设置行右侧操作图标尺寸。
 const double kRowActionIconSize = 20;
 
+/// 内容页可见播放按钮（头部「播放」按钮、分组/文件夹行播放图标）的统一规格。
+///
+/// 实心三角视觉面积大于线框图标，统一用 18 并加 1.5 光学内边距收缩绘制区，
+/// 与相邻图标观感一致，且各页面播放按钮尺寸完全一致。
+const double kContentPlayIconSize = 18;
+const double kContentPlayIconPadding = 1.5;
+
 /// 列表行/设置行右侧文字按钮高度。
 const double kRowActionTextButtonHeight = 28;
 

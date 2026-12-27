@@ -9,6 +9,7 @@ import '../theme/app_surfaces.dart';
 import '../theme/theme_provider.dart';
 import '../utils/app_exit.dart';
 import 'screen_metrics.dart';
+import '../widgets/app_icons.dart';
 import '../widgets/search_input.dart';
 import '../theme/app_spacing.dart';
 
@@ -184,7 +185,9 @@ class _SettingsListState extends State<_SettingsList> {
                         for (final item in SettingsItem.values)
                           ListTile(
                             dense: true,
-                            leading: Icon(item.icon),
+                            leading: item.appIcon != null
+                                ? AppIcon(icon: item.appIcon!)
+                                : Icon(item.icon),
                             title: Text(item.label),
                             // 选中底色与 hover 形状都来自 `listTileTheme`，几何同源。
                             selected: selected == item,
@@ -226,7 +229,9 @@ class _SettingsListState extends State<_SettingsList> {
         for (final entry in results)
           ListTile(
             dense: true,
-            leading: Icon(entry.section.icon, size: 20),
+            leading: entry.section.appIcon != null
+                ? AppIcon(icon: entry.section.appIcon!, size: 20)
+                : Icon(entry.section.icon, size: 20),
             title: Text(
               entry.label,
               maxLines: 1,
@@ -292,7 +297,7 @@ class _BottomBar extends StatelessWidget {
           ),
           ListTile(
             dense: true,
-            leading: const Icon(Icons.info_outline),
+            leading: const AppIcon(icon: AppIconData.info),
             title: const Text('关于软件'),
             subtitle: const Text('版本与反馈', style: TextStyle(fontSize: 11)),
             onTap: () {

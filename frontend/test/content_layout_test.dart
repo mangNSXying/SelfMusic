@@ -10,6 +10,7 @@ import 'package:selfmusic/layout/top_bar.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
+import 'package:selfmusic/widgets/app_icons.dart';
 import 'package:selfmusic/widgets/count_header.dart';
 import 'package:selfmusic/widgets/row_list.dart';
 import 'package:selfmusic/widgets/selection_badge.dart';
@@ -113,7 +114,12 @@ void main() {
     expect(cover.width, lessThanOrEqualTo(SquareCardGrid.maxItemWidth));
 
     // 无封面（占位图标）时，占位底色也要撑满正方形，不能是矮长条。
-    final placeholder = tester.getSize(find.byIcon(Icons.album).first);
+    final placeholder = tester.getSize(
+      find
+          .byWidgetPredicate(
+              (w) => w is AppIcon && w.icon == AppIconData.albumFilled)
+          .first,
+    );
     expect(placeholder.width, closeTo(cover.width, 0.5));
     expect(placeholder.height, closeTo(cover.height, 0.5));
   });

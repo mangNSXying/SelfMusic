@@ -8,6 +8,7 @@ import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
 import 'app_dialog_actions.dart';
+import 'app_icons.dart';
 import 'app_toast.dart';
 import 'embed_progress_dialog.dart';
 import 'online_meta_dialog.dart';
@@ -302,7 +303,7 @@ class _EditSongMetaDialogState extends State<EditSongMetaDialog> {
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.lyrics_outlined),
+                leading: const AppIcon(icon: AppIconData.lyrics),
                 title: const Text('歌词'),
                 subtitle: Text(_lyricSummary == '无'
                     ? '无（点击设置）'
@@ -317,13 +318,14 @@ class _EditSongMetaDialogState extends State<EditSongMetaDialog> {
                   children: [
                     TextButton.icon(
                       onPressed: _openOnline,
-                      icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                      icon: const AppIcon(
+                          icon: AppIconData.cloudDownload, size: 18),
                       label: const Text('在线获取'),
                     ),
                     if (canEmbed)
                       TextButton.icon(
                         onPressed: _openEmbed,
-                        icon: const Icon(Icons.file_upload_outlined, size: 18),
+                        icon: const AppIcon(icon: AppIconData.upload, size: 18),
                         label: const Text('嵌入文件'),
                       ),
                   ],

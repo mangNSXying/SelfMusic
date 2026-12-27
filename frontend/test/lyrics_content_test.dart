@@ -10,6 +10,7 @@ import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/screens/player/player_now_playing.dart';
+import 'package:selfmusic/widgets/app_icons.dart';
 import 'package:selfmusic/widgets/lyrics_content_fab.dart';
 import 'package:sqlite3/open.dart';
 
@@ -156,6 +157,13 @@ void main() {
     await tester.pump();
 
     expect(find.byType(LyricsContentFab), findsOneWidget);
+    // 文案/译文档位用统一矢量字幕图标，关闭后切到「关闭字幕」。
+    Finder fabIcon(AppIconData icon) => find.descendant(
+          of: find.byType(LyricsContentFab),
+          matching: find.byWidgetPredicate(
+              (w) => w is AppIcon && w.icon == icon),
+        );
+    expect(fabIcon(AppIconData.subtitles), findsOneWidget);
     // 只有译文：档位是 [仅原文, +译文]，点两次回到起点。
     expect(direct.settings.lyricShowTranslation, isTrue);
     expect(direct.settings.lyricShowRomaji, isFalse);
@@ -165,6 +173,7 @@ void main() {
     expect(direct.settings.lyricShowTranslation, isFalse,
         reason: '两档循环：+译文 → 仅原文');
     expect(direct.settings.lyricShowRomaji, isFalse);
+    expect(fabIcon(AppIconData.subtitlesOff), findsOneWidget);
 
     await tester.tap(find.byType(LyricsContentFab));
     await tester.pump();

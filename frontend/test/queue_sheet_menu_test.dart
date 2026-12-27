@@ -12,6 +12,7 @@ import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/theme/theme_provider.dart';
+import 'package:selfmusic/widgets/app_icons.dart';
 import 'package:selfmusic/widgets/app_toast.dart';
 import 'package:selfmusic/widgets/draggable_sheet.dart';
 import 'package:selfmusic/widgets/player_sheet_anim.dart';
@@ -110,7 +111,13 @@ void main() {
     expect(surface, findsOneWidget);
 
     // 行三点菜单：弹出后菜单项必须可点（未被窗口遮挡）。
-    final more = find.descendant(of: surface, matching: find.byIcon(Icons.more_vert)).first;
+    final more = find
+        .descendant(
+          of: surface,
+          matching: find.byWidgetPredicate(
+              (w) => w is AppIcon && w.icon == AppIconData.moreVert),
+        )
+        .first;
     await tester.tap(more);
     await tester.pumpAndSettle();
     // 菜单项范围限定弹层（侧边栏导航里也有「喜欢」字样）。

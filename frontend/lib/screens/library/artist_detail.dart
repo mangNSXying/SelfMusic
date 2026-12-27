@@ -12,6 +12,7 @@ import '../../models/artist.dart';
 import '../../services/artist_resolver.dart';
 import '../../utils/zh_variant.dart';
 import '../../widgets/app_dialog_actions.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/column_grid.dart';
 import '../../widgets/corner_add_button.dart';
@@ -314,7 +315,10 @@ class ArtistDetailBlock extends StatelessWidget {
           _RefGroup(
               title: '角色', refs: detail.roles, icon: Icons.theater_comedy),
         if (detail.members.isNotEmpty)
-          _RefGroup(title: '成员', refs: detail.members, icon: Icons.person),
+          _RefGroup(
+              title: '成员',
+              refs: detail.members,
+              appIcon: AppIconData.personFilled),
       ],
     );
   }
@@ -324,13 +328,15 @@ class ArtistDetailBlock extends StatelessWidget {
 class _RefGroup extends StatefulWidget {
   final String title;
   final List<ArtistRef> refs;
-  final IconData icon;
+  final IconData? icon;
+  final AppIconData? appIcon;
 
   const _RefGroup({
     required this.title,
     required this.refs,
-    required this.icon,
-  });
+    this.icon,
+    this.appIcon,
+  }) : assert(icon != null || appIcon != null);
 
   /// 关联卡片的列宽口径：一项只有「名称 + 作品名」，所以比设置页窄，
   /// 240 起、360 封顶，1160 宽的内容区正好排 3–4 列。
@@ -371,6 +377,7 @@ class _RefGroupState extends State<_RefGroup> {
                   _RefCard(
                     ref: r,
                     icon: widget.icon,
+                    appIcon: widget.appIcon,
                     onTap: r.artistKey == null
                         ? null
                         : () => _openArtistByKey(context, r),
@@ -408,10 +415,16 @@ class _RefGroupState extends State<_RefGroup> {
 /// 但仍然占位——用户能看见这里有关联，只是本地没有对应的歌。
 class _RefCard extends StatelessWidget {
   final ArtistRef ref;
-  final IconData icon;
+  final IconData? icon;
+  final AppIconData? appIcon;
   final VoidCallback? onTap;
 
-  const _RefCard({required this.ref, required this.icon, this.onTap});
+  const _RefCard({
+    required this.ref,
+    this.icon,
+    this.appIcon,
+    this.onTap,
+  }) : assert(icon != null || appIcon != null);
 
   /// 边框/填充都取主色，只差透明度：一眼能看出「同类卡片」，又不会抢过标题。
   static const double _borderAlpha = 0.20;
@@ -440,11 +453,18 @@ class _RefCard extends StatelessWidget {
                 const EdgeInsets.fromLTRB(kSpace12, kSpace8, kSpace8, kSpace8),
             child: Row(
               children: [
-                Icon(
-                  icon,
-                  size: 16,
-                  color: cs.primary.withValues(alpha: enabled ? 1 : 0.4),
-                ),
+                if (appIcon != null)
+                  AppIcon(
+                    icon: appIcon!,
+                    size: 16,
+                    color: cs.primary.withValues(alpha: enabled ? 1 : 0.4),
+                  )
+                else
+                  Icon(
+                    icon,
+                    size: 16,
+                    color: cs.primary.withValues(alpha: enabled ? 1 : 0.4),
+                  ),
                 const SizedBox(width: kSpace8),
                 Expanded(
                   child: Column(

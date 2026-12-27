@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../providers/player_provider.dart';
 import '../services/haptics.dart';
 import '../utils/duration_format.dart';
+import 'app_icons.dart';
 import 'app_toast.dart';
 import 'pressable.dart';
 import '../theme/app_spacing.dart';
@@ -46,7 +47,7 @@ class ModeButton extends StatelessWidget {
       ),
       padding: padding,
       tooltip: '播放模式：${_label(m)}（点击切换）',
-      icon: Icon(_icon(m)),
+      icon: AppIcon(icon: _icon(m)),
       onPressed: () {
         Haptics.fire(HapticStrength.light);
         final next = PlayMode.values[(m.index + 1) % PlayMode.values.length];
@@ -56,11 +57,11 @@ class ModeButton extends StatelessWidget {
     );
   }
 
-  static IconData _icon(PlayMode m) => switch (m) {
-        PlayMode.sequence => Icons.playlist_play_rounded,
-        PlayMode.loopList => Icons.repeat_rounded,
-        PlayMode.loopOne => Icons.repeat_one_rounded,
-        PlayMode.weighted => Icons.shuffle_rounded,
+  static AppIconData _icon(PlayMode m) => switch (m) {
+        PlayMode.sequence => AppIconData.playlistPlay,
+        PlayMode.loopList => AppIconData.repeat,
+        PlayMode.loopOne => AppIconData.repeatOne,
+        PlayMode.weighted => AppIconData.shuffle,
       };
 
   static String _label(PlayMode m) => switch (m) {

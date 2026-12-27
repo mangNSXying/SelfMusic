@@ -9,10 +9,10 @@ import '../../models/song.dart';
 import '../../data/local/app_settings.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../providers/player_provider.dart';
-import '../../services/haptics.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/song_title_format.dart';
 import '../../utils/zh_variant.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/collection_filter_button.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/current_song_focus.dart';
@@ -290,14 +290,7 @@ class _QueuePageState extends State<QueuePage> {
             '播放队列（${queuePositionShort(player.currentIndex, queue.length)}）'),
         actions: [
           if (queue.isNotEmpty) ...[
-            IconButton(
-              icon: const Icon(Icons.my_location),
-              tooltip: '定位当前曲',
-              onPressed: () {
-                Haptics.fire(HapticStrength.light);
-                _jumpToCurrent();
-              },
-            ),
+            LocateCurrentButton(onPressed: _jumpToCurrent),
             SortMenuButton(
               value: direct.settings.sortQueue,
               scope: SortScope.songs,
@@ -310,14 +303,11 @@ class _QueuePageState extends State<QueuePage> {
               value: direct.settings.filterQueue,
               onChanged: (v) => setState(() => direct.settings.filterQueue = v),
             ),
-            IconButton(
-              icon: Icon(Icons.delete_outline,
-                  color: Theme.of(context).colorScheme.error),
+            ToolbarIconButton(
+              appIcon: AppIconData.delete,
               tooltip: '清空队列',
-              onPressed: () {
-                Haptics.fire(HapticStrength.light);
-                _clearQueue(player);
-              },
+              color: Theme.of(context).colorScheme.error,
+              onPressed: () => _clearQueue(player),
             ),
           ],
         ],
@@ -341,7 +331,7 @@ class _QueuePageState extends State<QueuePage> {
         onCancel: () => setState(_sel.cancel),
         actions: [
           SelectionAction(
-            icon: Icons.playlist_remove,
+            appIcon: AppIconData.playlistRemove,
             label: '移除选中',
             onPressed:
                 _sel.selected.isEmpty ? null : () => _removeSelected(player),
@@ -398,7 +388,7 @@ class _QueuePageState extends State<QueuePage> {
                       setState(() => direct.settings.filterQueue = v),
                 ),
                 ToolbarIconButton(
-                  icon: Icons.delete_outline,
+                  appIcon: AppIconData.delete,
                   tooltip: '清空队列',
                   color: Theme.of(context).colorScheme.error,
                   onPressed: () => _clearQueue(player),

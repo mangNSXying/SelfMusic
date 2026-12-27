@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_spacing.dart';
+import 'app_icons.dart';
 
 /// 顶栏页签栏高度（内容页分组导航 / 歌曲信息页签共用）。
 const double kTopTabBarHeight = 40;
@@ -15,6 +16,7 @@ class TopTab {
     required this.label,
     required this.onTap,
     this.icon,
+    this.appIcon,
     this.tooltip,
     this.key,
   });
@@ -24,6 +26,9 @@ class TopTab {
 
   /// 可选的前图标；歌曲信息页签不带图标。
   final IconData? icon;
+
+  /// 统一矢量图标；非空时优先于 [icon]。
+  final AppIconData? appIcon;
 
   /// 可选 tooltip（挂在页签本体上）。
   final String? tooltip;
@@ -118,7 +123,14 @@ class TopTabBar extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (tab.icon != null) ...[
+                if (tab.appIcon != null) ...[
+                  AppIcon(
+                    icon: tab.appIcon!,
+                    size: kTopTabIconSize,
+                    color: iconColor,
+                  ),
+                  const SizedBox(width: kTopTabIconGap),
+                ] else if (tab.icon != null) ...[
                   Icon(tab.icon, size: kTopTabIconSize, color: iconColor),
                   const SizedBox(width: kTopTabIconGap),
                 ],

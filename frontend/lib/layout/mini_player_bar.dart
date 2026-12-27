@@ -11,6 +11,7 @@ import '../providers/player_provider.dart';
 import '../services/haptics.dart';
 import '../theme/app_theme.dart';
 import '../utils/cover_thumb.dart';
+import '../widgets/app_icons.dart';
 import '../widgets/song_display.dart';
 import '../widgets/app_volume_control.dart';
 import '../widgets/draggable_sheet.dart';
@@ -549,7 +550,10 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
       onVerticalDragUpdate: _onQueueDragUpdate,
       onVerticalDragEnd: _onQueueDragEnd,
       child: IconButton(
-        icon: Icon(queueOpen ? Icons.queue_music : Icons.queue_music_outlined),
+        icon: AppIcon(
+            icon: queueOpen
+                ? AppIconData.queueMusicFilled
+                : AppIconData.queueMusic),
         iconSize: iconSize,
         constraints:
             BoxConstraints.tightFor(width: buttonSize, height: buttonSize),
@@ -647,7 +651,12 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
         height: size,
         child: Container(
           color: cs.primary.withValues(alpha: 0.12),
-          child: Icon(Icons.music_note, color: cs.primary, size: size * 0.5),
+          child: AppIcon(
+            icon: AppIconData.musicNoteFilled,
+            color: cs.primary,
+            size: size * 0.5,
+            padding: size * 0.03,
+          ),
         ),
       ),
     );

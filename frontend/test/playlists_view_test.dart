@@ -16,6 +16,7 @@ import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/providers/playlists_provider.dart';
 import 'package:selfmusic/screens/playlists/playlists_view.dart';
 import 'package:selfmusic/screens/playlists/playlist_detail_view.dart';
+import 'package:selfmusic/widgets/app_icons.dart';
 import 'package:selfmusic/widgets/song_list.dart';
 import 'package:sqlite3/open.dart';
 
@@ -440,7 +441,10 @@ void main() {
     expect(find.byType(CoverThumb), findsNWidgets(2));
 
     // 首行三点菜单：内置项（喜欢/不喜欢/加入歌单）+ 顺序项（上移/下移/移除）
-    await tester.tap(find.byIcon(Icons.more_vert).first);
+    await tester.tap(find
+        .byWidgetPredicate(
+            (w) => w is AppIcon && w.icon == AppIconData.moreVert)
+        .first);
     await tester.pumpAndSettle();
     expect(find.text('喜欢'), findsOneWidget);
     expect(find.text('不喜欢'), findsOneWidget);
@@ -563,7 +567,11 @@ void main() {
     expect(find.text('播放'), findsOneWidget);
     expect(find.text('播放全部'), findsNothing);
     expect(find.text('重播'), findsOneWidget);
-    expect(find.byIcon(Icons.replay), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+          (w) => w is AppIcon && w.icon == AppIconData.replay),
+      findsOneWidget,
+    );
     expect(find.byTooltip('重播'), findsNothing);
     expect(find.byTooltip('更多播放方式'), findsNothing);
 

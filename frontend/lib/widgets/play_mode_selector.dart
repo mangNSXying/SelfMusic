@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../providers/player_provider.dart';
 import '../theme/app_spacing.dart';
+import 'app_icons.dart';
 
 /// 播放模式选择（stage2.md §3）：顺序 / 列表循环 / 单曲循环 / 随机播放。
 class PlayModeSelector extends StatelessWidget {
@@ -20,7 +21,7 @@ class PlayModeSelector extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: kSpace4),
             child: IconButton(
               iconSize: 22,
-              icon: Icon(_iconOf(m)),
+              icon: AppIcon(icon: _iconOf(m)),
               tooltip: _labelOf(m),
               color: player.mode == m ? scheme.primary : null,
               onPressed: () => player.setMode(m),
@@ -30,11 +31,11 @@ class PlayModeSelector extends StatelessWidget {
     );
   }
 
-  static IconData _iconOf(PlayMode m) => switch (m) {
-        PlayMode.sequence => Icons.playlist_play_rounded,
-        PlayMode.loopList => Icons.repeat_rounded,
-        PlayMode.loopOne => Icons.repeat_one_rounded,
-        PlayMode.weighted => Icons.shuffle_rounded,
+  static AppIconData _iconOf(PlayMode m) => switch (m) {
+        PlayMode.sequence => AppIconData.playlistPlay,
+        PlayMode.loopList => AppIconData.repeat,
+        PlayMode.loopOne => AppIconData.repeatOne,
+        PlayMode.weighted => AppIconData.shuffle,
       };
 
   static String _labelOf(PlayMode m) => switch (m) {

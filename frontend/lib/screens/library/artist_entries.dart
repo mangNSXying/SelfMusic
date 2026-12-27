@@ -7,6 +7,7 @@ import '../../models/artist.dart';
 import '../../services/artist_resolver.dart';
 import '../../utils/zh_variant.dart';
 import '../../widgets/app_dialog_actions.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/draggable_sheet.dart';
 import '../../widgets/row_list.dart';
 import '../../widgets/row_action_button.dart';
@@ -97,7 +98,12 @@ Future<void> _showAmbiguousPicker(
                     itemBuilder: (c3, i) {
                       final h = candidates[i];
                       return ListTile(
-                        leading: const CircleAvatar(child: Icon(Icons.person)),
+                        leading: const CircleAvatar(
+                          child: AppIcon(
+                            icon: AppIconData.personFilled,
+                            padding: 2,
+                          ),
+                        ),
                         title: Text(zhDisplay(h.name),
                             maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(
@@ -205,7 +211,7 @@ class ArtistListTile extends StatelessWidget {
       // 歌手用圆形头像（其余集合行统一圆角方形）。
       leading: CoverThumb(
         coverPath: artist.coverPath,
-        fallbackIcon: Icons.person,
+        fallbackAppIcon: AppIconData.personFilled,
         shape: CoverShape.circle,
       ),
       title: Text(zhDisplay(artist.name),
@@ -267,7 +273,7 @@ class ArtistCard extends StatelessWidget {
             ? '${artist.songCount}首 · ${artist.albumCount}张专辑 · 需确认'
             : '${artist.songCount}首 · ${artist.albumCount}张专辑',
         coverPath: artist.coverPath,
-        fallbackIcon: Icons.person,
+        fallbackAppIcon: AppIconData.personFilled,
         // 未解析成功的歌手：封面右上角叠状态角标（重试/需确认），
         // 点击角标与整卡一致走 openArtist（只弹解析交互，不进歌曲）。
         cornerAction: switch (artist.resolveState) {

@@ -7,6 +7,7 @@ import '../services/update_checker.dart' show openExternalUrl;
 import '../services/update_service.dart';
 import '../theme/app_spacing.dart';
 import '../utils/app_version.dart';
+import '../widgets/app_icons.dart';
 import '../widgets/inline_spinner.dart';
 import '../widgets/update_dialog_shell.dart';
 
@@ -349,30 +350,30 @@ class _ServerUpdateDialogState extends State<_ServerUpdateDialog> {
     final cs = theme.colorScheme;
     final server = widget.serverVersion;
     String text;
-    IconData icon;
+    Widget icon;
     if (server == null || server.isEmpty) {
       text = '无法获取当前服务端版本；Docker Hub 最新为 ${latest.version}。';
-      icon = Icons.info_outline;
+      icon = AppIcon(icon: AppIconData.info, size: 20, color: cs.primary);
     } else if (server == 'dev') {
       text = '当前为开发构建，不参与版本比较；Docker Hub 最新为 ${latest.version}。';
-      icon = Icons.info_outline;
+      icon = AppIcon(icon: AppIconData.info, size: 20, color: cs.primary);
     } else {
       final cmp = compareVersions(latest.version, server);
       if (cmp > 0) {
         text = '发现新版本 ${latest.version}';
-        icon = Icons.system_update_alt;
+        icon = Icon(Icons.system_update_alt, size: 20, color: cs.primary);
       } else if (cmp < 0) {
         text = '当前服务端版本高于 Docker Hub 最新版本';
-        icon = Icons.arrow_upward;
+        icon = Icon(Icons.arrow_upward, size: 20, color: cs.primary);
       } else {
         text = '已是最新版本';
-        icon = Icons.check_circle_outline;
+        icon = Icon(Icons.check_circle_outline, size: 20, color: cs.primary);
       }
     }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, size: 20, color: cs.primary),
+        icon,
         const SizedBox(width: kSpace8),
         Expanded(
           child: Text(

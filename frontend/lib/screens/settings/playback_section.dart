@@ -13,6 +13,7 @@ import '../../services/haptics.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/weight_curve.dart';
 import '../../utils/weight_feedback.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/app_volume_control.dart';
 import '../../widgets/eq_curve_editor.dart';
@@ -405,7 +406,7 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.info_outline, size: 16, color: cs.primary),
+          AppIcon(icon: AppIconData.info, size: 16, color: cs.primary),
           const SizedBox(width: kSpace8),
           Expanded(
             child: Text(

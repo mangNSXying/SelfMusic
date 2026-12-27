@@ -5,6 +5,7 @@ import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
 import '../services/haptics.dart';
 import '../theme/app_spacing.dart';
+import 'app_icons.dart';
 import 'app_toast.dart';
 
 /// 歌词页右下的「展示内容」悬浮按钮：单击在当前曲**实际支持**的档位间循环。
@@ -63,7 +64,7 @@ class LyricsContentFab extends StatelessWidget {
             : cs.primary,
         padding: EdgeInsets.zero,
         constraints: BoxConstraints.tightFor(width: size, height: size),
-        icon: Icon(current.icon),
+        icon: AppIcon(icon: current.icon),
         onPressed: () {
           Haptics.fire(HapticStrength.light);
           final next = steps[(steps.indexOf(current) + 1) % steps.length];
@@ -79,16 +80,16 @@ class LyricsContentFab extends StatelessWidget {
 
 /// 歌词展示内容的档位。`plain` 恒为第一档。
 enum _LyricsContentStep {
-  plain('仅原文', Icons.subtitles_off_outlined, false, false),
-  withTranslation('原文 + 译文', Icons.subtitles_outlined, true, false),
-  withRomaji('原文 + 罗马音', Icons.translate, false, true),
-  withTranslationRomaji('原文 + 译文 + 罗马音', Icons.translate, true, true);
+  plain('仅原文', AppIconData.subtitlesOff, false, false),
+  withTranslation('原文 + 译文', AppIconData.subtitles, true, false),
+  withRomaji('原文 + 罗马音', AppIconData.translate, false, true),
+  withTranslationRomaji('原文 + 译文 + 罗马音', AppIconData.translate, true, true);
 
   const _LyricsContentStep(
       this.label, this.icon, this.showTranslation, this.showRomaji);
 
   final String label;
-  final IconData icon;
+  final AppIconData icon;
   final bool showTranslation;
   final bool showRomaji;
 

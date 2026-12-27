@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../../data/sources/music_source.dart';
 import '../../../data/sources/sftp_common.dart';
 import '../../../utils/format_bytes.dart';
+import '../../../widgets/app_icons.dart';
 import '../../../widgets/single_choice_group.dart';
 
 import 'source_form_fields.dart';
@@ -26,7 +27,7 @@ const sourceRouteOptions = <SingleChoiceOption<SourceRoute>>[
   SingleChoiceOption(
     value: SourceRoute.proxy,
     label: '代理',
-    icon: Icons.cloud_outlined,
+    appIcon: AppIconData.cloud,
   ),
 ];
 
@@ -34,22 +35,22 @@ const sourceKindOptions = <SingleChoiceOption<SourceKind>>[
   SingleChoiceOption(
     value: SourceKind.local,
     label: '本地',
-    icon: Icons.folder_outlined,
+    appIcon: AppIconData.folder,
   ),
   SingleChoiceOption(
     value: SourceKind.smb,
     label: 'SMB',
-    icon: Icons.dns_outlined,
+    appIcon: AppIconData.server,
   ),
   SingleChoiceOption(
     value: SourceKind.webdav,
     label: 'WebDAV',
-    icon: Icons.cloud_outlined,
+    appIcon: AppIconData.cloud,
   ),
   SingleChoiceOption(
     value: SourceKind.sftp,
     label: 'SFTP',
-    icon: Icons.storage_outlined,
+    appIcon: AppIconData.storage,
   ),
 ];
 
@@ -57,17 +58,17 @@ const remoteKindOptions = <SingleChoiceOption<SourceKind>>[
   SingleChoiceOption(
     value: SourceKind.smb,
     label: 'SMB',
-    icon: Icons.dns_outlined,
+    appIcon: AppIconData.server,
   ),
   SingleChoiceOption(
     value: SourceKind.webdav,
     label: 'WebDAV',
-    icon: Icons.cloud_outlined,
+    appIcon: AppIconData.cloud,
   ),
   SingleChoiceOption(
     value: SourceKind.sftp,
     label: 'SFTP',
-    icon: Icons.storage_outlined,
+    appIcon: AppIconData.storage,
   ),
 ];
 
@@ -245,7 +246,7 @@ class SourceFormBuilder extends StatelessWidget {
       onChanged: (_) => _changed(),
       suffix: isDirPicker
           ? IconButton(
-              icon: const Icon(Icons.folder_open),
+              icon: const AppIcon(icon: AppIconData.folderOpen),
               tooltip: '选择文件夹',
               onPressed: enabled ? onPickDirectory : null,
             )
@@ -374,7 +375,7 @@ class SourceFormBuilder extends StatelessWidget {
             ),
             TextButton.icon(
               onPressed: enabled ? onPickLocalFiles : null,
-              icon: const Icon(Icons.add, size: 18),
+              icon: const AppIcon(icon: AppIconData.plus, size: 18),
               label: const Text('选择音频文件'),
             ),
           ],

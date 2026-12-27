@@ -11,6 +11,7 @@ import '../../models/collection_filter.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/zh_variant.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/collection_filter_button.dart';
 import '../../widgets/count_header.dart';
 import '../../widgets/list_detail_split.dart';
@@ -188,7 +189,7 @@ class _AlbumsViewState extends State<AlbumsView>
             detail: DetailPane(
               detail: topRoute == null ? null : detailPageOf(context, topRoute),
               detailKey: activeKey,
-              emptyIcon: Icons.album_outlined,
+              emptyAppIcon: AppIconData.albumFilled,
               emptyText: '从左侧选择专辑查看曲目',
               duration:
                   direct.settings.playerTransition == PlayerTransition.none

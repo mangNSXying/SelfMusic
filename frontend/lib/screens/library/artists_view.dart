@@ -11,6 +11,7 @@ import '../../models/collection_filter.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/zh_variant.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/collection_filter_button.dart';
 import '../../widgets/count_header.dart';
 import '../../widgets/list_detail_split.dart';
@@ -207,7 +208,7 @@ class _ArtistsViewState extends State<ArtistsView>
             detail: DetailPane(
               detail: topRoute == null ? null : detailPageOf(context, topRoute),
               detailKey: topRoute,
-              emptyIcon: Icons.person_outline,
+              emptyAppIcon: AppIconData.personFilled,
               emptyText: '从左侧选择歌手查看作品',
               duration:
                   direct.settings.playerTransition == PlayerTransition.none

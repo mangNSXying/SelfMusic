@@ -12,6 +12,7 @@ import '../../utils/pairing_key_format.dart';
 import '../../utils/platform_info.dart';
 import '../../utils/url_input.dart';
 import '../../widgets/app_dialog_actions.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/inline_spinner.dart';
@@ -261,7 +262,7 @@ class _PairingScreenState extends State<PairingScreen> {
                                     setState(() => _showKey = !_showKey),
                               ),
                               RowActionIconButton(
-                                icon: Icons.copy_outlined,
+                                appIcon: AppIconData.copy,
                                 tooltip: '复制',
                                 onPressed: () {
                                   Clipboard.setData(
@@ -333,7 +334,10 @@ class _PairingScreenState extends State<PairingScreen> {
               hintText: '从服务端读取的 pairing_token',
               border: const OutlineInputBorder(),
               suffixIcon: IconButton(
-                icon: const Icon(Icons.content_paste, size: kRowActionIconSize),
+                icon: const AppIcon(
+                  icon: AppIconData.copy,
+                  size: kRowActionIconSize,
+                ),
                 tooltip: '粘贴',
                 onPressed: hasAddress ? _pasteToken : null,
               ),

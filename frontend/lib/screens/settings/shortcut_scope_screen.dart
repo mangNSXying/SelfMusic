@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../shortcuts/shortcut_models.dart';
 import '../../shortcuts/shortcut_settings.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/shortcut_recorder_dialog.dart';
 import '../../theme/app_spacing.dart';
@@ -123,7 +124,7 @@ class ShortcutScopeScreen extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
-            icon: const Icon(Icons.edit_outlined, size: 20),
+            icon: const AppIcon(icon: AppIconData.edit, size: 20),
             tooltip: '设置快捷键',
             visualDensity: VisualDensity.compact,
             onPressed: () => _edit(context, settings, action),

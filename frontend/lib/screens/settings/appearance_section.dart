@@ -17,6 +17,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/theme_provider.dart';
 import '../../utils/zh_variant.dart';
 import '../../widgets/app_dialog_actions.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/inline_spinner.dart';
 import '../../widgets/settings_columns.dart';
@@ -117,7 +118,7 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
                   color: theme.accent,
                   selected: !AppTheme.accentPalette
                       .any((c) => c.toARGB32() == theme.accent.toARGB32()),
-                  icon: Icons.add,
+                  appIcon: AppIconData.plus,
                   onTap: () => _pickAccent(context, theme),
                   isCustom: true,
                 ),

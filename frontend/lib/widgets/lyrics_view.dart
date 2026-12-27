@@ -12,6 +12,7 @@ import '../utils/lrc_parser.dart';
 import '../utils/lyric_scale.dart';
 import '../utils/zh_variant.dart';
 import '../theme/app_spacing.dart';
+import 'app_icons.dart';
 
 /// 歌词视图：LRC 时间轴同步滚动 + 当前行高亮（点击行跳转播放位置）；
 /// 纯文本歌词居中滚动展示；无歌词时显示空态。
@@ -235,8 +236,10 @@ class _LyricsViewState extends State<LyricsView> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.lyrics_outlined,
-                size: 56 * baseScale, color: cs.primary.withValues(alpha: 0.5)),
+            AppIcon(
+                icon: AppIconData.lyrics,
+                size: 56 * baseScale,
+                color: cs.primary.withValues(alpha: 0.5)),
             SizedBox(height: 14 * baseScale),
             Text('暂无歌词',
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(

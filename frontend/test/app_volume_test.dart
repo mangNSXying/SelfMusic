@@ -218,4 +218,34 @@ void main() {
       35,
     );
   });
+
+  testWidgets('音量按钮：0% 与 100% 主色高亮，中间值使用次要色', (tester) async {
+    final p = makeProvider(volume: 100);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build().themeData,
+        home: Scaffold(body: AppVolumeButton(player: p)),
+      ),
+    );
+    final cs =
+        Theme.of(tester.element(find.byType(AppVolumeButton))).colorScheme;
+    Color? color() => tester.widget<IconButton>(find.byType(IconButton)).color;
+
+    expect(color(), cs.primary, reason: '100% 应高亮');
+    for (final v in const [1, 50, 99]) {
+      p.setAppVolume(v);
+      await tester.pump();
+      expect(
+        color(),
+        cs.onSurface.withValues(alpha: 0.55),
+        reason: '$v% 不应高亮',
+      );
+    }
+    p.setAppVolume(0);
+    await tester.pump();
+    expect(color(), cs.primary, reason: '0% 静音应高亮');
+    p.setAppVolume(100);
+    await tester.pump();
+    expect(color(), cs.primary, reason: '回到 100% 应高亮');
+  });
 }

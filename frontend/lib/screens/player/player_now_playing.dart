@@ -16,6 +16,7 @@ import '../../services/haptics.dart';
 import '../../theme/app_metrics.dart';
 import '../../utils/duration_format.dart';
 import '../../widgets/add_to_playlist.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/app_volume_control.dart';
 import '../../widgets/lyrics_content_fab.dart';
@@ -159,8 +160,12 @@ class PlayerEmptyState extends StatelessWidget {
             color: cs.primary.withValues(alpha: 0.10),
             borderRadius: BorderRadius.circular(kSpace24 * scale),
           ),
-          child: Icon(Icons.music_note,
-              size: coverSize * 0.5, color: cs.primary.withValues(alpha: 0.55)),
+          child: AppIcon(
+            icon: AppIconData.musicNoteFilled,
+            size: coverSize * 0.5,
+            color: cs.primary.withValues(alpha: 0.55),
+            padding: coverSize * 0.03,
+          ),
         ),
         SizedBox(height: 32 * scale),
         Text('未在播放',
@@ -444,7 +449,7 @@ class ToolRow extends StatelessWidget {
     final buttons = <Widget>[
       _toolButton(
         context,
-        icon: favorite ? Icons.favorite : Icons.favorite_border,
+        icon: favorite ? AppIconData.heartFilled : AppIconData.heart,
         iconSize: icon,
         color: favorite ? Colors.pink : cs.onSurface.withValues(alpha: 0.55),
         tooltip: favorite ? '取消喜欢' : '喜欢',
@@ -461,7 +466,7 @@ class ToolRow extends StatelessWidget {
       ),
       _toolButton(
         context,
-        icon: disliked ? Icons.thumb_down : Icons.thumb_down_outlined,
+        icon: disliked ? AppIconData.thumbDownFilled : AppIconData.thumbDown,
         iconSize: icon,
         color: disliked ? Colors.orange : cs.onSurface.withValues(alpha: 0.55),
         tooltip: disliked ? '取消不喜欢' : '不喜欢（权重降到 0.1）',
@@ -474,7 +479,7 @@ class ToolRow extends StatelessWidget {
       ),
       _toolButton(
         context,
-        icon: Icons.playlist_add_check,
+        icon: AppIconData.playlistCheck,
         iconSize: icon,
         color: cs.onSurface.withValues(alpha: 0.55),
         tooltip: '编辑歌单',
@@ -485,7 +490,7 @@ class ToolRow extends StatelessWidget {
       ),
       _toolButton(
         context,
-        icon: Icons.download_outlined,
+        icon: AppIconData.download,
         iconSize: icon,
         color: cached ? cs.primary : cs.onSurface.withValues(alpha: 0.55),
         tooltip: cached ? '已缓存（可离线播放）' : '缓存歌曲',
@@ -511,19 +516,11 @@ class ToolRow extends StatelessWidget {
           builder: (context, _) {
             final lyrics = DesktopLyricsController.instance;
             final state = desktopLyricsButtonState(lyrics);
-            final (iconData, tooltip) = switch (state) {
-              DesktopLyricsButtonState.hidden => (
-                  Icons.lyrics_outlined,
-                  '显示桌面歌词',
-                ),
-              DesktopLyricsButtonState.visible => (
-                  Icons.lyrics,
-                  '锁定桌面歌词（点击穿透）',
-                ),
-              DesktopLyricsButtonState.locked => (
-                  Icons.lock_outline,
-                  '隐藏桌面歌词（当前已锁定）',
-                ),
+            final iconData = desktopLyricsButtonIcon(state);
+            final tooltip = switch (state) {
+              DesktopLyricsButtonState.hidden => '显示桌面歌词',
+              DesktopLyricsButtonState.visible => '锁定桌面歌词（点击穿透）',
+              DesktopLyricsButtonState.locked => '隐藏桌面歌词（当前已锁定）',
             };
             return _toolButton(
               context,
@@ -567,9 +564,12 @@ class ToolRow extends StatelessWidget {
 
   /// 工具按钮统一形态：固定命中区 + 居中图标，与 [ModeButton] /
   /// [AppVolumeButton] 的「48×scale 命中区、22×scale 图标」口径一致。
+  ///
+  /// 图标走统一矢量图标集 [AppIcon]（墨迹归一到同一视觉框、同一描边），
+  /// [IconButton] 通过 IconTheme 下发 iconSize / color。
   Widget _toolButton(
     BuildContext context, {
-    required IconData icon,
+    required AppIconData icon,
     required double iconSize,
     required Color color,
     required String tooltip,
@@ -592,7 +592,7 @@ class ToolRow extends StatelessWidget {
         padding: EdgeInsets.zero,
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
-      icon: Icon(icon),
+      icon: AppIcon(icon: icon),
       onPressed: onPressed,
     );
   }
@@ -671,7 +671,15 @@ class ControlRow extends StatelessWidget {
   }
 }
 
-/// 睡眠定时按钮：激活时高亮，点击弹出四种模式对话框。
+/// 桌面歌词工具按钮各状态对应的统一矢量图标（锁定态用实心锁高亮）。
+AppIconData desktopLyricsButtonIcon(DesktopLyricsButtonState state) =>
+    switch (state) {
+      DesktopLyricsButtonState.hidden => AppIconData.lyrics,
+      DesktopLyricsButtonState.visible => AppIconData.lyricsFilled,
+      DesktopLyricsButtonState.locked => AppIconData.lockFilled,
+    };
+
+/// 睡眠定时按钮：激活时高亮（实心月牙），点击弹出四种模式对话框。
 class SleepButton extends StatelessWidget {
   final PlayerProvider player;
   final ColorScheme cs;
@@ -695,7 +703,9 @@ class SleepButton extends StatelessWidget {
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
       tooltip: '睡眠定时${active && summary != null ? '：$summary' : ''}',
-      icon: Icon(active ? Icons.bedtime : Icons.bedtime_outlined),
+      icon: AppIcon(
+        icon: active ? AppIconData.sleepFilled : AppIconData.sleep,
+      ),
       onPressed: () {
         Haptics.fire(HapticStrength.light);
         showSleepTimerDialog(context);

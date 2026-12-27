@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'app_icons.dart';
 import 'section_title.dart';
 
 /// 设置页组标题：统一 16/8 内边距、主色、titleSmall w600。
@@ -61,11 +62,18 @@ class SettingsSectionTitle extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Icon(
-                item.icon,
-                size: kRowActionIconSize,
-                color: theme.colorScheme.primary,
-              ),
+              if (item.appIcon != null)
+                AppIcon(
+                  icon: item.appIcon!,
+                  size: kRowActionIconSize,
+                  color: theme.colorScheme.primary,
+                )
+              else
+                Icon(
+                  item.icon,
+                  size: kRowActionIconSize,
+                  color: theme.colorScheme.primary,
+                ),
               const SizedBox(width: kSpace8),
               Expanded(
                 child: Text(

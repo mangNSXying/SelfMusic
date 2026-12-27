@@ -14,6 +14,7 @@ import '../utils/duration_format.dart';
 import '../utils/zh_variant.dart';
 import 'add_to_playlist.dart';
 import 'app_dialog_actions.dart';
+import 'app_icons.dart';
 import 'app_toast.dart';
 import 'context_menu.dart';
 import 'row_list.dart';
@@ -104,12 +105,16 @@ class SongTile extends StatelessWidget {
         if (favorite)
           const Padding(
             padding: EdgeInsets.only(right: kSpace8),
-            child: Icon(Icons.favorite, size: 15, color: Colors.pink),
+            child: AppIcon(
+                icon: AppIconData.heartFilled, size: 15, color: Colors.pink),
           ),
         if (disliked)
           const Padding(
             padding: EdgeInsets.only(right: kSpace8),
-            child: Icon(Icons.thumb_down, size: 15, color: Colors.orange),
+            child: AppIcon(
+                icon: AppIconData.thumbDownFilled,
+                size: 15,
+                color: Colors.orange),
           ),
       ];
 
@@ -191,7 +196,7 @@ class SongTile extends StatelessWidget {
       bool disliked) {
     return PopupMenuButton<String>(
       tooltip: '更多',
-      icon: const Icon(Icons.more_vert),
+      icon: const AppIcon(icon: AppIconData.moreVert),
       onOpened: () => Haptics.fire(HapticStrength.light),
       onSelected: (v) {
         Haptics.fire(_menuStrength(v));
@@ -234,7 +239,7 @@ class SongTile extends StatelessWidget {
         value: 'play_next',
         child: Row(
           children: [
-            Icon(Icons.playlist_play),
+            AppIcon(icon: AppIconData.playlistPlay),
             SizedBox(width: kSpace12),
             Text('下一首播放'),
           ],
@@ -244,7 +249,7 @@ class SongTile extends StatelessWidget {
         value: 'playlist',
         child: Row(
           children: [
-            Icon(Icons.playlist_add),
+            AppIcon(icon: AppIconData.playlistAdd),
             SizedBox(width: kSpace12),
             Text('加入歌单'),
           ],
@@ -254,8 +259,8 @@ class SongTile extends StatelessWidget {
         value: 'favorite',
         child: Row(
           children: [
-            Icon(
-              favorite ? Icons.favorite : Icons.favorite_border,
+            AppIcon(
+              icon: favorite ? AppIconData.heartFilled : AppIconData.heart,
               color: favorite ? Colors.pink : null,
             ),
             const SizedBox(width: kSpace12),
@@ -267,8 +272,10 @@ class SongTile extends StatelessWidget {
         value: 'dislike',
         child: Row(
           children: [
-            Icon(
-              disliked ? Icons.thumb_down : Icons.thumb_down_outlined,
+            AppIcon(
+              icon: disliked
+                  ? AppIconData.thumbDownFilled
+                  : AppIconData.thumbDown,
               color: disliked ? Colors.orange : null,
             ),
             const SizedBox(width: kSpace12),
@@ -281,7 +288,7 @@ class SongTile extends StatelessWidget {
           value: 'cache',
           child: Row(
             children: [
-              Icon(Icons.download),
+              AppIcon(icon: AppIconData.download),
               SizedBox(width: kSpace12),
               Text('缓存'),
             ],
@@ -291,7 +298,7 @@ class SongTile extends StatelessWidget {
         value: 'info',
         child: Row(
           children: [
-            Icon(Icons.info_outline),
+            AppIcon(icon: AppIconData.info),
             SizedBox(width: kSpace12),
             Text('歌曲信息'),
           ],
@@ -302,7 +309,7 @@ class SongTile extends StatelessWidget {
           value: 'delete',
           child: Row(
             children: [
-              Icon(Icons.delete_outline, color: Colors.red),
+              AppIcon(icon: AppIconData.delete, color: Colors.red),
               SizedBox(width: kSpace12),
               Text('删除', style: TextStyle(color: Colors.red)),
             ],
@@ -557,10 +564,14 @@ class SongTile extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         if (view.favorite)
-          const Icon(Icons.favorite, size: 14, color: Colors.pink),
+          const AppIcon(
+              icon: AppIconData.heartFilled, size: 14, color: Colors.pink),
         if (view.favorite && view.disliked) const SizedBox(width: kSpace4),
         if (view.disliked)
-          const Icon(Icons.thumb_down, size: 14, color: Colors.orange),
+          const AppIcon(
+              icon: AppIconData.thumbDownFilled,
+              size: 14,
+              color: Colors.orange),
       ],
     );
   }
@@ -601,15 +612,19 @@ enum CoverShape { rounded, circle }
 class CoverThumb extends StatelessWidget {
   final String? coverPath;
 
-  /// 无封面时的占位图标（默认音符；专辑/歌手/歌单可各传自己的）。
-  final IconData fallbackIcon;
+  /// 无封面时的 Material 占位图标；非空时优先于 [fallbackAppIcon]。
+  final IconData? fallbackIcon;
+
+  /// 无封面时的统一矢量占位图标（默认音符；专辑/歌手可各传自己的）。
+  final AppIconData? fallbackAppIcon;
 
   final CoverShape shape;
 
   const CoverThumb({
     super.key,
     this.coverPath,
-    this.fallbackIcon = Icons.music_note,
+    this.fallbackIcon,
+    this.fallbackAppIcon = AppIconData.musicNoteFilled,
     this.shape = CoverShape.rounded,
   });
 
@@ -629,7 +644,14 @@ class CoverThumb extends StatelessWidget {
             : RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(kRadius8)),
       ),
-      child: Icon(fallbackIcon, color: color, size: circle ? 24 : 22),
+      child: fallbackIcon != null
+          ? Icon(fallbackIcon, color: color, size: circle ? 24 : 22)
+          : AppIcon(
+              icon: fallbackAppIcon ?? AppIconData.musicNoteFilled,
+              color: color,
+              size: circle ? 24 : 22,
+              padding: 2,
+            ),
     );
     if (coverPath == null) return placeholder;
     // 列表行优先用落盘缩略图（原图可能上千像素），并按实际显示尺寸 ×DPR 降解码，

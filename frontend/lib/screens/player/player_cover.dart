@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import '../../models/song.dart';
 import '../../providers/direct_source_manager.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/source_line_menu.dart';
 import '../../widgets/context_menu.dart';
 import '../../widgets/song_info_dialog.dart';
@@ -46,18 +47,20 @@ class CoverArt extends StatelessWidget {
               ? Image.file(
                   File(coverPath!),
                   fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => Icon(
-                    Icons.music_note,
+                  errorBuilder: (_, __, ___) => AppIcon(
+                    icon: AppIconData.musicNoteFilled,
                     size: size * 0.3,
                     color: cs.primary.withValues(alpha: 0.5),
+                    padding: size * 0.02,
                   ),
                 )
               : song.metaUnread
                   ? UnreadCoverPlaceholder(cs: cs, size: size)
-                  : Icon(
-                      Icons.music_note,
+                  : AppIcon(
+                      icon: AppIconData.musicNoteFilled,
                       size: size * 0.3,
                       color: cs.primary.withValues(alpha: 0.5),
+                      padding: size * 0.02,
                     ),
         ),
       ),
@@ -120,8 +123,8 @@ class Cover extends StatelessWidget {
                     child: SizedBox(
                       width: moreSize,
                       height: moreSize,
-                      child: Icon(
-                        Icons.more_horiz,
+                      child: AppIcon(
+                        icon: AppIconData.moreHoriz,
                         color: Colors.black87,
                         size: moreSize * 0.5,
                       ),

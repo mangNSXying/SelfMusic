@@ -10,6 +10,7 @@ import '../utils/motion.dart';
 import 'row_list.dart' show contentInsetLeft;
 import 'selection_badge.dart';
 import '../theme/app_spacing.dart';
+import 'app_icons.dart';
 
 /// 内容页共用方形卡片（改进 B6-U6）：封面恒为正方形 + 标题 + 副标题，
 /// 专辑 / 歌手 / 播放源 / 歌单卡片共用（列表行继续用 SongTile / ListTile）。
@@ -24,9 +25,13 @@ class SquareCard extends StatelessWidget {
   /// 回退 [subtitle] 纯文本。调用方保证两者文本内容一致。
   final InlineSpan? subtitleSpan;
 
-  /// 封面文件路径；为空时显示 [fallback]（优先）或 [fallbackIcon] 占位。
+  /// 封面文件路径；为空时显示 [fallback]（优先）或占位图标。
+  ///
+  /// [fallbackIcon] 非空时优先（兼容调用方自定义 Material 占位）；
+  /// 否则用 [fallbackAppIcon]（默认专辑）。
   final String? coverPath;
-  final IconData fallbackIcon;
+  final IconData? fallbackIcon;
+  final AppIconData? fallbackAppIcon;
 
   /// 自定义占位（播放源类型徽标等）；为空时退回 [fallbackIcon]。
   final Widget? fallback;
@@ -56,7 +61,8 @@ class SquareCard extends StatelessWidget {
     this.subtitle,
     this.subtitleSpan,
     this.coverPath,
-    this.fallbackIcon = Icons.album,
+    this.fallbackIcon,
+    this.fallbackAppIcon = AppIconData.albumFilled,
     this.fallback,
     required this.onTap,
     this.onLongPress,
@@ -77,6 +83,15 @@ class SquareCard extends StatelessWidget {
     final decodeWidth = _SquareCardMetrics.maybeOf(context)?.decodeWidth ??
         squareCardDecodeWidth(SquareCardGrid.maxItemWidth,
             MediaQuery.devicePixelRatioOf(context));
+    final fallbackColor = colorScheme.primary.withValues(alpha: 0.6);
+    final fallbackWidget = fallbackIcon != null
+        ? Icon(fallbackIcon, size: 48, color: fallbackColor)
+        : AppIcon(
+            icon: fallbackAppIcon ?? AppIconData.albumFilled,
+            size: 48,
+            color: fallbackColor,
+            padding: 4,
+          );
     return InkWell(
       borderRadius: BorderRadius.circular(kRadius12),
       onTap: () {
@@ -125,16 +140,8 @@ class SquareCard extends StatelessWidget {
                           // 换档位重解码时保留旧帧：不闪白。
                           gaplessPlayback: true,
                           errorBuilder: (_, __, ___) =>
-                              fallback ??
-                              Icon(fallbackIcon,
-                                  size: 48,
-                                  color: colorScheme.primary
-                                      .withValues(alpha: 0.6)))
-                      : fallback ??
-                          Icon(fallbackIcon,
-                              size: 48,
-                              color:
-                                  colorScheme.primary.withValues(alpha: 0.6)),
+                              fallback ?? fallbackWidget)
+                      : fallback ?? fallbackWidget,
                 ),
                 // 多选态隐藏角标菜单（避免误触），勾选框统一叠在左上角。
                 if (cornerAction != null && !selectionMode)

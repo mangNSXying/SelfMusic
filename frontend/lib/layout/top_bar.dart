@@ -8,6 +8,7 @@ import '../theme/app_metrics.dart';
 import '../utils/motion.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_surfaces.dart';
+import '../widgets/app_icons.dart';
 import '../widgets/collapsible_scroll.dart';
 import '../widgets/search_input.dart';
 import '../widgets/top_tab_bar.dart';
@@ -307,6 +308,7 @@ class _NavBarState extends State<_NavBar> with SingleTickerProviderStateMixin {
               TopTab(
                 label: s.label,
                 icon: s.icon,
+                appIcon: s.appIcon,
                 onTap: () {
                   Haptics.fire(HapticStrength.selection);
                   widget.nav.select(s);
@@ -356,9 +358,16 @@ class _SettingsTopBar extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (item != null) ...[
-                        Icon(item.icon,
+                        if (item.appIcon != null)
+                          AppIcon(
+                            icon: item.appIcon!,
                             size: kToolbarIconSize,
-                            color: theme.colorScheme.primary),
+                            color: theme.colorScheme.primary,
+                          )
+                        else
+                          Icon(item.icon,
+                              size: kToolbarIconSize,
+                              color: theme.colorScheme.primary),
                         const SizedBox(width: kSpace8),
                       ],
                       Text(item?.label ?? '设置',

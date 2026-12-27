@@ -16,6 +16,7 @@ import '../../shortcuts/shortcut_settings.dart';
 import '../../theme/theme_provider.dart';
 import '../../utils/format_bytes.dart';
 import '../../widgets/app_dialog_actions.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/row_action_button.dart';
@@ -90,22 +91,24 @@ class _BackupMigrationDialogState extends State<BackupMigrationDialog> {
                 runSpacing: kSpace8,
                 children: [
                   OutlinedButton.icon(
-                    icon: const Icon(Icons.file_download_outlined, size: 18),
+                    icon: const AppIcon(icon: AppIconData.download, size: 18),
                     label: const Text('导出设置'),
                     onPressed: _doExportSettings,
                   ),
                   OutlinedButton.icon(
-                    icon: const Icon(Icons.file_upload_outlined, size: 18),
+                    icon: const AppIcon(icon: AppIconData.upload, size: 18),
                     label: const Text('导入设置'),
                     onPressed: () => _pickAndImport(BackupKind.settings),
                   ),
                   OutlinedButton.icon(
-                    icon: const Icon(Icons.queue_music, size: 18),
+                    icon: const AppIcon(
+                        icon: AppIconData.queueMusicFilled, size: 18),
                     label: const Text('导出歌单'),
                     onPressed: _doExportPlaylists,
                   ),
                   OutlinedButton.icon(
-                    icon: const Icon(Icons.playlist_add, size: 18),
+                    icon: const AppIcon(
+                        icon: AppIconData.playlistAdd, size: 18),
                     label: const Text('导入歌单'),
                     onPressed: () => _pickAndImport(BackupKind.playlists),
                   ),
@@ -167,7 +170,7 @@ class _BackupMigrationDialogState extends State<BackupMigrationDialog> {
             onPressed: () => _confirmImport(f, name, kind),
           ),
           RowActionIconButton(
-            icon: Icons.delete_outline,
+            appIcon: AppIconData.delete,
             tooltip: '删除备份',
             onPressed: () => _doDelete(f),
           ),

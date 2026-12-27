@@ -16,7 +16,9 @@ import '../utils/collection_sort.dart';
 import '../utils/song_groups.dart';
 import '../utils/song_search.dart';
 import 'app_dialog_actions.dart';
+import 'app_icons.dart';
 import 'header_action_button.dart';
+import '../theme/app_metrics.dart';
 import 'list_selection.dart';
 import 'search_input.dart';
 import 'selection_bar.dart';
@@ -355,14 +357,18 @@ class _SongListState extends State<SongList> {
               if (_songs.isNotEmpty) ...[
                 HeaderActionButton(
                   primary: true,
-                  icon: const Icon(Icons.play_arrow),
+                  icon: const AppIcon(
+                    icon: AppIconData.play,
+                    size: kContentPlayIconSize,
+                    padding: kContentPlayIconPadding,
+                  ),
                   label: '播放',
                   onPressed: () => _playAll(replay: false),
                 ),
                 const SizedBox(width: kSpace8),
                 HeaderActionButton(
                   primary: false,
-                  icon: const Icon(Icons.replay),
+                  icon: const AppIcon(icon: AppIconData.replay),
                   label: '重播',
                   onPressed: () => _playAll(replay: true),
                 ),
@@ -467,7 +473,7 @@ class _SongListState extends State<SongList> {
                 play: () => _playGroup(context, selected),
               ),
               SelectionAction(
-                icon: Icons.playlist_remove,
+                appIcon: AppIconData.playlistRemove,
                 label: '从歌单移除',
                 onPressed: selected.isEmpty
                     ? null

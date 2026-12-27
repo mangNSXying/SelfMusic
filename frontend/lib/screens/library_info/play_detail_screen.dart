@@ -9,6 +9,7 @@ import '../../utils/format_bytes.dart';
 import '../../utils/play_progress.dart';
 import '../../utils/play_stats.dart';
 import '../../utils/zh_variant.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/search_input.dart';
 import '../../widgets/resizable_paginated_table.dart';
 import '../../widgets/table_columns.dart';
@@ -300,7 +301,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
           LibraryTogglePill(
             label: '仅看有播放',
             selected: _onlyWithPlay,
-            icon: Icons.play_circle_outline,
+            appIcon: AppIconData.playCircleOutline,
             onChanged: (v) => setState(() => _onlyWithPlay = v),
           ),
           LibraryTogglePill(

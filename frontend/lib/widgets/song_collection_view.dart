@@ -16,6 +16,7 @@ import '../utils/song_groups.dart';
 import '../utils/source_folders.dart';
 import '../utils/toggle_cycle.dart';
 import '../utils/zh_variant.dart';
+import 'app_icons.dart';
 import 'collection_filter_button.dart';
 import 'count_header.dart';
 import 'current_song_focus.dart';
@@ -33,6 +34,7 @@ import 'song_tile.dart';
 import 'sort_menu_button.dart';
 import 'table_columns.dart';
 import 'toolbar_icon_button.dart';
+import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 
 /// 文件夹模式下的导航方式：
@@ -1043,7 +1045,7 @@ class _SongCollectionViewState extends State<SongCollectionView> {
       contentPadding:
           EdgeInsets.only(left: 16 + _treeIndent(depth), right: kSpace16),
       leading: _selectableLeading(
-        _leadingIcon(Icons.folder, scheme),
+        _leadingIcon(AppIconData.folder, scheme),
         enabled: selectable,
         state: _checkState(selected, f.total),
         onTap: () => _toggleFolderSelection(f),
@@ -1067,7 +1069,9 @@ class _SongCollectionViewState extends State<SongCollectionView> {
         children: [
           if (!_sel.active)
             RowActionIconButton(
-              icon: Icons.play_arrow,
+              appIcon: AppIconData.play,
+              iconSize: kContentPlayIconSize,
+              iconPadding: kContentPlayIconPadding,
               tooltip: '播放该文件夹',
               onPressed: f.total == 0
                   ? null
@@ -1116,7 +1120,9 @@ class _SongCollectionViewState extends State<SongCollectionView> {
     return ListTile(
       leading: _selectableLeading(
         _leadingIcon(
-          widget.groupMode == SongGroupMode.album ? Icons.album : Icons.folder,
+          widget.groupMode == SongGroupMode.album
+              ? AppIconData.albumFilled
+              : AppIconData.folder,
           scheme,
         ),
         enabled: true,
@@ -1142,7 +1148,9 @@ class _SongCollectionViewState extends State<SongCollectionView> {
         children: [
           if (!_sel.active)
             RowActionIconButton(
-              icon: Icons.play_arrow,
+              appIcon: AppIconData.play,
+              iconSize: kContentPlayIconSize,
+              iconPadding: kContentPlayIconPadding,
               tooltip: '播放该分组',
               onPressed: () => widget.onPlayGroup(
                   [for (final i in g.songIndices) widget.songs[i]]),
@@ -1270,7 +1278,7 @@ class _SongCollectionViewState extends State<SongCollectionView> {
     );
   }
 
-  static Widget _leadingIcon(IconData icon, ColorScheme scheme) => Container(
+  static Widget _leadingIcon(AppIconData icon, ColorScheme scheme) => Container(
         width: 44,
         height: 44,
         decoration: ShapeDecoration(
@@ -1278,7 +1286,7 @@ class _SongCollectionViewState extends State<SongCollectionView> {
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(kRadius8)),
         ),
-        child: Icon(icon, color: scheme.primary, size: 24),
+        child: AppIcon(icon: icon, color: scheme.primary, size: 24),
       );
 }
 
@@ -1300,11 +1308,12 @@ class SongGroupButton extends StatelessWidget {
     final active = value != SongGroupMode.none;
     return ToolbarPopupMenuButton<SongGroupMode>(
       tooltip: '分类方式：${value.labelFor(folderLabel: folderLabel)}',
-      icon: switch (value) {
-        SongGroupMode.folder => Icons.folder_outlined,
-        SongGroupMode.album => Icons.album_outlined,
-        SongGroupMode.none => Icons.category_outlined,
+      appIcon: switch (value) {
+        SongGroupMode.folder => AppIconData.folder,
+        SongGroupMode.album => AppIconData.album,
+        SongGroupMode.none => null,
       },
+      icon: value == SongGroupMode.none ? Icons.category_outlined : null,
       color: active ? Theme.of(context).colorScheme.primary : null,
       onSelected: onChanged,
       itemBuilder: (_) => [

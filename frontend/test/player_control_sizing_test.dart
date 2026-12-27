@@ -15,6 +15,7 @@ import 'package:selfmusic/screens/player/player_layouts.dart';
 import 'package:selfmusic/screens/player/player_now_playing.dart';
 import 'package:selfmusic/screens/player/player_screen.dart';
 import 'package:selfmusic/theme/app_metrics.dart';
+import 'package:selfmusic/widgets/app_icons.dart';
 import 'package:selfmusic/widgets/app_volume_control.dart';
 import 'package:selfmusic/widgets/player_controls.dart';
 import 'package:selfmusic/widgets/pressable.dart';
@@ -174,10 +175,23 @@ void main() {
             reason: '工具行按钮命中区应统一为 $expected');
       }
 
-      // 图标也要同尺寸（音量是自绘 CustomPaint，一并纳入）。
+      // 图标也要同尺寸（统一矢量图标集，音量同为 AppIcon）。
       final iconSize = kPlayerSecondaryIconSize * scale;
-      expect(tester.getSize(find.byIcon(Icons.favorite_border)).width,
-          closeTo(iconSize, 0.01));
+      Finder appIcon(AppIconData icon) =>
+          find.byWidgetPredicate((w) => w is AppIcon && w.icon == icon);
+      final toolIcons =
+          find.descendant(of: row, matching: find.byType(AppIcon));
+      expect(toolIcons, findsNWidgets(5));
+      for (final icon in [
+        AppIconData.heart,
+        AppIconData.thumbDown,
+        AppIconData.playlistCheck,
+        AppIconData.download,
+        AppIconData.volume,
+      ]) {
+        expect(tester.getSize(appIcon(icon)).width, closeTo(iconSize, 0.01),
+            reason: '工具行 $icon 应为 $iconSize');
+      }
       expect(tester.getSize(find.byType(AppVolumeIcon)).width,
           closeTo(iconSize, 0.01));
 
@@ -328,7 +342,8 @@ void main() {
 
     expect(tester.takeException(), isNull);
     // 竖屏 scale = 1.6：命中区 76.8、图标 35.2，两者按固定比例同步放大。
-    final heart = tester.getSize(find.byIcon(Icons.favorite_border));
+    final heart = tester.getSize(find
+        .byWidgetPredicate((w) => w is AppIcon && w.icon == AppIconData.heart));
     expect(heart.width, closeTo(kPlayerSecondaryIconSize * 1.6, 0.01));
     expect(heart.width / (kPlayerSecondaryButtonSize * 1.6),
         closeTo(22 / 48, 0.001));
