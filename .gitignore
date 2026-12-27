@@ -17,6 +17,7 @@ spec/
 articals/
 .gradle/
 .commandcode/
+svg_icons/
 
 # 泛匹配
 # 注：曾用 *.md / *.txt / *test* 全局忽略，会静默吞掉 vendored 副本与

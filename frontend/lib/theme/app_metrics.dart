@@ -58,10 +58,11 @@ const double kRowActionIconSize = 20;
 
 /// 内容页可见播放按钮（头部「播放」按钮、分组/文件夹行播放图标）的统一规格。
 ///
-/// 实心三角视觉面积大于线框图标，统一用 18 并加 1.5 光学内边距收缩绘制区，
-/// 与相邻图标观感一致，且各页面播放按钮尺寸完全一致。
-const double kContentPlayIconSize = 18;
-const double kContentPlayIconPadding = 1.5;
+/// 自绘 [AppIconData.play] 自身已带 0.72 光学内边距（SVG 设计口径），
+/// 这里直接按 20 绘制即可与旧版 18 + 1.5 的视觉大小一致；保留 padding
+/// 常量方便调用点继续显式传参。
+const double kContentPlayIconSize = 20;
+const double kContentPlayIconPadding = 0;
 
 /// 列表行/设置行右侧文字按钮高度。
 const double kRowActionTextButtonHeight = 28;
@@ -100,8 +101,11 @@ const double kPlayerToolRowWidth =
     kPlayerSecondaryButtonSize * 5 + kPlayerToolGap * 4;
 
 /// 播放页主控制行里的切歌按钮：命中区与图标基准。
+///
+/// 自绘切歌键自身已带光学内边距（0.66），摆放时相对 play 圆再收小一档，
+/// 避免实心三角 + 竖条看起来比旧 Material 播控更大。
 const double kPlayerSkipButtonSize = 56;
-const double kPlayerSkipIconSize = 34;
+const double kPlayerSkipIconSize = 30;
 
 /// 播放页主控制行的播放/暂停键图标基准与内边距基准。
 const double kPlayerPrimaryButtonSize = 74;

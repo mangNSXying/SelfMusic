@@ -20,16 +20,20 @@ void main() {
     expect(huge.gap, 22);
   });
 
-  test('回退态正常保持 42，极窄才收紧到 34；封面始终 48', () {
+  test('回退态正常保持 42，极窄才收紧到 34；队列图标跟随切歌同尺寸，封面始终 48', () {
     final normal = compactTransportMetrics(390);
     expect(normal.play, 42);
     expect(normal.skipHit, 46);
     expect(normal.queueHit, 48);
+    expect(normal.queueIcon, normal.skipIcon);
+    expect(normal.skipIcon, 28);
 
     final tight = compactTransportMetrics(224);
     expect(tight.play, 34);
     expect(tight.skipHit, 30);
     expect(tight.queueHit, 30);
+    expect(tight.queueIcon, tight.skipIcon);
+    expect(tight.skipIcon, 20);
 
     expect(kMiniBarCoverSize, 48);
   });

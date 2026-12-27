@@ -9,6 +9,7 @@ import '../../models/song.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../theme/app_metrics.dart';
+import '../../widgets/app_icons.dart';
 import '../../widgets/lyrics_content_fab.dart';
 import '../../widgets/lyrics_view.dart';
 import '../../widgets/player_controls.dart';
@@ -395,9 +396,7 @@ class DesktopLandscapePlayer extends StatelessWidget {
                               horizontal: m.lyricsPadding,
                               vertical: 12 * m.uiScale),
                           child: LyricsView(
-                              player: player,
-                              scale: m.uiScale,
-                              align: 0.47),
+                              player: player, scale: m.uiScale, align: 0.47),
                         ),
                       ),
                     ),
@@ -615,7 +614,10 @@ class VerticalControls extends StatelessWidget {
             width: kPlayerSkipButtonSize,
             height: kPlayerSkipButtonSize,
             child: Center(
-              child: Icon(Icons.skip_previous, size: kPlayerSkipIconSize),
+              child: AppIcon(
+                icon: AppIconData.skipPrevious,
+                size: kPlayerSkipIconSize,
+              ),
             ),
           ),
         ),
@@ -630,7 +632,10 @@ class VerticalControls extends StatelessWidget {
             width: kPlayerSkipButtonSize,
             height: kPlayerSkipButtonSize,
             child: Center(
-              child: Icon(Icons.skip_next, size: kPlayerSkipIconSize),
+              child: AppIcon(
+                icon: AppIconData.skipNext,
+                size: kPlayerSkipIconSize,
+              ),
             ),
           ),
         ),

@@ -118,8 +118,7 @@ void main() {
     // 三列条总高 = 内容条高 + 悬浮卡片留白（左右各 kMiniCardMargin，
     // 上 kMiniCardMarginTop、下 kMiniCardMargin）。卡片必须与边缘脱开，
     // 四角才不会被裁掉。
-    expect(
-        tester.getSize(find.byType(MiniPlayerBar)).height,
+    expect(tester.getSize(find.byType(MiniPlayerBar)).height,
         kMiniPlayerBarHeight + kMiniCardMargin + kMiniCardMarginTop);
     // 右列三枚工具同尺寸、同图标、同间距（队列保留自己的上滑手势）。
     final modeButton = find.descendant(
@@ -232,7 +231,25 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.byType(PlayPauseButton), findsOneWidget);
-    expect(find.byIcon(Icons.skip_previous), findsOneWidget);
+    final bar = find.byType(MiniPlayerBar);
+    final prev = find.descendant(
+      of: bar,
+      matching: find.byWidgetPredicate(
+          (w) => w is AppIcon && w.icon == AppIconData.skipPrevious),
+    );
+    expect(prev, findsOneWidget);
+    final queueIcon = find.descendant(
+      of: bar,
+      matching: find.byWidgetPredicate((w) =>
+          w is AppIcon &&
+          (w.icon == AppIconData.queueMusic ||
+              w.icon == AppIconData.queueMusicFilled)),
+    );
+    expect(queueIcon, findsOneWidget);
+    final queueWidget = tester.widget<AppIcon>(queueIcon);
+    expect(queueWidget.size, 20);
+    expect(queueWidget.padding, closeTo(20 * 0.02, 1e-9));
+    expect(tester.getSize(prev), const Size(20, 20));
   });
 }
 
