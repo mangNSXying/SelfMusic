@@ -34,6 +34,7 @@ import '../services/traffic_stats.dart';
 import '../utils/duration_format.dart';
 import '../utils/enum_parse.dart';
 import '../utils/log_throttle.dart';
+import '../utils/lyric_position_stream.dart';
 import '../utils/lrc_parser.dart';
 import '../utils/song_key.dart';
 import '../utils/cover_thumb.dart';
@@ -1127,6 +1128,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 暂停/停止：结清当前挂钟窗口（positionStream 停止跳动，不再有 tick）。
       if (!st.playing) {
         _disarmStallWatchdog();
+        _lyricPositionStream?.cancelBoundary();
         unawaited(_playSecStop());
         // 鸿蒙焦点抢占的最终断点：正常用户暂停由 toggle/notifier 自己落，
         // 这里只收口焦点路径，避免在 _play 换曲时的“先 pause 再 load”
@@ -1140,7 +1142,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       } else {
         _armStallWatchdog();
         // 先静音再按播放不会产生音量变化事件：每次真正起播补判一次。
-        if (playingChanged) _playbackGuard?.onPlaybackStarted();
+        if (playingChanged) {
+          _playbackGuard?.onPlaybackStarted();
+          // 恢复播放后按当前进度重排下一句的主动补发定时器。
+          _lyricPositionStream?.refreshBoundary();
+        }
       }
       if (playingChanged && !_disposed) {
         // Android just_audio 因音频焦点自动 pause 时 playing 会变，但此前
@@ -4590,15 +4596,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// UI 高频位置流缓存（按播放器实例失效）。
   ///
-  /// just_audio 默认 `positionStream` 的周期 = 时长/800，夹在 16~200ms；
-  /// 4 分钟歌曲就是 200ms（5Hz），Android ExoPlayer 的 playbackEvent 又
-  /// 不附带高频位置事件，导致歌词页逐字/进度条/悬浮歌词目标进度全部发顿。
-  /// Windows(mpv)/鸿蒙(AVPlayer) 后端自身事件更密，所以只有 Android 明显。
+  /// 各端统一成 16ms（约 60Hz）采样：just_audio 默认 `positionStream` 的周期 =
+  /// 时长/800，夹在 16~200ms（4 分钟歌曲 5Hz），鸿蒙 AVPlayer 的 timeUpdate
+  /// 也有 100ms 粒度，都会让歌词逐字/进度条/悬浮歌词发顿。`just_audio.position`
+  /// 本身会在原生事件之间按墙钟外推，因此其它端也能用高频定时器平滑跟上。
   AudioPlayer? _uiPositionPlayer;
   Stream<Duration>? _uiPositionStreamCache;
 
   Stream<Duration> _uiPositionStream(AudioPlayer p) {
-    if (!Platform.isAndroid) return p.positionStream;
     if (!identical(_uiPositionPlayer, p)) {
       _uiPositionPlayer = p;
       _uiPositionStreamCache = p.createPositionStream(
@@ -4610,26 +4615,51 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     return _uiPositionStreamCache!;
   }
 
-  /// 供进度条等纯 UI 使用的高频位置流（Android 约 60Hz，其它端沿用原流）。
+  /// 供进度条等纯 UI 使用的高频位置流（全平台约 60Hz）。
   Stream<Duration> get positionTickerStream => _uiPositionStream(player);
 
+  /// 歌词口径位置换算：直播转码态叠加服务端偏移（歌词按绝对时间轴对齐）。
+  Duration _lyricAdjustedPosition(Duration raw) {
+    final s = _transcodeStartSec;
+    return (_liveTranscode && s > 0)
+        ? raw + Duration(milliseconds: _transcodeOffsetMs)
+        : raw;
+  }
+
+  /// 歌词位置流枢纽（首次访问时创建）。
+  LyricPositionStream? _lyricPositionStream;
+
   /// 歌词页位置流（生产走 [player]，懒构造不额外建播放器）。
-  /// 直播转码态叠加服务端偏移（歌词按绝对时间轴对齐）。
+  ///
+  /// 播放页歌词与桌面悬浮歌词共享同一条广播流；除 16ms 高频位置采样外，
+  /// 临近下一句起点时由 [LyricBoundaryTicker] 到点主动补发一次位置事件，
+  /// 换句不必等下一个采样周期。
   Stream<Duration> get lyricPositionStream {
-    final base = lyricsPositionOverride ?? _uiPositionStream(player);
-    return base.map((p) {
-      final s = _transcodeStartSec;
-      final out = (_liveTranscode && s > 0)
-          ? p + Duration(milliseconds: _transcodeOffsetMs)
-          : p;
-      _lastLyricPos = out;
-      return out;
-    });
+    final hub = _lyricPositionStream ??= LyricPositionStream(
+      sourceFactory: () => _lyricsPositionOverride ?? _uiPositionStream(player),
+      convert: _lyricAdjustedPosition,
+      linesOf: () => _lyricLines,
+      positionOf: () =>
+          _lyricAdjustedPosition(_player?.position ?? Duration.zero),
+      isPlaying: () =>
+          !_disposed && !_shuttingDown && (_player?.playing ?? false),
+      activeTicksEnabled: () => _lyricsPositionOverride == null,
+      onTick: (pos) => _lastLyricPos = pos,
+    );
+    return hub.stream;
   }
 
   /// 歌词页位置流覆盖（仅测试：避免 widget 测试构造真实 AudioPlayer）。
+  Stream<Duration>? _lyricsPositionOverride;
+
   @visibleForTesting
-  Stream<Duration>? lyricsPositionOverride;
+  Stream<Duration>? get lyricsPositionOverride => _lyricsPositionOverride;
+
+  @visibleForTesting
+  set lyricsPositionOverride(Stream<Duration>? value) {
+    _lyricsPositionOverride = value;
+    _lyricPositionStream?.bind();
+  }
 
   /// 歌词口径的当前位置（含直播转码偏移）。
   ///
@@ -4696,6 +4726,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _rescanLyricContentFlags();
     }
     _lyricsLoading = true;
+    if (!sameSong) _lyricPositionStream?.cancelBoundary();
     notifyListeners();
 
     String? content = idx?.lyricsOf(s.sourceKey, s.sourceRef);
@@ -4744,6 +4775,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     _lyricsLoading = false;
     _rescanLyricContentFlags();
+    _lyricPositionStream?.refreshBoundary();
     notifyListeners();
     // 歌词晚到/在线回填/时间轴平移后补推系统媒体：鸿蒙播控卡与桌面歌词
     // 读取 metadata.lyric，不重推会停留在空歌词或旧歌词。
@@ -4760,6 +4792,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (identical(merged, _lyricLines)) return;
     _lyricLines = merged;
     _rescanLyricContentFlags();
+    _lyricPositionStream?.refreshBoundary();
     notifyListeners();
   }
 
@@ -4772,6 +4805,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final merged = mergeEnhancedLrc(_lyricLines, enhanced);
     if (identical(merged, _lyricLines)) return;
     _lyricLines = merged;
+    _lyricPositionStream?.refreshBoundary();
     notifyListeners();
   }
 
@@ -6028,6 +6062,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         'playing=${_player?.playing ?? false} '
         'state=${_player?.processingState.name ?? '-'} '
         'deferred=$_hasDeferredRestore live=$_liveTranscode');
+    // seek 改变了换句位置：丢掉按旧进度排好的主动补发定时器，等新位置事件重排。
+    _lyricPositionStream?.cancelBoundary();
     // 等待态（无缓存挂起）：只用目标位置更新等待进度，等探针/用户播放时从那续播。
     final wait = _waiting;
     if (wait != null && !wait.cachePlaying) {
@@ -8265,6 +8301,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 退出软件前清理：保存断点、停止并释放播放器（确保 mpv 等外部子进程退出）。
   Future<void> shutdown() async {
     _shuttingDown = true;
+    _lyricPositionStream?.cancelBoundary();
     ++_playToken;
     // 中止在途恢复：否则 _verify/_probe 的轮询会在退出后继续跑。
     _recovery.abort();
@@ -8339,6 +8376,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _bootGateTimer = null;
     _playbackGuard?.dispose();
     _playbackGuard = null;
+    _lyricPositionStream?.dispose();
+    _lyricPositionStream = null;
     unawaited(_disposeEqualizer());
     equalizerCapabilities.dispose();
     // 退出前把最后一段播放时长结清（与 _saveState 同样不等待）。
