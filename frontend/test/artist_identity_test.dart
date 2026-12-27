@@ -135,6 +135,14 @@ void main() {
     expect(artistCollabParts('ABBA'), ['ABBA']);
     expect(artistCollabParts('defeat'), ['defeat']);
     expect(artistCollabParts('Bread & Butter Shop'), ['Bread', 'Butter Shop']);
+    // 斜杠合作歌手拆分（半角/全角）；真实斜杠名保留不拆。
+    expect(artistCollabParts('Dizzee Rascal/Armand Van Helden'),
+        ['Dizzee Rascal', 'Armand Van Helden']);
+    expect(artistCollabParts('周杰伦／梁心颐'), ['周杰伦', '梁心颐']);
+    expect(artistCollabParts('AC/DC'), ['AC/DC']);
+    expect(artistCollabParts('AC/DC & Foo'), ['AC/DC', 'Foo']);
+    expect(artistCollabParts('22/7'), ['22/7']);
+    expect(artistCollabParts(' / A / '), ['A']);
   });
 
   test('身份键：剥括号后逐段原样定键（CV 不再特殊解析）', () {
@@ -168,6 +176,12 @@ void main() {
     expect(artistCollabCanonicals('A & A'), [('A', 'A')]);
     // 非合作串：单个身份、显示名=原串。
     expect(artistCollabCanonicals('ABBA'), [('ABBA', 'ABBA')]);
+    // 斜杠合作串拆成两个独立身份；保留名单仍为单个身份。
+    expect(artistCollabCanonicals('Dizzee Rascal/Armand Van Helden'), [
+      ('Dizzee Rascal', 'Dizzee Rascal'),
+      ('Armand Van Helden', 'Armand Van Helden')
+    ]);
+    expect(artistCollabCanonicals('AC/DC'), [('AC/DC', 'AC/DC')]);
   });
 
   // ---------- 歌手页点击分流：Artist.resolveState ----------

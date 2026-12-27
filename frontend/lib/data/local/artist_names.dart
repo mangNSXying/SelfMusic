@@ -17,14 +17,40 @@ String artistCanonicalKey(String raw) => raw;
 String stripParens(String raw) =>
     raw.replaceAll(RegExp(r'[\(（][^()（）]*[\)）]'), '').trim();
 
-/// 合作串拆分：识别括号外分隔符 `&`/`＆`、`feat.`/`feat`（词边界，defeat 不误拆）
-/// 与多艺术家分隔符 `,`（含全角 `，`）、`、`（U+3001）、`・`（U+30FB）/`･`（U+FF65）。
+/// 含 `/` 的真实歌手名保留名单（小写整串匹配）：这些名字里的斜杠不是合作分隔符。
+/// 其余含 `/` 的串按合作歌手拆分（`Dizzee Rascal/Armand Van Helden` 等）。
+const _slashNameKeep = <String>{
+  'ac/dc',
+  '22/7',
+  'm/a/r/r/s',
+};
+
+/// 合作串拆分：识别括号外分隔符 `&`/`＆`、`feat.`/`feat`（词边界，defeat 不误拆）、
+/// 多艺术家分隔符 `,`（含全角 `，`）、`、`（U+3001）、`・`（U+30FB）/`･`（U+FF65）
+/// 与 `/`（含全角 `／`；[_slashNameKeep] 中的真实歌手名除外）。
 /// 返回原串子串（trim，保留原字符——不做归一化），空段丢弃；
 /// 无分隔符或只剥出空串时返回 [raw] 原样（非合作歌行为不变）。
 List<String> artistCollabParts(String raw) {
   final out = <String>[];
   final n = raw.length;
   final lower = raw.toLowerCase();
+  final keepSpans = <(int, int)>[];
+  for (final keep in _slashNameKeep) {
+    var from = 0;
+    while (true) {
+      final at = lower.indexOf(keep, from);
+      if (at < 0) break;
+      keepSpans.add((at, at + keep.length));
+      from = at + keep.length;
+    }
+  }
+  bool inKeepSpan(int idx) {
+    for (final (s, e) in keepSpans) {
+      if (idx >= s && idx < e) return true;
+    }
+    return false;
+  }
+
   var start = 0;
   var i = 0;
   var sawSep = false;
@@ -44,13 +70,22 @@ List<String> artistCollabParts(String raw) {
 
   while (i < n) {
     final c = lower.codeUnitAt(i);
+    if ((c == 0x2F || // /
+            c == 0xFF0F) && // ／
+        !inKeepSpan(i)) {
+      cut(i);
+      start = i + 1;
+      i += 1;
+      sawSep = true;
+      continue;
+    }
     if (c == 0x26 || // &
-        c == 0xFF06 || // ＆
-        c == 0x2C || // ,
-        c == 0xFF0C || // ，
-        c == 0x3001 || // 、
-        c == 0x30FB || // ・
-        c == 0xFF65 // ･
+            c == 0xFF06 || // ＆
+            c == 0x2C || // ,
+            c == 0xFF0C || // ，
+            c == 0x3001 || // 、
+            c == 0x30FB || // ・
+            c == 0xFF65 // ･
         ) {
       cut(i);
       start = i + 1;
@@ -64,7 +99,8 @@ List<String> artistCollabParts(String raw) {
       var end = i + 4;
       if (end < n && lower.codeUnitAt(end) == 0x2E) {
         end += 1;
-      } else if (end < n && !ws(lower.codeUnitAt(end)) &&
+      } else if (end < n &&
+          !ws(lower.codeUnitAt(end)) &&
           lower.codeUnitAt(end) != 0x29) {
         i += 1;
         continue;
