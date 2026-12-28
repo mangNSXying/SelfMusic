@@ -622,7 +622,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
 
-    // 转码开时：变体缓存是本地的；没有变体则 _loadOnce 会先试后端 HTTP，
+    // 转码开时：变体缓存是本地的；没有变体则 _loadRouteCandidatesOnce 会先试后端 HTTP，
     // 失败也只会走到 preloadOnly 的安全中止，不会回落 Dart 字节流。
     if (!await _transcodeUsableFor(src)) return false;
     try {
@@ -1624,24 +1624,51 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   // ---------- 失败处置：探测分诊 → 重连 / 换线 / 缓存 / 等待 / 跳歌 ----------
 
-  /// 候选线路：优先用 main 注入的 lineCandidates（auto: 主→备，锁定: 该路），
-  /// 缺失时回落到当前源单线路。
-  List<(MusicSource, int)> _candidateLines(Song s) {
+  /// 线路候选单一入口：优先用 main 注入的 lineCandidates（auto: 主→备，
+  /// 锁定: 该路），缺失时回落到给定源/当前源单线路。
+  /// [applyPreferredLine] 仅实际装载时消费一次故障恢复选出的优先线路，
+  /// 诊断探测不改写该状态。
+  List<(MusicSource, int)> _resolveLineCandidates(
+    Song s, {
+    MusicSource? fallbackSource,
+    int fallbackLine = 0,
+    bool applyPreferredLine = false,
+  }) {
     List<(MusicSource, int)> cands;
     try {
       cands = _candidates?.call(s.sourceKey) ?? const [];
     } catch (_) {
       cands = const [];
     }
-    if (cands.isNotEmpty) return cands;
-    final src = _curSource;
-    if (src != null) return [(src, _curLine)];
-    return const [];
+    if (cands.isEmpty) {
+      final src = fallbackSource ?? _curSource;
+      if (src != null) {
+        return [(src, fallbackSource != null ? fallbackLine : _curLine)];
+      }
+      return const [];
+    }
+    if (applyPreferredLine) {
+      // 探测选出的可达线路优先（避免重开时又先撞一遍已确认不可达的线路）。
+      final prefLine = _preferredLine;
+      _preferredLine = null;
+      if (prefLine != null) {
+        final idx = cands.indexWhere((c) => c.$2 == prefLine);
+        if (idx > 0) {
+          final chosen = cands.removeAt(idx);
+          cands.insert(0, chosen);
+        }
+      }
+    }
+    return cands;
   }
 
   /// 并行探测全部候选线路，结果按候选优先级排序（auto 下主源在前）。
   Future<List<LineProbeResult>> _diagnoseLines(Song s) {
-    final cands = _candidateLines(s);
+    final cands = _resolveLineCandidates(
+      s,
+      fallbackSource: _curSource,
+      fallbackLine: _curLine,
+    );
     if (cands.isEmpty) return Future.value(const []);
     return probeCandidates(cands, s, timeout: netProbeTimeout);
   }
@@ -1773,7 +1800,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _announceAfterRecovery(Song s) {
     final src = _curSource;
     if (src == null) return;
-    final cands = _candidateLines(s);
+    final cands = _resolveLineCandidates(
+      s,
+      fallbackSource: src,
+      fallbackLine: _curLine,
+    );
     final auto = cands.length > 1;
     _announceLineChange(s, (
       source: src,
@@ -1964,7 +1995,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 网络不可用时切到本地缓存兜底播放（降级态）。
   ///
   /// 成功返回 true。缓存态不启动周期探测：按约定「下次装载再切回」——
-  /// 播放期间不中途打断，下次装载时先探一次网络再决定（见 [_loadOnce]）。
+  /// 播放期间不中途打断，下次装载时先探一次网络再决定（见 [_loadRouteCandidatesOnce]）。
   Future<bool> _tryEnterCacheFallback(Song s, Duration at,
       {String? reason}) async {
     if (_shuttingDown || _disposed) return false;
@@ -2218,11 +2249,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_verifiedPos > Duration.zero) return _verifiedPos;
     if (_lastKnownPos > Duration.zero) return _lastKnownPos;
     if (p != null && p.position > Duration.zero) {
-      var pos = p.position;
-      if (_liveTranscode && _transcodeStartSec > 0) {
-        pos += Duration(milliseconds: _transcodeOffsetMs);
-      }
-      return pos;
+      return absolutePositionForStream(
+        p.position,
+        liveTranscode: _liveTranscode,
+        transcodeStartSec: _transcodeStartSec,
+      );
     }
     return Duration.zero;
   }
@@ -2385,10 +2416,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 把会话原生位置换算成对外绝对位置（直播转码叠加 start_sec）。
   Duration _sessionAbsolute(_PlaybackSession s, Duration raw) {
-    if (s.liveTranscode && s.transcodeStartSec > 0) {
-      return raw + Duration(milliseconds: (s.transcodeStartSec * 1000).round());
-    }
-    return raw;
+    return absolutePositionForStream(
+      raw,
+      liveTranscode: s.liveTranscode,
+      transcodeStartSec: s.transcodeStartSec,
+    );
   }
 
   Duration _activeNativeAbsolute() {
@@ -2515,10 +2547,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (_fadingPause || _handoverSwitching || _loadingToken != null) return;
+    final guard = _PlaybackAsyncGuard(
+      playToken: _playToken,
+      handoverOpId: _handoverOpId,
+      activeGeneration: s.generation,
+      standbyGeneration: _standbySession?.generation,
+      standbyIdentity: _standbySession,
+      songKey: _current == null ? null : _positionKeyOf(_current!),
+    );
     _networkWatchInFlight = true;
     try {
       final snap = await NetworkInfo.snapshot(bypassCache: true);
-      if (_shuttingDown || _disposed || !identical(_activeSession, s)) return;
+      if (!guard.isCurrent(this)) return;
       final base = _loadedNetworkFingerprint ?? s.networkFingerprint;
       if (base == null) {
         _loadedNetworkFingerprint = snap.fingerprint;
@@ -2654,19 +2694,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _cancelStandbyOnly('noBoundary');
       return;
     }
-    final route = await _planTargetRoute(cur, src);
-    if (_shuttingDown || _disposed) return;
-    if (!identical(_activeSession, s) ||
-        _current == null ||
-        _positionKeyOf(_current!) != _positionKeyOf(cur) ||
-        _loadingToken != null ||
-        // 规划 await 期间用户可能已暂停/seek/取消保护：不得再创建备用会话。
-        (!_bufferProtected && _standbySession == null) ||
-        _fadingPause ||
-        !p.playing ||
-        !identical(s, _activeSession)) {
-      return;
-    }
+    final guard = _PlaybackAsyncGuard(
+      playToken: _playToken,
+      handoverOpId: _handoverOpId,
+      activeGeneration: s.generation,
+      standbyGeneration: _standbySession?.generation,
+      standbyIdentity: _standbySession,
+      songKey: _positionKeyOf(cur),
+    );
+    final route = await _planStandbyRoute(cur, src, startPosition: boundary);
+    if (!guard.isCurrent(this)) return;
+    if (!_bufferProtected && _standbySession == null) return;
+    if (_fadingPause || _loadingToken != null || !p.playing) return;
     if (route == null) {
       _cancelStandbyOnly('unsupportedRoute');
       return;
@@ -2703,9 +2742,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     standby.targetFingerprint = targetFp;
     standby.networkFingerprint = targetFp;
     standby.liveTranscode = route.kind == _PlaybackRouteKind.transcode;
-    standby.transcodeStartSec = route.kind == _PlaybackRouteKind.transcode
-        ? boundary.inMilliseconds / 1000.0
-        : 0;
+    standby.transcodeStartSec =
+        route.kind == _PlaybackRouteKind.transcode ? route.startSec : 0;
     _standbySession = standby;
     _setupPlayerStreams(standby);
     // 预热期保持静音，避免任何平台差异导致备用会话漏音。
@@ -2714,59 +2752,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugPrint('[play] 启动备用会话预热 route=${route.kind.name} '
         'S=${boundary.inMilliseconds}ms trigger=$trigger');
     unawaited(_prepareStandbySession(standby));
-  }
-
-  Future<_PlaybackRoute?> _planTargetRoute(Song song, MusicSource src) async {
-    if (src.kind == SourceKind.local) return null;
-    final settings = _appSettings;
-    final api = _transcodeApi;
-    var transcodeOn = false;
-    if (settings != null && api != null) {
-      try {
-        transcodeOn = shouldUseTranscode(
-          enabled: await settings.resolveTranscodeEnabled(),
-          apiBaseUrl: (api.baseUrl as String?) ?? '',
-          src: src,
-        );
-      } catch (_) {
-        transcodeOn = false;
-      }
-    }
-    // 与 _loadOnce 一致：用户缓存无条件优先；其次匹配当前设置转码变体缓存。
-    try {
-      final cached = await src.userCachedFilePath(song);
-      if (cached != null) return _PlaybackRoute.cached(cached);
-    } catch (_) {}
-    if (transcodeOn) {
-      try {
-        final variant = await _resolveTranscodeCache?.call(src, song);
-        if (variant != null) {
-          try {
-            if (await File(variant).exists()) {
-              return _PlaybackRoute.cached(variant);
-            }
-          } catch (_) {
-            return _PlaybackRoute.cached(variant);
-          }
-        }
-      } catch (_) {}
-      final origin = src.proxyOrigin(song);
-      if (origin != null) {
-        final q = settings!.transcodeQuality;
-        return _PlaybackRoute.transcode(
-          origin,
-          bitrate: q.bitrate,
-          format: q.codec,
-          loudnorm: settings.transcodeLoudnorm,
-          startSec: 0,
-        );
-      }
-    }
-    final direct = src.directStream(song);
-    if (direct != null) {
-      return _PlaybackRoute.direct(direct.url, headers: direct.headers);
-    }
-    return null;
   }
 
   Future<void> _prepareStandbySession(_PlaybackSession session) async {
@@ -2778,78 +2763,35 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _onStandbyError(session, StateError('备用会话缺少目标路由'));
       return;
     }
+    final guard = _PlaybackAsyncGuard(
+      playToken: _playToken,
+      handoverOpId: _handoverOpId,
+      activeGeneration: _activeSession?.generation,
+      standbyGeneration: session.generation,
+      standbyIdentity: session,
+      songKey: _positionKeyOf(song),
+    );
+    bool alive() => guard.isCurrent(this);
     try {
       final tag = mediaItemOf(song, title: displayTitle(song));
-      switch (route.kind) {
-        case _PlaybackRouteKind.cached:
-          final path = route.cachePath!;
-          final load = p.setFilePath(path, tag: tag);
-          try {
-            await load.timeout(_loadUrlTimeout);
-          } on TimeoutException {
-            load.ignore();
-            rethrow;
-          }
-          if (!_bufferSessionAlive(session)) return;
-          if (session.boundaryAt > Duration.zero) {
-            await p.seek(session.boundaryAt);
-          }
-          session.targetRelativeStart = session.boundaryAt;
-        case _PlaybackRouteKind.direct:
-          final load = p.setUrl(route.url!, headers: route.headers, tag: tag);
-          try {
-            await load.timeout(_loadUrlTimeout);
-          } on TimeoutException {
-            load.ignore();
-            rethrow;
-          }
-          if (!_bufferSessionAlive(session)) return;
-          if (session.boundaryAt > Duration.zero) {
-            await p.seek(session.boundaryAt);
-          }
-          session.targetRelativeStart = session.boundaryAt;
-        case _PlaybackRouteKind.transcode:
-          final api = _transcodeApi;
-          final settings = _appSettings;
-          if (api == null || settings == null) {
-            throw StateError('转码 API/设置不可用');
-          }
-          final startSec = session.boundaryAt.inMilliseconds / 1000.0;
-          final turl = api.transcodeStreamUrl(
-            route.identity,
-            route.bitrate,
-            format: route.format,
-            loudnorm: route.loudnorm,
-            startSec: startSec,
-          ) as String?;
-          if (turl == null) throw StateError('无法构造转码 URL');
-          final headers = <String, String>{};
-          try {
-            final token = await api.getAccessToken() as String?;
-            if (token != null && token.isNotEmpty) {
-              headers['Authorization'] = 'Bearer $token';
-            }
-          } catch (_) {}
-          if (!_bufferSessionAlive(session)) return;
-          headers.addAll(await src.proxyAuthHeaders(song));
-          if (!_bufferSessionAlive(session)) return;
-          session.targetRelativeStart = Duration.zero;
-          debugPrint('[play] 备用转码预热 start_sec=$startSec: $turl');
-          final load = p.setUrl(turl, headers: headers, tag: tag);
-          try {
-            await load.timeout(_loadUrlTimeout);
-          } on TimeoutException {
-            load.ignore();
-            rethrow;
-          }
-        case _PlaybackRouteKind.unknown:
-          throw StateError('未知目标路由');
-      }
-      if (!_bufferSessionAlive(session)) return;
+      final isTranscode = route.kind == _PlaybackRouteKind.transcode;
+      await _applyPlaybackRoute(
+        p,
+        route,
+        song: song,
+        src: src,
+        tag: tag,
+        alive: alive,
+        recordTraffic: false,
+        seekTo: isTranscode ? null : session.boundaryAt,
+      );
+      if (!alive()) return;
+      session.targetRelativeStart =
+          isTranscode ? Duration.zero : session.boundaryAt;
       session.prepared = true;
       _maybeMarkStandbyReady(session);
     } catch (e) {
-      if (!_bufferSessionAlive(session)) return;
+      if (!alive()) return;
       _onStandbyError(session, e);
     }
   }
@@ -3129,14 +3071,16 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _runHandoverSwitch(
       _PlaybackSession old, _PlaybackSession standby, int opId) async {
+    final switchGuard = _PlaybackAsyncGuard(
+      playToken: _playToken,
+      handoverOpId: opId,
+      activeGeneration: old.generation,
+      standbyGeneration: standby.generation,
+      standbyIdentity: standby,
+      songKey: _current == null ? null : _positionKeyOf(_current!),
+    );
     bool valid() =>
-        !_disposed &&
-        !_shuttingDown &&
-        opId == _handoverOpId &&
-        identical(_activeSession, old) &&
-        identical(_standbySession, standby) &&
-        !standby.disposed &&
-        !old.disposed;
+        switchGuard.isCurrent(this) && !standby.disposed && !old.disposed;
     try {
       final faded = await _fadePlayerVolume(
         old.player,
@@ -3211,18 +3155,21 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           allowSkip: !_startedManual,
         ));
       }));
+      final activeGuard = _PlaybackAsyncGuard(
+        playToken: _playToken,
+        handoverOpId: opId,
+        activeGeneration: standby.generation,
+        standbyGeneration: null,
+        standbyIdentity: null,
+        songKey: _current == null ? null : _positionKeyOf(_current!),
+      );
       _handoverFadeInActive = true;
       unawaited(_fadePlayerVolume(
         standby.player,
         to: _baseVolume,
         targetValue: () => _baseVolume,
         duration: handoverFadeDuration,
-        valid: () =>
-            !_disposed &&
-            !_shuttingDown &&
-            opId == _handoverOpId &&
-            !_fadingPause &&
-            identical(_activeSession, standby),
+        valid: () => activeGuard.isCurrent(this) && !_fadingPause,
       ).whenComplete(() {
         if (opId == _handoverOpId && identical(_activeSession, standby)) {
           _handoverFadeInActive = false;
@@ -3567,7 +3514,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 退出中：不再重试/恢复（避免与 dispose 竞争）。
   bool _shuttingDown = false;
 
-  /// 装载动作（测试注入；生产恒走 [_loadOnce]）。
+  /// 装载动作（测试注入；生产恒走 [_loadRouteCandidatesOnce]）。
   @visibleForTesting
   Future<void> Function(Song s, MusicSource src)? loadOverride;
 
@@ -3770,7 +3717,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// - 保位置/保播放态：暂停态重载后仍暂停，播放态重载后从原位置继续；
   /// - 不碰队列/深层历史/睡眠定时/权重手动标记（与 [_play] 全量起播不同，
   ///   这里只换音频源，不视为一次新的播放）；
-  /// - 用户缓存（手动/收藏自动缓存）恒播本地原文件（缓存优先，见 [_loadOnce]），
+  /// - 用户缓存（手动/收藏自动缓存）恒播本地原文件（缓存优先，见 [_loadRouteCandidatesOnce]），
   ///   链路/转码变化对它无影响，直接返回 false 跳过重载，避免无谓打断；
   /// - 无当前曲或播放器未建时返回 false。
   ///
@@ -3815,7 +3762,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           TrafficContext.root('routeChange',
               songKey: cur.uid, trigger: TrafficTrigger.user);
       final r = await route.run(() => _playDirectTracked(cur, fresh,
-          alive: alive, token: token, startSec: pos.inMilliseconds / 1000.0));
+          alive: alive, token: token, startAt: pos));
       if (!alive()) return false;
       _curSource = r.source;
       _curLine = r.line;
@@ -4551,10 +4498,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (pending != null) return pending;
     final base = player.position;
     // 直播转码流：播放器位置从流起点（偏移处）计，展示需叠加服务端 start_sec。
-    if (_liveTranscode && _transcodeStartSec > 0) {
-      return base + Duration(milliseconds: _transcodeOffsetMs);
-    }
-    return base;
+    return absolutePositionForStream(
+      base,
+      liveTranscode: _liveTranscode,
+      transcodeStartSec: _transcodeStartSec,
+    );
   }
 
   /// 展示用总时长：播放器未装载出真实时长时，回退到当前歌曲元数据时长
@@ -5146,7 +5094,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // aborted，白白耗尽一次预算。
     if (!fromRecovery) _recovery.abort();
     if (_waiting != null) _clearWaiting();
-    // 新起播/切歌：先停旧 MediaProxy session；消息有序，_loadOnce 里的 start
+    // 新起播/切歌：先停旧 MediaProxy session；消息有序，_loadRouteCandidatesOnce 里的 start
     // 会排在 stop 之后。失败回退路径不会误用旧 session。
     if (_mediaProxyClient != null) unawaited(_mediaProxyClient!.stop());
     if (startAt == null) _clearRestorePosition();
@@ -5198,7 +5146,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _curSource = src;
       _curLine = 0;
       // 新曲装载前复位直播转码态（旧曲的偏移不得漏到新曲的位置展示里；
-      // 实际链路由 _loadOnce 各成功分支重记）。
+      // 实际链路由 _loadRouteCandidatesOnce 各成功分支重记）。
       _liveTranscode = false;
       _transcodeStartSec = 0;
       final activeAtLoad = _activeSession;
@@ -5254,7 +5202,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final r = await _playDirectTracked(cur, src,
           alive: alive,
           token: token,
-          startSec: (startAt?.inMilliseconds ?? 0) / 1000.0,
+          startAt: startAt ?? Duration.zero,
           preloadOnly: preloadOnly);
       if (!alive()) return false; // 已被更新的切歌接管
       // Failover 成功：后续缓存/补读/歌词/预热一律走实际线路。
@@ -5463,12 +5411,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<LineLoadResult> _playDirectTracked(Song s, MusicSource src,
       {required bool Function() alive,
       required int token,
-      double startSec = 0,
+      Duration startAt = Duration.zero,
       bool preloadOnly = false}) async {
     _loadingToken = token;
     try {
       return await _playDirect(s, src,
-          alive: alive, startSec: startSec, preloadOnly: preloadOnly);
+          alive: alive, startAt: startAt, preloadOnly: preloadOnly);
     } finally {
       if (_loadingToken == token) _loadingToken = null;
     }
@@ -5507,28 +5455,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// [alive] 为假（已被更新的切歌接管）或正在退出时立即放弃，不再触碰播放器。
   /// 成功返回实际使用的源/线路（[LineLoadResult]），调用方据此更新
   /// [_curSource]/[_curLine] 并决定是否提示线路变化。
-  /// [startSec] 透传 [_loadOnce]（保位置重载用；首播/重试为 0）。
+  /// [startAt] 透传候选路由计划（保位置重载用；首播/重试为 0）。
   Future<LineLoadResult> _playDirect(Song s, MusicSource src,
       {required bool Function() alive,
-      double startSec = 0,
+      Duration startAt = Duration.zero,
       bool preloadOnly = false}) async {
-    List<(MusicSource, int)> cands;
-    try {
-      cands = _candidates?.call(s.sourceKey) ?? [(src, 0)];
-    } catch (_) {
-      cands = [(src, 0)];
-    }
+    var cands = _resolveLineCandidates(
+      s,
+      fallbackSource: src,
+      fallbackLine: 0,
+      applyPreferredLine: true,
+    );
     if (cands.isEmpty) cands = [(src, 0)];
-    // 探测选出的可达线路优先（避免重开时又先撞一遍已确认不可达的线路）。
-    final prefLine = _preferredLine;
-    _preferredLine = null;
-    if (prefLine != null) {
-      final idx = cands.indexWhere((c) => c.$2 == prefLine);
-      if (idx > 0) {
-        final chosen = cands.removeAt(idx);
-        cands.insert(0, chosen);
-      }
-    }
     // 多候选 = 自动线路（主→备故障转移）；锁定线路只有单个候选，落到备用是
     // 用户自选结果，不能当成 failover 提示。
     final auto = cands.length > 1;
@@ -5560,7 +5498,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
               throw PlayerInterruptedException('装载已被更新的切歌接管');
             }
           } else {
-            // 重试轮跳过转码（首轮已试过，见 _loadOnce.skipTranscode）。
+            // 重试轮跳过转码（首轮已试过，见 _loadRouteCandidatesOnce.skipTranscode）。
             final parent = TrafficContext.current ??
                 TrafficContext.root('play', songKey: s.uid);
             final attempt = parent.child(
@@ -5572,11 +5510,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
                 trigger:
                     i > 0 || c > 0 ? TrafficTrigger.automatic : parent.trigger,
                 purpose: TrafficPurpose.playback);
-            await attempt.run(() => _loadOnce(s, cand,
+            await attempt.run(() => _loadRouteCandidatesOnce(s, cand,
                 alive: alive,
                 probe: probeUsable,
                 skipTranscode: i > 0,
-                startSec: startSec,
+                startAt: startAt,
                 preloadOnly: preloadOnly));
           }
           if (c > 0) {
@@ -5631,7 +5569,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     throw last ?? StateError('装载失败');
   }
 
-  /// 本次 [_loadOnce] 探针是否以超时收场（供 [_playDirect] 决定后续尝试还做不做）。
+  /// 本次 [_loadRouteCandidatesOnce] 探针是否以超时收场（供 [_playDirect] 决定后续尝试还做不做）。
   bool probeTimedOut = false;
 
   /// 当前播放是否为直播转码流（服务端无时长/不可 Range，见 S1）。
@@ -5643,84 +5581,381 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   double _transcodeStartSec = 0;
 
   /// 偏移毫秒（position 叠加/positionStream 映射共用，避免重复换算）。
-  int get _transcodeOffsetMs => (_transcodeStartSec * 1000).round();
+  int get _transcodeOffsetMs =>
+      transcodeOffsetForStartSec(_transcodeStartSec).inMilliseconds;
 
   /// 阶段6 无状态转码装载：成功返回 true（已 setUrl），失败/未启用返回 false
-  /// 由调用方回落。原文件缓存作转码失败/断网兜底（见 [_loadOnce]）；整曲转码
-  /// 不支持 Range，seek 走带偏移重载（[startSec] → 服务端输出端 -ss，R8）。
-  /// 成功时记 [_liveTranscode]/[_transcodeStartSec]（供 [position]/[seek]）。
+  /// 由调用方回落。原文件缓存作转码失败/断网兜底（见 [_loadRouteCandidatesOnce]）；
+  /// 整曲转码不支持 Range，seek 走带偏移重载（[startAt] → 服务端输出端 -ss）。
   Future<bool> _tryTranscodeLoad(
       Song s, MusicSource src, String originUrl, dynamic tag,
-      {required bool Function() alive, double startSec = 0}) async {
+      {required bool Function() alive,
+      Duration startAt = Duration.zero}) async {
     try {
       _ensureLoadAlive(alive);
       final settings = _appSettings;
       final api = _transcodeApi;
       if (settings == null || api == null) return false;
+      final enabled = await settings.resolveTranscodeEnabled();
+      _ensureLoadAlive(alive);
       if (!shouldUseTranscode(
-        enabled: await settings.resolveTranscodeEnabled(),
+        enabled: enabled,
         apiBaseUrl: (api.baseUrl as String?) ?? '',
         src: src,
       )) {
         return false;
       }
       final q = settings.transcodeQuality;
-      final int bitrate = q.bitrate;
-      final String format = q.codec;
-      final String loudnorm = settings.transcodeLoudnorm;
-      final String? turl = api.transcodeStreamUrl(originUrl, bitrate,
-          format: format, loudnorm: loudnorm, startSec: startSec) as String?;
-      if (turl == null) return false;
-      final headers = <String, String>{};
+      final route = _PlaybackRoute.transcode(
+        originUrl,
+        bitrate: q.bitrate,
+        format: q.codec,
+        loudnorm: settings.transcodeLoudnorm,
+        startSec: transcodeStartSecForPosition(startAt),
+      );
+      return await _loadTranscodeRoute(s, src, route, tag, alive: alive);
+    } catch (e) {
+      if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
+        throw PlayerInterruptedException('装载已被更新的切歌接管');
+      }
+      debugPrint('[play] 转码失败回落直连: $e');
+      return false;
+    }
+  }
+
+  /// 解析单次路由规划所需的异步上下文。纯顺序由
+  /// [_buildPlaybackRouteCandidates] 统一决定，调用方不再各自维护优先级。
+  Future<_PlaybackRoutePlanContext> _collectPlaybackRoutePlanContext(
+    Song song,
+    MusicSource src, {
+    required bool Function() alive,
+    required Duration startPosition,
+    required bool skipTranscode,
+    required bool forStandby,
+  }) async {
+    _ensureLoadAlive(alive);
+    final settings = _appSettings;
+    final api = _transcodeApi;
+    var transcodeOn = false;
+    if (settings != null && api != null) {
+      transcodeOn = shouldUseTranscode(
+        enabled: await settings.resolveTranscodeEnabled(),
+        apiBaseUrl: (api.baseUrl as String?) ?? '',
+        src: src,
+      );
+    }
+    _ensureLoadAlive(alive);
+
+    var preferNetwork = false;
+    if (!forStandby &&
+        _cacheFallbackKey != null &&
+        _cacheFallbackKey == _positionKeyOf(song)) {
+      // 「下次装载再切回」：上次用过缓存兜底的曲目，本次装载先探一次线路；
+      // 任一可达就优先走网络路径（跳过缓存优先），全不可达才继续用缓存。
+      _cacheFallbackKey = null;
+      final probes = await _diagnoseLines(song);
+      _ensureLoadAlive(alive);
+      preferNetwork = probes.any((p) => p.status == LineProbeStatus.ok);
+      debugPrint('[play] 缓存兜底后再装载《${song.title}》网络可达=$preferNetwork');
+    }
+
+    String? userCached;
+    if (forStandby) {
       try {
-        final token = await api.getAccessToken() as String?;
-        if (token != null && token.isNotEmpty) {
-          headers['Authorization'] = 'Bearer $token';
-        }
+        userCached = await src.userCachedFilePath(song);
       } catch (_) {}
-      // 回源鉴权随请求转发（不落地）：各源经 proxyAuthHeaders 自备
-      // （WebDAV Basic / SFTP 信封），默认空。
       _ensureLoadAlive(alive);
-      headers.addAll(await src.proxyAuthHeaders(s));
-      // 取 token / 回源鉴权的异步期间可能已被用户切歌：此刻才调 setUrl 会把
-      // 旧曲重新推上播放器，覆盖新曲。必须在下发装载前再校验一次令牌。
+    } else {
+      userCached = await src.userCachedFilePath(song);
       _ensureLoadAlive(alive);
-      debugPrint('[play] 转码代理 $format'
-          '${bitrate > 0 ? ' ${bitrate}k' : ''} loudnorm=$loudnorm'
-          '${startSec > 0 ? ' start_sec=$startSec' : ''}: $turl');
-      final load = player.setUrl(turl, headers: headers, tag: tag);
+    }
+
+    String? variantCache;
+    if (transcodeOn && !skipTranscode) {
       try {
-        await load.timeout(_loadUrlTimeout);
-      } on TimeoutException {
-        load.ignore();
-        _ensureLoadAlive(alive);
-        debugPrint('[play] 转码装载超时，回落直连');
-        return false;
+        variantCache = await _resolveTranscodeCache?.call(src, song);
+      } catch (e) {
+        if (!forStandby &&
+            (!alive() || _shuttingDown || e is PlayerInterruptedException)) {
+          throw PlayerInterruptedException('装载已被更新的切歌接管');
+        }
+        variantCache = null;
       }
       _ensureLoadAlive(alive);
-      _liveTranscode = true;
-      // 原生播放器直接连接后端，Dart 不可见其接收字节。保留未知计量次数。
-      TrafficStats.instance.add(TrafficScene.stream, 0,
-          sourceKey: 'server',
-          songKey: s.uid,
-          route: TrafficRoute.transcode,
-          measurement: TrafficMeasurement.unknown,
-          status: TrafficStatus.unknown);
-      _transcodeStartSec = startSec;
+    }
+
+    String? fallbackCached;
+    if (!forStandby) {
+      try {
+        fallbackCached = await src.cachedFilePath(song);
+      } catch (_) {
+        fallbackCached = null;
+      }
+      _ensureLoadAlive(alive);
+    }
+
+    final direct = src.directStream(song);
+    final proxyOrigin = src.proxyOrigin(song);
+    final q = settings?.transcodeQuality;
+    return _PlaybackRoutePlanContext(
+      preferNetwork: preferNetwork,
+      transcodeOn: transcodeOn,
+      skipTranscode: skipTranscode,
+      allowMediaProxy: kMediaProxyEnabled,
+      userCachedPath: userCached,
+      variantCachePath: variantCache,
+      fallbackCachedPath: fallbackCached,
+      proxyOrigin: proxyOrigin,
+      directStream: direct,
+      transcodeBitrate: q?.bitrate ?? 0,
+      transcodeFormat: q?.codec ?? 'mp3',
+      transcodeLoudnorm: settings?.transcodeLoudnorm ?? 'off',
+      transcodeStartSec: transcodeStartSecForPosition(startPosition),
+      standbyOnly: forStandby,
+    );
+  }
+
+  Future<_PlaybackRoutePlan> _planPlaybackRouteForLoad(
+    Song song,
+    MusicSource src, {
+    required bool Function() alive,
+    required Duration startAt,
+    required bool skipTranscode,
+  }) async {
+    final ctx = await _collectPlaybackRoutePlanContext(
+      song,
+      src,
+      alive: alive,
+      startPosition: startAt,
+      skipTranscode: skipTranscode,
+      forStandby: false,
+    );
+    return _PlaybackRoutePlan(
+      _buildPlaybackRouteCandidates(ctx),
+      transcodeOn: ctx.transcodeOn,
+    );
+  }
+
+  Future<_PlaybackRoute?> _planStandbyRoute(
+    Song song,
+    MusicSource src, {
+    required Duration startPosition,
+  }) async {
+    try {
+      final ctx = await _collectPlaybackRoutePlanContext(
+        song,
+        src,
+        alive: () => !_disposed && !_shuttingDown,
+        startPosition: startPosition,
+        skipTranscode: false,
+        forStandby: true,
+      );
+      final plan = _PlaybackRoutePlan(
+        _buildPlaybackRouteCandidates(ctx),
+        transcodeOn: ctx.transcodeOn,
+      );
+      for (final candidate in plan.candidates) {
+        final kind = candidate.route.kind;
+        if (kind == _PlaybackRouteKind.cached ||
+            kind == _PlaybackRouteKind.direct ||
+            kind == _PlaybackRouteKind.transcode) {
+          return candidate.route;
+        }
+      }
+    } catch (e) {
+      debugPrint('[play] 备用路由规划失败（忽略）: $e');
+    }
+    return null;
+  }
+
+  /// 按路由描述配置指定 AudioPlayer：设置源/请求头/转码鉴权并按需定位。
+  /// 活动装载与备用预热共用这一处，避免转码头/转码 URL/seek 逻辑漂移。
+  Future<void> _applyPlaybackRoute(
+    AudioPlayer target,
+    _PlaybackRoute route, {
+    required Song song,
+    required MusicSource src,
+    required dynamic tag,
+    required bool Function() alive,
+    required bool recordTraffic,
+    Duration? seekTo,
+    bool swallowSeekError = false,
+  }) async {
+    _ensureLoadAlive(alive);
+    switch (route.kind) {
+      case _PlaybackRouteKind.cached:
+        final path = route.cachePath!;
+        debugPrint('[play] ${src.kind} 缓存文件: $path');
+        await target.setFilePath(path, tag: tag);
+        _ensureLoadAlive(alive);
+        if (seekTo != null && seekTo > Duration.zero) {
+          try {
+            await target.seek(seekTo);
+          } catch (_) {
+            if (!swallowSeekError) rethrow;
+          }
+        }
+        return;
+      case _PlaybackRouteKind.direct:
+        final headers = route.headers;
+        debugPrint('[play] ${src.kind} URL: ${route.url}'
+            '${headers != null && headers.isNotEmpty ? ' (headers: ${headers.keys.join(",")})' : ' (无 headers)'}');
+        final load = target.setUrl(route.url!, headers: headers, tag: tag);
+        try {
+          await load.timeout(_loadUrlTimeout);
+        } on TimeoutException {
+          load.ignore();
+          _ensureLoadAlive(alive);
+          throw TimeoutException(
+              '装载超时（${_loadUrlTimeout.inSeconds}s）：服务器无响应或网络不可达');
+        }
+        _ensureLoadAlive(alive);
+        if (recordTraffic) {
+          TrafficStats.instance.add(
+              TrafficScene.stream, song.fileSize > 0 ? song.fileSize : 0,
+              measurement: song.fileSize > 0
+                  ? TrafficMeasurement.estimated
+                  : TrafficMeasurement.unknown,
+              status: TrafficStatus.unknown,
+              sourceKey: src.key,
+              songKey: song.uid);
+        }
+        if (seekTo != null && seekTo > Duration.zero) {
+          try {
+            await target.seek(seekTo);
+          } catch (_) {
+            if (!swallowSeekError) rethrow;
+          }
+        }
+        return;
+      case _PlaybackRouteKind.transcode:
+        final api = _transcodeApi;
+        final settings = _appSettings;
+        if (api == null || settings == null) {
+          throw StateError('转码 API/设置不可用');
+        }
+        final turl = api.transcodeStreamUrl(
+          route.identity,
+          route.bitrate,
+          format: route.format,
+          loudnorm: route.loudnorm,
+          startSec: route.startSec,
+        ) as String?;
+        if (turl == null) throw StateError('无法构造转码 URL');
+        final headers = <String, String>{};
+        try {
+          final token = await api.getAccessToken() as String?;
+          if (token != null && token.isNotEmpty) {
+            headers['Authorization'] = 'Bearer $token';
+          }
+        } catch (_) {}
+        // 回源鉴权随请求转发（不落地）：各源经 proxyAuthHeaders 自备
+        // （WebDAV Basic / SFTP 信封），默认空。
+        _ensureLoadAlive(alive);
+        headers.addAll(await src.proxyAuthHeaders(song));
+        _ensureLoadAlive(alive);
+        debugPrint('[play] 转码代理 ${route.format}'
+            '${route.bitrate > 0 ? ' ${route.bitrate}k' : ''}'
+            ' loudnorm=${route.loudnorm}'
+            '${route.startSec > 0 ? ' start_sec=${route.startSec}' : ''}: $turl');
+        final load = target.setUrl(turl, headers: headers, tag: tag);
+        try {
+          await load.timeout(_loadUrlTimeout);
+        } on TimeoutException {
+          load.ignore();
+          _ensureLoadAlive(alive);
+          throw TimeoutException(
+              '装载超时（${_loadUrlTimeout.inSeconds}s）：服务器无响应或网络不可达');
+        }
+        _ensureLoadAlive(alive);
+        if (recordTraffic) {
+          // 原生播放器直接连接后端，Dart 不可见其接收字节。保留未知计量次数。
+          TrafficStats.instance.add(TrafficScene.stream, 0,
+              sourceKey: 'server',
+              songKey: song.uid,
+              route: TrafficRoute.transcode,
+              measurement: TrafficMeasurement.unknown,
+              status: TrafficStatus.unknown);
+        }
+        return;
+      case _PlaybackRouteKind.mediaProxy:
+      case _PlaybackRouteKind.byteStream:
+      case _PlaybackRouteKind.unknown:
+        throw UnsupportedError('路由 ${route.kind.name} 不能直接应用到播放器');
+    }
+  }
+
+  void _recordActiveSessionRoute(_PlaybackRoute route) {
+    final isTranscode = route.kind == _PlaybackRouteKind.transcode;
+    _liveTranscode = isTranscode;
+    _transcodeStartSec = isTranscode ? route.startSec : 0;
+    final active = _activeSession;
+    if (active != null) {
+      active.route = route;
+      active.liveTranscode = isTranscode;
+      active.transcodeStartSec = _transcodeStartSec;
+      if (isTranscode) {
+        active.lastNativeAbs = transcodeOffsetForStartSec(route.startSec);
+      }
+    }
+  }
+
+  Future<bool> _tryLoadCachedRoute(
+    _PlaybackRoute route,
+    MusicSource src,
+    dynamic tag, {
+    required bool Function() alive,
+    Duration? seekTo,
+    String? debugLabel,
+  }) async {
+    _ensureLoadAlive(alive);
+    if (debugLabel == '转码变体缓存') {
+      debugPrint('[play] ${src.kind} 转码变体缓存: ${route.cachePath}');
+    }
+    try {
+      await _applyPlaybackRoute(
+        player,
+        route,
+        song: _current!,
+        src: src,
+        tag: tag,
+        alive: alive,
+        recordTraffic: false,
+        seekTo: seekTo,
+        swallowSeekError: true,
+      );
+      _recordActiveSessionRoute(route);
+      return true;
+    } catch (e) {
+      if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
+        throw PlayerInterruptedException('装载已被更新的切歌接管');
+      }
+      debugPrint('[play] 缓存文件装载失败（回退后续路由）: $e');
+      return false;
+    }
+  }
+
+  Future<bool> _loadTranscodeRoute(
+    Song song,
+    MusicSource src,
+    _PlaybackRoute route,
+    dynamic tag, {
+    required bool Function() alive,
+  }) async {
+    try {
+      await _applyPlaybackRoute(
+        player,
+        route,
+        song: song,
+        src: src,
+        tag: tag,
+        alive: alive,
+        recordTraffic: true,
+      );
+      _recordActiveSessionRoute(route);
       final active = _activeSession;
       if (active != null) {
-        active.liveTranscode = true;
-        active.transcodeStartSec = startSec;
-        active.lastNativeAbs =
-            Duration(milliseconds: (startSec * 1000).round());
-        active.route = _PlaybackRoute.transcode(
-          originUrl,
-          bitrate: bitrate,
-          format: format,
-          loudnorm: loudnorm,
-          startSec: startSec,
-        );
-        active.song = s;
+        active.song = song;
         active.source = src;
       }
       return true;
@@ -5728,41 +5963,136 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
         throw PlayerInterruptedException('装载已被更新的切歌接管');
       }
-      // 429 并发满 / 503 无 ffmpeg / 502 源失败：一律静默回落直连原文件。
-      debugPrint('[play] 转码失败回落直连: $e');
+      if (e is TimeoutException) {
+        debugPrint('[play] 转码装载超时，回落直连');
+      } else {
+        // 429 并发满 / 503 无 ffmpeg / 502 源失败：一律静默回落直连原文件。
+        debugPrint('[play] 转码失败回落直连: $e');
+      }
       return false;
     }
   }
 
-  /// 单次装载：
-  /// 用户缓存（手动/收藏自动缓存，无条件优先，本地秒开）→
-  /// （转码开时）当前设置匹配的变体缓存 → 转码流 → 预载原文件兜底 →
-  /// 原生 URL（Range/seek 更稳）→ 自建字节流 [DirectAudioSource]。
-  /// （转码关时）预载原文件 → 原生 URL → 自建字节流。
-  /// 预载原文件（preload_origin）不算“已缓存”，只在直连设置或转码失败时使用。
-  /// [probe] 为 false 时跳过装载前探针（该源已探明无响应，别再白等）。
-  /// [skipTranscode] 为 true 时跳过转码分支（同一 [_playDirect] 内首轮已试过
-  /// 转码：429/502/超时几秒后重试大概率还是失败，别再占服务端转码许可
-  /// 反复 spawn ffmpeg；重试只走缓存/直连/字节流）。
-  /// [startSec] > 0 时转码分支带偏移重开流（seek/保位置重载用；变体命中则
-  /// 本地原生 seek，不走流式）。
-  Future<void> _loadOnce(Song s, MusicSource src,
-      {required bool Function() alive,
-      bool probe = true,
-      bool skipTranscode = false,
-      double startSec = 0,
-      bool preloadOnly = false}) async {
+  Future<void> _probeDirectSourceBeforeLoad(
+    Song song,
+    MusicSource src, {
+    required bool probe,
+    required bool Function() alive,
+  }) async {
+    probeTimedOut = false;
+    if (!probe) return;
+    try {
+      final probeTask = src.probe(song);
+      try {
+        await probeTask.timeout(_probeTimeout);
+      } on TimeoutException {
+        probeTask.ignore(); // 看门狗放弃后，迟到的失败静默丢弃防 unhandled
+        probeTimedOut = true;
+        rethrow;
+      }
+    } on SourceAuthException {
+      rethrow;
+    } catch (e) {
+      debugPrint('[play] 装载前探针失败（忽略，继续装载）: $e');
+    }
+    _ensureLoadAlive(alive);
+  }
+
+  Future<bool> _tryLoadMediaProxyRoute(
+    Song song,
+    MusicSource src,
+    dynamic tag, {
+    required bool Function() alive,
+    required bool preloadOnly,
+  }) async {
+    Map<String, Object?>? cfg;
+    try {
+      cfg = _mediaProxyConfigFor(src, song);
+    } catch (e) {
+      perfLog('mediaProxy.configFail', 'kind=${src.kind} e=$e');
+    }
+    if (cfg == null && src is MediaProxySource) {
+      perfLog(
+          'mediaProxy.configUnavailable', 'kind=${src.kind} key=${src.key}');
+    }
+    if (cfg == null) return false;
+    perfLog('mediaProxy.pick',
+        'kind=${cfg['kind']} key=${cfg['sourceKey']} preload=$preloadOnly');
+    final started = await _startMediaProxy(cfg, song, alive);
+    if (!alive() || _shuttingDown || _disposed) {
+      throw PlayerInterruptedException('装载已被更新的切歌接管');
+    }
+    final proxyUrl = started.url;
+    if (proxyUrl != null) {
+      try {
+        debugPrint(
+            '[play] ${src.kind} MediaProxy: 127.0.0.1:${proxyUrl.port}/${proxyUrl.pathSegments.last}');
+        await player.setUrl(proxyUrl.toString(), tag: tag);
+        _ensureLoadAlive(alive);
+        _recordActiveSessionRoute(_PlaybackRoute.direct(proxyUrl.toString()));
+        return true;
+      } catch (e) {
+        if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
+          rethrow;
+        }
+        perfLog('mediaProxy.loadFail',
+            'kind=${src.kind} key=${cfg['sourceKey']} e=$e');
+        await _mediaProxyClient?.stop();
+        if (preloadOnly) throw const PreloadUnsafeSourceException();
+        return false;
+      }
+    }
+    if (started.permanent) {
+      perfLog('mediaProxy.unavailable',
+          'kind=${src.kind} key=${cfg['sourceKey']} err=${started.error}');
+      if (preloadOnly) throw const PreloadUnsafeSourceException();
+      throw MediaProxyUnavailableException(
+          '音频源不可用：${started.error ?? '文件不存在或无权限'}');
+    }
+    perfLog('mediaProxy.fallback',
+        'kind=${src.kind} key=${cfg['sourceKey']} preload=$preloadOnly err=${started.error}');
+    if (preloadOnly) throw const PreloadUnsafeSourceException();
+    return false;
+  }
+
+  Future<void> _loadByteStreamRoute(
+    Song song,
+    MusicSource src,
+    dynamic tag, {
+    required bool Function() alive,
+    required bool preloadOnly,
+  }) async {
+    _ensureLoadAlive(alive);
+    if (preloadOnly) {
+      // 启动预载只允许原生/本地/代理链路；此处只剩自建字节流（桌面
+      // SMB/SFTP），会经 just_audio 回环代理把整首音频压到 UI isolate，必须中止。
+      throw const PreloadUnsafeSourceException();
+    }
+    debugPrint('[play] ${src.kind} 自建字节流: ${song.title}');
+    _ensureLoadAlive(alive);
+    await player
+        .setAudioSource(DirectAudioSource(source: src, song: song, tag: tag));
+    _ensureLoadAlive(alive);
+    _recordActiveSessionRoute(
+        _PlaybackRoute.direct('stream:${src.key}:${song.uid}'));
+  }
+
+  /// 单次装载（按统一候选计划执行）：
+  /// 用户缓存 → 转码变体缓存 → 转码流 → 预载原文件缓存 → 直连 URL →
+  /// MediaProxy → 自建字节流。具体优先级只在
+  /// [_buildPlaybackRouteCandidates] 维护，这里只负责按计划执行副作用及
+  /// 维持既有失败回落语义（转码/缓存失败继续后续候选，直连失败直接失败）。
+  Future<void> _loadRouteCandidatesOnce(
+    Song s,
+    MusicSource src, {
+    required bool Function() alive,
+    bool probe = true,
+    bool skipTranscode = false,
+    Duration startAt = Duration.zero,
+    bool preloadOnly = false,
+  }) async {
     _ensureLoadAlive(alive);
     final tag = mediaItemOf(s, title: displayTitle(s));
-    final settings = _appSettings;
-    final api = _transcodeApi;
-    final transcodeOn = settings != null &&
-        api != null &&
-        shouldUseTranscode(
-          enabled: await settings.resolveTranscodeEnabled(),
-          apiBaseUrl: (api.baseUrl as String?) ?? '',
-          src: src,
-        );
     // 先按非直播态复位：各成功分支按实际链路重记（转码分支记 true）。
     _liveTranscode = false;
     _transcodeStartSec = 0;
@@ -5772,241 +6102,73 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       activeReset.transcodeStartSec = 0;
       activeReset.route = const _PlaybackRoute.unknown();
     }
-    // 「下次装载再切回」：上次用过缓存兜底的曲目，本次装载先探一次线路；
-    // 任一可达就优先走网络路径（跳过缓存优先），全不可达才继续用缓存。
-    var preferNetwork = false;
-    if (_cacheFallbackKey != null && _cacheFallbackKey == _positionKeyOf(s)) {
-      _cacheFallbackKey = null;
-      final probes = await _diagnoseLines(s);
+    final plan = await _planPlaybackRouteForLoad(
+      s,
+      src,
+      alive: alive,
+      startAt: startAt,
+      skipTranscode: skipTranscode,
+    );
+    for (final candidate in plan.candidates) {
       _ensureLoadAlive(alive);
-      preferNetwork = probes.any((p) => p.status == LineProbeStatus.ok);
-      debugPrint('[play] 缓存兜底后再装载《${s.title}》网络可达=$preferNetwork');
-    }
-    // 缓存优先：用户缓存（手动/收藏自动缓存）无条件先播，转码设置不改变它。
-    final userCached = await src.userCachedFilePath(s);
-    _ensureLoadAlive(alive);
-    if (!preferNetwork && userCached != null) {
-      if (await _playCachedFile(userCached, src, tag, alive: alive)) return;
-    }
-    if (!preferNetwork && transcodeOn && !skipTranscode) {
-      // 与当前设置一致的预载转码产物：本地文件，原生 seek、无需重建请求。
-      try {
-        final variant = await _resolveTranscodeCache?.call(src, s);
-        _ensureLoadAlive(alive);
-        if (variant != null) {
-          debugPrint('[play] ${src.kind} 转码变体缓存: $variant');
-          await player.setFilePath(variant, tag: tag);
-          _ensureLoadAlive(alive);
-          if (startSec > 0) {
-            // 保位置重载命中变体：本地文件直接 seek，无需流式。
-            try {
-              await player
-                  .seek(Duration(milliseconds: (startSec * 1000).round()));
-            } catch (_) {}
-          }
-          final active = _activeSession;
-          if (active != null) {
-            active.route = _PlaybackRoute.cached(variant);
-            active.liveTranscode = false;
-            active.transcodeStartSec = 0;
-          }
-          return;
-        }
-        // 未命中才值得打一行（命中行在上面）：排查“预载了但没用上”时
-        // 与 [preload] 侧的 key 日志对照（接线缺失 vs 缓存行缺失）。
-        debugPrint('[play] ${src.kind} 无变体缓存'
-            '${_resolveTranscodeCache == null ? '（未接线）' : ''}《${s.title}》');
-      } catch (e) {
-        // 过期装载：立即中止，绝不能继续走后面的兜底覆盖新曲。
-        if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
-          throw PlayerInterruptedException('装载已被更新的切歌接管');
-        }
-        // 变体损坏等：继续走流式，下面原文件缓存仍可兜底。
-      }
-    }
-    final direct = src.directStream(s);
-    // 代理转码：开关开 + 后端可达 + 该源选了代理链路时优先走服务端；
-    // origin 与鉴权头由源自备（WebDAV https URL + Basic / SFTP sftp:// + 信封 /
-    // SMB smb:// + 信封）。
-    // 变体缓存命中已在上方返回；转码失败静默回落（原文件缓存 → 直连）。
-    final proxyUrl = src.proxyOrigin(s);
-    if (!skipTranscode &&
-        proxyUrl != null &&
-        await _tryTranscodeLoad(s, src, proxyUrl, tag,
-            alive: alive, startSec: startSec)) {
-      return;
-    }
-    _ensureLoadAlive(alive);
-    // 用户缓存已在最前试过；这里只兜底预载原文件（preload_origin）/旧原文件，
-    // 避免重复播放同一个失败文件。转码失败或直连设置下都能用。
-    final fallbackCached = await src.cachedFilePath(s);
-    _ensureLoadAlive(alive);
-    if (!preferNetwork &&
-        fallbackCached != null &&
-        fallbackCached != userCached) {
-      if (await _playCachedFile(fallbackCached, src, tag, alive: alive)) return;
-    }
-    _ensureLoadAlive(alive);
-    if (direct != null) {
-      debugPrint('[play] ${src.kind} URL: ${direct.url}'
-          '${direct.headers != null && direct.headers!.isNotEmpty ? ' (headers: ${direct.headers!.keys.join(",")})' : ' (无 headers)'}');
-      // 装载前快速鉴权探针：1 字节 Range 走完 DNS/TCP/TLS/鉴权。401/403
-      // 直接失败——原生播放器（AVPlayer/ExoPlayer）对错误响应只会无限缓冲，
-      // 进度停 0:00 无任何提示（2026-09-29 真机实测，密码过期即此表现）。
-      // 其余探针异常不阻塞装载（网络抖动交给播放器自身重试）。
-      probeTimedOut = false;
-      if (probe) {
-        try {
-          final probeTask = src.probe(s);
-          try {
-            await probeTask.timeout(_probeTimeout);
-          } on TimeoutException {
-            probeTask.ignore(); // 看门狗放弃后，迟到的失败静默丢弃防 unhandled
-            // 记下超时：仍在本次尝试里继续装载（首字节慢的源本可成功），
-            // 但让 [_playDirect] 后续重试别再重复白等这 10s。
-            probeTimedOut = true;
-            rethrow;
-          }
-        } on SourceAuthException {
-          rethrow;
-        } catch (e) {
-          debugPrint('[play] 装载前探针失败（忽略，继续装载）: $e');
-        }
-      }
-      _ensureLoadAlive(alive);
-      // 装载看门狗（_loadUrlTimeout）：超时按装载失败进入退避重试；迟到
-      // 的完成/错误 ignore() 吞掉——若期间用户切了歌，旧 future 会被
-      // just_audio 以 PlayerInterruptedException 打断，也不能变 unhandled。
-      final load = player.setUrl(direct.url, headers: direct.headers, tag: tag);
-      try {
-        await load.timeout(_loadUrlTimeout);
-      } on TimeoutException {
-        load.ignore();
-        _ensureLoadAlive(alive);
-        throw TimeoutException(
-            '装载超时（${_loadUrlTimeout.inSeconds}s）：服务器无响应或网络不可达');
-      }
-      _ensureLoadAlive(alive);
-      // WebDAV 原生直连：字节由原生播放器直接向源站请求，Dart 无法观测；
-      // 按歌曲文件大小估算一次（仅此场景使用估算值）。
-      TrafficStats.instance.add(
-          TrafficScene.stream, s.fileSize > 0 ? s.fileSize : 0,
-          measurement: s.fileSize > 0
-              ? TrafficMeasurement.estimated
-              : TrafficMeasurement.unknown,
-          status: TrafficStatus.unknown,
-          sourceKey: src.key,
-          songKey: s.uid);
-      final active = _activeSession;
-      if (active != null) {
-        active.route =
-            _PlaybackRoute.direct(direct.url, headers: direct.headers);
-        active.liveTranscode = false;
-        active.transcodeStartSec = 0;
-      }
-      return;
-    }
-    if (kMediaProxyEnabled) {
-      Map<String, Object?>? cfg;
-      try {
-        cfg = _mediaProxyConfigFor(src, s);
-      } catch (e) {
-        perfLog('mediaProxy.configFail', 'kind=${src.kind} e=$e');
-      }
-      if (cfg == null && src is MediaProxySource) {
-        perfLog(
-            'mediaProxy.configUnavailable', 'kind=${src.kind} key=${src.key}');
-      }
-      if (cfg != null) {
-        perfLog('mediaProxy.pick',
-            'kind=${cfg['kind']} key=${cfg['sourceKey']} preload=$preloadOnly');
-        final started = await _startMediaProxy(cfg, s, alive);
-        if (!alive() || _shuttingDown || _disposed) {
-          throw PlayerInterruptedException('装载已被更新的切歌接管');
-        }
-        final proxyUrl = started.url;
-        if (proxyUrl != null) {
-          try {
-            debugPrint(
-                '[play] ${src.kind} MediaProxy: 127.0.0.1:${proxyUrl.port}/${proxyUrl.pathSegments.last}');
-            await player.setUrl(proxyUrl.toString(), tag: tag);
-            _ensureLoadAlive(alive);
-            final active = _activeSession;
-            if (active != null) {
-              active.route = _PlaybackRoute.direct(proxyUrl.toString());
-              active.liveTranscode = false;
-              active.transcodeStartSec = 0;
-            }
+      final route = candidate.route;
+      switch (route.kind) {
+        case _PlaybackRouteKind.cached:
+          final ok = await _tryLoadCachedRoute(
+            route,
+            src,
+            tag,
+            alive: alive,
+            seekTo: candidate.seekOnApply && startAt > Duration.zero
+                ? startAt
+                : null,
+            debugLabel: candidate.debugLabel,
+          );
+          if (ok) return;
+          continue;
+        case _PlaybackRouteKind.transcode:
+          if (await _loadTranscodeRoute(s, src, route, tag, alive: alive)) {
             return;
-          } catch (e) {
-            if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
-              rethrow;
-            }
-            perfLog('mediaProxy.loadFail',
-                'kind=${src.kind} key=${cfg['sourceKey']} e=$e');
-            await _mediaProxyClient?.stop();
-            if (preloadOnly) throw const PreloadUnsafeSourceException();
           }
-        } else if (started.permanent) {
-          perfLog('mediaProxy.unavailable',
-              'kind=${src.kind} key=${cfg['sourceKey']} err=${started.error}');
-          if (preloadOnly) throw const PreloadUnsafeSourceException();
-          throw MediaProxyUnavailableException(
-              '音频源不可用：${started.error ?? '文件不存在或无权限'}');
-        } else {
-          perfLog('mediaProxy.fallback',
-              'kind=${src.kind} key=${cfg['sourceKey']} preload=$preloadOnly err=${started.error}');
-          if (preloadOnly) throw const PreloadUnsafeSourceException();
-        }
+          continue;
+        case _PlaybackRouteKind.direct:
+          await _probeDirectSourceBeforeLoad(s, src,
+              probe: probe, alive: alive);
+          await _applyPlaybackRoute(
+            player,
+            route,
+            song: s,
+            src: src,
+            tag: tag,
+            alive: alive,
+            recordTraffic: true,
+          );
+          _recordActiveSessionRoute(route);
+          return;
+        case _PlaybackRouteKind.mediaProxy:
+          final ok = await _tryLoadMediaProxyRoute(
+            s,
+            src,
+            tag,
+            alive: alive,
+            preloadOnly: preloadOnly,
+          );
+          if (ok) return;
+          continue;
+        case _PlaybackRouteKind.byteStream:
+          await _loadByteStreamRoute(
+            s,
+            src,
+            tag,
+            alive: alive,
+            preloadOnly: preloadOnly,
+          );
+          return;
+        case _PlaybackRouteKind.unknown:
+          continue;
       }
     }
-    _ensureLoadAlive(alive);
-    if (preloadOnly) {
-      // 启动预载只允许原生/本地/代理链路；此处只剩自建字节流（桌面
-      // SMB/SFTP），会经 just_audio 回环代理把整首音频压到 UI isolate，必须中止。
-      throw const PreloadUnsafeSourceException();
-    }
-    debugPrint('[play] ${src.kind} 自建字节流: ${s.title}');
-    _ensureLoadAlive(alive);
-    await player
-        .setAudioSource(DirectAudioSource(source: src, song: s, tag: tag));
-    _ensureLoadAlive(alive);
-    final active = _activeSession;
-    if (active != null) {
-      active.route = _PlaybackRoute.direct('stream:${src.key}:${s.uid}');
-      active.liveTranscode = false;
-      active.transcodeStartSec = 0;
-    }
-  }
-
-  /// 播本地缓存文件（原文件缓存 / 转码变体缓存共用）：成功 true；
-  /// 失败 false（调用方继续走流式，不让可播歌曲卡死）。
-  Future<bool> _playCachedFile(String path, MusicSource src, dynamic tag,
-      {required bool Function() alive}) async {
-    _ensureLoadAlive(alive);
-    debugPrint('[play] ${src.kind} 缓存文件: $path');
-    try {
-      await player.setFilePath(path, tag: tag);
-      _ensureLoadAlive(alive);
-      final active = _activeSession;
-      if (active != null) {
-        active.route = _PlaybackRoute.cached(path);
-        active.liveTranscode = false;
-        active.transcodeStartSec = 0;
-      }
-      return true;
-    } catch (e) {
-      // 装载已被更新的切歌接管：不能把这次失败当“缓存坏了”继续走网络兜底，
-      // 否则旧曲的直连/字节流仍可能在最后覆盖新曲。
-      if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
-        throw PlayerInterruptedException('装载已被更新的切歌接管');
-      }
-      // 缓存文件装载失败（如 ohos 沙箱真路径 mdk 打不开、缓存文件损坏）：
-      // 回落自建字节流，不让可播歌曲卡死在直连失败上（2026-10-07 ohos
-      // 直连改造的配套兜底；直连失败时字节流分支仍可用）。
-      debugPrint('[play] 缓存文件装载失败（回退字节流）: $e');
-      return false;
-    }
+    throw StateError('无可用播放路由');
   }
 
   /// 懒补全：播放后把解析出的完整元数据（标题/歌手/专辑/专辑歌手/时长/曲目/年份/封面）
@@ -6161,10 +6323,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 歌词口径位置换算：直播转码态叠加服务端偏移（歌词按绝对时间轴对齐）。
   Duration _lyricAdjustedPosition(Duration raw) {
-    final s = _transcodeStartSec;
-    return (_liveTranscode && s > 0)
-        ? raw + Duration(milliseconds: _transcodeOffsetMs)
-        : raw;
+    return absolutePositionForStream(
+      raw,
+      liveTranscode: _liveTranscode,
+      transcodeStartSec: _transcodeStartSec,
+    );
   }
 
   /// 歌词位置流枢纽（首次访问时创建）。
@@ -7809,14 +7972,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
               TrafficContext.root('seek',
                   songKey: cur.uid, trigger: TrafficTrigger.user);
       var ok = await seek.run(() => _tryTranscodeLoad(cur, src, proxyUrl, tag,
-          alive: alive, startSec: ms / 1000.0));
+          alive: alive, startAt: Duration(milliseconds: ms)));
       if (!alive()) return false;
       if (!ok) {
         // 新偏移起不来：回退原偏移保住不断流。
         debugPrint('[play] 转码 seek 回退原偏移《${cur.title}》');
         ok = await seek.child('retry').run(() => _tryTranscodeLoad(
             cur, src, proxyUrl, tag,
-            alive: alive, startSec: prevSec));
+            alive: alive, startAt: transcodeOffsetForStartSec(prevSec)));
         if (!alive()) return false;
         if (!ok) {
           AppToast.show('转码 seek 失败，已保持原进度', isError: true);
@@ -10065,7 +10228,36 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 }
 
-enum _PlaybackRouteKind { unknown, direct, transcode, cached }
+enum _PlaybackRouteKind {
+  unknown,
+  direct,
+  transcode,
+  cached,
+  mediaProxy,
+  byteStream,
+}
+
+/// 绝对播放位置 → 转码接口 `start_sec`（秒，唯一换算入口）。
+double transcodeStartSecForPosition(Duration absolutePosition) {
+  if (absolutePosition.isNegative) return 0;
+  return absolutePosition.inMilliseconds / 1000.0;
+}
+
+/// 转码 `start_sec`（秒）→ 会话对外偏移时长（唯一反向换算入口）。
+Duration transcodeOffsetForStartSec(double startSec) {
+  if (startSec <= 0) return Duration.zero;
+  return Duration(milliseconds: (startSec * 1000).round());
+}
+
+/// 流内位置 → 对外绝对位置（直播转码叠加流起点偏移）。
+Duration absolutePositionForStream(
+  Duration streamPosition, {
+  required bool liveTranscode,
+  required double transcodeStartSec,
+}) {
+  if (!liveTranscode || transcodeStartSec <= 0) return streamPosition;
+  return streamPosition + transcodeOffsetForStartSec(transcodeStartSec);
+}
 
 /// 一次装载实际/期望走的路由描述。比较路由时忽略转码的 startSec（边界
 /// 交接点不同仍属同一条链路，需要按新连接预热）。
@@ -10106,6 +10298,10 @@ class _PlaybackRoute {
   const _PlaybackRoute.cached(String path)
       : this._(
             kind: _PlaybackRouteKind.cached, identity: path, cachePath: path);
+  const _PlaybackRoute.mediaProxy(String identity)
+      : this._(kind: _PlaybackRouteKind.mediaProxy, identity: identity);
+  const _PlaybackRoute.byteStream(String identity)
+      : this._(kind: _PlaybackRouteKind.byteStream, identity: identity);
 
   final _PlaybackRouteKind kind;
   final String identity;
@@ -10133,6 +10329,160 @@ class _PlaybackRoute {
   @override
   String toString() =>
       '${kind.name}($identity${kind == _PlaybackRouteKind.transcode ? '@start=${startSec.toStringAsFixed(1)}' : ''})';
+}
+
+/// 单次路由规划所需的已解析上下文（缓存路径、转码参数、直连流等）。
+/// 纯函数构建候选列表，不再在装载/备用预热/巡检里各自维护优先级。
+class _PlaybackRoutePlanContext {
+  const _PlaybackRoutePlanContext({
+    required this.preferNetwork,
+    required this.transcodeOn,
+    required this.skipTranscode,
+    required this.allowMediaProxy,
+    required this.userCachedPath,
+    required this.variantCachePath,
+    required this.fallbackCachedPath,
+    required this.proxyOrigin,
+    required this.directStream,
+    required this.transcodeBitrate,
+    required this.transcodeFormat,
+    required this.transcodeLoudnorm,
+    required this.transcodeStartSec,
+    this.standbyOnly = false,
+  });
+
+  final bool preferNetwork;
+  final bool transcodeOn;
+  final bool skipTranscode;
+  final bool allowMediaProxy;
+  final String? userCachedPath;
+  final String? variantCachePath;
+  final String? fallbackCachedPath;
+  final String? proxyOrigin;
+  final DirectStream? directStream;
+  final int transcodeBitrate;
+  final String transcodeFormat;
+  final String transcodeLoudnorm;
+  final double transcodeStartSec;
+
+  /// 备用预热只接受能被独立 AudioPlayer 配置的路由（缓存/直连/转码），
+  /// 不包含 MediaProxy/自建字节流的共享代理资源。
+  final bool standbyOnly;
+}
+
+class _PlaybackRouteCandidate {
+  const _PlaybackRouteCandidate(
+    this.route, {
+    this.seekOnApply = false,
+    this.debugLabel,
+  });
+
+  final _PlaybackRoute route;
+
+  /// 命中转码变体缓存时沿用旧行为：装载即按保位置目标 seek。
+  final bool seekOnApply;
+  final String? debugLabel;
+}
+
+class _PlaybackRoutePlan {
+  const _PlaybackRoutePlan(this.candidates, {required this.transcodeOn});
+
+  final List<_PlaybackRouteCandidate> candidates;
+  final bool transcodeOn;
+}
+
+/// 统一路由优先级（纯函数）：
+/// 用户缓存 → 转码变体缓存 → 转码流 → 预载原文件缓存 → 直连 URL →
+/// MediaProxy → 自建字节流。装载、备用预热都只消费这一份顺序。
+List<_PlaybackRouteCandidate> _buildPlaybackRouteCandidates(
+    _PlaybackRoutePlanContext c) {
+  final out = <_PlaybackRouteCandidate>[];
+  if (!c.preferNetwork && c.userCachedPath != null) {
+    out.add(_PlaybackRouteCandidate(
+      _PlaybackRoute.cached(c.userCachedPath!),
+      debugLabel: '用户缓存',
+    ));
+  }
+  if (!c.preferNetwork &&
+      c.transcodeOn &&
+      !c.skipTranscode &&
+      c.variantCachePath != null) {
+    out.add(_PlaybackRouteCandidate(
+      _PlaybackRoute.cached(c.variantCachePath!),
+      seekOnApply: true,
+      debugLabel: '转码变体缓存',
+    ));
+  }
+  if (!c.skipTranscode && c.transcodeOn && c.proxyOrigin != null) {
+    out.add(_PlaybackRouteCandidate(_PlaybackRoute.transcode(
+      c.proxyOrigin!,
+      bitrate: c.transcodeBitrate,
+      format: c.transcodeFormat,
+      loudnorm: c.transcodeLoudnorm,
+      startSec: c.transcodeStartSec,
+    )));
+  }
+  if (!c.preferNetwork &&
+      c.fallbackCachedPath != null &&
+      c.fallbackCachedPath != c.userCachedPath) {
+    out.add(_PlaybackRouteCandidate(
+      _PlaybackRoute.cached(c.fallbackCachedPath!),
+      debugLabel: '预载原文件缓存',
+    ));
+  }
+  final direct = c.directStream;
+  if (direct != null) {
+    out.add(_PlaybackRouteCandidate(_PlaybackRoute.direct(
+      direct.url,
+      headers: direct.headers,
+    )));
+  } else if (!c.standbyOnly) {
+    if (c.allowMediaProxy) {
+      out.add(const _PlaybackRouteCandidate(
+          _PlaybackRoute.mediaProxy('mediaProxy')));
+    }
+    out.add(
+        const _PlaybackRouteCandidate(_PlaybackRoute.byteStream('byteStream')));
+  }
+  return out;
+}
+
+/// 异步回调守卫：跨 await 后统一校验播放令牌 / 会话代次 / 备用会话 /
+/// 交接代次 / 当前曲，防止用户切歌、暂停、seek 或新一轮保护后写回脏状态。
+class _PlaybackAsyncGuard {
+  const _PlaybackAsyncGuard({
+    required this.playToken,
+    required this.handoverOpId,
+    required this.activeGeneration,
+    required this.standbyGeneration,
+    required this.standbyIdentity,
+    required this.songKey,
+  });
+
+  final int playToken;
+  final int handoverOpId;
+  final int? activeGeneration;
+  final int? standbyGeneration;
+  final _PlaybackSession? standbyIdentity;
+  final String? songKey;
+
+  bool isCurrent(PlayerProvider p) {
+    if (p._disposed || p._shuttingDown) return false;
+    if (p._playToken != playToken) return false;
+    if (p._handoverOpId != handoverOpId) return false;
+    if (p._activeSession?.generation != activeGeneration) return false;
+    if (p._standbySession?.generation != standbyGeneration ||
+        !identical(p._standbySession, standbyIdentity)) {
+      return false;
+    }
+    if (songKey != null) {
+      final cur = p._current;
+      if (cur == null || PlayerProvider._positionKeyOf(cur) != songKey) {
+        return false;
+      }
+    }
+    return true;
+  }
 }
 
 class _PlaybackSession {
