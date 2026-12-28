@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:selfmusic/data/local/app_settings.dart';
@@ -11,6 +12,7 @@ import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/data/sources/local_direct_source.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/models/song.dart';
+import 'package:selfmusic/services/api_client.dart';
 import 'package:selfmusic/services/tag_embed_service.dart';
 import 'package:selfmusic/services/traffic_stats.dart';
 import 'package:sqlite3/open.dart';
@@ -142,6 +144,50 @@ class _FakeRemoteSource extends MusicSource {
 
   @override
   String displayPath(Song song) => '$root/${song.sourceRef}';
+
+  @override
+  String? proxyOrigin(Song song) => 'http://127.0.0.1:1/${song.sourceRef}';
+
+  @override
+  Future<Map<String, String>> proxyAuthHeaders(Song song,
+          {String method = 'GET'}) async =>
+      const {};
+}
+
+class _FakeServerApi extends ApiClient {
+  _FakeServerApi() : super(dio: Dio());
+
+  final List<Map<String, dynamic>> bodies = [];
+  int nextFileSize = 0;
+
+  @override
+  Future<Map<String, dynamic>?> fetchServerMeta() async => {
+        'serverEmbed': {
+          'available': true,
+          'formats': ['flac'],
+          'maxMib': 100,
+        },
+      };
+
+  @override
+  Future<Map<String, dynamic>?> createEmbedJob({
+    required Map<String, dynamic> body,
+    required Map<String, String> headers,
+    String? idempotencyKey,
+  }) async {
+    bodies.add(body);
+    return {'job_id': 'job-${bodies.length}', 'state': 'queued'};
+  }
+
+  @override
+  Future<Map<String, dynamic>?> embedJob(String id) async => {
+        'job_id': id,
+        'state': 'succeeded',
+        'file_size': nextFileSize,
+      };
+
+  @override
+  Future<Map<String, dynamic>?> cancelEmbedJob(String id) async => null;
 }
 
 Future<LocalIndex> _openIndex() async {
@@ -454,6 +500,56 @@ void main() {
     );
     expect(src.uploads, 2); // 新文件 + 还原回传
     expect(await File('${root.path}/$ref').readAsBytes(), origBytes);
+    index.close();
+  });
+
+  test('服务端内嵌：二次请求使用索引最新文件大小，不传陈旧 Song.fileSize', () async {
+    final index = await _openIndex();
+    final settings = AppSettings(index);
+    settings.serverEmbedEnabled = true;
+    final root = await Directory.systemTemp.createTemp('selfmusic_serverembed_');
+    const sourceKey = 'webdav:t';
+    const ref = 'sub/song.flac';
+    final origBytes = await _fixture();
+    await index.upsertSongs([
+      DirectSongRow(
+        sourceKey: sourceKey,
+        ref: ref,
+        title: '发如雪',
+        artist: '周杰伦',
+        duration: 302,
+        format: 'flac',
+        size: origBytes.length,
+        mtime: 1,
+      ),
+    ]);
+    await index.setLyrics(sourceKey, ref, _lyrics);
+    final staleSong = index
+        .songByRef(sourceKey, ref)!
+        .copyWith(fileSize: origBytes.length - 123);
+
+    final api = _FakeServerApi();
+    final svc = TagEmbedService(index: index, settings: settings, api: api);
+    final src = _FakeRemoteSource(root.path);
+    var fallbacks = 0;
+
+    api.nextFileSize = origBytes.length + 500;
+    await svc.embedSong(staleSong, src,
+        onServerFallback: () => fallbacks++);
+    expect(fallbacks, 0);
+    expect(api.bodies, hasLength(1));
+    expect(api.bodies.first['expected_size'], origBytes.length);
+    expect(index.songByRef(sourceKey, ref)!.fileSize, origBytes.length + 500);
+
+    // 第二次：内容变化触发重新嵌入；同一份陈旧 Song 仍应取索引最新大小。
+    await index.setLyrics(sourceKey, ref, '$_lyrics[00:09.00]第二段\n');
+    api.nextFileSize = origBytes.length + 900;
+    await svc.embedSong(staleSong, src,
+        onServerFallback: () => fallbacks++);
+    expect(fallbacks, 0);
+    expect(api.bodies, hasLength(2));
+    expect(api.bodies[1]['expected_size'], origBytes.length + 500);
+    expect(index.songByRef(sourceKey, ref)!.fileSize, origBytes.length + 900);
     index.close();
   });
 

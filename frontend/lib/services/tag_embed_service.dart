@@ -178,6 +178,8 @@ class TagEmbedService {
 
     if (!song.isDirect) throw StateError('服务端歌曲没有文件，无法嵌入');
     if (!src.supportsWrite) throw StateError('该源不支持写入，无法嵌入');
+    // 以索引最新行为准：上一次内嵌会改写文件大小，调用方仍可能持有旧 Song。
+    song = index.songByRef(song.sourceKey, song.sourceRef) ?? song;
     final content = await embeddableContent(song);
     final text = editableText(song);
     if (content == null && text == null) {
@@ -423,7 +425,8 @@ class TagEmbedService {
     if (!settings.serverEmbedEnabled || api == null) return false;
     if (src.kind == SourceKind.local) return false;
     final cap = await _serverCapability();
-    return _capAllows(cap, song, src);
+    final fresh = index.songByRef(song.sourceKey, song.sourceRef) ?? song;
+    return _capAllows(cap, fresh, src);
   }
 
   Future<Map<String, dynamic>?> _serverCapability() async {
@@ -456,11 +459,12 @@ class TagEmbedService {
     Future<void> Function()? beforeWrite,
   }) async {
     final client = api!;
-    final origin = src.proxyOrigin(song);
-    final fmt = formatOf(song);
+    final fresh = index.songByRef(song.sourceKey, song.sourceRef) ?? song;
+    final origin = src.proxyOrigin(fresh);
+    final fmt = formatOf(fresh);
     if (origin == null) throw const _ServerSkipped();
     final cap = await _serverCapability();
-    if (!_capAllows(cap, song, src)) throw const _ServerSkipped();
+    if (!_capAllows(cap, fresh, src)) throw const _ServerSkipped();
 
     final cover = content?.coverBytes;
     String? mime;
@@ -473,11 +477,11 @@ class TagEmbedService {
         '${song.sourceKey}|${song.sourceRef}|${lyrics ?? ''}|${cover == null ? '' : sha256.convert(cover)}'));
     final idem = digest.toString();
 
-    final headers = await src.proxyAuthHeaders(song, method: 'POST');
+    final headers = await src.proxyAuthHeaders(fresh, method: 'POST');
     final body = <String, dynamic>{
       'origin': origin,
       'format': fmt,
-      if (song.fileSize > 0) 'expected_size': song.fileSize,
+      if (fresh.fileSize > 0) 'expected_size': fresh.fileSize,
       if (lyrics != null) 'lyrics': lyrics,
       if (cover != null)
         'cover': {'mime': mime, 'data': base64Encode(cover)},

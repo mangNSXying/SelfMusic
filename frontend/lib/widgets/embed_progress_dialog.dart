@@ -179,6 +179,7 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
           if (same) _pausedByUs = await player.pauseForFileWrite();
         },
       );
+      direct.notifySongMetaChanged();
       if (!mounted) return;
       Navigator.of(context)
           .pop(const EmbedOutcome(EmbedOutcomeStatus.embedded));

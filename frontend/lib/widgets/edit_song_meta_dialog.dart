@@ -172,7 +172,8 @@ class _EditSongMetaDialogState extends State<EditSongMetaDialog> {
         context.read<PlayerProvider>().refreshSongMeta(updated);
       }
       // 内嵌口径：仅本窗“保存”按钮触发；在线获取/封面/歌词子窗只存缓存。
-      final embed = await embedAfterSaveIfEnabled(context, widget.song);
+      final embed =
+          await embedAfterSaveIfEnabled(context, updated ?? widget.song);
       if (!mounted) return;
       Navigator.of(context).pop();
       final base = widget.song.isDirect ? '已保存歌曲信息（扫描不再覆盖）' : '已保存歌曲信息（本地覆盖）';

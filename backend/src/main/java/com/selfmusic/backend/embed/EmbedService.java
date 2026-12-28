@@ -181,7 +181,9 @@ public class EmbedService {
                     throw new BizException(50201, "写回失败，已尝试还原: " + msg(e));
                 }
                 job.phase(EmbedJob.Phase.VERIFY, 0.95);
-                job.success(uploaded, v.durationSeconds(),
+                // uploaded 是写回流量（WebDAV 直接 PUT 回落会计两次），
+                // 文件大小必须以验签后的实际产物为准。
+                job.success(v.sizeBytes(), v.durationSeconds(),
                         v.lyrics(), v.cover());
                 log.info("embed done id={} host={} scheme={} download_bytes={} upload_bytes={} lyrics={} cover={}",
                         job.id(), uri.getHost(), uri.getScheme(), downloaded, uploaded,

@@ -33,6 +33,7 @@ class EmbedServiceTest {
     private static final String LYRICS = "[00:00.00]服务端歌词";
 
     private HttpServer server;
+    private boolean rejectMove;
     private final Map<String, byte[]> remote = new ConcurrentHashMap<>();
 
     @AfterEach
@@ -105,6 +106,74 @@ class EmbedServiceTest {
                 .getFirst(org.jaudiotagger.tag.FieldKey.ARTIST));
     }
 
+    @Test
+    void secondEmbedSucceedsAfterWebdavMoveFallback(@TempDir Path work)
+            throws Exception {
+        Assumptions.assumeTrue(ffmpegAvailable(), "ffmpeg 不可用");
+        Path base = work.resolve("base.mp3");
+        Path cover = work.resolve("cover.jpg");
+        generate(base, cover);
+        byte[] original = Files.readAllBytes(base);
+        remote.put("/music/a.mp3", original);
+        rejectMove = true;
+
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", this::handle);
+        server.start();
+        int port = server.getAddress().getPort();
+
+        SyncSourceRepository repo = mock(SyncSourceRepository.class);
+        SyncSource source = new SyncSource();
+        source.setKind("webdav");
+        source.setAddress("http://127.0.0.1:" + port + "/music");
+        source.setDeleted(false);
+        when(repo.findAll()).thenReturn(List.of(source));
+
+        EmbedConfig cfg = new EmbedConfig(1, 16 * 1024 * 1024,
+                2 * 1024 * 1024, work.resolve("tmp"), 60, false);
+        OriginTransfer transfer = new OriginTransfer(cfg,
+                new WebdavWriter(cfg), new SftpWriter(), new SmbWriter());
+        EmbedService service = new EmbedService(cfg, new OriginGuard(repo),
+                new JaudiotaggerTagEngine(), new JaudiotaggerVerifier(),
+                transfer);
+        EmbedJobRegistry registry = new EmbedJobRegistry(cfg);
+        URI uri = URI.create("http://127.0.0.1:" + port + "/music/a.mp3");
+        String coverB64 =
+                Base64.getEncoder().encodeToString(Files.readAllBytes(cover));
+
+        EmbedJob first = registry.create("dev");
+        service.submit(first, service.request(uri, "mp3", (long) original.length,
+                LYRICS, coverB64, "image/jpeg",
+                Map.of("title", "服务端标题"), "Basic x", null, null));
+        awaitTerminal(first);
+        assertEquals(EmbedJob.State.SUCCEEDED, first.state(),
+                first.snapshot().toString());
+        byte[] afterFirst = remote.get("/music/a.mp3");
+        assertNotNull(afterFirst);
+        assertNotEquals(original.length, afterFirst.length);
+        // 直接 PUT 回落会写两次上传流量，但 job.file_size 必须是文件实际大小。
+        assertEquals((long) afterFirst.length, first.fileSize());
+
+        // 客户端拿返回的 file_size 作第二次 expected_size，应能继续走服务端。
+        EmbedJob second = registry.create("dev");
+        service.submit(second, service.request(uri, "mp3", first.fileSize(),
+                LYRICS, coverB64, "image/jpeg",
+                Map.of("title", "服务端标题"), "Basic x", null, null));
+        awaitTerminal(second);
+        assertEquals(EmbedJob.State.SUCCEEDED, second.state(),
+                second.snapshot().toString());
+        byte[] afterSecond = remote.get("/music/a.mp3");
+        assertNotNull(afterSecond);
+        assertEquals((long) afterSecond.length, second.fileSize());
+    }
+
+    private static void awaitTerminal(EmbedJob job) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 15_000;
+        while (!job.terminal() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(100);
+        }
+    }
+
     private void handle(HttpExchange ex) throws IOException {
         try {
             String path = ex.getRequestURI().getPath();
@@ -122,6 +191,10 @@ class EmbedServiceTest {
                 remote.put(path, ex.getRequestBody().readAllBytes());
                 ex.sendResponseHeaders(201, -1);
             } else if (method.equals("MOVE")) {
+                if (rejectMove) {
+                    ex.sendResponseHeaders(405, -1);
+                    return;
+                }
                 String dest = URI.create(ex.getRequestHeaders()
                         .getFirst("Destination")).getPath();
                 byte[] data = remote.remove(path);
