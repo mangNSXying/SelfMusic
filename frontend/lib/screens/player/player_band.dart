@@ -35,22 +35,44 @@ class BandSongPage extends StatelessWidget {
   /// 重进歌单页的追焦信号（见 [_PlayerScreenState._bandFocusTick]），透传给
   /// 页内列表（[QueuePage]/[SongList]）。
   final ValueListenable<int>? focusTick;
-  const BandSongPage({this.embedded = false, this.focusTick});
+
+  /// 歌单页头部侧栏汉堡按钮回调；null 不显示。
+  final VoidCallback? onSidebarToggle;
+
+  const BandSongPage({
+    super.key,
+    this.embedded = false,
+    this.focusTick,
+    this.onSidebarToggle,
+  });
+
+  Widget? _leading() {
+    if (onSidebarToggle == null) return null;
+    return IconButton(
+      icon: const Icon(Icons.menu),
+      tooltip: '伸缩侧边栏',
+      onPressed: onSidebarToggle,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final player = context.watch<PlayerProvider>();
     final uuid = player.syncPlaylistUuid;
+    final leading = _leading();
     if (uuid == null) {
-      return QueuePage(embedded: embedded, focusTick: focusTick);
+      return QueuePage(
+          embedded: embedded, focusTick: focusTick, leading: leading);
     }
     final pid =
         context.watch<PlaylistsProvider>().store.index.playlistIdOfUuid(uuid);
     if (pid == null) {
-      return QueuePage(embedded: embedded, focusTick: focusTick);
+      return QueuePage(
+          embedded: embedded, focusTick: focusTick, leading: leading);
     }
     return CornerFabLayer(
-      content: SongList(playlistId: pid, focusTick: focusTick),
+      content:
+          SongList(playlistId: pid, focusTick: focusTick, leading: leading),
       fab: PlaylistAddSongsButton(playlistId: pid),
     );
   }

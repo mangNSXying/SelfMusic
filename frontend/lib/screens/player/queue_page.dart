@@ -47,7 +47,15 @@ class QueuePage extends StatefulWidget {
   /// 不重挂载，仅靠 initState 的挂载追焦不够，tick 时重新定位当前播放歌曲。
   final ValueListenable<int>? focusTick;
 
-  const QueuePage({super.key, this.embedded = false, this.focusTick});
+  /// 头部左侧自定义入口（播放器歌单页放侧栏汉堡按钮等）。
+  final Widget? leading;
+
+  const QueuePage({
+    super.key,
+    this.embedded = false,
+    this.focusTick,
+    this.leading,
+  });
 
   @override
   State<QueuePage> createState() => _QueuePageState();
@@ -286,6 +294,7 @@ class _QueuePageState extends State<QueuePage> {
     if (widget.embedded) return _embeddedBody(context, player, direct, queue);
     return Scaffold(
       appBar: AppBar(
+        leading: widget.leading,
         title: Text(
             '播放队列（${queuePositionShort(player.currentIndex, queue.length)}）'),
         actions: [
@@ -361,6 +370,7 @@ class _QueuePageState extends State<QueuePage> {
           padding: const EdgeInsets.fromLTRB(kSpace8, kSpace8, kSpace8, 0),
           child: Row(
             children: [
+              if (widget.leading != null) widget.leading!,
               Expanded(
                 child: Text(
                   '播放队列（${queuePositionShort(player.currentIndex, queue.length)}）',

@@ -42,13 +42,34 @@ class Sidebar extends StatelessWidget {
       child: Material(
         color: surfacesOf(context).raised,
         child: SafeArea(
-          child: Column(
-            children: [
-              const _Header(),
-              Expanded(child: _SettingsList(nav: nav, selected: settings)),
-              const Divider(height: 1),
-              _BottomBar(theme: theme),
-            ],
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 矮窗口（手机横屏/小窗抽屉）下底栏改为可滚动，与列表各占
+              // 剩余高度的一半；正常高度仍保持列表自适应 + 底栏常驻。
+              if (constraints.maxHeight < 520) {
+                return Column(
+                  children: [
+                    const _Header(),
+                    Expanded(
+                        child: _SettingsList(nav: nav, selected: settings)),
+                    const Divider(height: 1),
+                    Flexible(
+                      fit: FlexFit.loose,
+                      child: SingleChildScrollView(
+                          child: _BottomBar(theme: theme)),
+                    ),
+                  ],
+                );
+              }
+              return Column(
+                children: [
+                  const _Header(),
+                  Expanded(child: _SettingsList(nav: nav, selected: settings)),
+                  const Divider(height: 1),
+                  _BottomBar(theme: theme),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -56,17 +77,25 @@ class Sidebar extends StatelessWidget {
   }
 }
 
+/// 侧栏若位于 `Scaffold.drawer` 中则收起抽屉。
+///
+/// 用 `Scaffold.hasDrawer` 而不是窗口宽窄判断：播放页/横屏里的侧栏也是
+/// 「非常驻抽屉」，宽屏下同样要在选中后收起；宽屏 AppShell 的常驻侧栏没有
+/// drawer 属性，不受影响。
+void _closeDrawerIfAny(BuildContext context) {
+  final scaffold = Scaffold.maybeOf(context);
+  if (scaffold != null && scaffold.hasDrawer) scaffold.closeDrawer();
+}
+
 class _Header extends StatelessWidget {
   const _Header();
 
   /// 点标题行回内容页：切回当前分组（清空内容栈、退出播放页）。
-  /// 与顶栏点当前分组同一路径，窄屏同时收起抽屉。
+  /// 与顶栏点当前分组同一路径，抽屉形态同时收起抽屉。
   void _backToContent(BuildContext context) {
     final nav = context.read<NavigationProvider>();
     nav.select(nav.section);
-    if (!isWideWindow(MediaQuery.sizeOf(context))) {
-      Scaffold.of(context).closeDrawer();
-    }
+    _closeDrawerIfAny(context);
   }
 
   @override
@@ -137,10 +166,8 @@ class _SettingsListState extends State<_SettingsList> {
 
   void _openSection(SettingsItem item) {
     widget.nav.openSettings(item);
-    // 移动端选中后收起抽屉。
-    if (!isWideWindow(MediaQuery.sizeOf(context))) {
-      Scaffold.of(context).closeDrawer();
-    }
+    // 抽屉形态选中后收起。
+    _closeDrawerIfAny(context);
   }
 
   void _openResult(SettingsSearchEntry entry) {
@@ -149,9 +176,7 @@ class _SettingsListState extends State<_SettingsList> {
     SettingsFocusScope.read(context)?.request(entry.id);
     widget.nav.openSettings(entry.section, scrollToSection: false);
     _clearSearch();
-    if (!isWideWindow(MediaQuery.sizeOf(context))) {
-      Scaffold.of(context).closeDrawer();
-    }
+    _closeDrawerIfAny(context);
   }
 
   @override
@@ -286,10 +311,8 @@ class _BottomBar extends StatelessWidget {
             subtitle: const Text('歌曲统计与分布', style: TextStyle(fontSize: 11)),
             onTap: () {
               Haptics.fire(HapticStrength.selection);
-              // 移动端先收起抽屉，再打开内容区工具页。
-              if (!isWideWindow(MediaQuery.sizeOf(context))) {
-                Scaffold.of(context).closeDrawer();
-              }
+              // 抽屉形态先收起抽屉，再打开内容区工具页。
+              _closeDrawerIfAny(context);
               context
                   .read<NavigationProvider>()
                   .openLibraryInfo(LibraryInfoPage.overview);
@@ -302,10 +325,8 @@ class _BottomBar extends StatelessWidget {
             subtitle: const Text('版本与反馈', style: TextStyle(fontSize: 11)),
             onTap: () {
               Haptics.fire(HapticStrength.selection);
-              // 移动端先收起抽屉，再打开内容区工具页。
-              if (!isWideWindow(MediaQuery.sizeOf(context))) {
-                Scaffold.of(context).closeDrawer();
-              }
+              // 抽屉形态先收起抽屉，再打开内容区工具页。
+              _closeDrawerIfAny(context);
               context.read<NavigationProvider>().openAbout();
             },
           ),

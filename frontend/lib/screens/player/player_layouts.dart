@@ -290,19 +290,28 @@ class LandscapePlaylistSplit extends StatelessWidget {
 
   /// 重进歌单页的追焦信号（透传给左栏歌单/队列列表）。
   final ValueListenable<int>? focusTick;
+
+  /// 歌单页头部侧栏汉堡按钮回调（透传给 [BandSongPage]）。
+  final VoidCallback? onSidebarToggle;
+
   const LandscapePlaylistSplit(
       {super.key,
       required this.player,
       required this.direct,
       required this.cs,
-      this.focusTick});
+      this.focusTick,
+      this.onSidebarToggle});
 
   @override
   Widget build(BuildContext context) {
     if (!player.hasCurrent) {
       return Row(
         children: [
-          Expanded(child: BandSongPage(embedded: true, focusTick: focusTick)),
+          Expanded(
+              child: BandSongPage(
+                  embedded: true,
+                  focusTick: focusTick,
+                  onSidebarToggle: onSidebarToggle)),
           SizedBox(
             width: 300,
             child: Center(
@@ -322,7 +331,11 @@ class LandscapePlaylistSplit extends StatelessWidget {
         final sideW = (c.maxWidth * 0.09).clamp(56.0, 72.0);
         return Row(
           children: [
-            Expanded(child: BandSongPage(embedded: true, focusTick: focusTick)),
+            Expanded(
+                child: BandSongPage(
+                    embedded: true,
+                    focusTick: focusTick,
+                    onSidebarToggle: onSidebarToggle)),
             SizedBox(
               width: rightW,
               child: Row(
@@ -515,12 +528,17 @@ class DesktopPlaylistSplit extends StatelessWidget {
 
   /// 重进歌单页的追焦信号（透传给左栏歌单/队列列表）。
   final ValueListenable<int>? focusTick;
+
+  /// 歌单页头部侧栏汉堡按钮回调（透传给 [BandSongPage]）。
+  final VoidCallback? onSidebarToggle;
+
   const DesktopPlaylistSplit(
       {super.key,
       required this.player,
       required this.direct,
       required this.cs,
-      this.focusTick});
+      this.focusTick,
+      this.onSidebarToggle});
 
   @override
   Widget build(BuildContext context) {
@@ -529,7 +547,11 @@ class DesktopPlaylistSplit extends StatelessWidget {
     if (!player.hasCurrent) {
       return Row(
         children: [
-          Expanded(child: BandSongPage(embedded: true, focusTick: focusTick)),
+          Expanded(
+              child: BandSongPage(
+                  embedded: true,
+                  focusTick: focusTick,
+                  onSidebarToggle: onSidebarToggle)),
           SizedBox(
             width: m.rightPaneWidth(size.width),
             child: Center(
@@ -546,7 +568,11 @@ class DesktopPlaylistSplit extends StatelessWidget {
         final rightW = m.rightPaneWidth(c.maxWidth);
         return Row(
           children: [
-            Expanded(child: BandSongPage(embedded: true, focusTick: focusTick)),
+            Expanded(
+                child: BandSongPage(
+                    embedded: true,
+                    focusTick: focusTick,
+                    onSidebarToggle: onSidebarToggle)),
             DesktopPlayerColumn(
                 player: player,
                 direct: direct,

@@ -13,6 +13,7 @@ import 'package:provider/provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../layout/player_metrics.dart';
+import '../../layout/sidebar.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../providers/navigation_provider.dart';
@@ -59,6 +60,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
   static bool _bootLogged = false;
 
   late final PageController _pageCtrl;
+
+  /// 播放页自身 Scaffold：承载歌单页汉堡按钮打开的非驻留侧边栏抽屉。
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   /// 播放页下拉跟手的起点（全局 Y + 起始进度）。
   double _dragStartY = 0;
@@ -320,6 +324,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
     });
   }
 
+  /// 歌单页汉堡按钮：开合播放页抽屉侧边栏（与窄屏抽屉同一份 [Sidebar]，
+  /// 点击遮罩/选中项/右滑关闭，不占常驻宽度）。
+  void _toggleSidebarDrawer() {
+    final scaffold = _scaffoldKey.currentState;
+    if (scaffold == null) return;
+    if (scaffold.isDrawerOpen) {
+      scaffold.closeDrawer();
+    } else {
+      scaffold.openDrawer();
+    }
+  }
+
   /// 桌面 ESC：首页子页先回播放页；播放页再进内容区。
   ///
   /// 弹窗/菜单打开时焦点在 dialog 路由内，事件到不了本页 shortcut，由路由
@@ -327,6 +343,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 第二次再关闭）。
   void _onEscape() {
     if (!mounted) return;
+    final scaffold = _scaffoldKey.currentState;
+    if (scaffold != null && scaffold.isDrawerOpen) {
+      scaffold.closeDrawer();
+      return;
+    }
     final primary = FocusManager.instance.primaryFocus;
     if (primary != null && primary != _escFocus && primaryFocusIsTextInput()) {
       primary.unfocus();
@@ -508,6 +529,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
       child: Focus(
         focusNode: _escFocus,
         child: Scaffold(
+          key: _scaffoldKey,
+          // 非驻留侧边栏：仅由歌单页汉堡按钮打开，不接左缘跟手手势——
+          // 否则会与 PageView「右滑进歌单页」抢同一个左缘拖拽。
+          drawer: const Sidebar(),
+          drawerEnableOpenDragGesture: false,
           body: Listener(
             behavior: HitTestBehavior.translucent,
             onPointerDown: _onBandPointerDown,
@@ -553,39 +579,30 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                         ? (landscape
                                             // 横屏歌单页为「左歌单右播放」分栏：滑动 settle 后左右同显，
                                             // 与横屏整页「左播放右歌词」同理；竖屏仍为整页歌单。
-                                            // 左上角返回箭头悬浮于分栏之上（与横屏播放页一致）。
-                                            ? Stack(
-                                                children: [
-                                                  Positioned.fill(
-                                                    child: desktopLandscape
-                                                        ? DesktopPlaylistSplit(
-                                                            player: player,
-                                                            direct: context.watch<
-                                                                DirectSourceManager>(),
-                                                            cs: Theme.of(
-                                                                    context)
-                                                                .colorScheme,
-                                                            focusTick:
-                                                                _bandFocusTick)
-                                                        : LandscapePlaylistSplit(
-                                                            player: player,
-                                                            direct: context.watch<
-                                                                DirectSourceManager>(),
-                                                            cs: Theme.of(
-                                                                    context)
-                                                                .colorScheme,
-                                                            focusTick:
-                                                                _bandFocusTick),
-                                                  ),
-                                                  const Positioned(
-                                                      top: 6,
-                                                      left: 6,
-                                                      child:
-                                                          BackToContentButton()),
-                                                ],
-                                              )
+                                            // 歌单页只保留侧栏汉堡按钮，不放回到内容页导航。
+                                            ? (desktopLandscape
+                                                ? DesktopPlaylistSplit(
+                                                    player: player,
+                                                    direct: context.watch<
+                                                        DirectSourceManager>(),
+                                                    cs: Theme.of(context)
+                                                        .colorScheme,
+                                                    focusTick: _bandFocusTick,
+                                                    onSidebarToggle:
+                                                        _toggleSidebarDrawer)
+                                                : LandscapePlaylistSplit(
+                                                    player: player,
+                                                    direct: context.watch<
+                                                        DirectSourceManager>(),
+                                                    cs: Theme.of(context)
+                                                        .colorScheme,
+                                                    focusTick: _bandFocusTick,
+                                                    onSidebarToggle:
+                                                        _toggleSidebarDrawer))
                                             : BandSongPage(
-                                                focusTick: _bandFocusTick))
+                                                focusTick: _bandFocusTick,
+                                                onSidebarToggle:
+                                                    _toggleSidebarDrawer))
                                         : const SizedBox.shrink(),
                                   ),
                                 ),

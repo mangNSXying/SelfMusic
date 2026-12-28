@@ -50,6 +50,10 @@ class SongList extends StatefulWidget {
   /// 头部左侧返回按钮；null 表示不显示（歌单页无左上箭头/右上关闭）。
   final VoidCallback? onBack;
 
+  /// 头部左侧自定义入口（播放器歌单页放侧栏汉堡按钮/回内容页箭头）；
+  /// 非空时优先于 [onBack]。
+  final Widget? leading;
+
   /// true：搜索跟随全局搜索框；false：页内自带搜索框。
   final bool globalSearch;
 
@@ -61,6 +65,7 @@ class SongList extends StatefulWidget {
     super.key,
     required this.playlistId,
     this.onBack,
+    this.leading,
     this.globalSearch = false,
     this.focusTick,
   });
@@ -337,7 +342,9 @@ class _SongListState extends State<SongList> {
               const EdgeInsets.fromLTRB(kSpace8, kSpace8, kSpace8, kSpace8),
           child: Row(
             children: [
-              if (widget.onBack != null)
+              if (widget.leading != null)
+                widget.leading!
+              else if (widget.onBack != null)
                 IconButton(
                   icon: const Icon(Icons.arrow_back),
                   tooltip: '返回',
