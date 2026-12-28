@@ -788,7 +788,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('选择歌词'), findsNothing);
     expect(find.text('歌曲信息 •未保存'), findsOneWidget);
-    final draftRow = find.textContaining('有未保存修改');
+    final draftRow = find.textContaining('有未保存歌词修改');
     expect(draftRow, findsOneWidget);
 
     // 点歌词行不能打开读库基线的子窗（否则会与草稿打架）。
@@ -873,10 +873,212 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('宽屏常见尺寸不溢出：分栏与底部动作条始终可见', (tester) async {
+  testWidgets('宽屏歌词分组：罗马音与逐字可预览编辑，保存三份各自落库并提示其他分组未保存', (tester) async {
     late final DirectSourceManager direct;
     await tester.runAsync(() async {
       direct = await _openDirect();
+      direct.settings.onlineMetaSaveMode = OnlineMetaSaveMode.appCache;
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]Hello\n[00:05.00]World\n');
+      await direct.index
+          .setRomaji('local:info', '/music/a.flac', '[00:01.00]hai\n');
+      await direct.index.setTokens('local:info', '/music/a.flac',
+          '[00:01.00]<00:01.00>He<00:01.30>llo\n[00:05.00]<00:05.00>Wo<00:05.30>rld');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+    expect(find.text('罗马音'), findsOneWidget, reason: '有罗马音时应出现分组页签');
+    expect(find.text('逐字歌词'), findsOneWidget, reason: '有逐字时应出现分组页签');
+    expect(
+        tester.widget<TextField>(editor).controller!.text, contains('Hello'));
+
+    // 罗马音：切到分组看到原文并直接修改。
+    await tester.tap(find.text('罗马音'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(editor).controller!.text, contains('hai'));
+    await tester.enterText(editor, '[00:01.00]hai-edited');
+    await tester.pumpAndSettle();
+
+    // 逐字：切到分组看到 Enhanced LRC 并直接修改。
+    await tester.tap(find.text('逐字歌词'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(editor).controller!.text,
+        contains('<00:01.00>He'));
+    const editedTokens =
+        '[00:01.00]<00:01.00>He<00:01.30>llo\n[00:05.00]<00:05.00>Wo<00:05.30>rld-edited';
+    await tester.enterText(editor, editedTokens);
+    await tester.pumpAndSettle();
+
+    // 切回歌词正文：当前分组未改，但其他分组有改动 → 提示不能丢。
+    await tester.tap(
+        find.descendant(of: find.byType(TabBar), matching: find.text('歌词')));
+    await tester.pumpAndSettle();
+    expect(find.text('其他分组也有未保存改动'), findsOneWidget);
+    expect(
+        tester.widget<TextField>(editor).controller!.text, contains('World'));
+
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    for (var i = 0; i < 4; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SongInfoDialog), findsNothing);
+    expect(direct.index.lyricsOf('local:info', '/music/a.flac'),
+        '[00:01.00]Hello\n[00:05.00]World\n',
+        reason: '只改罗马音/逐字时正文保持不变');
+    expect(direct.index.romajiOf('local:info', '/music/a.flac'),
+        '[00:01.00]hai-edited');
+    expect(direct.index.tokensOf('local:info', '/music/a.flac'), editedTokens);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏歌词工具：整体平移三份同步、撤回反撤回、按行微调，保存保留逐字', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      direct.settings.onlineMetaSaveMode = OnlineMetaSaveMode.appCache;
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]Hello\n[00:05.00]World\n');
+      await direct.index
+          .setRomaji('local:info', '/music/a.flac', '[00:01.00]hai\n');
+      await direct.index.setTokens('local:info', '/music/a.flac',
+          '[00:01.00]<00:01.00>He<00:01.30>llo\n[00:05.00]<00:05.00>Wo<00:05.30>rld');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+
+    // 整体快进 0.5 秒：三份一起提前。
+    await tester.tap(find.byIcon(Icons.fast_forward_rounded));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(editor).controller!.text,
+        contains('[00:00.50]Hello'));
+    expect(tester.widget<TextField>(editor).controller!.text,
+        contains('[00:04.50]World'));
+
+    // 撤回 → 恢复原时间；反撤回 → 再回到平移后的时间。
+    await tester.tap(find.byIcon(Icons.undo));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(editor).controller!.text,
+        contains('[00:01.00]Hello'));
+    await tester.tap(find.byIcon(Icons.redo));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(editor).controller!.text,
+        contains('[00:00.50]Hello'));
+
+    // 罗马音与逐字也同步提前（逐字的内联 <> 时间一起改）。
+    await tester.tap(find.text('罗马音'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(editor).controller!.text,
+        contains('[00:00.50]hai'));
+    await tester.tap(find.text('逐字歌词'));
+    await tester.pumpAndSettle();
+    final tokensField = tester.widget<TextField>(editor);
+    expect(tokensField.controller!.text,
+        contains('[00:00.50]<00:00.50>He<00:00.80>llo'));
+    expect(tokensField.controller!.text,
+        contains('[00:04.50]<00:04.50>Wo<00:04.80>rld'));
+
+    // 回到正文，把光标放在第一行，再单独按行快进 0.5 秒。
+    await tester.tap(
+        find.descendant(of: find.byType(TabBar), matching: find.text('歌词')));
+    await tester.pumpAndSettle();
+    final contentField = tester.widget<TextField>(editor);
+    contentField.controller!.selection =
+        const TextSelection.collapsed(offset: 1);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.keyboard_double_arrow_right_rounded));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(editor).controller!.text,
+        contains('[00:00.00]Hello'));
+    expect(tester.widget<TextField>(editor).controller!.text,
+        contains('[00:04.50]World'));
+
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    for (var i = 0; i < 4; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SongInfoDialog), findsNothing);
+    final lyrics = direct.index.lyricsOf('local:info', '/music/a.flac') ?? '';
+    final romaji = direct.index.romajiOf('local:info', '/music/a.flac') ?? '';
+    final tokens = direct.index.tokensOf('local:info', '/music/a.flac') ?? '';
+    expect(lyrics, contains('[00:00.00]Hello'));
+    expect(lyrics, contains('[00:04.50]World'));
+    expect(romaji, contains('[00:00.00]hai'), reason: '按行微调也同步罗马音的同时间行');
+    expect(tokens, contains('[00:00.00]<00:00.00>He'),
+        reason: '只平移时间轴时逐字保留并同步提前');
+    expect(tokens, contains('[00:04.50]<00:04.50>Wo'));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏只改罗马音后缩窄：歌词行同样提示未保存并阻止子窗绕过', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index
+          .setLyrics('local:info', '/music/a.flac', '[00:01.00]Hello\n');
+      await direct.index
+          .setRomaji('local:info', '/music/a.flac', '[00:01.00]hai\n');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+    await tester.tap(find.text('罗马音'));
+    await tester.pumpAndSettle();
+    await tester.enterText(editor, '[00:01.00]hai-draft');
+    await tester.pumpAndSettle();
+
+    tester.view.physicalSize = const Size(1000, 900);
+    await tester.pumpAndSettle();
+    expect(find.text('歌曲信息 •未保存'), findsOneWidget);
+    final draftRow = find.textContaining('有未保存歌词修改');
+    expect(draftRow, findsOneWidget, reason: '只改罗马音也算歌词未保存草稿');
+
+    await tester.ensureVisible(draftRow);
+    await tester.pumpAndSettle();
+    await tester.tap(draftRow);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(LyricsEditWindow), findsNothing,
+        reason: '不能打开读库基线的歌词子窗绕过罗马音草稿');
+    await tester.pump(const Duration(seconds: 5)); // 等 toast 退场
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏常见尺寸不溢出：三份歌词页签+工具行+分栏与底部动作条始终可见', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]Hello\n[00:05.00]World\n');
+      await direct.index
+          .setRomaji('local:info', '/music/a.flac', '[00:01.00]hai\n');
+      await direct.index.setTokens('local:info', '/music/a.flac',
+          '[00:01.00]<00:01.00>He<00:01.30>llo\n[00:05.00]<00:05.00>Wo<00:05.30>rld');
     });
     addTearDown(direct.dispose);
     addTearDown(tester.view.reset);

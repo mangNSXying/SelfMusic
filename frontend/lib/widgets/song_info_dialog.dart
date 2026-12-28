@@ -26,6 +26,7 @@ import 'app_dialog_actions.dart';
 import 'app_icons.dart';
 import 'app_toast.dart';
 import 'embed_progress_dialog.dart';
+import 'lyric_section_tabs.dart';
 import 'online_meta_dialog.dart';
 import 'song_media_edit_dialog.dart';
 import 'song_row_view.dart';
@@ -60,20 +61,48 @@ class SongInfoDialog extends StatefulWidget {
   State<SongInfoDialog> createState() => _SongInfoDialogState();
 }
 
-class _SongInfoDialogState extends State<SongInfoDialog> {
+class _SongInfoDialogState extends State<SongInfoDialog>
+    with SingleTickerProviderStateMixin {
   late final TextEditingController _title;
   late final TextEditingController _artist;
   late final TextEditingController _albumArtist;
   late final TextEditingController _album;
   late final TextEditingController _year;
 
-  /// 宽屏左栏的歌词直接编辑框；窄屏不渲染它，仍走歌词子窗。
+  /// 宽屏左栏歌词三份独立表示：正文 / 罗马音 / 逐字（与歌词编辑窗同口径，
+  /// 罗马音/逐字仅在库里有数据时存在）。窄屏不渲染它们，仍走歌词子窗。
   late final TextEditingController _lyrics;
+  TextEditingController? _romajiController;
+  TextEditingController? _tokensController;
 
-  /// 歌词脏检测基线（索引里最后一次落库的原文）。
+  /// 三份歌词的落库基线（脏检测 + 自动回填判定）。
   String _lyricBaseline = '';
+  String _romajiBaseline = '';
+  String _tokensBaseline = '';
 
-  /// 程序化回填歌词时抑制监听器，避免中间态误置脏标记。
+  /// 每份最后一次已知文本（撤回栈基准）。
+  final Map<LyricSection, String> _lyricLast = {};
+
+  /// 每份独立的撤回/反撤回历史（50 条封顶）。
+  final Map<LyricSection, List<String>> _lyricUndo = {
+    LyricSection.lyrics: [],
+    LyricSection.romaji: [],
+    LyricSection.tokens: [],
+  };
+  final Map<LyricSection, List<String>> _lyricRedo = {
+    LyricSection.lyrics: [],
+    LyricSection.romaji: [],
+    LyricSection.tokens: [],
+  };
+
+  /// 歌词分组页签（歌词恒有；罗马音/逐字有内容才出现）。
+  late TabController _lyricTabs;
+  late List<LyricSection> _lyricSections;
+
+  /// 当前分组光标所在行的行时间（按行微调按钮用）。
+  int? _lyricCursorLineMs;
+
+  /// 程序化回填/撤回时抑制监听器，避免中间态误置脏标记或重复入栈。
   bool _syncingLyrics = false;
 
   /// 正在读取所选歌词文件（禁用按钮，防重复弹选择器）。
@@ -142,9 +171,33 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     }
     final initialLyrics =
         _direct.index.lyricsOf(_cur.sourceKey, _cur.sourceRef) ?? '';
+    final initialRomaji =
+        _direct.index.romajiOf(_cur.sourceKey, _cur.sourceRef) ?? '';
+    final initialTokens =
+        _direct.index.tokensOf(_cur.sourceKey, _cur.sourceRef) ?? '';
     _lyricBaseline = initialLyrics;
     _lyrics = TextEditingController(text: initialLyrics);
+    _lyricLast[LyricSection.lyrics] = initialLyrics;
     _lyrics.addListener(_onLyricsChanged);
+    _romajiBaseline = initialRomaji;
+    if (initialRomaji.isNotEmpty) {
+      _romajiController = TextEditingController(text: initialRomaji);
+      _lyricLast[LyricSection.romaji] = initialRomaji;
+      _romajiController!.addListener(_onRomajiChanged);
+    }
+    _tokensBaseline = initialTokens;
+    if (initialTokens.isNotEmpty) {
+      _tokensController = TextEditingController(text: initialTokens);
+      _lyricLast[LyricSection.tokens] = initialTokens;
+      _tokensController!.addListener(_onTokensChanged);
+    }
+    _lyricSections = lyricSectionsOf(
+      content: initialLyrics,
+      romaji: initialRomaji.isEmpty ? null : initialRomaji,
+      tokens: initialTokens.isEmpty ? null : initialTokens,
+    );
+    _lyricTabs = TabController(length: _lyricSections.length, vsync: this)
+      ..addListener(_onLyricTabChanged);
     _lyricSummary = _summarize(initialLyrics);
     _trafficScenes = _trafficOf(_cur);
   }
@@ -165,8 +218,14 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
       c.removeListener(_onFieldChanged);
       c.dispose();
     }
+    _lyricTabs.removeListener(_onLyricTabChanged);
+    _lyricTabs.dispose();
     _lyrics.removeListener(_onLyricsChanged);
     _lyrics.dispose();
+    _romajiController?.removeListener(_onRomajiChanged);
+    _romajiController?.dispose();
+    _tokensController?.removeListener(_onTokensChanged);
+    _tokensController?.dispose();
     super.dispose();
   }
 
@@ -185,6 +244,30 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
   bool get _fieldsDirty =>
       _controllers.any((c) => c.text.trim() != _baseline[c]);
   bool get _lyricsDirty => _lyrics.text != _lyricBaseline;
+  bool get _romajiDirty =>
+      _romajiController != null &&
+      _romajiController!.text.trim() != _romajiBaseline.trim();
+  bool get _tokensDirty =>
+      _tokensController != null &&
+      _tokensController!.text.trim() != _tokensBaseline.trim();
+  bool get _anyLyricDirty => _lyricsDirty || _romajiDirty || _tokensDirty;
+
+  LyricSection get _currentLyricSection => _lyricSections.isEmpty
+      ? LyricSection.lyrics
+      : _lyricSections[_lyricTabs.index.clamp(0, _lyricSections.length - 1)];
+
+  TextEditingController? get _currentLyricController =>
+      switch (_currentLyricSection) {
+        LyricSection.lyrics => _lyrics,
+        LyricSection.romaji => _romajiController,
+        LyricSection.tokens => _tokensController,
+      };
+
+  bool _sectionDirty(LyricSection section) => switch (section) {
+        LyricSection.lyrics => _lyricsDirty,
+        LyricSection.romaji => _romajiDirty,
+        LyricSection.tokens => _tokensDirty,
+      };
 
   /// 字段语义：null=未改动不写；''=清空为未知；其余=新值。
   static String? _delta(String input, String? current) {
@@ -203,13 +286,38 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
 
   void _onFieldChanged() => _recomputeDirty();
 
-  void _onLyricsChanged() {
+  void _onLyricsChanged() =>
+      _onLyricSectionChanged(LyricSection.lyrics, _lyrics);
+  void _onRomajiChanged() {
+    final c = _romajiController;
+    if (c != null) _onLyricSectionChanged(LyricSection.romaji, c);
+  }
+
+  void _onTokensChanged() {
+    final c = _tokensController;
+    if (c != null) _onLyricSectionChanged(LyricSection.tokens, c);
+  }
+
+  /// 任一歌词分组文本变化：入撤回栈、清反撤回、刷新脏状态与当前行。
+  void _onLyricSectionChanged(LyricSection section, TextEditingController c) {
     if (_syncingLyrics) return;
+    final last = _lyricLast[section] ?? '';
+    if (c.text == last) {
+      _refreshCursorLine();
+      return;
+    }
+    final undo = _lyricUndo[section]!;
+    undo.add(last);
+    if (undo.length > 50) undo.removeAt(0);
+    _lyricRedo[section]!.clear();
+    _lyricLast[section] = c.text;
     _recomputeDirty();
+    if (mounted) setState(() {}); // 撤回/反撤回按钮可用性
+    _refreshCursorLine();
   }
 
   void _recomputeDirty() {
-    final dirty = _fieldsDirty || _lyricsDirty;
+    final dirty = _fieldsDirty || _anyLyricDirty;
     final filled = _title.text.trim().isNotEmpty;
     if (dirty != _dirty || filled != _titleFilled) {
       setState(() {
@@ -219,14 +327,228 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     }
   }
 
-  /// 把歌词控制器回填为 [value]（同步基线，不触发脏标记）。
-  void _setLyricsText(String value) {
+  void _onLyricTabChanged() {
+    if (!mounted || _lyricTabs.indexIsChanging) return;
+    setState(() {});
+    _refreshCursorLine();
+  }
+
+  int? _lineAtLyricCursor() {
+    final c = _currentLyricController;
+    if (c == null) return null;
+    final sel = c.selection;
+    if (!sel.isValid || sel.baseOffset < 0) return null;
+    return lyricLineTimeAt(c.text, sel.baseOffset);
+  }
+
+  void _refreshCursorLine() {
+    final ms = _lineAtLyricCursor();
+    if (ms == _lyricCursorLineMs) return;
+    setState(() => _lyricCursorLineMs = ms);
+  }
+
+  /// 写文本但保留光标（连续点按按行微调时不让光标弹回末尾）。
+  void _replacePreservingCursor(TextEditingController c, String next) {
+    if (next == c.text) return;
+    final off = c.selection.baseOffset;
+    c.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(
+          offset: off < 0 ? next.length : off.clamp(0, next.length)),
+      composing: TextRange.empty,
+    );
+  }
+
+  /// 撤回/反撤回写回（不再入栈，只更新基准与脏状态）。
+  void _applyHistoryText(
+      TextEditingController c, LyricSection section, String value) {
     _syncingLyrics = true;
     try {
-      _lyricBaseline = value;
-      if (_lyrics.text != value) _lyrics.text = value;
+      c.value = TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+      );
     } finally {
       _syncingLyrics = false;
+    }
+    _lyricLast[section] = value;
+    _recomputeDirty();
+    if (mounted) setState(() {});
+    _refreshCursorLine();
+  }
+
+  void _undoLyric() {
+    final section = _currentLyricSection;
+    final c = _currentLyricController;
+    final undo = _lyricUndo[section]!;
+    if (c == null || undo.isEmpty) return;
+    _lyricRedo[section]!.add(c.text);
+    _applyHistoryText(c, section, undo.removeLast());
+  }
+
+  void _redoLyric() {
+    final section = _currentLyricSection;
+    final c = _currentLyricController;
+    final redo = _lyricRedo[section]!;
+    if (c == null || redo.isEmpty) return;
+    _lyricUndo[section]!.add(c.text);
+    _applyHistoryText(c, section, redo.removeLast());
+  }
+
+  String get _shiftStepLabel =>
+      '${(_direct.settings.lyricShiftStepMs / 1000).toStringAsFixed(1)} 秒';
+
+  /// 整首平移歌词时间轴：三份同步（逐字的内联 `<>` 时间也一起改）。
+  void _shiftLyrics(int deltaMs) {
+    final delta = Duration(milliseconds: deltaMs);
+    var shiftedAny = false;
+    final next = shiftLyricTimeline(_lyrics.text, delta);
+    if (next != _lyrics.text) {
+      _replacePreservingCursor(_lyrics, next);
+      shiftedAny = true;
+    }
+    final rc = _romajiController;
+    if (rc != null) {
+      final nextRomaji = shiftLyricTimeline(rc.text, delta);
+      if (nextRomaji != rc.text) {
+        _replacePreservingCursor(rc, nextRomaji);
+        shiftedAny = true;
+      }
+    }
+    final tc = _tokensController;
+    if (tc != null) {
+      final nextTokens = shiftEnhancedLrcTimeline(tc.text, delta);
+      if (nextTokens != tc.text) {
+        _replacePreservingCursor(tc, nextTokens);
+        shiftedAny = true;
+      }
+    }
+    if (!shiftedAny) {
+      AppToast.show('没有可调整的歌词时间轴', isError: false);
+    }
+  }
+
+  /// 按行微调：只动光标所在那一行，三份数据一起动且不越过相邻行。
+  void _nudgeLyricLine(int deltaMs) {
+    final lineMs = _lyricCursorLineMs ?? _lineAtLyricCursor();
+    if (lineMs == null) {
+      AppToast.show('请把光标停在一行带时间的歌词上', isError: false);
+      return;
+    }
+    final tc = _tokensController;
+    var min = -(1 << 30);
+    var max = 1 << 30;
+    void bound(String? raw, {required bool enhanced}) {
+      if (raw == null || raw.isEmpty) return;
+      if (!lyricHasLineAt(raw, lineMs)) return;
+      final b = lyricLineShiftBounds(raw, lineMs, enhanced: enhanced);
+      if (b.min > min) min = b.min;
+      if (b.max < max) max = b.max;
+    }
+
+    bound(_lyrics.text, enhanced: false);
+    bound(_romajiController?.text, enhanced: false);
+    bound(tc?.text, enhanced: true);
+
+    final delta = deltaMs.clamp(min, max).toInt();
+    if (delta == 0) {
+      AppToast.show('该行已贴着相邻行，无法继续调整', isError: false);
+      return;
+    }
+    _replacePreservingCursor(
+        _lyrics, shiftLyricLine(_lyrics.text, lineMs, delta));
+    final rc = _romajiController;
+    if (rc != null) {
+      _replacePreservingCursor(rc, shiftLyricLine(rc.text, lineMs, delta));
+    }
+    if (tc != null) {
+      _replacePreservingCursor(
+          tc, shiftLyricLine(tc.text, lineMs, delta, enhanced: true));
+    }
+    setState(() => _lyricCursorLineMs = lineMs + delta);
+  }
+
+  /// 把一份歌词控制器回填为索引值（同步基线/基准，不触发脏标记，清空历史）。
+  void _syncSectionController(
+    TextEditingController c,
+    LyricSection section,
+    String value,
+  ) {
+    _syncingLyrics = true;
+    try {
+      if (c.text != value) {
+        final off = c.selection.baseOffset;
+        c.value = TextEditingValue(
+          text: value,
+          selection: TextSelection.collapsed(
+              offset: off < 0 ? value.length : off.clamp(0, value.length)),
+          composing: TextRange.empty,
+        );
+      }
+    } finally {
+      _syncingLyrics = false;
+    }
+    _lyricLast[section] = value;
+    _lyricUndo[section]!.clear();
+    _lyricRedo[section]!.clear();
+  }
+
+  /// 用索引最新值重建三份歌词控制器与分组页签（在线获取/外部更新回填）。
+  ///
+  /// 罗马音/逐字有值才建控制器，没有就释放；页面分组数量变化时重建
+  /// [TabController]（length 不可变）。
+  void _syncLyricsFromIndex({
+    required String content,
+    required String romaji,
+    required String tokens,
+  }) {
+    _lyricBaseline = content;
+    _syncSectionController(_lyrics, LyricSection.lyrics, content);
+
+    final hasRomaji = romaji.isNotEmpty;
+    if (hasRomaji) {
+      _romajiController ??= TextEditingController()
+        ..addListener(_onRomajiChanged);
+      _romajiBaseline = romaji;
+      _syncSectionController(_romajiController!, LyricSection.romaji, romaji);
+    } else {
+      _romajiController?.removeListener(_onRomajiChanged);
+      _romajiController?.dispose();
+      _romajiController = null;
+      _romajiBaseline = '';
+      _lyricLast.remove(LyricSection.romaji);
+      _lyricUndo[LyricSection.romaji]!.clear();
+      _lyricRedo[LyricSection.romaji]!.clear();
+    }
+
+    final hasTokens = tokens.isNotEmpty;
+    if (hasTokens) {
+      _tokensController ??= TextEditingController()
+        ..addListener(_onTokensChanged);
+      _tokensBaseline = tokens;
+      _syncSectionController(_tokensController!, LyricSection.tokens, tokens);
+    } else {
+      _tokensController?.removeListener(_onTokensChanged);
+      _tokensController?.dispose();
+      _tokensController = null;
+      _tokensBaseline = '';
+      _lyricLast.remove(LyricSection.tokens);
+      _lyricUndo[LyricSection.tokens]!.clear();
+      _lyricRedo[LyricSection.tokens]!.clear();
+    }
+
+    final sections = lyricSectionsOf(
+      content: content,
+      romaji: hasRomaji ? romaji : null,
+      tokens: hasTokens ? tokens : null,
+    );
+    if (!sameLyricSections(sections, _lyricSections)) {
+      _lyricTabs.removeListener(_onLyricTabChanged);
+      _lyricTabs.dispose();
+      _lyricTabs = TabController(length: sections.length, vsync: this)
+        ..addListener(_onLyricTabChanged);
+      _lyricSections = sections;
+      _lyricCursorLineMs = null;
     }
   }
 
@@ -259,13 +581,22 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     refill(_album, f.albumName);
     refill(_year, f.year == null ? '' : '${f.year}');
     final freshLyrics = _direct.index.lyricsOf(f.sourceKey, f.sourceRef) ?? '';
-    if (_lyrics.text == _lyricBaseline) _setLyricsText(freshLyrics);
+    final freshRomaji = _direct.index.romajiOf(f.sourceKey, f.sourceRef) ?? '';
+    final freshTokens = _direct.index.tokensOf(f.sourceKey, f.sourceRef) ?? '';
+    // 有任一份未保存歌词编辑就整体保留草稿（与歌词编辑窗的在线回填口径一致）。
+    if (!_anyLyricDirty) {
+      _syncLyricsFromIndex(
+        content: freshLyrics,
+        romaji: freshRomaji,
+        tokens: freshTokens,
+      );
+    }
     final traffic = _trafficOf(f);
     setState(() {
       _cur = f;
       _lyricSummary = _summarize(freshLyrics);
       _trafficScenes = traffic;
-      _dirty = _fieldsDirty || _lyricsDirty;
+      _dirty = _fieldsDirty || _anyLyricDirty;
       _titleFilled = _title.text.trim().isNotEmpty;
     });
   }
@@ -277,7 +608,8 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
       return;
     }
     final lyricText = _lyrics.text;
-    final hasLyricEdit = lyricText != _lyricBaseline;
+    final hasContentEdit = lyricText != _lyricBaseline;
+    final hasLyricEdit = hasContentEdit || _romajiDirty || _tokensDirty;
     if (hasLyricEdit && lyricText.trim().isEmpty) {
       AppToast.show('歌词为空，未保存（请填写内容或恢复原歌词）', isError: true);
       return;
@@ -329,7 +661,7 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
           current = _cur = updated;
           _seedBaseline();
           setState(() {
-            _dirty = _lyricsDirty;
+            _dirty = _anyLyricDirty;
             _titleFilled = updated.title.trim().isNotEmpty;
             _editingField = null;
           });
@@ -342,25 +674,63 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
           index: direct.index,
           settings: direct.settings,
         );
-        // 与歌词编辑窗同口径：正文改过、库里原有逐字时，只保留时间与行文本
-        // 仍对得上的逐字行；一行都保不住就清空，避免逐字高亮错位。
-        final existingTokens =
-            direct.index.tokensOf(current.sourceKey, current.sourceRef);
+        // 与歌词编辑窗完全同口径：
+        // - 正文文字变了（不只是平移时间轴）：逐字只保留时间与行文本仍对得上的
+        //   行，一行都保不住就清空，避免高亮错位；
+        // - 正文只平移时间轴：逐字/罗马音随平移一起保留（三份已经同步改过）；
+        // - 只改逐字：直接用编辑后的逐字；只在库里本来就有该份数据时才动该列；
+        // - 罗马音只在确实改过时才写回（清空也算改）。
+        final bodyTextChanged = hasContentEdit &&
+            !sameLyricTextIgnoringTiming(_lyricBaseline, lyricText);
+        final tc = _tokensController;
+        final rc = _romajiController;
         String? tokens;
         var replaceTokens = false;
-        if (existingTokens != null && existingTokens.isNotEmpty) {
-          tokens = pruneEnhancedLrc(existingTokens, lyricText);
-          replaceTokens = true;
+        if (tc != null) {
+          final tokensEdited = tc.text.trim() != _tokensBaseline.trim();
+          if (!bodyTextChanged) {
+            if (tokensEdited || hasContentEdit) {
+              tokens = tc.text;
+              replaceTokens = true;
+            }
+          } else {
+            tokens = pruneEnhancedLrc(tc.text, lyricText);
+            replaceTokens = true;
+          }
+        }
+        String? romaji;
+        var replaceRomaji = false;
+        if (rc != null && rc.text.trim() != _romajiBaseline.trim()) {
+          romaji = rc.text;
+          replaceRomaji = true;
         }
         await svc.applyLyrics(
           current,
           lyricText,
           src: direct.sourceByKey(current.sourceKey),
+          romaji: romaji,
+          replaceRomaji: replaceRomaji,
           tokens: tokens,
           replaceTokens: replaceTokens,
         );
         if (!mounted) return;
-        _setLyricsText(lyricText);
+        // 落库成功：把三份基线与最近文本同步为当前值并清空撤回栈；
+        // 随后 notify 触发的索引回填会按库内最新内容（正文改了时逐字可能已裁剪）
+        // 重建三份控制器。
+        _lyricBaseline = lyricText;
+        _lyricLast[LyricSection.lyrics] = lyricText;
+        if (rc != null) {
+          _romajiBaseline = rc.text;
+          _lyricLast[LyricSection.romaji] = rc.text;
+        }
+        if (tc != null) {
+          _tokensBaseline = tc.text;
+          _lyricLast[LyricSection.tokens] = tc.text;
+        }
+        for (final section in LyricSection.values) {
+          _lyricUndo[section]!.clear();
+          _lyricRedo[section]!.clear();
+        }
         _lyricSummary = _summarize(lyricText);
         // 先通知再判 mounted：保存后立刻关窗也不能丢掉全局刷新信号。
         direct.notifySongMetaChanged();
@@ -428,6 +798,10 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
   /// 自动回填本窗；已有未保存歌词草稿时保留草稿，不被在线结果覆盖。
   Future<void> _openOnline() async {
     final before = _mediaStamp();
+    final beforeRomaji =
+        _direct.index.romajiOf(widget.song.sourceKey, widget.song.sourceRef);
+    final beforeTokens =
+        _direct.index.tokensOf(widget.song.sourceKey, widget.song.sourceRef);
     await showDialog<void>(
       context: context,
       builder: (_) => OnlineMetaDialog(song: _cur, initialTab: 0),
@@ -435,6 +809,18 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     if (!mounted) return;
     // 兜底同步一次（幂等）：覆盖在线窗未走 notifySongMetaChanged 的旧路径。
     _refreshFromIndex();
+    final now = _mediaStamp();
+    final nowRomaji =
+        _direct.index.romajiOf(widget.song.sourceKey, widget.song.sourceRef);
+    final nowTokens =
+        _direct.index.tokensOf(widget.song.sourceKey, widget.song.sourceRef);
+    final lyricChanged = now.lyrics != before.lyrics ||
+        nowRomaji != beforeRomaji ||
+        nowTokens != beforeTokens;
+    // 与歌词编辑窗同口径：已有未保存歌词编辑时保留草稿并提示。
+    if (lyricChanged && _anyLyricDirty) {
+      AppToast.show('已保留当前歌词编辑（在线结果未自动覆盖）', isError: false);
+    }
     _markPendingEmbedIfChanged(before);
   }
 
@@ -694,6 +1080,10 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
 
   Widget _wideLeftPane(BuildContext context, List<String> states) {
     final cs = Theme.of(context).colorScheme;
+    final section = _currentLyricSection;
+    final stepMs = _direct.settings.lyricShiftStepMs;
+    final canUndo = _lyricUndo[section]!.isNotEmpty;
+    final canRedo = _lyricRedo[section]!.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -718,28 +1108,114 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
             ),
           ],
         ),
-        Expanded(child: _wideLyricsEditor(cs)),
+        // 分组页签：歌词 / 罗马音 / 逐字（有内容才出现），复用歌词编辑窗控件。
+        LyricSectionTabs(
+          controller: _lyricTabs,
+          sections: _lyricSections,
+          enabled: !_saving,
+        ),
+        Row(
+          children: [
+            const Spacer(),
+            // 与歌词编辑窗同一排控件：整体快退/快进、当前行微调、撤回/反撤回。
+            IconButton(
+              onPressed: _saving ? null : () => _shiftLyrics(stepMs),
+              icon: const Icon(Icons.fast_rewind_rounded),
+              tooltip: '整体快退 $_shiftStepLabel（同时作用于所有分组）',
+              visualDensity: VisualDensity.compact,
+            ),
+            IconButton(
+              onPressed: _saving ? null : () => _shiftLyrics(-stepMs),
+              icon: const Icon(Icons.fast_forward_rounded),
+              tooltip: '整体快进 $_shiftStepLabel（同时作用于所有分组）',
+              visualDensity: VisualDensity.compact,
+            ),
+            const SizedBox(width: kSpace8),
+            IconButton(
+              onPressed: (_saving || _lyricCursorLineMs == null)
+                  ? null
+                  : () => _nudgeLyricLine(stepMs),
+              icon: const Icon(Icons.keyboard_double_arrow_left_rounded),
+              tooltip: _lyricCursorLineMs == null
+                  ? '当前行快退（把光标停在某一行上）'
+                  : '当前行快退 $_shiftStepLabel',
+              visualDensity: VisualDensity.compact,
+            ),
+            IconButton(
+              onPressed: (_saving || _lyricCursorLineMs == null)
+                  ? null
+                  : () => _nudgeLyricLine(-stepMs),
+              icon: const Icon(Icons.keyboard_double_arrow_right_rounded),
+              tooltip: _lyricCursorLineMs == null
+                  ? '当前行快进（把光标停在某一行上）'
+                  : '当前行快进 $_shiftStepLabel',
+              visualDensity: VisualDensity.compact,
+            ),
+            IconButton(
+              onPressed: (_saving || !canUndo) ? null : _undoLyric,
+              icon: const Icon(Icons.undo),
+              tooltip: '撤回',
+              visualDensity: VisualDensity.compact,
+            ),
+            IconButton(
+              onPressed: (_saving || !canRedo) ? null : _redoLyric,
+              icon: const Icon(Icons.redo),
+              tooltip: '反撤回',
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ),
+        // 别的分组有未保存改动时提示（当前页看不到它）。
+        if (_lyricSections.length > 1 &&
+            !_sectionDirty(section) &&
+            _anyLyricDirty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: kSpace4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '其他分组也有未保存改动',
+                style: TextStyle(
+                    fontSize: 12, color: cs.primary.withValues(alpha: 0.8)),
+              ),
+            ),
+          ),
+        const SizedBox(height: kSpace8),
+        Expanded(child: _wideLyricsEditor(cs, section)),
       ],
     );
   }
 
-  Widget _wideLyricsEditor(ColorScheme cs) {
+  Widget _wideLyricsEditor(ColorScheme cs, LyricSection section) {
+    final ctrl = _currentLyricController;
+    if (ctrl == null) return const SizedBox.shrink();
+    final dirty = _sectionDirty(section);
     return TextField(
       key: const ValueKey('song-info-lyrics-editor'),
-      controller: _lyrics,
+      controller: ctrl,
       enabled: !_saving,
       maxLines: null,
       expands: true,
       textAlignVertical: TextAlignVertical.top,
-      // 歌词正文比普通字段大一号，保证左栏阅读/编辑舒适。
+      // 歌词正文比普通字段大一号，保证左栏阅读/编辑舒适（三份一致）。
       style: TextStyle(fontSize: 15.5, height: 1.7, color: cs.onSurface),
       cursorColor: cs.primary,
       decoration: InputDecoration(
-        hintText: '暂无歌词，可粘贴、选择文件或在线获取',
+        hintText: switch (section) {
+          LyricSection.lyrics => '暂无歌词，可粘贴、选择文件或在线获取',
+          LyricSection.romaji => '罗马音（标准 LRC，可空）',
+          LyricSection.tokens => '逐字歌词（Enhanced LRC）：[mm:ss.xx]<mm:ss.xx>字…',
+        },
         border: const OutlineInputBorder(),
-        // 与歌词编辑窗一致：有未保存修改时浅强调底提示。
-        filled: _lyricsDirty,
-        fillColor: _lyricsDirty ? cs.primary.withValues(alpha: 0.04) : null,
+        // 与歌词编辑窗一致：当前分组有未保存修改时浅强调底提示。
+        filled: dirty,
+        fillColor: dirty ? cs.primary.withValues(alpha: 0.04) : null,
+        helperText: section == LyricSection.lyrics &&
+                _tokensController != null &&
+                _lyricsDirty
+            ? '改动正文会清理不匹配的逐字歌词（行文本对不上的丢弃）'
+            : null,
+        helperMaxLines: 2,
       ),
     );
   }
@@ -858,9 +1334,9 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     final cs = Theme.of(context).colorScheme;
     // 宽屏改到一半缩成窄屏时，草稿只在本窗内存里；此时不能打开歌词子窗
     // （子窗读的是库里基线，保存回来会用基线和草稿打架），提示回宽屏续编。
-    final draftDirty = _lyricsDirty;
+    final draftDirty = _anyLyricDirty;
     final summary = draftDirty
-        ? '${_summarize(_lyrics.text)}（有未保存修改，拉宽窗口可继续编辑）'
+        ? '${_summarize(_lyrics.text)}（有未保存歌词修改，拉宽窗口可继续编辑）'
         : (_lyricSummary == '无' ? '无（点击设置）' : '$_lyricSummary（点击查看/编辑）');
     return Padding(
       padding: const EdgeInsets.only(top: kSpace16, bottom: kSpace4),
