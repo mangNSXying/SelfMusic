@@ -21,24 +21,29 @@ class EqualizerService {
     required ValueChanged<EqualizerCapabilities?> onCapabilities,
   })  : _settings = settings,
         _onCapabilities = onCapabilities {
-    if (!supportedOnThisPlatform) {
-      _backend = UnsupportedEqualizerBackend(
-        note: unsupportedNote,
-        onCapabilitiesChanged: _emit,
-      );
-    } else if (Platform.isAndroid) {
-      _backend = AndroidEqualizerBackend(
-        player,
-        onCapabilitiesChanged: _emit,
-      );
-    } else {
-      _backend = MpvEqualizerBackend(onCapabilitiesChanged: _emit);
-    }
+    _backend = _createBackend(player);
   }
 
   final AppSettings _settings;
   final ValueChanged<EqualizerCapabilities?> _onCapabilities;
-  late final EqualizerBackend _backend;
+  late EqualizerBackend _backend;
+
+  EqualizerBackend _createBackend(AudioPlayer player) {
+    if (!supportedOnThisPlatform) {
+      return UnsupportedEqualizerBackend(
+        note: unsupportedNote,
+        onCapabilitiesChanged: _emit,
+      );
+    }
+    if (Platform.isAndroid) {
+      return AndroidEqualizerBackend(
+        player,
+        onCapabilitiesChanged: _emit,
+      );
+    }
+    return MpvEqualizerBackend(onCapabilitiesChanged: _emit);
+  }
+
   Future<void>? _initFuture;
   bool _backendInitialized = false;
   bool _disposed = false;
@@ -91,6 +96,24 @@ class EqualizerService {
     if (_disposed || !_backendInitialized) return;
     await _backend.flush();
     if (!_disposed) _emit(_backend.capabilities);
+  }
+
+  /// 活动播放会话切换（双播放器缓冲交接）后把后端重绑到新的 AudioPlayer。
+  /// Android 需要重新订阅新实例的 audioSessionId；桌面 mpv 后端取最新
+  /// activePlayer，重建服务同样能重新附着。旧后端先 detach/释放。
+  Future<void> rebind(AudioPlayer player) async {
+    if (_disposed) return;
+    final old = _backend;
+    _initFuture = null;
+    _backendInitialized = false;
+    try {
+      await old.dispose();
+    } catch (_) {}
+    if (_disposed) return;
+    _backend = _createBackend(player);
+    if (_settings.equalizerEnabled) {
+      await init();
+    }
   }
 
   Future<void> dispose() async {

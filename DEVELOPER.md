@@ -29,6 +29,7 @@
   - [平台收口层](#平台收口层libplatform)
   - [客户端播放源（Source 抽象层）](#客户端播放源source-抽象层)
   - [客户端播放要点（装载/切歌/返回）](#客户端播放要点装载切歌返回)
+  - [双播放器缓冲保护与切网重试架构](#双播放器缓冲保护与切网重试架构)
   - [客户端本地数据层（SQLite 写隔离）](#客户端本地数据层sqlite-写隔离)
   - [冷启动主线程预算（有意保留的同步点）](#冷启动主线程预算有意保留的同步点)
   - [客户端扫描与元数据](#客户端扫描与元数据实现要点)
@@ -1002,6 +1003,102 @@ SMB/SFTP 原始流默认不再走 just_audio 的 `StreamAudioSource`/Dart 回环
 - **网络挂起与自动续播**：网络类失败（`isNetworkFailure`：Socket/超时/连接类消息；鉴权/永久不可用不算）**不跳歌**（切歌同样会失败且丢掉用户正在听的曲），`_suspendForNetwork` 暂停在原位置 + `Timer.periodic` 每 4s 对真实音源发 1 字节 Range 探针，成功即 `startAt` 原进度自动续播（toast「网络已恢复，继续播放」）。非网络类失败仍走原有「有限重试 → 有限切歌 → 暂停」
 - **失败后点播放/拖进度要重新装载**：装载失败/播放错误/停止后 `_sourceInvalid=true`，此时播放器的 `playing` 常是残留 true、原生 seek 也无处落地。`toggle` / `_resumePlaybackNow` / `seek` 在此状态下改为重新装载（`startAt: _lastKnownPos`），不再对空播放器裸 `play()`（旧表现为「点了没反应」）
 - **与既有链路的关系**：`loadBackoff`（1s/3s）与装载看门狗不变；看门狗/探针定时器在暂停、停止、切换、`shutdown`、`dispose` 与 `_play` 起始处一律取消。回归：`test/play_network_recovery_test.dart`
+
+### 双播放器缓冲保护与切网重试架构
+
+播放/切网/重试统一由 `frontend/lib/providers/player_provider.dart` 的状态机调度：正常装载走 `_play → _playDirectTracked → _loadOnce`（缓存/转码/直连优先级与多线路退避重试不变）；切网时先由缓冲保护层判断旧会话是否仍能从已缓冲音频推进，可在边界 `S` 用备用会话预热新链路并短淡出/淡入交接，预热失败则继续播旧缓冲，耗尽后再降级到既有 `_handleFailure` / `RecoveryCoordinator` / 缓存兜底 / 等待态探测链路。活动会话独占 UI、位置、统计与断点，备用会话只做预热与就绪检测。
+
+```mermaid
+flowchart TD
+    subgraph TRIG["触发源"]
+        T1["用户操作\nplay/pause/seek/next/prev/stop"]
+        T2["SyncEngine 网络边沿\nonSyncNetworkLost / Recovered"]
+        T3["播放期低频指纹巡检\nNetworkInfo.snapshot(bypassCache:true)"]
+        T4["播放器事件\nplaybackEventStream.onError"]
+        T5["位置停滞看门狗\nstallTimeout 12s"]
+        T6["等待态周期探测\n_probeWhileWaiting"]
+    end
+
+    subgraph LOAD["装载与路由选择（_play → _playDirect → _loadOnce）"]
+        L1["_loadTrack\n令牌/当前曲/队列/状态复位"]
+        L2["_playDirectTracked\n多线路候选 + loadBackoff 重试"]
+        L3["_loadOnce 路由优先级\n用户缓存 → 转码变体缓存 → 转码流 →\n预载缓存 → 直连 URL → MediaProxy/字节流"]
+        L4["_tryTranscodeLoad\ntranscodeStreamUrl + 鉴权头\nskipTranscode: i > 0"]
+        L5["成功\n记录路由/网络指纹/转码偏移\n开播统计/断点/元数据/歌词"]
+    end
+
+    subgraph SESSION["双会话运行态"]
+        A["Active Session A\nAudioPlayer + generation + route\n驱动 UI/位置/统计/断点/恢复"]
+        B["Standby Session B\n独立 AudioPlayer / 事件隔离\n仅预热/就绪/错误监听"]
+        G["缓冲边界\nS = buffered - reserve"]
+        F["短淡出 A → 提升 B → 短淡入 B\n迁移 route / offset / 指纹 / 锚点\n均衡器重绑 / 系统媒体刷新"]
+    end
+
+    subgraph PROTECT["缓冲保护与切网调度"]
+        P1["_onNetworkChangeDetected\n单飞评估 + 会话/曲目校验"]
+        P2{"整首已缓冲？"}
+        P3{"有可继续播放的缓冲？"}
+        P4["进入 _bufferProtected\n启动短间隔缓冲守卫\n_networkRecoveredDuringProtection"]
+        P5["路由规划\n_planTargetRoute\n用户缓存/变体/转码/直连"]
+        P6["创建备用会话\n转码: start_sec≈S + 鉴权头\n直连: setUrl + seek(S)\n缓存: setFilePath + seek(S)"]
+        P7["到达 S：B ready → 交接\n未 ready/失败 → 放弃备用\nA 继续播到耗尽"]
+        P8["原生位置停滞/耗尽\nbufferStallWindow"]
+        P9["网络已恢复\n_networkRecoveredDuringProtection"]
+        P10["网络未恢复/失败\n进入既有失败处置"]
+    end
+
+    subgraph FAIL["失败处置与兜底（_handleFailure）"]
+        H1["classifyFault + 探测候选线路\n_diagnoseLines"]
+        H2["decideFailureScope"]
+        H3["mechanism\nRecoveryCoordinator 阶梯 / 切换可达线路"]
+        H4["credentials\n缓存兜底 → 暂停并提示"]
+        H5["missing\n缓存兜底 → 跳过或暂停"]
+        H6["environment\n缓存兜底 → 等待态"]
+        H7["_tryEnterCacheFallback\n缓存播放中不曲中切回"]
+        H8["_enterWaiting\n周期探测可达后按位置重开"]
+        H9["_reloadForNetworkSwitch\n重建实例并重新装载"]
+    end
+
+    T1 --> L1
+    T2 --> P1
+    T3 --> P1
+    T4 --> E1{"瞬时网络类错误且仍有缓冲？"}
+    E1 -- "是：延后错误\n短确认窗口观察原生位置" --> P4
+    E1 -- "否" --> H1
+    T5 --> H1
+    T6 --> H9
+
+    L1 --> L2 --> L3
+    L3 --> L4
+    L3 --> L5
+    L4 --> L5
+    L5 --> A
+
+    P1 --> P2
+    P2 -- "是：不切链路" --> A
+    P2 -- "否" --> P3
+    P3 -- "否：保持既有立即重载" --> H9
+    P3 -- "是" --> P4
+    P4 --> P5 --> P6 --> B
+    B --> G --> P7
+    P7 -- "ready" --> F --> A
+    P7 -- "失败/未就绪" --> P8
+    P8 --> P9
+    P9 -- "是" --> H9
+    P8 -- "否" --> P10 --> H1
+
+    H1 --> H2
+    H2 --> H3
+    H2 --> H4
+    H2 --> H5
+    H2 --> H6
+    H4 --> H7
+    H5 --> H7
+    H6 --> H7
+    H7 -- "无缓存/兜底失败" --> H8
+    H3 --> H9
+    H9 --> L1
+```
 
 ### 鸿蒙适配
 
