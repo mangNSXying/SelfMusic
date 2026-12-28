@@ -983,7 +983,7 @@ SMB/SFTP 原始流默认不再走 just_audio 的 `StreamAudioSource`/Dart 回环
 
 ### 客户端播放要点（装载/切歌/返回）
 
-- **装载前置鉴权探针**：原生装载器（AVPlayer/ExoPlayer）对 401/403 错误响应只会无限缓冲，进度停 0:00 且无任何提示（2026-09-29 密码过期真机实测）。`_loadOnce` 在 setUrl 前先发 1 字节 Range 探针（`MusicSource.probe`，与取流路径同口径）：401/403 立即失败提示，其余探针异常忽略后继续装载（网络抖动交给播放器重试）
+- **装载前置鉴权探针**：原生装载器（AVPlayer/ExoPlayer）对 401/403 错误响应只会无限缓冲，进度停 0:00 且无任何提示（2026-09-29 密码过期真机实测）。`_loadRouteCandidatesOnce` 在直连 setUrl 前先发 1 字节 Range 探针（`MusicSource.probe`，与取流路径同口径）：401/403 立即失败提示，其余探针异常忽略后继续装载（网络抖动交给播放器重试）
 - **装载看门狗（2026-09-30）**：原生播放器对「主机不可达/无响应」的 open 可能没有应用层超时——历史实测（mdk）IPv6 路由丢失时 prepare 永久挂起，UI 卡 00:00/00:00、点播放无响应。setUrl 统一裹 15s 超时（`PlayerProvider._loadUrlTimeout`），超时按装载失败进入 `loadBackoff` 退避重试、耗尽后走失败提示/自动跳曲；被放弃的迟到结果用 `Future.ignore()` 吞掉防 unhandled。AVPlayer/ExoPlayer 自带连接超时通常先报错，看门狗仅作兜底
 - **自动切歌 play 空转问题（2026-09-30）**：just_audio 的 `play()` 首行 `if (playing) return`——上一首自然播完 playing 不会自动复位，装载下一首后 `play()` 静默空转、平台层收不到播放指令。ohos 表现为切歌无声 + 进度条靠 Dart 时钟插值假走（暂停时回跳 0）；Android 因 ExoPlayer `playWhenReady` 状态跨装载保持而恰好正常。修复在 `PlayerProvider._play`：装载完成需要播放时先 `pause()` 复位 playing 再 `play()`——**该复位逻辑为必要修复，请勿删除或"优化"**，详见该处注释
 - **返回手势 = 逐级返回，根上转后台**：系统返回 / 返回快捷键先走 `NavigationProvider.backToPrevious`（窄屏队列浮层 → 内容栈 → 首页子页 → 首页根）。只在首页根才调用 `platform/app_background.dart`（Android 通道 `com.shamiko.selfmusic/app`、ohos 通道 `selfmusic/app`，均为 `moveToBackground`，后台续播）；桌面端根上不退出（退出走侧栏/托盘）。`main.dart` 的 `_onPopInvoked` 与 `app_shortcuts.dart` 的返回快捷键共用同一顺序，窄屏队列弹层先于导航关闭。调整退出行为只动这两处
@@ -1006,7 +1006,7 @@ SMB/SFTP 原始流默认不再走 just_audio 的 `StreamAudioSource`/Dart 回环
 
 ### 双播放器缓冲保护与切网重试架构
 
-播放/切网/重试统一由 `frontend/lib/providers/player_provider.dart` 的状态机调度：正常装载走 `_play → _playDirectTracked → _loadOnce`（缓存/转码/直连优先级与多线路退避重试不变）；切网时先由缓冲保护层判断旧会话是否仍能从已缓冲音频推进，可在边界 `S` 用备用会话预热新链路并短淡出/淡入交接，预热失败则继续播旧缓冲，耗尽后再降级到既有 `_handleFailure` / `RecoveryCoordinator` / 缓存兜底 / 等待态探测链路。活动会话独占 UI、位置、统计与断点，备用会话只做预热与就绪检测。
+播放/切网/重试统一由 `frontend/lib/providers/player_provider.dart` 的状态机调度：正常装载走 `_play → _playDirectTracked → _loadRouteCandidatesOnce`（缓存/转码/直连优先级与多线路退避重试不变）；切网时先由缓冲保护层判断旧会话是否仍能从已缓冲音频推进，可在边界 `S` 用备用会话预热新链路并短淡出/淡入交接，预热失败则继续播旧缓冲，耗尽后再降级到既有 `_handleFailure` / `RecoveryCoordinator` / 缓存兜底 / 等待态探测链路。活动会话独占 UI、位置、统计与断点，备用会话只做预热与就绪检测。
 
 ```mermaid
 flowchart TD
@@ -1019,11 +1019,11 @@ flowchart TD
         T6["等待态周期探测\n_probeWhileWaiting"]
     end
 
-    subgraph LOAD["装载与路由选择（_play → _playDirect → _loadOnce）"]
-        L1["_loadTrack\n令牌/当前曲/队列/状态复位"]
+    subgraph LOAD["装载与路由选择（_play → _playDirect → _loadRouteCandidatesOnce）"]
+        L1["_loadTrack\n_resetTransientLoadState /\n_applyLoadContinuityState"]
         L2["_playDirectTracked\n多线路候选 + loadBackoff 重试"]
-        L3["_loadOnce 路由优先级\n用户缓存 → 转码变体缓存 → 转码流 →\n预载缓存 → 直连 URL → MediaProxy/字节流"]
-        L4["_tryTranscodeLoad\ntranscodeStreamUrl + 鉴权头\nskipTranscode: i > 0"]
+        L3["_buildPlaybackRouteCandidates 路由优先级\n用户缓存 → 转码变体缓存 → 转码流 →\n预载缓存 → 直连 URL → MediaProxy/字节流"]
+        L4["_applyPlaybackRoute / _loadTranscodeRoute\n转码 URL + 鉴权头 + seek\nskipTranscode: i > 0"]
         L5["成功\n记录路由/网络指纹/转码偏移\n开播统计/断点/元数据/歌词"]
     end
 
@@ -1035,15 +1035,15 @@ flowchart TD
     end
 
     subgraph PROTECT["缓冲保护与切网调度"]
-        P1["_onNetworkChangeDetected\n单飞评估 + 会话/曲目校验"]
+        P1["_handleNetworkChangeWithBufferGuard\n单飞评估 + 异步守卫"]
         P2{"整首已缓冲？"}
         P3{"有可继续播放的缓冲？"}
-        P4["进入 _bufferProtected\n启动短间隔缓冲守卫\n_networkRecoveredDuringProtection"]
-        P5["路由规划\n_planTargetRoute\n用户缓存/变体/转码/直连"]
+        P4["进入 _BufferProtectionState\n统一停滞/错误确认预算\nrouteAvailable 标记网络可用"]
+        P5["路由规划\n_planStandbyRoute\n复用 _buildPlaybackRouteCandidates"]
         P6["创建备用会话\n转码: start_sec≈S + 鉴权头\n直连: setUrl + seek(S)\n缓存: setFilePath + seek(S)"]
         P7["到达 S：B ready → 交接\n未 ready/失败 → 放弃备用\nA 继续播到耗尽"]
-        P8["原生位置停滞/耗尽\nbufferStallWindow"]
-        P9["网络已恢复\n_networkRecoveredDuringProtection"]
+        P8["原生位置停滞/耗尽/错误未确认\n统一 expiryReason 到期"]
+        P9["网络已恢复\nrouteAvailable"]
         P10["网络未恢复/失败\n进入既有失败处置"]
     end
 
@@ -1054,7 +1054,7 @@ flowchart TD
         H4["credentials\n缓存兜底 → 暂停并提示"]
         H5["missing\n缓存兜底 → 跳过或暂停"]
         H6["environment\n缓存兜底 → 等待态"]
-        H7["_tryEnterCacheFallback\n缓存播放中不曲中切回"]
+        H7["_enterCacheFallbackIfAvailable\n缓存播放中不曲中切回"]
         H8["_enterWaiting\n周期探测可达后按位置重开"]
         H9["_reloadForNetworkSwitch\n重建实例并重新装载"]
     end
