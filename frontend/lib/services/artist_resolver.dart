@@ -9,6 +9,7 @@ import '../data/local/local_index.dart';
 import '../utils/backoff.dart';
 import '../utils/chunked_scheduler.dart' show yieldToEventLoop;
 import '../utils/main_thread_probe.dart';
+import 'musicbrainz_gate.dart';
 import 'traffic_stats.dart';
 
 /// 按 MBID 取到的实体 + 关系（**一次请求**，Lookup 与 artist-rels 合并的结果）。
@@ -108,8 +109,10 @@ class MbResolveResult {
 /// - names/groups 为 JSON 数组，alias 合流走 [LocalIndex.artistMergeMbid]。
 class ArtistResolver extends ChangeNotifier {
   /// [dio] 只给测试注入假适配器用；正式跑固定用带 UA / 超时的默认实例。
-  ArtistResolver(this._index, {Dio? dio})
-      : _dio = dio ??
+  /// [gate] 默认共享 [MusicBrainzGate.shared]，与封面检索统一限流/冷却。
+  ArtistResolver(this._index, {Dio? dio, MusicBrainzGate? gate})
+      : _gate = gate ?? MusicBrainzGate.shared,
+        _dio = dio ??
             (Dio(BaseOptions(
               baseUrl: kDefaultBase,
               connectTimeout: const Duration(seconds: 10),
@@ -193,19 +196,14 @@ class ArtistResolver extends ChangeNotifier {
   /// 单轮展开最多新查的实体数（MB 1 req/s，这个上限就是时间上限，防止超大社团拖死循环）。
   static const int kMaxExpansion = 500;
 
-  /// 任意两次 MB 请求之间的最小间隔（毫秒）。MB 硬限流 1 req/s，留 10ms 余量。
-  static const int _kMinRequestGapMs = 1010;
-
   /// 本轮已展开过的 mbid（visited，防环 + 配 [kMaxExpansion] 计数）。
   final Set<String> _expandedMbids = <String>{};
 
   final Dio _dio;
+  final MusicBrainzGate _gate;
 
   bool _busy = false;
   Timer? _wake;
-
-  /// 令牌桶：全局（搜索+lookup 共享）1 请求/秒的下次允许时间（epoch ms）。
-  int _nextAllowedAtMs = 0;
 
   /// 最近一次解析时间（信息页展示）。
   DateTime? lastResolveAt;
@@ -316,7 +314,8 @@ class ArtistResolver extends ChangeNotifier {
       if (_autoAllowed) await _runBatch();
       _scheduleNext(idle: true);
     } catch (e, st) {
-      debugPrint('artist resolve cycle error: $e\n$st');
+      debugPrint('artist resolve cycle error: '
+          '${MusicBrainzGate.oneLine('$e $st')}');
       _scheduleNext();
     } finally {
       _busy = false;
@@ -356,13 +355,17 @@ class ArtistResolver extends ChangeNotifier {
         networkDown = false;
       } on DioException catch (e) {
         // 静默退避是「鸿蒙根证书缺失数日定位不出去」的直接教训：每个失败
-        // 都要留下类型与原因（hilog 可见），再进退避。
-        debugPrint(
-            '[artist-resolve] ${item.displayName} 失败: ${e.type.name} ${e.message ?? ''} ${e.error ?? ''}');
-        networkDown = e.error is DioException;
+        // 都要留下类型与原因（hilog 可见），再进退避。摘要压成一行，
+        // 带状态码与 Retry-After，避免 Dio 的多行说明刷屏。
+        debugPrint(MusicBrainzGate.oneLine(
+            '[artist-resolve] ${item.displayName} 失败: '
+            '${MusicBrainzGate.formatDioError(e)}'));
+        networkDown = MusicBrainzGate.isNetworkError(e);
         await _markBackoff(item, _retryAfterMs(e));
       } catch (e) {
-        debugPrint('[artist-resolve] ${item.displayName} 异常: $e');
+        debugPrint(MusicBrainzGate.oneLine(
+            '[artist-resolve] ${item.displayName} 异常: $e'));
+        networkDown = false;
         await _markBackoff(item, 0);
       }
       notifyListeners();
@@ -700,13 +703,8 @@ class ArtistResolver extends ChangeNotifier {
     return e;
   }
 
-  Future<Response<dynamic>> _get(String path, Map<String, dynamic> q) async {
-    await _throttle();
-    try {
-      return await _dio.get(path, queryParameters: q);
-    } on DioException {
-      rethrow;
-    }
+  Future<Response<dynamic>> _get(String path, Map<String, dynamic> q) {
+    return _gate.run(() => _dio.get(path, queryParameters: q));
   }
 
   /// 折成 groups JSON（信息页展示用的「所属团体/角色」）。
@@ -804,19 +802,6 @@ class ArtistResolver extends ChangeNotifier {
       if (out.length >= kMaxExpansion) break;
     }
     return out;
-  }
-
-  /// 全局令牌桶：任意两次请求间隔 ≥ [_kMinRequestGapMs]。
-  /// MB 的硬限流是 1 req/s，按「服务端整秒」计；本地恰好排到 1000ms 会在偶发情况下
-  /// 撞进同一个服务端秒而被 503 打回（退避能自愈，但会白白浪费一整轮），
-  /// 故留 10ms 余量。
-  Future<void> _throttle() async {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now < _nextAllowedAtMs) {
-      await Future.delayed(Duration(milliseconds: _nextAllowedAtMs - now));
-    }
-    _nextAllowedAtMs =
-        DateTime.now().millisecondsSinceEpoch + _kMinRequestGapMs;
   }
 
   static String? _lifeSpanYear(Object? span, String field) {

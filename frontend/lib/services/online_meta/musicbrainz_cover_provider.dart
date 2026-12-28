@@ -3,13 +3,15 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import 'online_meta_models.dart';
+import '../musicbrainz_gate.dart';
 import '../traffic_stats.dart';
 
 /// MusicBrainz 录音搜索 + Cover Art Archive 封面链。
 ///
 /// - MB 只给元数据（recording/release MBID + 规范标题），无歌词、无图片字节；
 /// - CAA 必须拿 release MBID 再取：`GET /release/{mbid}/front[-500]` → 307 跳 archive.org。
-/// - MB 硬限流 1 req/s：本类自带最小间隔节流（与 ArtistResolver 同口径 1010ms）。
+/// - MB 硬限流 1 req/s：与 ArtistResolver 共用 [MusicBrainzGate.shared]，
+///   统一 1010ms 间隔与 429/503 全局冷却；CAA 下载不经过该闸门。
 class MusicBrainzCoverProvider {
   static const String mbBase = 'https://musicbrainz.org/ws/2';
   static const String caaBase = 'https://coverartarchive.org';
@@ -18,10 +20,14 @@ class MusicBrainzCoverProvider {
 
   final Dio mb;
   final Dio caa;
-  int _nextAllowedAtMs = 0;
+  final MusicBrainzGate gate;
 
-  MusicBrainzCoverProvider({Dio? mbDio, Dio? caaDio})
-      : mb = mbDio ??
+  MusicBrainzCoverProvider({
+    Dio? mbDio,
+    Dio? caaDio,
+    MusicBrainzGate? gate,
+  })  : gate = gate ?? MusicBrainzGate.shared,
+        mb = mbDio ??
             (Dio(BaseOptions(
               baseUrl: mbBase,
               connectTimeout: const Duration(seconds: 10),
@@ -49,14 +55,6 @@ class MusicBrainzCoverProvider {
                       scene: TrafficScene.onlineCover,
                       sourceKey: 'online')));
 
-  Future<void> _throttle() async {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now < _nextAllowedAtMs) {
-      await Future.delayed(Duration(milliseconds: _nextAllowedAtMs - now));
-    }
-    _nextAllowedAtMs = DateTime.now().millisecondsSinceEpoch + 1010;
-  }
-
   /// 录音搜索：`recording:"title" AND artist:"name"`，回退纯标题。
   Future<List<MbRecordingCandidate>> searchRecording({
     required String title,
@@ -74,13 +72,12 @@ class MusicBrainzCoverProvider {
     } else {
       q = 'recording:"$esc"';
     }
-    await _throttle();
-    final resp = await mb.get('/recording/', queryParameters: {
-      'query': q,
-      'fmt': 'json',
-      'limit': '${limit.clamp(1, 10)}',
-      'dismax': 'true',
-    });
+    final resp = await gate.run(() => mb.get('/recording/', queryParameters: {
+          'query': q,
+          'fmt': 'json',
+          'limit': '${limit.clamp(1, 10)}',
+          'dismax': 'true',
+        }));
     final data = resp.data;
     if (data is! Map<String, dynamic>) return const [];
     final list = data['recordings'];

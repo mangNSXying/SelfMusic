@@ -36,6 +36,7 @@ import '../utils/enum_parse.dart';
 import '../utils/log_throttle.dart';
 import '../utils/lyric_position_stream.dart';
 import '../utils/lrc_parser.dart';
+import '../utils/network_info.dart';
 import '../utils/song_key.dart';
 import '../utils/cover_thumb.dart';
 import '../utils/source_ref.dart';
@@ -1202,7 +1203,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         // 0（新实例还没 seek），旧实现照单全收 → _lastKnownPos=0 → 断点被推成
         // 0ms（真机日志 07:05:54 `bp.enqueue pos=0ms`，服务端时间线被污染成
         // 204186 → 0 → 226400）。这里把「明显低于已确认位置」的值挡在门外。
-        final recovering = _recovery.freezesBreakpointWrites ||
+        final recovering = _networkStale ||
+            _recovery.freezesBreakpointWrites ||
             _waiting != null ||
             _pendingSeekTarget != null;
         final isRollback = _verifiedPos > Duration.zero &&
@@ -1215,8 +1217,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       // 位置在前进即视为未卡死：看门狗幂等，锚点在 [_checkStall] 里推进。
       if (p.playing) _armStallWatchdog();
-      // 恢复期间的短暂位置不值得写进断点：等阶梯验证成功后再落。
-      if (!_recovery.freezesBreakpointWrites && _waiting == null) {
+      // 恢复期间的短暂位置不值得写进断点：等阶梯验证成功后再落；
+      // 切网后旧实例在重建前的位置同样不落库（可能已回退/失真）。
+      if (!_networkStale &&
+          !_recovery.freezesBreakpointWrites &&
+          _waiting == null) {
         _maybeSaveState(abs);
       }
       _playSecReconcile(playing: p.playing);
@@ -1482,8 +1487,24 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
+  Future<void>? _recreateInFlight;
+
   /// 丢弃当前原生播放器实例并重建（含重新挂流监听）。
-  Future<void> _recreatePlayer() async {
+  ///
+  /// 并发调用（例如同步恢复与用户恢复同时到达）共享同一次重建，避免两个
+  /// 调用各自 dispose/构造导致互相覆盖 `_player`、泄漏旧实例。
+  Future<void> _recreatePlayer() {
+    final existing = _recreateInFlight;
+    if (existing != null) return existing;
+    final f = _recreatePlayerNow();
+    _recreateInFlight = f;
+    return f.whenComplete(() {
+      if (identical(_recreateInFlight, f)) _recreateInFlight = null;
+    });
+  }
+
+  Future<void> _recreatePlayerNow() async {
+    if (_disposed || _shuttingDown) return;
     final old = _player;
     _player = null;
     _pendingSeekTarget = null;
@@ -1497,6 +1518,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         debugPrint('[rec] dispose 旧播放器异常: $e');
       }
     }
+    if (_disposed || _shuttingDown) return;
+    // 重建等待 dispose 期间若有代码已经拿到了新实例，直接沿用，不能再覆盖。
+    if (_player != null) return;
     // _buildAndWire 只负责构造并把流挂上，不写回字段。重建路径必须显式赋值，
     // 否则下一次 `player` 访问会 lazy 再建一个实例（旧实例已 dispose，
     // 新实例重复创建 = 双重监听 + 重复 init 原生播放器）。
@@ -1895,7 +1919,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     return true;
   }
 
-  // ---------- 同步/SSE 断网信号 → 直播转码流续播 ----------
+  // ---------- 网络变化（切网/断网恢复）→ 远端播放实例失效与重载 ----------
 
   /// 断网时直播转码流的续播点（绝对位置）与归属曲目。
   /// 直播转码流不可 seek，原生在切网后会用同一条 URL 无感重连，后端按该 URL
@@ -1904,65 +1928,251 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Duration? _netOutageResumePos;
   String? _netOutageKey;
 
-  /// 同步/SSE 探测到网络断开：仅直播转码流播放中记录续播点（其它链路由
-  /// 播放器自身按 Range 重连，无需干预）。记录后立即把落点写回本地断点，
-  /// 避免断点到真正重开之间被原生无感重连的回退位置覆盖。
+  /// 当前远端播放实例所绑定网络的稳定指纹（装载时记录）；本地源为 null。
+  String? _loadedNetworkFingerprint;
+
+  /// 切网/断网后旧原生连接已不可信：不能继续在其上 seek/play，必须重建重载。
+  /// 与 [_sourceInvalid] 分开：暂停态按住/点暂停仍按正常播放态处理，
+  /// 避免 `toggle()` 在 `player.playing == true` 时误走重载分支。
+  bool _networkStale = false;
+
+  bool _isRemoteSource(MusicSource? src) =>
+      src != null && src.kind != SourceKind.local;
+
+  bool get _cacheFallbackPlaying => _waiting?.cachePlaying == true;
+
+  /// 当前装载是否受网络切变影响（本地源与本地缓存兜底播放不受影响）。
+  bool get _tracksNetworkSource =>
+      _isRemoteSource(_curSource) && !_cacheFallbackPlaying;
+
+  Future<String?> _readNetworkFingerprint({bool bypassCache = false}) async {
+    try {
+      final snap = await NetworkInfo.snapshot(bypassCache: bypassCache);
+      return snap.fingerprint;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 比对当前网络指纹与装载基线；变化则标记旧实例失效。
+  ///
+  /// [bypassCache] 为真时强制枚举接口（用于网络边沿/暂停后恢复/seek 前）。
+  Future<bool> _refreshNetworkStale({bool bypassCache = false}) async {
+    if (!_tracksNetworkSource) return false;
+    // 没有基线时只记录基线，不虚构一次切网。
+    final snap = await NetworkInfo.snapshot(bypassCache: bypassCache);
+    final baseline = _loadedNetworkFingerprint;
+    if (baseline == null) {
+      _loadedNetworkFingerprint = snap.fingerprint;
+    } else if (snap.fingerprint != baseline) {
+      _loadedNetworkFingerprint = snap.fingerprint;
+      _networkStale = true;
+      debugPrint('[play] 网络指纹变化→旧播放实例失效 '
+          'base=$baseline now=${snap.fingerprint}');
+    }
+    return _networkStale;
+  }
+
+  /// 重建播放器实例并重载当前曲到 [at]（切网/断网恢复统一入口）。
+  ///
+  /// 必须先换实例：旧原生连接/解码状态在切网后可能永不回调，仅在旧实例上
+  /// 重新 setUrl/seek 仍可能卡死（见日志场景的 12s 停滞看门狗）。
+  Future<bool> _reloadForNetworkSwitch({
+    required Duration at,
+    required bool play,
+  }) async {
+    if (_shuttingDown || _disposed) return false;
+    final cur = _current;
+    final src = _curSource;
+    if (cur == null || src == null) return false;
+    debugPrint('[play] 切网重载：重建实例并重新装载《${cur.title}》 '
+        'at=${at.inMilliseconds}ms play=$play');
+    final token = ++_playToken;
+    _loadingToken = null;
+    _recovery.abort();
+    _clearNetOutageHold();
+    // 旧渐变仍在跑时直接重建播放器，周期 tick 会访问到新实例并串音；先收口。
+    _cancelFadeAndComplete();
+    _fadingPause = false;
+    try {
+      await _recreatePlayer();
+    } catch (e) {
+      debugPrint('[play] 切网重载重建播放器失败: $e');
+    }
+    if (_shuttingDown || _disposed || token != _playToken) return false;
+    final now = _current;
+    if (now == null || _positionKeyOf(now) != _positionKeyOf(cur)) {
+      return false;
+    }
+    final ok = await _play(
+      now,
+      source: _curSource ?? src,
+      play: play,
+      fromPlaylist: false,
+      emitBreakpoint: false,
+      startAt: at,
+      autoAdvanceOnFailure: true,
+      preserveManual: true,
+    );
+    if (ok) {
+      // 重载成功后的落点就是本次请求位置（原生位置事件可能因 stale 守卫
+      // 被过滤，显式对齐，避免下一次切网续播锚点仍停在旧位置）。
+      final settled = at.isNegative ? Duration.zero : at;
+      _verifiedPos = settled;
+      _lastKnownPos = settled;
+      _lastPlatformPos = settled;
+      _resetStallAnchor();
+    }
+    return ok;
+  }
+
+  /// 切网恢复时的续播落点：乐观断点/显式 seek 目标/已确认位置优先；
+  /// 原曲停在 completed 时回到开头（与 [_resumePlaybackNow] 原行为一致）。
+  Duration _networkResumeAnchor() {
+    final cur = _current;
+    if (cur == null) return Duration.zero;
+    final restore = _restorePositionMs;
+    if (restore != null && _restorePositionKey == _positionKeyOf(cur)) {
+      return Duration(milliseconds: restore);
+    }
+    final p = _player;
+    if (p != null && p.processingState == ProcessingState.completed) {
+      return Duration.zero;
+    }
+    final pending = _pendingSeekTarget;
+    if (pending != null && pending > Duration.zero) return pending;
+    if (_verifiedPos > Duration.zero) return _verifiedPos;
+    if (_lastKnownPos > Duration.zero) return _lastKnownPos;
+    if (p != null && p.position > Duration.zero) {
+      var pos = p.position;
+      if (_liveTranscode && _transcodeStartSec > 0) {
+        pos += Duration(milliseconds: _transcodeOffsetMs);
+      }
+      return pos;
+    }
+    return Duration.zero;
+  }
+
+  /// 同步/SSE 探测到网络断开：所有远端源都把旧原生实例标记为失效；直播转码流
+  /// 播放中额外记录续播点并立即落盘断点（其它链路由恢复边沿/恢复前检查重建）。
   void onSyncNetworkLost() {
     if (_shuttingDown || _disposed) return;
-    if (!_liveTranscode) return;
+    if (!_tracksNetworkSource) return;
+    _networkStale = true;
     final cur = _current;
-    if (cur == null || !player.playing) return;
-    final resume = position;
-    if (resume <= Duration.zero) return;
-    _netOutageResumePos = resume;
-    _netOutageKey = _positionKeyOf(cur);
-    _lastKnownPos = resume;
-    debugPrint('[play] 网络断开（转码流）记录续播点 '
-        '${resume.inMilliseconds}ms');
+    final src = _curSource;
+    if (cur == null || src == null) return;
+    // 淡出暂停中目标态已是暂停，不能当播放中记录续播点/落最终断点。
+    final playing = (_player?.playing ?? false) && !_fadingPause;
+    debugPrint('[play] 网络断开：标记远端旧实例失效 '
+        'kind=${src.kind.name} playing=$playing live=$_liveTranscode');
+    if (!playing) return;
+    if (_liveTranscode) {
+      final resume = position;
+      if (resume <= Duration.zero) return;
+      _netOutageResumePos = resume;
+      _netOutageKey = _positionKeyOf(cur);
+      _lastKnownPos = resume;
+      debugPrint('[play] 网络断开（转码流）记录续播点 '
+          '${resume.inMilliseconds}ms');
+    } else {
+      final resume = _recoverAnchor(cur);
+      if (resume > Duration.zero) {
+        _lastKnownPos = resume;
+        _verifiedPos = resume;
+      }
+      debugPrint('[play] 网络断开（远端源）记录续播点 '
+          '${resume.inMilliseconds}ms');
+    }
     // 立即落盘本地断点（服务端推送会在网络恢复后退避重试）。
     _saveForcedAndPoke();
   }
 
-  /// 同步/SSE 探测到网络恢复：用断网时的绝对位置重开一条带 `start_sec` 的转码
-  /// 流（走 [seek] 同款 [_seekLiveTranscode]），把内容重新对齐到进度条，避免
-  /// 原生无感重连后从起点回放。等待重开期间由位置流守卫挡住回退位置落库。
+  /// 同步/SSE 探测到网络恢复：
+  /// - 直播转码播放中沿用既有行为：按断网绝对位置重开带 `start_sec` 的流；
+  /// - 其它远端源播放中：重建原生实例并按当前位置重载，不再等 12s 停滞看门狗；
+  /// - 暂停态：只保持 [_networkStale]，等用户恢复播放/seek 前再重载，
+  ///   避免在旧连接上 seek/play，也不会在暂停态擅自出声。
   Future<void> onSyncNetworkRecovered() async {
-    final resume = _netOutageResumePos;
-    final key = _netOutageKey;
-    if (resume == null || _shuttingDown || _disposed) {
-      _clearNetOutageHold();
-      return;
-    }
-    if (!_liveTranscode) {
+    if (_shuttingDown || _disposed) {
       _clearNetOutageHold();
       return;
     }
     final cur = _current;
-    if (cur == null || _positionKeyOf(cur) != key) {
+    final src = _curSource;
+    if (cur == null ||
+        src == null ||
+        src.kind == SourceKind.local ||
+        _cacheFallbackPlaying) {
       _clearNetOutageHold();
       return;
     }
-    if (!player.playing) {
+    final key = _positionKeyOf(cur);
+    // 网络恢复边沿强制取新快照：既合并“同步层未报断网”的换网（指纹变化），
+    // 也确保重载后的装载基线落在新网络上。
+    await _refreshNetworkStale(bypassCache: true);
+    if (_shuttingDown || _disposed) {
       _clearNetOutageHold();
       return;
     }
-    // 断网期间位置若仍在正常推进（原生时间轴未回退），用当前显示位置更贴近
-    // 听众预期；若已回退到起点（原生无感重连），则退回断网时刻的落点。
-    var target = resume;
-    final now = position;
-    if (now > target) target = now;
-    final dur = duration;
-    if (dur != null && dur > Duration.zero && target > dur) target = dur;
-    if (target <= Duration.zero) {
+    final curNow = _current;
+    final srcNow = _curSource;
+    if (curNow == null ||
+        srcNow == null ||
+        srcNow.kind == SourceKind.local ||
+        _positionKeyOf(curNow) != key) {
       _clearNetOutageHold();
       return;
     }
-    debugPrint('[play] 网络恢复（转码流）按 ${target.inMilliseconds}ms 重开流');
-    try {
-      await _seekLiveTranscode(target);
-    } finally {
-      // 重开完成后才解除守卫：新流的 offset 已生效，回退位置不会再漏库。
-      _clearNetOutageHold();
+    // 淡出暂停中的实际引擎可能仍为 playing，但目标态已是暂停：不能当播放态
+    // 自动重载起播（会取消用户的暂停意图），保持失效标记等恢复/seek 前重载。
+    final playing = (_player?.playing ?? false) && !_fadingPause;
+
+    // 直播转码流既有路径：断网播放中记录过落点 → 带 start_sec 重开。
+    final resume = _netOutageResumePos;
+    if (_liveTranscode && resume != null && _netOutageKey == key) {
+      if (!playing) {
+        _clearNetOutageHold();
+        return;
+      }
+      // 断网期间位置若仍在正常推进（原生时间轴未回退），用当前显示位置更贴近
+      // 听众预期；若已回退到起点（原生无感重连），则退回断网时刻的落点。
+      var target = resume;
+      final now = position;
+      if (now > target) target = now;
+      final dur = duration;
+      if (dur != null && dur > Duration.zero && target > dur) target = dur;
+      if (target <= Duration.zero) {
+        _clearNetOutageHold();
+        return;
+      }
+      debugPrint('[play] 网络恢复（转码流）按 ${target.inMilliseconds}ms 重开流');
+      try {
+        final ok = await _seekLiveTranscode(target);
+        if (ok) {
+          _networkStale = false;
+          final fp = await _readNetworkFingerprint(bypassCache: true);
+          if (fp != null) _loadedNetworkFingerprint = fp;
+        }
+      } finally {
+        // 重开完成后才解除守卫：新流的 offset 已生效，回退位置不会再漏库。
+        _clearNetOutageHold();
+      }
+      return;
+    }
+    _clearNetOutageHold();
+
+    if (!_networkStale) return;
+    if (!playing) {
+      debugPrint('[play] 网络恢复（暂停态）：保持失效标记，恢复/seek 前重载');
+      return;
+    }
+    if (_shuttingDown || _disposed) return;
+    final target = _networkResumeAnchor();
+    final ok = await _reloadForNetworkSwitch(at: target, play: true);
+    if (ok) {
+      debugPrint('[play] 网络恢复重载完成《${curNow.title}》 '
+          'at=${target.inMilliseconds}ms');
     }
   }
 
@@ -2242,6 +2452,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   @visibleForTesting
   bool get debugCacheFallback => _waiting?.cachePlaying ?? false;
 
+  /// 测试入口：切网是否已将当前远端播放实例标记为失效。
+  @visibleForTesting
+  bool get debugNetworkStale => _networkStale;
+
   /// 测试入口：只跑装载重试（不碰队列/UI）。
   @visibleForTesting
   Future<LineLoadResult> debugLoadDirect(Song s, MusicSource src,
@@ -2428,6 +2642,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _fadingPause = false;
     final token = ++_playToken;
     bool alive() => token == _playToken;
+    String? loadNetworkFp;
+    if (_isRemoteSource(fresh)) {
+      loadNetworkFp =
+          await _readNetworkFingerprint(bypassCache: _networkStale);
+      if (!alive()) return false;
+    }
     try {
       // 保位置：把绝对位置当作转码偏移透给装载（命中变体则本地 seek，
       // 命中转码流则服务端 start_sec；直连/字节流装载后仍需原生 seek）。
@@ -2445,6 +2665,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _announceLineChange(cur, r);
       _loadFailStreak = 0;
       _sourceInvalid = false;
+      if (_isRemoteSource(_curSource)) {
+        _loadedNetworkFingerprint =
+            loadNetworkFp ?? NetworkInfo.lastFingerprint;
+      } else {
+        _loadedNetworkFingerprint = null;
+      }
+      _networkStale = false;
       // 本次重载已把目标曲装好：启动期遗留的延迟恢复不再需要，继续挂着会
       // 让下一次点播放重新走 play:false 的延迟分支而不是直接续播。
       _clearRestorePosition();
@@ -3460,6 +3687,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _onNextChanged?.call(null);
     _current = null;
     _curSource = null;
+    _networkStale = false;
+    _loadedNetworkFingerprint = null;
     _clearRestorePosition();
     clearResumeState();
     unawaited(_mediaProxyClient?.stop());
@@ -3793,6 +4022,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         // 无本地源（如同步快照行且本机未配置对应源）：不崩，提示后由调用方决定。
         throw StateError('找不到该歌曲的播放源，请先配置对应播放源');
       }
+      // 远端源装载前记录当前网络指纹：成功后作为基线，后续切网（WiFi→蜂窝、
+      // IP 变更）据此判定旧连接失效。必须在装载前取，避免中途切网把旧实例
+      // 误记为已在新网络上。
+      String? loadNetworkFp;
+      if (_isRemoteSource(src)) {
+        loadNetworkFp = await _readNetworkFingerprint(bypassCache: _networkStale);
+        if (!alive()) return false;
+      }
       // 睡眠定时曲末预切（play=false）：装载前先暂停，避免 just_audio 因
       // playing 仍为 true（自然播完不复位）而在 setUrl 后自动续播下一首，
       // 从装载开始一路发声到暂停写回，漏出可闻的下一首片段。
@@ -3907,6 +4144,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         unawaited(meta.child('lyrics').run(() => _loadLyrics(cur, enrichSrc)));
       }
       _sourceInvalid = false;
+      // 远端装载成功：记录本次装载网络基线并解除切网失效标记；本地源清空
+      // 基线（本地播放不受网络变化影响）。
+      if (_isRemoteSource(_curSource)) {
+        _loadedNetworkFingerprint =
+            loadNetworkFp ?? NetworkInfo.lastFingerprint;
+      } else {
+        _loadedNetworkFingerprint = null;
+      }
+      _networkStale = false;
       _lastPlayError = null;
       if (play && !preloadOnly) _recordStartIfNeeded(cur);
       if (play) _armStallWatchdog();
@@ -5759,6 +6005,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         // 引擎从未实际暂停（playing 仍 true），无需也不应重新调 play()。
         _cancelFadeAndComplete();
         _fadingPause = false;
+        // 若淡出期间已收到切网/断网失效标记，旧连接不能继续播：走恢复分支
+        // 重建实例重载（目标态是播放），不能在旧连接上直接淡入。
+        if (_networkStale &&
+            _isRemoteSource(_curSource) &&
+            _current != null &&
+            !_cacheFallbackPlaying) {
+          await _resumeOrReplay();
+          notifyListeners();
+          _syncSystemMedia();
+          _onSyncPoke?.call();
+          return;
+        }
         _fadeIn(fromZero: false);
         notifyListeners();
         return;
@@ -5884,6 +6142,38 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         allowSkip: allowSkip,
       );
       return;
+    }
+    // 切网/断网后旧原生实例已不可信：暂停态恢复播放前先比对网络指纹，
+    // 变化（或已被网络边沿标记失效）则直接重建实例并从当前落点重载，
+    // 绝不在旧连接上 seek/play（否则旧实例可能永不回调，只能等 12s 看门狗）。
+    if (_loadingToken == null &&
+        _isRemoteSource(_curSource) &&
+        _current != null &&
+        !_cacheFallbackPlaying) {
+      final keyBefore = _positionKeyOf(_current!);
+      await _refreshNetworkStale(bypassCache: true);
+      if (_shuttingDown || _disposed) return;
+      final curNow = _current;
+      if (curNow == null || _positionKeyOf(curNow) != keyBefore) return;
+      if (_networkStale) {
+        final waitNow = _waiting;
+        if (waitNow != null && !waitNow.cachePlaying) {
+          // 等待态已重新出现：交由其重连路径处理，避免此时抢占。
+          return;
+        }
+        if (_restoreResumeTarget == false) {
+          _restoreResumeTarget = null;
+          return;
+        }
+        _restoreResumeTarget = null;
+        final startAt = _networkResumeAnchor();
+        debugPrint('[play] 续播分支：网络变化→重建实例并重载 '
+            'startAt=${startAt.inMilliseconds}ms');
+        final ok = await _reloadForNetworkSwitch(at: startAt, play: true);
+        if (!ok || _shuttingDown || _disposed) return;
+        _saveForcedAndPoke(intent: 'resume');
+        return;
+      }
     }
     final p = _player;
     // 音源无效优先于延迟恢复：延迟分支只会用同一个源 `play:false` 反复装载，
@@ -6091,9 +6381,63 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _syncSystemMedia();
       return;
     }
+    // 切网后暂停/播放中 seek：先校验网络指纹，变化则重建实例后再定位，
+    // 不能对旧连接上的原生实例直接 seek（可能挂住无回调）。
+    final p0 = _player;
+    if (_loadingToken == null &&
+        _isRemoteSource(_curSource) &&
+        _current != null &&
+        !_cacheFallbackPlaying) {
+      final keyBefore = _positionKeyOf(_current!);
+      await _refreshNetworkStale(bypassCache: true);
+      if (_shuttingDown || _disposed) return;
+      final curNow = _current;
+      if (curNow == null || _positionKeyOf(curNow) != keyBefore) return;
+      if (_networkStale) {
+        final waitNow = _waiting;
+        if (waitNow != null && !waitNow.cachePlaying) {
+          var ms = d.inMilliseconds;
+          if (ms < 0) ms = 0;
+          final dur = duration;
+          if (dur != null && ms > dur.inMilliseconds) ms = dur.inMilliseconds;
+          waitNow.position = Duration(milliseconds: ms);
+          _lastKnownPos = waitNow.position;
+          _lastBpPosMs = ms;
+          notifyListeners();
+          _syncSystemMedia();
+          return;
+        }
+        if (_hasDeferredRestore) {
+          var ms = d.inMilliseconds;
+          if (ms < 0) ms = 0;
+          final dur = duration;
+          if (dur != null && ms > dur.inMilliseconds) ms = dur.inMilliseconds;
+          _restorePositionMs = ms;
+          _restorePositionKey = _positionKeyOf(_current!);
+          _lastBpPosMs = ms;
+          _saveForcedAndPoke(intent: 'seek');
+          notifyListeners();
+          _syncSystemMedia();
+          return;
+        }
+        final wasPlaying = (p0?.playing ?? false) && !_fadingPause;
+        final clamped = d.isNegative ? Duration.zero : d;
+        _clearRestorePosition();
+        _lastKnownPos = d;
+        _verifiedPos = clamped;
+        _resetStallAnchor();
+        _lastPlatformPos = clamped;
+        final ok = await _reloadForNetworkSwitch(at: d, play: wasPlaying);
+        if (ok && !_shuttingDown && !_disposed) {
+          _saveForcedAndPoke(intent: 'seek');
+        }
+        notifyListeners();
+        _syncSystemMedia();
+        return;
+      }
+    }
     // 播放器未装载（上次装载失败停在 idle/loading）：原生 seek 无从落地，改为
     // 按目标位置重新装载，避免拖动进度条同样“没反应”。
-    final p0 = _player;
     if (_loadingToken == null &&
         _current != null &&
         _curSource != null &&
@@ -6136,10 +6480,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 直播转码流 seek：用目标位置作 `start_sec` 重开一条转码流，保播放态。
   /// 旧链由 [_playToken] 作废（setUrl 打断旧流，迟到结果静默丢弃）；
   /// 新流起不来时先回退原偏移（不断流），都不行才整曲重装。
-  Future<void> _seekLiveTranscode(Duration target) async {
+  Future<bool> _seekLiveTranscode(Duration target) async {
     final cur = _current;
     final src = _curSource;
-    if (cur == null || src == null) return;
+    if (cur == null || src == null) return false;
     var ms = target.inMilliseconds;
     if (ms < 0) ms = 0;
     final dur = duration;
@@ -6152,24 +6496,24 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final proxyUrl = src.proxyOrigin(cur);
       final tag = mediaItemOf(cur, title: displayTitle(cur));
-      if (proxyUrl == null) return;
+      if (proxyUrl == null) return false;
       final seek =
           _playTraffic?.root.child('seek', trigger: TrafficTrigger.user) ??
               TrafficContext.root('seek',
                   songKey: cur.uid, trigger: TrafficTrigger.user);
       var ok = await seek.run(() => _tryTranscodeLoad(cur, src, proxyUrl, tag,
           alive: alive, startSec: ms / 1000.0));
-      if (!alive()) return;
+      if (!alive()) return false;
       if (!ok) {
         // 新偏移起不来：回退原偏移保住不断流。
         debugPrint('[play] 转码 seek 回退原偏移《${cur.title}》');
         ok = await seek.child('retry').run(() => _tryTranscodeLoad(
             cur, src, proxyUrl, tag,
             alive: alive, startSec: prevSec));
-        if (!alive()) return;
+        if (!alive()) return false;
         if (!ok) {
           AppToast.show('转码 seek 失败，已保持原进度', isError: true);
-          return;
+          return false;
         }
       }
       // 与 _play 同口径：先复位再播，避免自然播完态的 play() 空转。
@@ -6190,13 +6534,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           await player.pause();
         } catch (_) {}
       }
-      if (!alive()) return;
+      if (!alive()) return false;
       _saveState(position, src: 'transcodeSeek');
       notifyListeners();
       _syncSystemMedia();
+      return true;
     } catch (e) {
-      if (!alive()) return;
+      if (!alive()) return false;
       debugPrint('[play] 转码 seek 失败《${cur.title}》: $e');
+      return false;
     } finally {
       if (_loadingToken == token) _loadingToken = null;
     }

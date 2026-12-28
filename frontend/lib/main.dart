@@ -719,8 +719,8 @@ class _RootState extends State<Root> with TickerProviderStateMixin {
       if (!mounted) return;
       await context.read<PlayerProvider>().onBreakpointAckedOps(ops);
     };
-    // 同步/SSE 的断网→恢复边沿：直播转码流在切网恢复后按当前位置重开，避免
-    // 原生无感重连同一条 start_sec 流把内容从起点重放（内容回退、进度条照常）。
+    // 同步/SSE 的断网→恢复边沿：所有远端源在切网后重建旧播放实例/按当前位置
+    // 重载（直播转码流仍按断网落点带 start_sec 重开），不再等 12s 停滞看门狗。
     _syncEngine.onNetworkEdge = (up) {
       if (!mounted) return;
       final p = context.read<PlayerProvider>();
