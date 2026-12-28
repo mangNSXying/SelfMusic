@@ -90,7 +90,8 @@ const double kMiniToolIconSize = 22;
 const double kMiniToolGap = 2;
 
 /// 宽屏三列播控尺寸：随中列宽度自适应，仍略小于回退态 42。
-/// play 38~39（整圆随 size 缩放）、切歌按钮命中 34~38（图标约 0.72 倍）、
+/// play 38~39（整圆随 size 缩放）、切歌按钮命中 34~38（自绘切歌键内部已留
+/// 光学边距，摆放再收一档，图标取 0.64 倍）、
 /// 左右间隔 12~22。中列总高锁 48：进度区只占 48 - play（9~10），时间
 /// 上移到播控行下缘；条高 72、上下 12 安全区不变。
 @visibleForTesting
@@ -106,6 +107,8 @@ const double kMiniToolGap = 2;
 
 /// 回退态播控：正常宽度用 42 播放键 + 46 命中切歌；条宽 <300 的极窄
 /// 情况（手机横屏队列展开约 224）才收紧到 34/30/30，封面仍保持 48。
+/// 切歌图标相对 play 圆再收小一档（28 / 20），队列图标与切歌图标同尺寸
+/// 并随档位一起收缩，避免窄屏时队列反而更大。
 @visibleForTesting
 ({
   double play,
@@ -119,9 +122,9 @@ const double kMiniToolGap = 2;
   if (barWidth < 300) {
     return (
       play: 34,
-      skipIcon: 22,
+      skipIcon: 20,
       skipHit: 30,
-      queueIcon: 26,
+      queueIcon: 20,
       queueHit: 30,
       horizontalPadding: 10,
       playPadding: EdgeInsets.zero,
@@ -129,7 +132,7 @@ const double kMiniToolGap = 2;
   }
   return (
     play: 42,
-    skipIcon: 30,
+    skipIcon: 28,
     skipHit: 46,
     queueIcon: 28,
     queueHit: 48,
@@ -377,18 +380,20 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
               child:
                   _trackInfo(context, song, titleFormat, cs, kMiniBarCoverSize),
             ),
-            _skipButton(player.prev, '上一首', Icons.skip_previous, t.skipIcon,
-                t.skipHit, cs),
+            _skipButton(player.prev, '上一首', AppIconData.skipPrevious,
+                t.skipIcon, t.skipHit, cs),
             PlayPauseButton(
               player: player,
               cs: cs,
               size: t.play,
               padding: t.playPadding,
             ),
-            _skipButton(
-                player.next, '下一首', Icons.skip_next, t.skipIcon, t.skipHit, cs),
+            _skipButton(player.next, '下一首', AppIconData.skipNext, t.skipIcon,
+                t.skipHit, cs),
             _queueButton(context, queueOpen, cs,
-                iconSize: t.queueIcon, buttonSize: t.queueHit),
+                iconSize: t.queueIcon,
+                buttonSize: t.queueHit,
+                iconPadding: t.queueIcon * 0.02),
           ],
         ),
       ),
@@ -450,8 +455,8 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
                               _skipButton(
                                   player.prev,
                                   '上一首',
-                                  Icons.skip_previous,
-                                  m.skip * 0.72,
+                                  AppIconData.skipPrevious,
+                                  m.skip * 0.64,
                                   m.skip,
                                   cs),
                               SizedBox(width: m.gap),
@@ -462,8 +467,13 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
                                 padding: EdgeInsets.zero,
                               ),
                               SizedBox(width: m.gap),
-                              _skipButton(player.next, '下一首', Icons.skip_next,
-                                  m.skip * 0.72, m.skip, cs),
+                              _skipButton(
+                                  player.next,
+                                  '下一首',
+                                  AppIconData.skipNext,
+                                  m.skip * 0.64,
+                                  m.skip,
+                                  cs),
                             ],
                           ),
                           PlayerSeek(
@@ -524,7 +534,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
         child: child,
       );
 
-  Widget _skipButton(VoidCallback onPressed, String tooltip, IconData icon,
+  Widget _skipButton(VoidCallback onPressed, String tooltip, AppIconData icon,
       double iconSize, double hitSize, ColorScheme cs) {
     return Pressable(
       onPressed: onPressed,
@@ -534,15 +544,21 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
         width: hitSize,
         height: hitSize,
         child: Center(
-          child: Icon(icon,
-              size: iconSize, color: cs.onSurface.withValues(alpha: 0.78)),
+          child: AppIcon(
+            icon: icon,
+            size: iconSize,
+            color: cs.onSurface.withValues(alpha: 0.78),
+          ),
         ),
       ),
     );
   }
 
   Widget _queueButton(BuildContext context, bool queueOpen, ColorScheme cs,
-      {double iconSize = 28, double buttonSize = 48, Color? inactiveColor}) {
+      {double iconSize = 28,
+      double buttonSize = 48,
+      Color? inactiveColor,
+      double iconPadding = 0}) {
     return GestureDetector(
       // 队列按钮区上滑打开队列（子手势先命中即胜出，不触发外层播放页上滑）。
       behavior: HitTestBehavior.translucent,
@@ -551,9 +567,11 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
       onVerticalDragEnd: _onQueueDragEnd,
       child: IconButton(
         icon: AppIcon(
-            icon: queueOpen
-                ? AppIconData.queueMusicFilled
-                : AppIconData.queueMusic),
+          icon:
+              queueOpen ? AppIconData.queueMusicFilled : AppIconData.queueMusic,
+          size: iconSize,
+          padding: iconPadding,
+        ),
         iconSize: iconSize,
         constraints:
             BoxConstraints.tightFor(width: buttonSize, height: buttonSize),

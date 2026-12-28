@@ -230,8 +230,11 @@ void main() {
     final cs =
         Theme.of(tester.element(find.byType(AppVolumeButton))).colorScheme;
     Color? color() => tester.widget<IconButton>(find.byType(IconButton)).color;
+    bool filled() =>
+        tester.widget<AppVolumeIcon>(find.byType(AppVolumeIcon)).filled;
 
     expect(color(), cs.primary, reason: '100% 应高亮');
+    expect(filled(), isTrue, reason: '100% 高亮时喇叭应实心填充');
     for (final v in const [1, 50, 99]) {
       p.setAppVolume(v);
       await tester.pump();
@@ -240,12 +243,15 @@ void main() {
         cs.onSurface.withValues(alpha: 0.55),
         reason: '$v% 不应高亮',
       );
+      expect(filled(), isFalse, reason: '$v% 普通态保持线框喇叭');
     }
     p.setAppVolume(0);
     await tester.pump();
     expect(color(), cs.primary, reason: '0% 静音应高亮');
+    expect(filled(), isTrue, reason: '0% 高亮时喇叭应实心填充');
     p.setAppVolume(100);
     await tester.pump();
     expect(color(), cs.primary, reason: '回到 100% 应高亮');
+    expect(filled(), isTrue, reason: '回到 100% 喇叭应实心填充');
   });
 }

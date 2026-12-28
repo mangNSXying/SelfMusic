@@ -26,33 +26,60 @@ Rect _volumeUnionBounds() {
 
 void main() {
   group('统一矢量图标几何口径', () {
-    test('所有图标墨迹居中于 (12,12)，最长边 = 20，次长边不塌缩', () {
+    test('所有图标墨迹居中于 (12,12)，最长边按光学缩放入框，次长边不塌缩', () {
+      // 与 SVG 导出同一口径：归一化到 20 后，实心偏重的图标再按光学比例缩小。
+      double optical(AppIconData icon) => switch (icon) {
+            AppIconData.play => 0.72,
+            AppIconData.skipPrevious => 0.66,
+            AppIconData.skipNext => 0.66,
+            AppIconData.plus => 0.72,
+            AppIconData.moreVert => 0.80,
+            AppIconData.moreHoriz => 0.80,
+            _ => 1.0,
+          };
       for (final icon in AppIconData.values) {
-        final bounds = icon == AppIconData.volume
-            ? _volumeUnionBounds()
-            : appIconInkBounds(icon);
+        final k = optical(icon);
+        final bounds =
+            icon == AppIconData.volume || icon == AppIconData.volumeFilled
+                ? _volumeUnionBounds()
+                : appIconInkBounds(icon);
         final reason = '$icon 墨迹框 $bounds';
         expect(bounds.center.dx, closeTo(12, 0.15), reason: reason);
         expect(bounds.center.dy, closeTo(12, 0.15), reason: reason);
-        expect(math.max(bounds.width, bounds.height), closeTo(20, 0.25),
+        // 光学缩放只缩放路径坐标，描边仍固定 1.8；圆点无描边、整体等比缩放。
+        final expectedMax =
+            icon == AppIconData.moreVert || icon == AppIconData.moreHoriz
+                ? 20 * k
+                : (20 - kAppIconStroke) * k + kAppIconStroke;
+        expect(
+            math.max(bounds.width, bounds.height), closeTo(expectedMax, 0.25),
             reason: reason);
         // 三点（纵向/横向）天然只有一边撑满，豁免最小边与高度；锁约 17×20。
-        // 文件夹/云天然宽扁，保持自然比例（不拉高）但仍需有足够高度。
+        // 文件夹/云天然宽扁，保持自然比例（不拉高）但仍需有足够高度；
+        // playlist_* 三行收紧后也是宽扁紧凑比例（高约 13.3~16.6）。
         // 其余图标宽高都应接近视觉方框，不再出现旧版 playlist_add_check
         // 那种 13/24 的扁平小字形。
         final wide = icon == AppIconData.folder ||
             icon == AppIconData.folderOpen ||
             icon == AppIconData.folderAdd ||
-            icon == AppIconData.cloud;
+            icon == AppIconData.cloud ||
+            icon == AppIconData.cloudDownload ||
+            icon == AppIconData.queueMusic ||
+            icon == AppIconData.queueMusicFilled ||
+            icon == AppIconData.playlistAdd ||
+            icon == AppIconData.playlistCheck ||
+            icon == AppIconData.playlistPlay ||
+            icon == AppIconData.playlistRemove;
         if (wide) {
           expect(bounds.width, greaterThan(bounds.height), reason: reason);
           expect(bounds.height, greaterThanOrEqualTo(12), reason: reason);
         } else if (icon != AppIconData.moreVert &&
             icon != AppIconData.moreHoriz) {
-          expect(
-              math.min(bounds.width, bounds.height), greaterThanOrEqualTo(17),
+          expect(math.min(bounds.width, bounds.height),
+              greaterThanOrEqualTo(17 * k - 0.01),
               reason: reason);
-          expect(bounds.height, greaterThanOrEqualTo(18.8), reason: reason);
+          expect(bounds.height, greaterThanOrEqualTo(18.5 * k - 0.01),
+              reason: reason);
         }
       }
     });
@@ -69,6 +96,7 @@ void main() {
         (AppIconData.storage, AppIconData.storageFilled),
         (AppIconData.lock, AppIconData.lockFilled),
         (AppIconData.sleep, AppIconData.sleepFilled),
+        (AppIconData.volume, AppIconData.volumeFilled),
       ]) {
         final outline = appIconInkBounds(pair.$1);
         final filled = appIconInkBounds(pair.$2);
@@ -80,7 +108,10 @@ void main() {
       expect(appIconShape(AppIconData.heartFilled).fill, isNotNull);
       expect(appIconShape(AppIconData.thumbDownFilled).knockout, isNotNull);
       expect(appIconShape(AppIconData.lyricsFilled).knockout, isNotNull);
+      expect(appIconShape(AppIconData.queueMusic).fill, isNull);
       expect(appIconShape(AppIconData.queueMusicFilled).fill, isNotNull);
+      expect(appIconShape(AppIconData.skipPrevious).fill, isNotNull);
+      expect(appIconShape(AppIconData.skipNext).fill, isNotNull);
       expect(appIconShape(AppIconData.musicNoteFilled).fill, isNotNull);
       expect(appIconShape(AppIconData.albumFilled).fill, isNotNull);
       expect(appIconShape(AppIconData.albumFilled).knockoutFill, isNotNull);
@@ -90,6 +121,8 @@ void main() {
       expect(appIconShape(AppIconData.lockFilled).fill, isNotNull);
       expect(appIconShape(AppIconData.lockFilled).knockoutFill, isNotNull);
       expect(appIconShape(AppIconData.sleepFilled).fill, isNotNull);
+      expect(appIconShape(AppIconData.volumeFilled).fill, isNotNull);
+      expect(appIconShape(AppIconData.volumeFilled).outline, isNotNull);
       // 播放/暂停为实心圆底 + 整块镂空符号。
       for (final icon in const [
         AppIconData.playCircle,
@@ -236,8 +269,8 @@ void main() {
 
       await pump();
       final appIcon = find.byType(AppIcon);
-      final paint = find.descendant(
-          of: appIcon, matching: find.byType(CustomPaint));
+      final paint =
+          find.descendant(of: appIcon, matching: find.byType(CustomPaint));
       expect(tester.getSize(appIcon), const Size(100, 100));
       expect(tester.getSize(paint), const Size(40, 40));
 
@@ -278,14 +311,14 @@ void main() {
           ),
         ),
       );
-      final icons = find.byWidgetPredicate(
-          (w) => w is AppIcon && w.icon == AppIconData.play);
+      final icons = find
+          .byWidgetPredicate((w) => w is AppIcon && w.icon == AppIconData.play);
       expect(icons, findsNWidgets(2));
-      final paints = find.descendant(
-          of: icons, matching: find.byType(CustomPaint));
+      final paints =
+          find.descendant(of: icons, matching: find.byType(CustomPaint));
       expect(paints, findsNWidgets(2));
-      const paintSize = Size.square(
-          kContentPlayIconSize - kContentPlayIconPadding * 2);
+      const paintSize =
+          Size.square(kContentPlayIconSize - kContentPlayIconPadding * 2);
       for (var i = 0; i < 2; i++) {
         final widget = tester.widget<AppIcon>(icons.at(i));
         expect(widget.size, kContentPlayIconSize);
@@ -311,8 +344,8 @@ void main() {
       final player = PlayerProvider();
       addTearDown(player.dispose);
       final cs = AppTheme.build().themeData.colorScheme;
-      Finder icon(AppIconData data) => find.byWidgetPredicate(
-          (w) => w is AppIcon && w.icon == data);
+      Finder icon(AppIconData data) =>
+          find.byWidgetPredicate((w) => w is AppIcon && w.icon == data);
 
       await tester.pumpWidget(
         MaterialApp(

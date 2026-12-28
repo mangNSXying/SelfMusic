@@ -8,24 +8,25 @@ export 'app_icons.dart' show appVolumeWaveCount;
 
 /// 应用内音量图标：统一矢量图标集中的 `volume`，声波格数随 [volume] 变化。
 ///
-/// 保留原类名与构造签名，内部委托 [AppIcon]，迷你播放条 / 设置页 / 音量弹层
-/// 无需改动即同步为统一线框风格（喇叭 + 0~3 格声波，静音为右侧 ×）。
+/// [filled] 为 true 时喇叭实心填充（高亮态），声波/静音 × 仍保持描边。
 class AppVolumeIcon extends StatelessWidget {
   const AppVolumeIcon({
     super.key,
     required this.volume,
     this.size,
     this.color,
+    this.filled = false,
   });
 
   final int volume;
   final double? size;
   final Color? color;
+  final bool filled;
 
   @override
   Widget build(BuildContext context) {
     return AppIcon(
-      icon: AppIconData.volume,
+      icon: filled ? AppIconData.volumeFilled : AppIconData.volume,
       volume: volume,
       size: size,
       color: color,
@@ -71,6 +72,7 @@ class AppVolumeButton extends StatelessWidget {
       listenable: player,
       builder: (context, _) {
         final volume = player.appVolume;
+        final highlighted = volume == 0 || volume >= 100;
         return IconButton(
           iconSize: iconSize * scale,
           constraints:
@@ -82,11 +84,11 @@ class AppVolumeButton extends StatelessWidget {
           ),
           padding: padding,
           tooltip: volume == 0 ? '取消静音' : '音量 $volume%',
-          // 静音（0%）与满音量（100%）作为两个边界状态都走主色高亮。
-          color: volume == 0 || volume >= 100
+          // 静音（0%）与满音量（100%）作为两个边界状态都走主色高亮 + 实心喇叭。
+          color: highlighted
               ? cs.primary
               : (inactiveColor ?? cs.onSurface.withValues(alpha: 0.55)),
-          icon: AppVolumeIcon(volume: volume),
+          icon: AppVolumeIcon(volume: volume, filled: highlighted),
           onPressed: () => showAppVolumeSheet(context, player),
         );
       },

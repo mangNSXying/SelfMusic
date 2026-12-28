@@ -187,7 +187,7 @@ void main() {
         AppIconData.thumbDown,
         AppIconData.playlistCheck,
         AppIconData.download,
-        AppIconData.volume,
+        AppIconData.volumeFilled,
       ]) {
         expect(tester.getSize(appIcon(icon)).width, closeTo(iconSize, 0.01),
             reason: '工具行 $icon 应为 $iconSize');
@@ -271,25 +271,27 @@ void main() {
     expect(mode.width, closeTo(secondary, 0.01));
     expect(mode.height, closeTo(secondary, 0.01));
 
-    // 切歌键：命中区统一为 56×scale，图标 34×scale。
-    const skipIcon = kPlayerSkipIconSize * scale;
-    expect(tester.getSize(find.byIcon(Icons.skip_previous)).width,
-        closeTo(skipIcon, 0.01));
-    expect(tester.getSize(find.byIcon(Icons.skip_next)).width,
-        closeTo(skipIcon, 0.01));
+    // 切歌键：命中区统一为 56×scale，自绘图标按缩小一档的 30×scale 摆放。
+    Finder skipIcon(AppIconData icon) =>
+        find.byWidgetPredicate((w) => w is AppIcon && w.icon == icon);
+    const skipIconSize = kPlayerSkipIconSize * scale;
+    expect(tester.getSize(skipIcon(AppIconData.skipPrevious)).width,
+        closeTo(skipIconSize, 0.01));
+    expect(tester.getSize(skipIcon(AppIconData.skipNext)).width,
+        closeTo(skipIconSize, 0.01));
     // 切歌键所在的 Pressable 命中区（图标居中于 56×scale 的 SizedBox）。
     final prevHit = tester.getRect(find
         .ancestor(
-            of: find.byIcon(Icons.skip_previous),
+            of: skipIcon(AppIconData.skipPrevious),
             matching: find.byType(Pressable))
         .first);
     expect(prevHit.width, closeTo(kPlayerSkipButtonSize * scale, 0.01));
     expect(prevHit.height, closeTo(kPlayerSkipButtonSize * scale, 0.01));
 
-    // 播放键图标按 74×scale。
+    // 播放键图标按 74×scale，使用自绘圆底播放/暂停。
     const primary = kPlayerPrimaryButtonSize * scale;
     final playIcon = tester.getSize(find.descendant(
-        of: find.byType(PlayPauseButton), matching: find.byType(Icon)));
+        of: find.byType(PlayPauseButton), matching: find.byType(AppIcon)));
     expect(playIcon.width, closeTo(primary, 0.01));
     expect(playIcon.height, closeTo(primary, 0.01));
 

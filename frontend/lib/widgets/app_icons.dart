@@ -48,7 +48,7 @@ enum AppIconData {
   /// 加入歌单（列表 + 加号）。
   playlistAdd,
 
-  /// 编辑歌单（列表 + 对勾，三行撑满视觉框）。
+  /// 编辑歌单（列表 + 对勾，紧凑三行）。
   playlistCheck,
 
   /// 缓存/下载（向下箭头 + 托盘）。
@@ -56,6 +56,9 @@ enum AppIconData {
 
   /// 应用音量（喇叭 + 0~3 格声波 / 静音 ×）。
   volume,
+
+  /// 应用音量激活态（喇叭实心填充，声波/静音 × 保持描边）。
+  volumeFilled,
 
   /// 桌面歌词（气泡 + 两行歌词）。
   lyrics,
@@ -99,10 +102,10 @@ enum AppIconData {
   /// 睡眠定时激活态（实心月牙，轮廓与 [sleep] 相同）。
   sleepFilled,
 
-  /// 播放队列（三行列表 + 空心符头，未激活态）。
+  /// 播放队列（宽幅三行列表 + 空心符头，实心几何风格对齐播放控件）。
   queueMusic,
 
-  /// 播放队列激活态（同轮廓，符头实心）。
+  /// 播放队列激活态（同轮廓，符头实心并主色高亮）。
   queueMusicFilled,
 
   /// 从歌单/队列移除（三行列表 + 减号）。
@@ -220,7 +223,8 @@ class AppIcon extends StatelessWidget {
   /// 缺省读 [IconTheme] 的 `color`，再退回主题 `onSurface`。
   final Color? color;
 
-  /// 仅 [AppIconData.volume] 使用：按音量百分比决定声波格数（0~3）。
+  /// 仅 [AppIconData.volume] / [AppIconData.volumeFilled] 使用：
+  /// 按音量百分比决定声波格数（0~3）。
   final int volume;
 
   /// 图标外围留白（逻辑像素，四边一致）：在 [size] 内收缩绘制区域，
@@ -395,25 +399,69 @@ final Map<int, AppIconShape> _shapeCache = <int, AppIconShape>{};
 /// 返回图标归一化后的路径（绘制与几何单测共用）。
 ///
 /// 同一图标各音量档位共用同一套归一化变换，避免调音量时喇叭忽大忽小。
+bool _isVolumeIcon(AppIconData icon) =>
+    icon == AppIconData.volume || icon == AppIconData.volumeFilled;
+
 AppIconShape appIconShape(AppIconData icon, {int volume = 100}) {
-  final waves = icon == AppIconData.volume ? appVolumeWaveCount(volume) : 0;
+  final waves = _isVolumeIcon(icon) ? appVolumeWaveCount(volume) : 0;
   final key = icon.index * 8 + waves;
   return _shapeCache.putIfAbsent(key, () => _buildShape(icon, waves));
 }
 
 AppIconShape _buildShape(AppIconData icon, int waves) {
-  if (icon == AppIconData.volume) {
+  final AppIconShape shape;
+  if (_isVolumeIcon(icon)) {
+    final filled = icon == AppIconData.volumeFilled;
     final raws = <_RawShape>[
-      for (var w = 0; w <= 3; w++) _rawVolume(w),
+      for (var w = 0; w <= 3; w++) filled ? _rawVolumeFilled(w) : _rawVolume(w),
     ];
     var bounds = _rawInkBounds(raws[0]);
     for (var w = 1; w <= 3; w++) {
       bounds = bounds.expandToInclude(_rawInkBounds(raws[w]));
     }
-    return _normalize(raws[waves], bounds);
+    shape = _normalize(raws[waves], bounds);
+  } else {
+    final raw = _rawShape(icon);
+    shape = _normalize(raw, _rawInkBounds(raw));
   }
-  final raw = _rawShape(icon);
-  return _normalize(raw, _rawInkBounds(raw));
+  return _scaleAboutCenter(shape, _opticalScaleFor(icon));
+}
+
+/// 光学内边距：按设计预览（SVG）在归一化后整体缩小，保持中心不变。
+///
+/// 三角形/加号/三点这类实心图标视觉面积偏大，单独收缩绘制区；
+/// 与其它图标同一 `size` 摆放时观感一致，几何定义本身不再另改。
+double _opticalScaleFor(AppIconData icon) => switch (icon) {
+      AppIconData.play => 0.72,
+      AppIconData.skipPrevious => 0.66,
+      AppIconData.skipNext => 0.66,
+      AppIconData.plus => 0.72,
+      AppIconData.moreVert => 0.80,
+      AppIconData.moreHoriz => 0.80,
+      _ => 1.0,
+    };
+
+AppIconShape _scaleAboutCenter(AppIconShape shape, double factor) {
+  if (factor == 1.0) return shape;
+  final dx = (kAppIconGrid / 2) * (1 - factor);
+  final dy = (kAppIconGrid / 2) * (1 - factor);
+  Path? map(Path? p) => p?.transform(Float64List.fromList(<double>[
+        factor, 0, 0, 0, //
+        0, factor, 0, 0, //
+        0, 0, 1, 0, //
+        dx, dy, 0, 1, //
+      ]));
+  return AppIconShape(
+    outline: map(shape.outline),
+    fill: map(shape.fill),
+    knockout: map(shape.knockout),
+    knockoutFill: map(shape.knockoutFill),
+    dots: <Offset>[
+      for (final d in shape.dots)
+        Offset(d.dx * factor + dx, d.dy * factor + dy),
+    ],
+    dotRadius: shape.dotRadius * factor,
+  );
 }
 
 AppIconShape _normalize(_RawShape raw, Rect inkBounds) {
@@ -522,6 +570,8 @@ _RawShape _rawShape(AppIconData icon) {
       return _RawShape(outline: _downloadPath());
     case AppIconData.volume:
       return _rawVolume(3);
+    case AppIconData.volumeFilled:
+      return _rawVolumeFilled(3);
     case AppIconData.lyrics:
       return _RawShape(outline: _merge([_lyricsBubble(), _lyricsLines()]));
     case AppIconData.lyricsFilled:
@@ -547,11 +597,7 @@ _RawShape _rawShape(AppIconData icon) {
       return _RawShape(
         fill: circle,
         outline: circle,
-        knockoutFill: Path()
-          ..moveTo(9.8, 7.4)
-          ..lineTo(17.0, 12.0)
-          ..lineTo(9.8, 16.6)
-          ..close(),
+        knockoutFill: _playGlyphPath(),
       );
     case AppIconData.pauseCircle:
       final circle = _circlePath(12, 12, 9.1);
@@ -568,9 +614,9 @@ _RawShape _rawShape(AppIconData icon) {
         knockoutFill: bars,
       );
     case AppIconData.skipPrevious:
-      return _RawShape(outline: _skipPreviousPath());
+      return _skipPreviousShape();
     case AppIconData.skipNext:
-      return _RawShape(outline: _skipNextPath());
+      return _skipNextShape();
     case AppIconData.playlistPlay:
       return _RawShape(outline: _playlistPlayPath());
     case AppIconData.repeat:
@@ -587,7 +633,7 @@ _RawShape _rawShape(AppIconData icon) {
       return _RawShape(outline: _queueMusicOutline());
     case AppIconData.queueMusicFilled:
       return _RawShape(
-        fill: _musicNoteHead(),
+        fill: _queueMusicHeadPath(),
         outline: _queueMusicOutline(),
       );
     case AppIconData.playlistRemove:
@@ -619,7 +665,7 @@ _RawShape _rawShape(AppIconData icon) {
         dotRadius: 2.15,
       );
     case AppIconData.cloudDownload:
-      return _RawShape(outline: _cloudDownloadPath());
+      return _RawShape(outline: _merge([_cloudPath(), _cloudArrowPath()]));
     case AppIconData.musicNote:
       return _RawShape(outline: _musicNotePath());
     case AppIconData.musicNoteFilled:
@@ -663,9 +709,9 @@ _RawShape _rawShape(AppIconData icon) {
       return _RawShape(
         outline: _storagePath(),
         dots: const <Offset>[
-          Offset(17.4, 5.6),
+          Offset(17.4, 5.0),
           Offset(17.4, 12.0),
-          Offset(17.4, 18.4),
+          Offset(17.4, 19.0),
         ],
         dotRadius: 1.1,
       );
@@ -696,11 +742,7 @@ _RawShape _rawShape(AppIconData icon) {
     case AppIconData.playCircleOutline:
       return _RawShape(
         outline: _circlePath(12, 12, 9.1),
-        fill: Path()
-          ..moveTo(9.8, 7.4)
-          ..lineTo(17.0, 12.0)
-          ..lineTo(9.8, 16.6)
-          ..close(),
+        fill: _playGlyphPath(),
       );
     case AppIconData.upload:
       return _RawShape(outline: _uploadPath());
@@ -763,10 +805,10 @@ Path _heartPath() {
     ..moveTo(12, 20.6)
     ..cubicTo(10.1, 19.1, 3.0, 15.0, 3.0, 8.9)
     ..cubicTo(3.0, 5.6, 5.5, 3.3, 8.6, 3.3)
-    ..cubicTo(10.3, 3.3, 11.4, 4.15, 12, 5.4)
-    ..cubicTo(12.6, 4.15, 13.7, 3.3, 15.4, 3.3)
+    ..cubicTo(10.4, 3.3, 11.5, 4.4, 12.0, 7.0)
+    ..cubicTo(12.5, 4.4, 13.6, 3.3, 15.4, 3.3)
     ..cubicTo(18.5, 3.3, 21.0, 5.6, 21.0, 8.9)
-    ..cubicTo(21.0, 15.0, 13.9, 19.1, 12, 20.6)
+    ..cubicTo(21.0, 15.0, 13.9, 19.1, 12.0, 20.6)
     ..close();
 }
 
@@ -822,30 +864,30 @@ Path _thumbDivider() {
 
 Path _playlistCheckPath() {
   final p = Path();
-  const rows = <double>[5.4, 12.0, 18.6];
+  const rows = <double>[6.6, 12.0, 17.4];
   for (final y in rows) {
     p
-      ..moveTo(3.3, y)
-      ..lineTo(5.7, y + 2.4)
-      ..lineTo(10.1, y - 2.4)
-      ..moveTo(12.7, y)
-      ..lineTo(20.7, y);
+      ..moveTo(3.5, y)
+      ..lineTo(5.6, y + 1.5)
+      ..lineTo(9.3, y - 1.5)
+      ..moveTo(12.6, y)
+      ..lineTo(20.5, y);
   }
   return p;
 }
 
 Path _playlistAddPath() {
   return Path()
-    ..moveTo(3.3, 5.0)
+    ..moveTo(3.4, 5.0)
     ..lineTo(14.5, 5.0)
-    ..moveTo(3.3, 11.6)
-    ..lineTo(14.5, 11.6)
-    ..moveTo(3.3, 18.2)
-    ..lineTo(9.6, 18.2)
-    ..moveTo(13.1, 18.2)
-    ..lineTo(21.5, 18.2)
-    ..moveTo(17.3, 14.0)
-    ..lineTo(17.3, 22.4);
+    ..moveTo(3.4, 10.4)
+    ..lineTo(14.5, 10.4)
+    ..moveTo(3.4, 15.8)
+    ..lineTo(9.6, 15.8)
+    ..moveTo(14.2, 15.8)
+    ..lineTo(20.6, 15.8)
+    ..moveTo(17.4, 12.6)
+    ..lineTo(17.4, 19.0);
 }
 
 Path _downloadPath() {
@@ -871,25 +913,27 @@ Path _downloadPath() {
     ..lineTo(12, 15);
 }
 
-_RawShape _rawVolume(int waves) {
-  final path = Path()
-    ..moveTo(3.4, 9.2)
-    ..lineTo(6.2, 9.2)
-    ..lineTo(9.0, 5.0)
-    ..lineTo(9.0, 19.0)
-    ..lineTo(6.2, 14.8)
-    ..lineTo(3.4, 14.8)
+Path _volumeSpeakerPath() {
+  return Path()
+    ..moveTo(3.2, 9.4)
+    ..lineTo(9.2, 4.8)
+    ..lineTo(9.2, 19.2)
+    ..lineTo(3.2, 14.6)
     ..close();
+}
+
+_RawShape _rawVolume(int waves) {
+  final path = _volumeSpeakerPath();
   if (waves == 0) {
     // 静音：无声波，右侧 ×。
     path
-      ..moveTo(13.9, 9.5)
-      ..lineTo(18.9, 14.5)
-      ..moveTo(18.9, 9.5)
-      ..lineTo(13.9, 14.5);
+      ..moveTo(14.0, 9.5)
+      ..lineTo(19.0, 14.5)
+      ..moveTo(19.0, 9.5)
+      ..lineTo(14.0, 14.5);
   } else {
-    const center = Offset(9.0, 12.0);
-    const radii = <double>[4.4, 7.8, 11.2];
+    const center = Offset(9.2, 12.0);
+    const radii = <double>[4.6, 8.0, 11.4];
     for (var i = 0; i < waves && i < radii.length; i++) {
       path.arcTo(
         Rect.fromCircle(center: center, radius: radii[i]),
@@ -900,6 +944,14 @@ _RawShape _rawVolume(int waves) {
     }
   }
   return _RawShape(outline: path);
+}
+
+_RawShape _rawVolumeFilled(int waves) {
+  final outline = _rawVolume(waves).outline;
+  return _RawShape(
+    fill: _volumeSpeakerPath(),
+    outline: outline,
+  );
 }
 
 Path _lyricsBubble() {
@@ -959,7 +1011,7 @@ Path _lockPath() {
 Path _circlePath(double cx, double cy, double r) =>
     Path()..addOval(Rect.fromCircle(center: Offset(cx, cy), radius: r));
 
-Path _skipPreviousPath() {
+_RawShape _skipPreviousShape() {
   final triangle = Path()
     ..moveTo(21.1, 3.4)
     ..lineTo(7.8, 12.0)
@@ -968,10 +1020,13 @@ Path _skipPreviousPath() {
   final bar = Path()
     ..moveTo(2.9, 4.2)
     ..lineTo(2.9, 19.8);
-  return _merge([triangle, bar]);
+  return _RawShape(
+    fill: triangle,
+    outline: _merge([triangle, bar]),
+  );
 }
 
-Path _skipNextPath() {
+_RawShape _skipNextShape() {
   final triangle = Path()
     ..moveTo(2.9, 3.4)
     ..lineTo(16.2, 12.0)
@@ -980,21 +1035,24 @@ Path _skipNextPath() {
   final bar = Path()
     ..moveTo(21.1, 4.2)
     ..lineTo(21.1, 19.8);
-  return _merge([triangle, bar]);
+  return _RawShape(
+    fill: triangle,
+    outline: _merge([triangle, bar]),
+  );
 }
 
 Path _playlistPlayPath() {
   final rows = Path()
-    ..moveTo(3.6, 3.6)
-    ..lineTo(13.4, 3.6)
-    ..moveTo(3.6, 12.0)
+    ..moveTo(3.4, 6.6)
+    ..lineTo(13.4, 6.6)
+    ..moveTo(3.4, 12.0)
     ..lineTo(13.4, 12.0)
-    ..moveTo(3.6, 20.4)
-    ..lineTo(8.6, 20.4);
+    ..moveTo(3.4, 17.4)
+    ..lineTo(13.4, 17.4);
   final play = Path()
-    ..moveTo(14.8, 7.6)
-    ..lineTo(20.8, 12.0)
-    ..lineTo(14.8, 16.4)
+    ..moveTo(15.2, 7.6)
+    ..lineTo(20.6, 12.0)
+    ..lineTo(15.2, 16.4)
     ..close();
   return _merge([rows, play]);
 }
@@ -1075,35 +1133,43 @@ Path _sleepPath() {
     ..close();
 }
 
-Path _musicNoteHead() =>
-    _circlePath(16.6, 18.4, 2.4);
+Path _queueMusicHeadPath() => _circlePath(16.7, 17.0, 2.1);
 
 Path _queueMusicOutline() {
   final rows = Path()
-    ..moveTo(3.2, 5.0)
-    ..lineTo(12.2, 5.0)
-    ..moveTo(3.2, 11.2)
-    ..lineTo(12.2, 11.2)
-    ..moveTo(3.2, 17.4)
-    ..lineTo(7.8, 17.4);
+    ..moveTo(3.4, 7.2)
+    ..lineTo(15.2, 7.2)
+    ..moveTo(3.4, 11.6)
+    ..lineTo(15.2, 11.6)
+    ..moveTo(3.4, 16.8)
+    ..lineTo(10.6, 16.8);
   final note = Path()
-    ..addPath(_musicNoteHead(), Offset.zero)
-    ..moveTo(19.0, 18.4)
-    ..lineTo(19.0, 3.1)
-    ..cubicTo(20.6, 3.7, 21.4, 5.0, 21.4, 7.8);
+    ..addPath(_queueMusicHeadPath(), Offset.zero)
+    ..moveTo(19.2, 17.0)
+    ..lineTo(19.2, 6.2)
+    ..cubicTo(20.4, 6.6, 21.4, 7.8, 21.4, 9.6);
   return _merge([rows, note]);
 }
 
 Path _playlistRemovePath() {
   return Path()
-    ..moveTo(3.5, 3.4)
-    ..lineTo(13.4, 3.4)
-    ..moveTo(3.5, 12.0)
-    ..lineTo(13.4, 12.0)
-    ..moveTo(3.5, 20.6)
-    ..lineTo(9.0, 20.6)
-    ..moveTo(12.6, 20.6)
-    ..lineTo(20.8, 20.6);
+    ..moveTo(3.4, 6.6)
+    ..lineTo(14.5, 6.6)
+    ..moveTo(3.4, 12.0)
+    ..lineTo(14.5, 12.0)
+    ..moveTo(3.4, 17.4)
+    ..lineTo(9.8, 17.4)
+    ..moveTo(14.2, 17.4)
+    ..lineTo(20.6, 17.4);
+}
+
+/// 圆底播放/暂停里的播放三角：整体略向左偏，抵消右向三角视觉重心偏右。
+Path _playGlyphPath() {
+  return Path()
+    ..moveTo(9.2, 7.4)
+    ..lineTo(16.4, 12.0)
+    ..lineTo(9.2, 16.6)
+    ..close();
 }
 
 Path _playPath() {
@@ -1164,24 +1230,13 @@ Path _deletePath() {
   return _merge([lid, handle, body, ribs]);
 }
 
-Path _cloudDownloadPath() {
-  final cloud = Path()
-    ..moveTo(9.4, 16.8)
-    ..lineTo(7.2, 16.8)
-    ..cubicTo(4.9, 16.8, 3.2, 15.2, 3.2, 13.0)
-    ..cubicTo(3.2, 11.0, 4.6, 9.4, 6.4, 9.1)
-    ..cubicTo(7.2, 5.8, 9.6, 3.6, 12.5, 3.6)
-    ..cubicTo(15.5, 3.6, 17.8, 5.7, 18.4, 8.7)
-    ..cubicTo(19.9, 9.3, 20.8, 10.8, 20.8, 12.6)
-    ..cubicTo(20.8, 15.0, 19.1, 16.8, 16.6, 16.8)
-    ..lineTo(14.6, 16.8);
-  final arrow = Path()
-    ..moveTo(12.0, 9.2)
-    ..lineTo(12.0, 23.0)
-    ..moveTo(8.9, 19.9)
-    ..lineTo(12.0, 23.0)
-    ..lineTo(15.1, 19.9);
-  return _merge([cloud, arrow]);
+Path _cloudArrowPath() {
+  return Path()
+    ..moveTo(11.5, 8.8)
+    ..lineTo(11.5, 15.8)
+    ..moveTo(8.5, 12.8)
+    ..lineTo(11.5, 15.8)
+    ..lineTo(14.5, 12.8);
 }
 
 Path _musicNotePath() {
@@ -1225,9 +1280,9 @@ Path _personShouldersFillPath() {
 Path _storagePath() {
   final p = Path();
   for (final (top, bottom) in const [
-    (3.2, 8.0),
-    (9.6, 14.4),
-    (16.0, 20.8),
+    (3.0, 7.0),
+    (10.0, 14.0),
+    (17.0, 21.0),
   ]) {
     p.addRRect(
       RRect.fromLTRBR(2.8, top, 21.2, bottom, const Radius.circular(2.0)),
@@ -1238,7 +1293,7 @@ Path _storagePath() {
 
 Path _storageDotsPath() {
   final p = Path();
-  for (final y in const [5.6, 12.0, 18.4]) {
+  for (final y in const [5.0, 12.0, 19.0]) {
     p.addOval(
       Rect.fromCircle(center: Offset(17.4, y), radius: 1.15),
     );
@@ -1333,14 +1388,15 @@ Path _folderOpenPath() {
 
 Path _cloudPath() {
   return Path()
-    ..moveTo(7.0, 18.8)
+    ..moveTo(7.2, 18.8)
     ..lineTo(17.2, 18.8)
-    ..cubicTo(19.2, 18.8, 20.8, 17.3, 20.8, 15.4)
-    ..cubicTo(20.8, 13.3, 19.3, 11.6, 17.2, 11.3)
-    ..cubicTo(16.5, 8.0, 14.1, 5.8, 11.4, 5.8)
-    ..cubicTo(8.4, 5.8, 6.0, 8.0, 5.4, 11.0)
-    ..cubicTo(3.9, 11.4, 2.8, 12.8, 2.8, 14.5)
-    ..cubicTo(2.8, 16.9, 4.6, 18.8, 7.0, 18.8)
+    ..cubicTo(19.4, 18.8, 21.0, 17.2, 21.0, 15.2)
+    ..cubicTo(21.0, 13.0, 19.5, 11.2, 17.4, 11.0)
+    ..cubicTo(17.1, 8.2, 14.7, 6.0, 11.8, 6.0)
+    ..cubicTo(9.6, 6.0, 7.7, 7.2, 6.7, 9.0)
+    ..cubicTo(6.2, 8.9, 5.7, 8.9, 5.3, 9.0)
+    ..cubicTo(3.3, 9.3, 1.9, 11.0, 1.9, 13.0)
+    ..cubicTo(1.9, 16.2, 4.3, 18.8, 7.2, 18.8)
     ..close();
 }
 

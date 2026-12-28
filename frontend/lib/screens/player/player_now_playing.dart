@@ -630,7 +630,7 @@ class ControlRow extends StatelessWidget {
             width: skip,
             height: skip,
             child: Center(
-              child: Icon(Icons.skip_previous, size: skipIcon),
+              child: AppIcon(icon: AppIconData.skipPrevious, size: skipIcon),
             ),
           ),
         ),
@@ -650,7 +650,7 @@ class ControlRow extends StatelessWidget {
             width: skip,
             height: skip,
             child: Center(
-              child: Icon(Icons.skip_next, size: skipIcon),
+              child: AppIcon(icon: AppIconData.skipNext, size: skipIcon),
             ),
           ),
         ),

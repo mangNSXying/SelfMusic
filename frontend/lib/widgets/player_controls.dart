@@ -144,8 +144,8 @@ class PlayPauseButton extends StatelessWidget {
           tooltip: playing ? '暂停' : '播放',
           pressedScale: 0.85,
           padding: padding,
-          child: Icon(
-            playing ? Icons.pause_circle_filled : Icons.play_circle_filled,
+          child: AppIcon(
+            icon: playing ? AppIconData.pauseCircle : AppIconData.playCircle,
             size: size,
             color: cs.primary,
           ),
