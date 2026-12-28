@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -16,6 +17,8 @@ import 'app_dialog_actions.dart';
 import 'app_icons.dart';
 import 'app_toast.dart';
 import 'online_meta_detail_dialog.dart';
+import 'online_meta_preview.dart';
+import 'single_choice_dialog.dart';
 import '../theme/app_spacing.dart';
 
 enum _TagSource { lyrics, cover }
@@ -33,7 +36,17 @@ class OnlineMetaDialog extends StatefulWidget {
 
   /// 初始页：0=歌词，1=封面，2=标签。
   final int initialTab;
-  const OnlineMetaDialog({super.key, required this.song, this.initialTab = 0});
+
+  /// 测试注入用；正式路径不传，按当前设置与索引自行构造。
+  @visibleForTesting
+  final OnlineMetaService? service;
+
+  const OnlineMetaDialog({
+    super.key,
+    required this.song,
+    this.initialTab = 0,
+    this.service,
+  });
 
   @override
   State<OnlineMetaDialog> createState() => _OnlineMetaDialogState();
@@ -53,8 +66,14 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
   int _lyricSel = 0;
   bool _lyricSaving = false;
 
-  /// QQ/网易候选正文懒取中（LRCLIB 搜索自带正文，不用此标记）。
-  bool _lyricLoading = false;
+  /// 歌词列表代次：切源/重搜即递增，旧请求晚到直接丢弃。
+  int _lyricGen = 0;
+
+  /// 正在懒取正文的候选键（QQ/网易搜索不带正文，LRCLIB 自带）。
+  final Set<String> _lyricLoadingKeys = {};
+
+  /// 当前选中候选的取词错误（右栏预览 / 窄屏列表下方提示）。
+  String _lyricPreviewError = '';
 
   bool _coverSearching = false;
   String _coverError = '';
@@ -62,12 +81,30 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
   int _recSel = 0;
   bool _coverSaving = false;
 
+  /// 封面列表代次：切源/重搜即递增，旧请求晚到直接丢弃。
+  int _coverGen = 0;
+
+  /// 正在懒取的封面候选键（MB 录音 / QQ·网易曲目共用）。
+  String _coverLoadingKey = '';
+
+  /// 当前选中候选的取图错误（右栏预览用；列表级提示仍走 [_coverError]）。
+  String _coverPreviewError = '';
+
   /// QQ/网易封面页的曲目候选（与 MB 录音候选二选一展示）。
   List<OnlineLyricCandidate> _trackCands = const [];
   int _trackSel = 0;
 
-  /// 封面字节缓存（详情查看/保存共用；新搜索清空，避免二次下载）。
+  /// 封面字节缓存（预览/详情查看/保存共用；新搜索清空，避免二次下载）。
   final Map<String, ({Uint8List bytes, String label})> _coverCache = {};
+
+  /// 当前是否为宽屏左右分栏（由 build 按实际视口计算）。
+  bool _wide = false;
+
+  static const double _kWideMinWidth = 1000;
+  static const double _kWideMinHeight = 680;
+
+  static bool _isWideLayout(Size size) =>
+      size.width >= _kWideMinWidth && size.height >= _kWideMinHeight;
 
   /// 标签回填的来源：歌词候选 / 封面候选（具体候选取对应页当前选中项）。
   _TagSource _tagSource = _TagSource.lyrics;
@@ -86,6 +123,37 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
   bool get _hasLyricCands => _lyrics.isNotEmpty;
   bool get _hasCoverCands =>
       _coverIsMb ? _recs.isNotEmpty : _trackCands.isNotEmpty;
+
+  /// 候选级稳定键（跨来源 onlineId 可能重复，带来源一起判）。
+  static String _lyricKey(OnlineLyricCandidate c) =>
+      '${c.source}|${c.onlineId}';
+
+  /// 当前选中的歌词候选键；无候选返回 null。
+  String? get _selectedLyricKey {
+    if (_lyrics.isEmpty) return null;
+    return _lyricKey(_lyrics[_lyricSel.clamp(0, _lyrics.length - 1)]);
+  }
+
+  /// 当前选中的封面候选键；无候选返回 null。
+  String? get _selectedCoverKey {
+    if (_coverIsMb) {
+      if (_recs.isEmpty) return null;
+      return _mbCoverKey(_recs[_recSel.clamp(0, _recs.length - 1)]);
+    }
+    if (_trackCands.isEmpty) return null;
+    return _trackCoverKey(
+        _trackCands[_trackSel.clamp(0, _trackCands.length - 1)]);
+  }
+
+  bool get _selectedLyricLoading {
+    final key = _selectedLyricKey;
+    return key != null && _lyricLoadingKeys.contains(key);
+  }
+
+  bool get _selectedCoverLoading {
+    final key = _selectedCoverKey;
+    return key != null && _coverLoadingKey == key;
+  }
 
   /// 标签页实际生效的来源：所选来源还没有候选时落到另一来源。
   _TagSource get _activeTagSource {
@@ -109,11 +177,12 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
     _tabIndex = _tabs.index;
     _tabs.addListener(_onTabChanged);
     final direct = context.read<DirectSourceManager>();
-    _svc = OnlineMetaService(
-      targetSong: widget.song,
-      index: direct.index,
-      settings: direct.settings,
-    );
+    _svc = widget.service ??
+        OnlineMetaService(
+          targetSong: widget.song,
+          index: direct.index,
+          settings: direct.settings,
+        );
     // 打开即搜一次歌词（最佳匹配直接高亮）；封面页初始时同步搜封面。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -135,7 +204,16 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
   void _onTabChanged() {
     if (!mounted || _tabs.indexIsChanging) return;
     if (_tabs.index == _tabIndex) return;
-    setState(() => _tabIndex = _tabs.index);
+    _activateTab(_tabs.index);
+  }
+
+  /// 切到某页签：同步保存按钮、按需自动搜索封面、宽屏时懒取右栏预览。
+  void _activateTab(int i) {
+    setState(() => _tabIndex = i);
+    if (i == 1 && _recs.isEmpty && _trackCands.isEmpty && !_coverSearching) {
+      unawaited(_searchCovers());
+    }
+    if (_wide) _autoLoadActivePreview();
   }
 
   String get _qTitle => _title.text.trim();
@@ -143,10 +221,14 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
   String get _qAlbum => _album.text.trim();
 
   Future<void> _searchLyrics() async {
-    if (_lyricSearching) return;
+    // 切源/连点重搜不排队：新请求作废旧代次，旧结果晚到直接丢弃。
+    final gen = ++_lyricGen;
+    final sourceLabel = _lyricSource.label;
     setState(() {
       _lyricSearching = true;
       _lyricError = '';
+      _lyricPreviewError = '';
+      _lyricLoadingKeys.clear();
     });
     try {
       final list = await _svc.searchLyrics(
@@ -155,56 +237,96 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
         artistOverride: _qArtist,
         albumOverride: _qAlbum,
       );
-      if (!mounted) return;
+      if (!mounted || gen != _lyricGen) return;
       setState(() {
         _lyrics = list;
         _lyricSel = 0;
+        _lyricPreviewError = '';
         if (list.isEmpty) {
-          _lyricError = '无结果：${_lyricSource.label}找不到（换关键词重搜，或去设置换源）';
+          _lyricError = '无结果：$sourceLabel找不到（换关键词重搜，或切换搜索源）';
         }
       });
-      // QQ/网易搜索不带正文：预取最佳匹配正文（列表徽标与保存即用）。
+      // QQ/网易搜索不带正文：预取最佳匹配正文（列表徽标、预览与保存即用）。
       if (list.isNotEmpty && !list.first.hasContent) {
-        await _ensureLyric(0);
+        unawaited(_ensureLyric(0, gen: gen));
       }
     } on DioException catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _lyricGen) return;
       setState(() => _lyricError = '网络失败：${_dioMsg(e)}');
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _lyricGen) return;
       setState(() => _lyricError = '搜索失败：$e');
     } finally {
-      if (mounted) setState(() => _lyricSearching = false);
+      if (mounted && gen == _lyricGen) {
+        setState(() => _lyricSearching = false);
+      }
     }
   }
 
   /// 懒取第 [i] 个歌词候选的正文（已有正文直接返回）。
-  Future<void> _ensureLyric(int i) async {
-    if (_lyrics.isEmpty || _lyricLoading) return;
-    final c = _lyrics[i.clamp(0, _lyrics.length - 1)];
-    if (c.hasContent) return;
-    setState(() => _lyricLoading = true);
+  ///
+  /// 按候选键回填而非按调用时的下标：搜索/切源换了列表后，旧请求即使晚到
+  /// 也不会把正文写到新列表的同一位置。
+  Future<void> _ensureLyric(int i, {int? gen}) async {
+    if (_lyrics.isEmpty) return;
+    final idx = i.clamp(0, _lyrics.length - 1);
+    final c = _lyrics[idx];
+    final key = _lyricKey(c);
+    if (c.hasContent || _lyricLoadingKeys.contains(key)) return;
+    final curGen = gen ?? _lyricGen;
+    if (curGen != _lyricGen) return;
+    final selectedAtStart = _selectedLyricKey == key;
+    setState(() {
+      _lyricLoadingKeys.add(key);
+      if (selectedAtStart) _lyricPreviewError = '';
+    });
     try {
       final full = await _svc.ensureLyrics(c);
-      if (!mounted) return;
+      if (!mounted || curGen != _lyricGen) return;
+      final at = _lyrics.indexWhere((x) => _lyricKey(x) == key);
+      if (at < 0) return;
       setState(() {
-        _lyrics = [
-          for (var j = 0; j < _lyrics.length; j++)
-            j == i.clamp(0, _lyrics.length - 1) ? full : _lyrics[j]
-        ];
-        if (!full.hasContent) {
-          _lyricError = '该候选暂无歌词正文（换一个候选或换源）';
+        final next = [..._lyrics];
+        next[at] = full;
+        _lyrics = next;
+        if (_selectedLyricKey == key) {
+          _lyricPreviewError = full.hasContent ? '' : '该候选暂无歌词正文（换一个候选或换源）';
         }
       });
     } on DioException catch (e) {
-      if (!mounted) return;
-      setState(() => _lyricError = '取词失败：${_dioMsg(e)}');
+      if (!mounted || curGen != _lyricGen) return;
+      if (_selectedLyricKey == key) {
+        setState(() => _lyricPreviewError = '取词失败：${_dioMsg(e)}');
+      }
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _lyricError = '取词失败：$e');
+      if (!mounted || curGen != _lyricGen) return;
+      if (_selectedLyricKey == key) {
+        setState(() => _lyricPreviewError = '取词失败：$e');
+      }
     } finally {
-      if (mounted) setState(() => _lyricLoading = false);
+      if (mounted && curGen == _lyricGen) {
+        setState(() => _lyricLoadingKeys.remove(key));
+      }
     }
+  }
+
+  /// 宽屏选中歌词候选后，把正文懒取到右栏；失败后由预览里的「重试」再触发。
+  void _autoLoadLyricPreview() {
+    if (!_wide || _tabIndex != 0 || _lyrics.isEmpty) return;
+    final key = _selectedLyricKey;
+    if (key == null ||
+        _lyricLoadingKeys.contains(key) ||
+        _lyricPreviewError.isNotEmpty) {
+      return;
+    }
+    final c = _lyrics[_lyricSel.clamp(0, _lyrics.length - 1)];
+    if (!c.hasContent) unawaited(_ensureLyric(_lyricSel));
+  }
+
+  void _retryLyricPreview() {
+    if (_lyrics.isEmpty) return;
+    setState(() => _lyricPreviewError = '');
+    unawaited(_ensureLyric(_lyricSel));
   }
 
   Future<void> _searchCovers() async {
@@ -216,10 +338,14 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
   }
 
   Future<void> _searchMbCovers() async {
-    if (_coverSearching) return;
+    final gen = ++_coverGen;
     setState(() {
       _coverSearching = true;
       _coverError = '';
+      _coverPreviewError = '';
+      _coverLoadingKey = '';
+      _recs = const [];
+      _recSel = 0;
       _coverCache.clear();
     });
     try {
@@ -228,10 +354,11 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
         titleOverride: _qTitle,
         artistOverride: _qArtist,
       );
-      if (!mounted) return;
+      if (!mounted || gen != _coverGen) return;
       setState(() {
         _recs = list;
         _recSel = 0;
+        _coverPreviewError = '';
         if (list.isEmpty) {
           _coverError = '无结果：MusicBrainz 找不到录音（换关键词重搜）';
         } else if (list
@@ -239,48 +366,98 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
           _coverError = '找到录音但均无 release（CAA 需 release MBID，无图可下）';
         }
       });
+      if (list.isNotEmpty && _wide && _tabIndex == 1) {
+        unawaited(_loadSelectedCoverPreview());
+      }
     } on DioException catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _coverGen) return;
       // MB 限流 429/503：退避后重试由用户手动点搜索。
       setState(() => _coverError = '网络失败：${_dioMsg(e)}（MB 限流 1次/秒，稍后重搜）');
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _coverGen) return;
       setState(() => _coverError = '搜索失败：$e');
     } finally {
-      if (mounted) setState(() => _coverSearching = false);
+      if (mounted && gen == _coverGen) {
+        setState(() => _coverSearching = false);
+      }
     }
   }
 
-  /// 取选中 MB 录音的封面字节（缓存优先）。无 release/无图 → null 并置
-  /// 列表下提示；网络失败抛错（保存流程统一 toast，详情窗自带错误态）。
-  Future<({Uint8List bytes, String label})?> _ensureMbCover() async {
+  /// 把选中封面候选的问题同时写进对应位置：预览取数写右栏，保存/窄屏写列表下方。
+  void _reportCoverIssue(
+      {required int gen,
+      required String key,
+      required String message,
+      required bool forPreview}) {
+    if (!mounted || gen != _coverGen) return;
+    setState(() {
+      if (_coverLoadingKey == key) _coverLoadingKey = '';
+      if (forPreview) {
+        if (_selectedCoverKey == key) _coverPreviewError = message;
+      } else {
+        _coverError = message;
+      }
+    });
+  }
+
+  /// 取选中 MB 录音的封面字节（缓存优先）。无 release/无图 → null 并写提示；
+  /// 网络失败抛错（预览自己接错误态，保存流程统一 toast）。
+  ///
+  /// [forPreview] 只决定失败提示写到右栏预览还是列表下方；两者共用同一缓存。
+  Future<({Uint8List bytes, String label})?> _ensureMbCover(
+      {bool forPreview = false}) async {
     if (_recs.isEmpty) return null;
+    final gen = _coverGen;
     final rec = _recs[_recSel.clamp(0, _recs.length - 1)];
-    if (rec.releaseId == null || rec.releaseId!.isEmpty) {
-      if (mounted) setState(() => _coverError = '该录音无 release（换一个候选）');
-      return null;
-    }
     final key = _mbCoverKey(rec);
     final hit = _coverCache[key];
     if (hit != null) return hit;
-    final c = await _svc.fetchCover(rec);
-    if (c == null) {
-      if (mounted) {
-        setState(() => _coverError = '该 release 无封面（CAA 404 常见，换一个候选）');
-      }
+    if (rec.releaseId == null || rec.releaseId!.isEmpty) {
+      _reportCoverIssue(
+        gen: gen,
+        key: key,
+        message: '该录音无 release（换一个候选）',
+        forPreview: forPreview,
+      );
       return null;
     }
-    final entry = (bytes: Uint8List.fromList(c.bytes), label: c.label);
-    _coverCache[key] = entry;
-    return entry;
+    if (mounted) {
+      setState(() {
+        _coverLoadingKey = key;
+        if (forPreview) _coverPreviewError = '';
+      });
+    }
+    try {
+      final c = await _svc.fetchCover(rec);
+      if (!mounted || gen != _coverGen) return null;
+      if (c == null) {
+        _reportCoverIssue(
+          gen: gen,
+          key: key,
+          message: '该 release 无封面（CAA 404 常见，换一个候选）',
+          forPreview: forPreview,
+        );
+        return null;
+      }
+      final entry = (bytes: Uint8List.fromList(c.bytes), label: c.label);
+      _coverCache[key] = entry;
+      return entry;
+    } finally {
+      if (mounted && gen == _coverGen && _coverLoadingKey == key) {
+        setState(() => _coverLoadingKey = '');
+      }
+    }
   }
 
   /// QQ/网易封面页的曲目搜索（与歌词页同源候选，选中即取图）。
   Future<void> _searchTrackCovers() async {
-    if (_coverSearching) return;
+    final gen = ++_coverGen;
+    final sourceLabel = _coverSource.label;
     setState(() {
       _coverSearching = true;
       _coverError = '';
+      _coverPreviewError = '';
+      _coverLoadingKey = '';
       _trackCands = const [];
       _trackSel = 0;
       _coverCache.clear();
@@ -292,45 +469,120 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
         artistOverride: _qArtist,
         albumOverride: _qAlbum,
       );
-      if (!mounted) return;
+      if (!mounted || gen != _coverGen) return;
       setState(() {
         _trackCands = list;
         _trackSel = 0;
+        _coverPreviewError = '';
         if (list.isEmpty) {
-          _coverError = '无结果：${_coverSource.label}找不到（换关键词重搜，或去设置换源）';
+          _coverError = '无结果：$sourceLabel找不到（换关键词重搜，或切换搜索源）';
         }
       });
+      if (list.isNotEmpty && _wide && _tabIndex == 1) {
+        unawaited(_loadSelectedCoverPreview());
+      }
     } on DioException catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _coverGen) return;
       setState(() => _coverError = '网络失败：${_dioMsg(e)}');
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _coverGen) return;
       setState(() => _coverError = '搜索失败：$e');
     } finally {
-      if (mounted) setState(() => _coverSearching = false);
+      if (mounted && gen == _coverGen) {
+        setState(() => _coverSearching = false);
+      }
     }
   }
 
-  /// 取选中 QQ/网易曲目候选的封面字节（缓存优先）。无图 → null 并置提示；
-  /// 网络失败抛错（保存流程统一 toast，详情窗自带错误态）。
-  Future<({Uint8List bytes, String label})?> _ensureTrackCover() async {
+  /// 取选中 QQ/网易曲目候选的封面字节（缓存优先）。无图 → null 并写提示；
+  /// 网络失败抛错（预览自己接错误态，保存流程统一 toast）。
+  Future<({Uint8List bytes, String label})?> _ensureTrackCover(
+      {bool forPreview = false}) async {
     if (_trackCands.isEmpty) return null;
+    final gen = _coverGen;
     final cand = _trackCands[_trackSel.clamp(0, _trackCands.length - 1)];
     final key = _trackCoverKey(cand);
     final hit = _coverCache[key];
     if (hit != null) return hit;
-    final c = await _svc.fetchTrackCover(cand);
-    if (c == null) {
-      if (mounted) setState(() => _coverError = '该候选无封面（换一个候选或换源）');
-      return null;
+    if (mounted) {
+      setState(() {
+        _coverLoadingKey = key;
+        if (forPreview) _coverPreviewError = '';
+      });
     }
-    final entry = (bytes: Uint8List.fromList(c.bytes), label: c.label);
-    _coverCache[key] = entry;
-    return entry;
+    try {
+      final c = await _svc.fetchTrackCover(cand);
+      if (!mounted || gen != _coverGen) return null;
+      if (c == null) {
+        _reportCoverIssue(
+          gen: gen,
+          key: key,
+          message: '该候选无封面（换一个候选或换源）',
+          forPreview: forPreview,
+        );
+        return null;
+      }
+      final entry = (bytes: Uint8List.fromList(c.bytes), label: c.label);
+      _coverCache[key] = entry;
+      return entry;
+    } finally {
+      if (mounted && gen == _coverGen && _coverLoadingKey == key) {
+        setState(() => _coverLoadingKey = '');
+      }
+    }
+  }
+
+  /// 宽屏选中封面候选后，把图片懒取到右栏（缓存命中直接展示，不重复下载）。
+  Future<void> _loadSelectedCoverPreview() async {
+    if (!_wide || _tabIndex != 1) return;
+    final key = _selectedCoverKey;
+    if (key == null ||
+        _coverCache.containsKey(key) ||
+        _coverLoadingKey == key) {
+      return;
+    }
+    final gen = _coverGen;
+    if (mounted) setState(() => _coverPreviewError = '');
+    try {
+      if (_coverIsMb) {
+        await _ensureMbCover(forPreview: true);
+      } else {
+        await _ensureTrackCover(forPreview: true);
+      }
+    } on DioException catch (e) {
+      if (!mounted || gen != _coverGen || _selectedCoverKey != key) return;
+      setState(() => _coverPreviewError = '封面下载失败：${_dioMsg(e)}');
+    } catch (e) {
+      if (!mounted || gen != _coverGen || _selectedCoverKey != key) return;
+      setState(() => _coverPreviewError = '封面下载失败：$e');
+    }
+  }
+
+  /// 宽屏切换页签/窗口变宽后补一次预览取数；已失败的不自动重试，等用户点重试。
+  void _autoLoadActivePreview() {
+    if (!_wide) return;
+    if (_tabIndex == 0) {
+      _autoLoadLyricPreview();
+    } else if (_tabIndex == 1) {
+      final key = _selectedCoverKey;
+      if (key == null ||
+          _coverCache.containsKey(key) ||
+          _coverLoadingKey == key ||
+          _coverPreviewError.isNotEmpty) {
+        return;
+      }
+      unawaited(_loadSelectedCoverPreview());
+    }
+  }
+
+  void _retryCoverPreview() {
+    if (_coverCache.containsKey(_selectedCoverKey ?? '')) return;
+    setState(() => _coverPreviewError = '');
+    unawaited(_loadSelectedCoverPreview());
   }
 
   Future<void> _saveLyrics() async {
-    if (_lyrics.isEmpty || _lyricSaving || _lyricLoading) return;
+    if (_lyrics.isEmpty || _lyricSaving || _selectedLyricLoading) return;
     var c = _lyrics[_lyricSel.clamp(0, _lyrics.length - 1)];
     if (!c.hasContent) {
       await _ensureLyric(_lyricSel);
@@ -338,7 +590,10 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
       c = _lyrics[_lyricSel.clamp(0, _lyrics.length - 1)];
     }
     if (!c.hasContent) {
-      AppToast.show('该候选无歌词正文', isError: true);
+      AppToast.show(
+        _lyricPreviewError.isEmpty ? '该候选无歌词正文' : _lyricPreviewError,
+        isError: true,
+      );
       return;
     }
     setState(() => _lyricSaving = true);
@@ -380,7 +635,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
 
   /// 保存封面（MB 录音口径）：取字节（缓存/懒取）→ 应用；保存后留窗。
   Future<void> _saveCover() async {
-    if (_recs.isEmpty || _coverSaving) return;
+    if (_recs.isEmpty || _coverSaving || _selectedCoverLoading) return;
     setState(() {
       _coverSaving = true;
       _coverError = '';
@@ -424,7 +679,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
 
   /// 保存封面（QQ/网易曲目口径）：取字节（缓存/懒取）→ 应用；保存后留窗。
   Future<void> _saveTrackCover() async {
-    if (_trackCands.isEmpty || _coverSaving) return;
+    if (_trackCands.isEmpty || _coverSaving || _selectedCoverLoading) return;
     setState(() {
       _coverSaving = true;
       _coverError = '';
@@ -530,116 +785,387 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
 
   @override
   Widget build(BuildContext context) {
-    final saveMode = context.select<DirectSourceManager, OnlineMetaSaveMode>(
-        (d) => d.settings.onlineMetaSaveMode);
+    final size = MediaQuery.sizeOf(context);
+    final wide = _isWideLayout(size);
+    if (wide != _wide) {
+      _wide = wide;
+      if (wide) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _autoLoadActivePreview();
+        });
+      }
+    }
     final lyricSource =
         context.select<DirectSourceManager, OnlineMetaLyricSource>(
             (d) => d.settings.onlineMetaLyricSource);
     final coverSource =
         context.select<DirectSourceManager, OnlineMetaCoverSource>(
             (d) => d.settings.onlineMetaCoverSource);
+    // 宽屏弹窗尺寸按视口算：左右留出 24 边距 + 内容内边距，高度扣掉标题/动作条。
+    final width =
+        wide ? (size.width - 96).clamp(640.0, 1080.0).toDouble() : 460.0;
+    final height =
+        wide ? (size.height - 220).clamp(420.0, 680.0).toDouble() : 520.0;
     return AlertDialog(
+      insetPadding: wide ? const EdgeInsets.all(kSpace24) : null,
       title: const Text('在线获取元数据'),
       content: SizedBox(
-        width: 460,
-        height: 520,
-        child: Column(
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _title,
-                    decoration: const InputDecoration(
-                      labelText: '标题',
-                      isDense: true,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: kSpace8),
-                Expanded(
-                  child: TextField(
-                    controller: _artist,
-                    decoration: const InputDecoration(
-                      labelText: '歌手',
-                      isDense: true,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: kSpace8),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _album,
-                    decoration: const InputDecoration(
-                      labelText: '专辑（可空）',
-                      isDense: true,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: kSpace8),
-                FilledButton.tonal(
-                  onPressed: () {
-                    if (_tabs.index == 2) {
-                      _searchCovers();
-                    } else {
-                      _searchLyrics();
-                      if (_tabs.index == 1) _searchCovers();
-                    }
-                  },
-                  child: const Text('重搜'),
-                ),
-              ],
-            ),
-            const SizedBox(height: kSpace4),
-            Text(
-              '歌词：${lyricSource.label} · 封面：${coverSource.label}（设置可换源，无自动串源） · 保存：${switch (saveMode) {
-                OnlineMetaSaveMode.sidecar => '应用缓存＋写回源目录（同名覆盖）',
-                OnlineMetaSaveMode.embed => '应用缓存（需在“歌曲信息”窗口保存时内嵌）',
-                OnlineMetaSaveMode.appCache => '仅应用缓存',
-              }}',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context)
-                      .colorScheme
-                      .onSurface
-                      .withValues(alpha: 0.6)),
-            ),
-            const SizedBox(height: kSpace8),
-            TabBar(
-              controller: _tabs,
-              tabs: const [
-                Tab(text: '歌词'),
-                Tab(text: '封面'),
-                Tab(text: '标签'),
-              ],
-              onTap: (i) {
-                setState(() => _tabIndex = i);
-                if (i == 1 &&
-                    _recs.isEmpty &&
-                    _trackCands.isEmpty &&
-                    !_coverSearching) {
-                  _searchCovers();
-                }
-              },
-            ),
-            const SizedBox(height: kSpace8),
-            Expanded(
-              child: TabBarView(
-                controller: _tabs,
+        width: width,
+        height: height,
+        child: wide
+            ? Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _lyricTab(),
-                  _coverTab(),
-                  _tagTab(),
+                  Expanded(
+                    flex: 58,
+                    child: _leftPane(lyricSource, coverSource),
+                  ),
+                  const SizedBox(width: kSpace16),
+                  const VerticalDivider(width: 1, thickness: 1),
+                  const SizedBox(width: kSpace16),
+                  Expanded(flex: 42, child: _previewPane()),
                 ],
-              ),
-            ),
-          ],
-        ),
+              )
+            : _leftPane(lyricSource, coverSource),
       ),
       actions: _bottomActions(),
+    );
+  }
+
+  /// 左栏：三行搜索框 + 右对齐的来源切换/重搜按钮、页签与候选列表。
+  /// 宽屏去掉行尾预览按钮。
+  Widget _leftPane(
+      OnlineMetaLyricSource lyricSource, OnlineMetaCoverSource coverSource) {
+    return Column(
+      children: [
+        TextField(
+          controller: _title,
+          decoration: const InputDecoration(
+            labelText: '标题',
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: kSpace8),
+        TextField(
+          controller: _artist,
+          decoration: const InputDecoration(
+            labelText: '歌手',
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: kSpace8),
+        TextField(
+          controller: _album,
+          decoration: const InputDecoration(
+            labelText: '专辑（可空）',
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: kSpace8),
+        _searchActionRow(lyricSource, coverSource),
+        const SizedBox(height: kSpace8),
+        TabBar(
+          controller: _tabs,
+          tabs: const [
+            Tab(text: '歌词'),
+            Tab(text: '封面'),
+            Tab(text: '标签'),
+          ],
+          onTap: _activateTab,
+        ),
+        const SizedBox(height: kSpace8),
+        Expanded(
+          child: TabBarView(
+            controller: _tabs,
+            children: [
+              _lyricTab(),
+              _coverTab(),
+              _tagTab(),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _research() {
+    if (_tabs.index == 2) {
+      unawaited(_searchCovers());
+    } else {
+      unawaited(_searchLyrics());
+      if (_tabs.index == 1) unawaited(_searchCovers());
+    }
+  }
+
+  /// 搜索框下方动作行：右侧依次为来源切换、重搜，不放说明文字。
+  ///
+  /// 切源直接写全局设置（与设置页「在线来源」同一语义，关闭后仍记住）；
+  /// 标签页没有独立搜索，来源按钮隐藏，仍用歌词/封面两页的结果回填。
+  Widget _searchActionRow(
+      OnlineMetaLyricSource lyricSource, OnlineMetaCoverSource coverSource) {
+    final tab = _tabIndex.clamp(0, 2);
+    final Widget? sourceButton = switch (tab) {
+      0 => Tooltip(
+          message: '切换歌词搜索源（与设置同步）',
+          child: OutlinedButton.icon(
+            onPressed: _pickLyricSource,
+            icon: const Icon(Icons.swap_horiz, size: 18),
+            label: Text('歌词源：${lyricSource.label}'),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: kSpace12),
+            ),
+          ),
+        ),
+      1 => Tooltip(
+          message: '切换封面搜索源（与设置同步）',
+          child: OutlinedButton.icon(
+            onPressed: _pickCoverSource,
+            icon: const Icon(Icons.swap_horiz, size: 18),
+            label: Text('封面源：${coverSource.label}'),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: kSpace12),
+            ),
+          ),
+        ),
+      _ => null,
+    };
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        if (sourceButton != null) ...[
+          sourceButton,
+          const SizedBox(width: kSpace8),
+        ],
+        FilledButton.tonal(
+          onPressed: _research,
+          child: const Text('重搜'),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _pickLyricSource() async {
+    const notes = {
+      OnlineMetaLyricSource.lrclib: '免费无Key；中文小众覆盖弱',
+      OnlineMetaLyricSource.qq: '中文覆盖好；需联网直调 QQ 公开接口',
+      OnlineMetaLyricSource.netease: '中文覆盖好；反爬严格，失败请换源',
+    };
+    final direct = context.read<DirectSourceManager>();
+    final settings = direct.settings;
+    final chosen = await showSingleChoiceDialog<OnlineMetaLyricSource>(
+      context: context,
+      title: '歌词来源',
+      values: OnlineMetaLyricSource.values,
+      current: settings.onlineMetaLyricSource,
+      labelOf: (s) => s.label,
+      subtitleOf: (s) => notes[s]!,
+    );
+    if (chosen == null || !mounted) return;
+    if (chosen == settings.onlineMetaLyricSource) return;
+    setState(() {
+      settings.onlineMetaLyricSource = chosen;
+      _lyricGen++;
+      _lyrics = const [];
+      _lyricSel = 0;
+      _lyricError = '';
+      _lyricPreviewError = '';
+      _lyricLoadingKeys.clear();
+    });
+    direct.refresh();
+    unawaited(_searchLyrics());
+  }
+
+  Future<void> _pickCoverSource() async {
+    const notes = {
+      OnlineMetaCoverSource.mbCaa: '录音搜索→CAA；无图常见',
+      OnlineMetaCoverSource.qq: '中文覆盖好；800 方图',
+      OnlineMetaCoverSource.netease: '中文覆盖好；反爬严格，失败请换源',
+    };
+    final direct = context.read<DirectSourceManager>();
+    final settings = direct.settings;
+    final chosen = await showSingleChoiceDialog<OnlineMetaCoverSource>(
+      context: context,
+      title: '封面来源',
+      values: OnlineMetaCoverSource.values,
+      current: settings.onlineMetaCoverSource,
+      labelOf: (s) => s.label,
+      subtitleOf: (s) => notes[s]!,
+    );
+    if (chosen == null || !mounted) return;
+    if (chosen == settings.onlineMetaCoverSource) return;
+    setState(() {
+      settings.onlineMetaCoverSource = chosen;
+      _coverGen++;
+      _recs = const [];
+      _trackCands = const [];
+      _recSel = 0;
+      _trackSel = 0;
+      _coverError = '';
+      _coverPreviewError = '';
+      _coverLoadingKey = '';
+      _coverCache.clear();
+    });
+    direct.refresh();
+    unawaited(_searchCovers());
+  }
+
+  /// 右栏预览：当前页签的选中候选；加载/失败态由主状态统一驱动。
+  Widget _previewPane() {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('预览', style: theme.textTheme.titleMedium),
+        const SizedBox(height: kSpace8),
+        Expanded(child: _previewBody(theme)),
+      ],
+    );
+  }
+
+  Widget _previewBody(ThemeData theme) {
+    return switch (_tabIndex.clamp(0, 2)) {
+      1 => _coverPreviewBody(theme),
+      2 => _tagPreviewBody(theme),
+      _ => _lyricPreviewBody(theme),
+    };
+  }
+
+  Widget _previewPlaceholder(ThemeData theme, String text) => Center(
+        child: Text(
+          text,
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+          ),
+        ),
+      );
+
+  Widget _lyricPreviewBody(ThemeData theme) {
+    if (_lyrics.isEmpty) {
+      if (_lyricSearching) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      return _previewPlaceholder(
+        theme,
+        _lyricError.isNotEmpty ? _lyricError : '选择歌词候选后在此预览',
+      );
+    }
+    final idx = _lyricSel.clamp(0, _lyrics.length - 1);
+    final c = _lyrics[idx];
+    final key = _lyricKey(c);
+    return OnlineMetaLyricPreview(
+      key: ValueKey('lyric-preview:$key'),
+      candidate: c,
+      loading: _lyricLoadingKeys.contains(key),
+      error: _lyricPreviewError,
+      isBest: idx == 0,
+      onRetry: _retryLyricPreview,
+    );
+  }
+
+  Widget _coverPreviewBody(ThemeData theme) {
+    if (_coverSearching && _recs.isEmpty && _trackCands.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_coverIsMb) {
+      if (_recs.isEmpty) {
+        return _previewPlaceholder(
+          theme,
+          _coverError.isNotEmpty ? _coverError : '选择封面候选后在此预览',
+        );
+      }
+      final idx = _recSel.clamp(0, _recs.length - 1);
+      final rec = _recs[idx];
+      final key = _mbCoverKey(rec);
+      return OnlineMetaCoverPreview(
+        key: ValueKey('cover-preview:$key'),
+        header: '${zhDisplay(rec.title)} — '
+            '${rec.artist.isEmpty ? '未知歌手' : zhDisplay(rec.artist)}',
+        metaLines: [
+          '来源 ${OnlineMetaSource.mbCaa}',
+          'release ${rec.releaseTitle == null ? '无（无图可下）' : zhDisplay(rec.releaseTitle!)}',
+          '匹配 ${rec.matchWeight.toStringAsFixed(2)}${idx == 0 ? ' · 最佳匹配' : ''}',
+        ],
+        bytes: _coverCache[key]?.bytes,
+        loading: _coverLoadingKey == key,
+        error: _coverPreviewError,
+        onRetry: _retryCoverPreview,
+      );
+    }
+    if (_trackCands.isEmpty) {
+      return _previewPlaceholder(
+        theme,
+        _coverError.isNotEmpty ? _coverError : '选择封面候选后在此预览',
+      );
+    }
+    final idx = _trackSel.clamp(0, _trackCands.length - 1);
+    final cand = _trackCands[idx];
+    final key = _trackCoverKey(cand);
+    return OnlineMetaCoverPreview(
+      key: ValueKey('cover-preview:$key'),
+      header: '${zhDisplay(cand.trackName)} — '
+          '${cand.artistName.isEmpty ? '未知歌手' : zhDisplay(cand.artistName)}',
+      metaLines: [
+        '来源 ${cand.source}',
+        '专辑 ${cand.albumName.isEmpty ? '未知' : zhDisplay(cand.albumName)}'
+            '${cand.durationSec != null ? ' · ${_fmtDur(cand.durationSec!)}' : ''}',
+        '匹配 ${cand.matchWeight.toStringAsFixed(2)}${idx == 0 ? ' · 最佳匹配' : ''}',
+      ],
+      bytes: _coverCache[key]?.bytes,
+      loading: _coverLoadingKey == key,
+      error: _coverPreviewError,
+      onRetry: _retryCoverPreview,
+    );
+  }
+
+  Widget _tagPreviewBody(ThemeData theme) {
+    final source = _activeTagSource;
+    if (source == _TagSource.lyrics) {
+      if (!_hasLyricCands) {
+        return _previewPlaceholder(theme, '先在歌词页搜索，再选择要回填的标签候选');
+      }
+      final idx = _lyricSel.clamp(0, _lyrics.length - 1);
+      final c = _lyrics[idx];
+      return OnlineMetaTagPreview(
+        source: c.source,
+        title: c.trackName,
+        artist: c.artistName,
+        album: c.albumName,
+        metaLines: [
+          if (c.durationSec != null) '时长 ${_fmtDur(c.durationSec!)}',
+          '匹配 ${c.matchWeight.toStringAsFixed(2)}${idx == 0 ? ' · 最佳匹配' : ''}',
+        ],
+      );
+    }
+    if (!_hasCoverCands) {
+      return _previewPlaceholder(theme, '先在封面页搜索，再选择要回填的标签候选');
+    }
+    if (_coverIsMb) {
+      final idx = _recSel.clamp(0, _recs.length - 1);
+      final r = _recs[idx];
+      return OnlineMetaTagPreview(
+        source: OnlineMetaSource.mbCaa,
+        title: r.title,
+        artist: r.artist,
+        album: r.releaseTitle ?? '',
+        metaLines: [
+          '匹配 ${r.matchWeight.toStringAsFixed(2)}${idx == 0 ? ' · 最佳匹配' : ''}',
+        ],
+      );
+    }
+    final idx = _trackSel.clamp(0, _trackCands.length - 1);
+    final c = _trackCands[idx];
+    return OnlineMetaTagPreview(
+      source: c.source,
+      title: c.trackName,
+      artist: c.artistName,
+      album: c.albumName,
+      metaLines: [
+        if (c.durationSec != null) '时长 ${_fmtDur(c.durationSec!)}',
+        '匹配 ${c.matchWeight.toStringAsFixed(2)}${idx == 0 ? ' · 最佳匹配' : ''}',
+      ],
     );
   }
 
@@ -654,24 +1180,31 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
   }
 
   Widget _lyricSaveButton() => FilledButton(
-        onPressed: (_lyrics.isEmpty || _lyricSaving || _lyricLoading)
+        onPressed: (_lyrics.isEmpty || _lyricSaving || _selectedLyricLoading)
             ? null
             : _saveLyrics,
         child: Text(
           _lyricSaving
               ? '保存中…'
-              : _lyricLoading
+              : _selectedLyricLoading
                   ? '加载中…'
                   : '保存歌词',
         ),
       );
 
   Widget _coverSaveButton() => FilledButton(
-        onPressed:
-            ((_coverIsMb ? _recs.isEmpty : _trackCands.isEmpty) || _coverSaving)
-                ? null
-                : (_coverIsMb ? _saveCover : _saveTrackCover),
-        child: Text(_coverSaving ? '保存中…' : '保存封面'),
+        onPressed: ((_coverIsMb ? _recs.isEmpty : _trackCands.isEmpty) ||
+                _coverSaving ||
+                _selectedCoverLoading)
+            ? null
+            : (_coverIsMb ? _saveCover : _saveTrackCover),
+        child: Text(
+          _coverSaving
+              ? '保存中…'
+              : _selectedCoverLoading
+                  ? '加载中…'
+                  : '保存封面',
+        ),
       );
 
   Widget _tagSaveButton() {
@@ -766,7 +1299,8 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
     );
   }
 
-  static String _mbCoverKey(MbRecordingCandidate r) => 'mb:${r.releaseId}';
+  static String _mbCoverKey(MbRecordingCandidate r) =>
+      'mb:${r.releaseId ?? ''}:${r.recordingId}';
   static String _trackCoverKey(OnlineLyricCandidate c) =>
       't:${c.source}:${c.onlineId}';
 
@@ -848,6 +1382,45 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
         onPressed: onPressed,
       );
 
+  void _selectLyric(int? v) {
+    if (_lyrics.isEmpty) return;
+    final idx = (v ?? 0).clamp(0, _lyrics.length - 1);
+    setState(() {
+      _lyricSel = idx;
+      _lyricPreviewError = '';
+    });
+    if (_wide && _tabIndex == 0) _autoLoadLyricPreview();
+  }
+
+  void _selectMbCover(int? v) {
+    if (_recs.isEmpty) return;
+    final idx = (v ?? 0).clamp(0, _recs.length - 1);
+    setState(() {
+      _recSel = idx;
+      _coverPreviewError = '';
+    });
+    if (_wide && _tabIndex == 1) unawaited(_loadSelectedCoverPreview());
+  }
+
+  void _selectTrackCover(int? v) {
+    if (_trackCands.isEmpty) return;
+    final idx = (v ?? 0).clamp(0, _trackCands.length - 1);
+    setState(() {
+      _trackSel = idx;
+      _coverPreviewError = '';
+    });
+    if (_wide && _tabIndex == 1) unawaited(_loadSelectedCoverPreview());
+  }
+
+  /// 窄屏列表下方提示：当前候选的懒取错误优先；宽屏只在右栏预览里显示，
+  /// 列表下方仍只放搜索级提示，避免同一句错误出现两次。
+  String _listStatus(bool lyric) {
+    final listErr = lyric ? _lyricError : _coverError;
+    final previewErr = lyric ? _lyricPreviewError : _coverPreviewError;
+    if (_wide) return listErr;
+    return previewErr.isNotEmpty ? previewErr : listErr;
+  }
+
   Widget _lyricTab() {
     if (_lyricSearching) {
       return const Center(child: CircularProgressIndicator());
@@ -864,7 +1437,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
         Expanded(
           child: RadioGroup<int>(
             groupValue: _lyricSel,
-            onChanged: (v) => setState(() => _lyricSel = v ?? 0),
+            onChanged: _selectLyric,
             child: ListView.builder(
               itemCount: _lyrics.length,
               itemBuilder: (c, i) {
@@ -887,13 +1460,15 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  secondary: _detailButton(() => _openLyricDetail(i), '查看歌词详情'),
+                  secondary: _wide
+                      ? null
+                      : _detailButton(() => _openLyricDetail(i), '查看歌词详情'),
                 );
               },
             ),
           ),
         ),
-        _statusLine(_lyricError, cs),
+        _statusLine(_listStatus(true), cs),
       ],
     );
   }
@@ -919,7 +1494,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
         Expanded(
           child: RadioGroup<int>(
             groupValue: _recSel,
-            onChanged: (v) => setState(() => _recSel = v ?? 0),
+            onChanged: _selectMbCover,
             child: ListView.builder(
               itemCount: _recs.length,
               itemBuilder: (c, i) {
@@ -939,14 +1514,15 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  secondary:
-                      _detailButton(() => _openMbCoverDetail(i), '查看封面详情'),
+                  secondary: _wide
+                      ? null
+                      : _detailButton(() => _openMbCoverDetail(i), '查看封面详情'),
                 );
               },
             ),
           ),
         ),
-        _statusLine(_coverError, cs),
+        _statusLine(_listStatus(false), cs),
       ],
     );
   }
@@ -968,7 +1544,7 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
         Expanded(
           child: RadioGroup<int>(
             groupValue: _trackSel,
-            onChanged: (v) => setState(() => _trackSel = v ?? 0),
+            onChanged: _selectTrackCover,
             child: ListView.builder(
               itemCount: _trackCands.length,
               itemBuilder: (c, i) {
@@ -990,14 +1566,15 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  secondary:
-                      _detailButton(() => _openTrackCoverDetail(i), '查看封面详情'),
+                  secondary: _wide
+                      ? null
+                      : _detailButton(() => _openTrackCoverDetail(i), '查看封面详情'),
                 );
               },
             ),
           ),
         ),
-        _statusLine(_coverError, cs),
+        _statusLine(_listStatus(false), cs),
       ],
     );
   }
@@ -1037,10 +1614,12 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                 ? '${zhDisplay(lyricCand.trackName)} — '
                     '${zhDisplay(lyricCand.artistName)}'
                 : '先在歌词页搜索'),
-            secondary: _detailButton(
-              _hasLyricCands ? _openLyricTagDetail : null,
-              '查看标签详情',
-            ),
+            secondary: _wide
+                ? null
+                : _detailButton(
+                    _hasLyricCands ? _openLyricTagDetail : null,
+                    '查看标签详情',
+                  ),
           ),
           RadioListTile<_TagSource>(
             dense: true,
@@ -1051,10 +1630,12 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
                 ? '用封面候选（MB录音）回填'
                 : '用封面候选（${_coverSource.label}）回填'),
             subtitle: Text(coverSubtitle),
-            secondary: _detailButton(
-              _hasCoverCands ? _openCoverTagDetail : null,
-              '查看标签详情',
-            ),
+            secondary: _wide
+                ? null
+                : _detailButton(
+                    _hasCoverCands ? _openCoverTagDetail : null,
+                    '查看标签详情',
+                  ),
           ),
           const Divider(),
           const Text('说明：只回填标题/歌手/专辑，不含流派/年份/曲目号；封面/歌词请在前两页单独保存。'),
