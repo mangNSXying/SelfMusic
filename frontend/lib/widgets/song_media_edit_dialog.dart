@@ -19,6 +19,26 @@ import 'online_meta_dialog.dart';
 import '../theme/app_spacing.dart';
 import '../utils/lrc_parser.dart';
 
+/// 选择本地 `.lrc` 歌词文件并读取文本（去 UTF-8 BOM）。
+///
+/// 用户取消返回 null；读取失败由调用方统一 toast。歌曲信息宽屏左栏与歌词
+/// 编辑窗共用这一入口，避免两处各写一套选择逻辑。
+Future<String?> pickLyricsFileText() async {
+  final f = await openFile(acceptedTypeGroups: const [
+    XTypeGroup(label: '歌词', extensions: ['lrc'])
+  ]);
+  if (f == null) return null;
+  final raw = await f.readAsBytes();
+  var text = '';
+  try {
+    text = utf8.decode(raw);
+  } catch (_) {
+    text = utf8.decode(raw, allowMalformed: true);
+  }
+  if (text.startsWith('\uFEFF')) text = text.substring(1);
+  return text;
+}
+
 /// 封面查看/更换窗口：显示当前封面，支持选择本地图片与在线获取。
 ///
 /// 由「歌曲信息」窗封面区点击进入；保存走 [OnlineMetaService.applyCover]。
@@ -297,8 +317,9 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
   }
 
   /// 当前编辑的分组。
-  LyricSection get _currentSection =>
-      _sections.isEmpty ? LyricSection.lyrics : _sections[_tabs.index.clamp(0, _sections.length - 1)];
+  LyricSection get _currentSection => _sections.isEmpty
+      ? LyricSection.lyrics
+      : _sections[_tabs.index.clamp(0, _sections.length - 1)];
 
   /// 当前分组的文本控制器（正文恒有；其余可能为 null）。
   TextEditingController? get _currentController => switch (_currentSection) {
@@ -421,8 +442,7 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
     setState(() => _dirty = true);
   }
 
-  String get _shiftStepLabel =>
-      '${(_shiftStepMs / 1000).toStringAsFixed(1)} 秒';
+  String get _shiftStepLabel => '${(_shiftStepMs / 1000).toStringAsFixed(1)} 秒';
 
   /// 平移歌词时间轴：[deltaMs] > 0 让歌词**延后**（快退），< 0 让它**提前**
   /// （快进）。注意方向按「按钮观感」定：快进 = 歌词往前赶，时间变小。
@@ -528,18 +548,8 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final f = await openFile(acceptedTypeGroups: const [
-        XTypeGroup(label: '歌词', extensions: ['lrc'])
-      ]);
-      if (f == null) return;
-      final raw = await f.readAsBytes();
-      var text = '';
-      try {
-        text = utf8.decode(raw);
-      } catch (_) {
-        text = utf8.decode(raw, allowMalformed: true);
-      }
-      if (text.startsWith('\uFEFF')) text = text.substring(1);
+      final text = await pickLyricsFileText();
+      if (text == null) return;
       if (text.trim().isEmpty) {
         if (mounted) AppToast.show('所选歌词文件为空', isError: true);
         return;
@@ -836,7 +846,8 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
               ],
             ),
             // 别的分组有未保存改动时提示（当前页看不到它）。
-            if (_sections.length > 1 && !sectionDirty &&
+            if (_sections.length > 1 &&
+                !sectionDirty &&
                 (_romajiDirty || _tokensDirty || _dirty))
               Padding(
                 padding: const EdgeInsets.only(top: kSpace4),

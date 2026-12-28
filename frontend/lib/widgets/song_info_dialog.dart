@@ -10,9 +10,11 @@ import '../models/play_stat_metric.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
+import '../services/online_meta/online_meta_service.dart';
 import '../services/traffic_stats.dart';
 import '../theme/app_metrics.dart';
 import '../utils/cover_thumb.dart';
+import '../utils/lrc_parser.dart';
 import '../utils/duration_format.dart';
 import '../utils/format_bytes.dart';
 import '../utils/song_key.dart';
@@ -36,14 +38,23 @@ import '../theme/app_spacing.dart';
 /// （只读）与「修改信息」（表单）两窗，现合并为一窗：
 /// - **基本信息就地编辑**：字段点击变输入框，回车/点别处收起；
 ///   未改动时底部只有「关闭」，有改动才出现「保存」并启用关闭保护；
-/// - 封面区点击进封面子窗，歌词行走歌词子窗；
-/// - 「在线获取」「嵌入文件」仍是按钮 → 各自新开窗口。
+/// - **宽屏左右分栏（只重排布局）**：左栏放原封面控件 + 歌词编辑框（「选择
+///   歌词」复用歌词编辑窗的本地 .lrc 选择入口与按钮样式），右栏原样复用原
+///   基本信息/音频/统计/流量/来源各区与动作行；字段块、封面、标题、底部按钮
+///   都保持原控件与样式；
+/// - 窄屏保持原单列：封面区点击进封面子窗，歌词行走歌词子窗；
+/// - 歌词手改与字段改动统一由底部「保存」落库，歌词沿用编辑窗的逐字清理口径。
 ///
 /// 窗口存活期间监听元数据版本：在线回填/子窗编辑/后台补读落库后用索引
 /// 最新行回填，用户已手改的字段保留，不覆盖。
 class SongInfoDialog extends StatefulWidget {
   final Song song;
-  const SongInfoDialog({super.key, required this.song});
+
+  /// 测试注入用：替换本地 .lrc 选择；正式路径不传，走 [pickLyricsFileText]。
+  @visibleForTesting
+  final Future<String?> Function()? pickLyricsFile;
+
+  const SongInfoDialog({super.key, required this.song, this.pickLyricsFile});
 
   @override
   State<SongInfoDialog> createState() => _SongInfoDialogState();
@@ -55,6 +66,18 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
   late final TextEditingController _albumArtist;
   late final TextEditingController _album;
   late final TextEditingController _year;
+
+  /// 宽屏左栏的歌词直接编辑框；窄屏不渲染它，仍走歌词子窗。
+  late final TextEditingController _lyrics;
+
+  /// 歌词脏检测基线（索引里最后一次落库的原文）。
+  String _lyricBaseline = '';
+
+  /// 程序化回填歌词时抑制监听器，避免中间态误置脏标记。
+  bool _syncingLyrics = false;
+
+  /// 正在读取所选歌词文件（禁用按钮，防重复弹选择器）。
+  bool _pickingLyrics = false;
 
   late final DirectSourceManager _direct;
   late int _seenMetaVersion;
@@ -117,8 +140,12 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     for (final c in _controllers) {
       c.addListener(_onFieldChanged);
     }
-    _lyricSummary =
-        _summarize(_direct.index.lyricsOf(_cur.sourceKey, _cur.sourceRef));
+    final initialLyrics =
+        _direct.index.lyricsOf(_cur.sourceKey, _cur.sourceRef) ?? '';
+    _lyricBaseline = initialLyrics;
+    _lyrics = TextEditingController(text: initialLyrics);
+    _lyrics.addListener(_onLyricsChanged);
+    _lyricSummary = _summarize(initialLyrics);
     _trafficScenes = _trafficOf(_cur);
   }
 
@@ -138,6 +165,8 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
       c.removeListener(_onFieldChanged);
       c.dispose();
     }
+    _lyrics.removeListener(_onLyricsChanged);
+    _lyrics.dispose();
     super.dispose();
   }
 
@@ -152,6 +181,10 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
   }
 
   bool get _canSave => _titleFilled;
+
+  bool get _fieldsDirty =>
+      _controllers.any((c) => c.text.trim() != _baseline[c]);
+  bool get _lyricsDirty => _lyrics.text != _lyricBaseline;
 
   /// 字段语义：null=未改动不写；''=清空为未知；其余=新值。
   static String? _delta(String input, String? current) {
@@ -168,14 +201,32 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     return '${lines.length} 行';
   }
 
-  void _onFieldChanged() {
-    final dirty = _controllers.any((c) => c.text.trim() != _baseline[c]);
+  void _onFieldChanged() => _recomputeDirty();
+
+  void _onLyricsChanged() {
+    if (_syncingLyrics) return;
+    _recomputeDirty();
+  }
+
+  void _recomputeDirty() {
+    final dirty = _fieldsDirty || _lyricsDirty;
     final filled = _title.text.trim().isNotEmpty;
     if (dirty != _dirty || filled != _titleFilled) {
       setState(() {
         _dirty = dirty;
         _titleFilled = filled;
       });
+    }
+  }
+
+  /// 把歌词控制器回填为 [value]（同步基线，不触发脏标记）。
+  void _setLyricsText(String value) {
+    _syncingLyrics = true;
+    try {
+      _lyricBaseline = value;
+      if (_lyrics.text != value) _lyrics.text = value;
+    } finally {
+      _syncingLyrics = false;
     }
   }
 
@@ -189,6 +240,7 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
   }
 
   /// 用索引最新行回填：用户手改过的字段保留，未手改字段跟随最新行。
+  /// 歌词同理：本窗歌词有未保存手改时保留当前编辑（与歌词编辑窗同口径）。
   void _refreshFromIndex() {
     final fresh =
         _direct.index.songByRef(widget.song.sourceKey, widget.song.sourceRef);
@@ -206,12 +258,15 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     refill(_albumArtist, f.albumArtist);
     refill(_album, f.albumName);
     refill(_year, f.year == null ? '' : '${f.year}');
+    final freshLyrics = _direct.index.lyricsOf(f.sourceKey, f.sourceRef) ?? '';
+    if (_lyrics.text == _lyricBaseline) _setLyricsText(freshLyrics);
     final traffic = _trafficOf(f);
     setState(() {
       _cur = f;
-      _lyricSummary =
-          _summarize(_direct.index.lyricsOf(f.sourceKey, f.sourceRef));
+      _lyricSummary = _summarize(freshLyrics);
       _trafficScenes = traffic;
+      _dirty = _fieldsDirty || _lyricsDirty;
+      _titleFilled = _title.text.trim().isNotEmpty;
     });
   }
 
@@ -219,6 +274,12 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     if (_saving) return;
     if (!_canSave) {
       AppToast.error(StateError('标题不能为空'));
+      return;
+    }
+    final lyricText = _lyrics.text;
+    final hasLyricEdit = lyricText != _lyricBaseline;
+    if (hasLyricEdit && lyricText.trim().isEmpty) {
+      AppToast.show('歌词为空，未保存（请填写内容或恢复原歌词）', isError: true);
       return;
     }
     final base = _cur;
@@ -268,19 +329,55 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
           current = _cur = updated;
           _seedBaseline();
           setState(() {
-            _dirty = false;
+            _dirty = _lyricsDirty;
             _titleFilled = updated.title.trim().isNotEmpty;
             _editingField = null;
           });
         }
       }
+      if (hasLyricEdit) {
+        final player = context.read<PlayerProvider>();
+        final svc = OnlineMetaService(
+          targetSong: current,
+          index: direct.index,
+          settings: direct.settings,
+        );
+        // 与歌词编辑窗同口径：正文改过、库里原有逐字时，只保留时间与行文本
+        // 仍对得上的逐字行；一行都保不住就清空，避免逐字高亮错位。
+        final existingTokens =
+            direct.index.tokensOf(current.sourceKey, current.sourceRef);
+        String? tokens;
+        var replaceTokens = false;
+        if (existingTokens != null && existingTokens.isNotEmpty) {
+          tokens = pruneEnhancedLrc(existingTokens, lyricText);
+          replaceTokens = true;
+        }
+        await svc.applyLyrics(
+          current,
+          lyricText,
+          src: direct.sourceByKey(current.sourceKey),
+          tokens: tokens,
+          replaceTokens: replaceTokens,
+        );
+        if (!mounted) return;
+        _setLyricsText(lyricText);
+        _lyricSummary = _summarize(lyricText);
+        // 先通知再判 mounted：保存后立刻关窗也不能丢掉全局刷新信号。
+        direct.notifySongMetaChanged();
+        player.reloadLyricsIfCurrent(current);
+        setState(() => _dirty = _fieldsDirty);
+      }
       // 内嵌口径：仅本窗“保存”按钮触发；在线获取/封面/歌词子窗只存缓存。
       final embed = await embedAfterSaveIfEnabled(context, current);
       if (!mounted) return;
       Navigator.of(context).pop();
-      final baseLabel = hasFieldEdit
-          ? (base.isDirect ? '已保存歌曲信息（扫描不再覆盖）' : '已保存歌曲信息（本地覆盖）')
-          : null;
+      final baseLabel = hasFieldEdit && hasLyricEdit
+          ? '已保存歌曲信息与歌词'
+          : hasFieldEdit
+              ? (base.isDirect ? '已保存歌曲信息（扫描不再覆盖）' : '已保存歌曲信息（本地覆盖）')
+              : hasLyricEdit
+                  ? '已保存歌词'
+                  : null;
       AppToast.show(
         switch (embed?.status) {
           EmbedOutcomeStatus.embedded =>
@@ -327,17 +424,41 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     if (discard == true && mounted) Navigator.of(context).pop();
   }
 
-  /// 打开在线获取（手动）：保存后经 metaVersion 监听自动回填本窗。
+  /// 打开在线获取（手动，沿用原入口与默认歌词页）：保存后经 metaVersion 监听
+  /// 自动回填本窗；已有未保存歌词草稿时保留草稿，不被在线结果覆盖。
   Future<void> _openOnline() async {
     final before = _mediaStamp();
     await showDialog<void>(
       context: context,
-      builder: (_) => OnlineMetaDialog(song: _cur),
+      builder: (_) => OnlineMetaDialog(song: _cur, initialTab: 0),
     );
     if (!mounted) return;
     // 兜底同步一次（幂等）：覆盖在线窗未走 notifySongMetaChanged 的旧路径。
     _refreshFromIndex();
     _markPendingEmbedIfChanged(before);
+  }
+
+  /// 宽屏左栏「选择歌词」：复用歌词编辑窗的本地 .lrc 选择入口，把文件内容
+  /// 载入左栏编辑框（不落库，随底部「保存」统一写入）。
+  Future<void> _pickLyricsFile() async {
+    if (_saving || _pickingLyrics) return;
+    setState(() => _pickingLyrics = true);
+    try {
+      final text = await (widget.pickLyricsFile ?? pickLyricsFileText)();
+      if (!mounted || text == null) return;
+      if (text.trim().isEmpty) {
+        AppToast.show('所选歌词文件为空', isError: true);
+        return;
+      }
+      _lyrics.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    } catch (e) {
+      if (mounted) AppToast.error(e, '读取歌词文件失败');
+    } finally {
+      if (mounted) setState(() => _pickingLyrics = false);
+    }
   }
 
   Future<void> _openEmbed() async {
@@ -401,6 +522,9 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
   Widget build(BuildContext context) {
     final direct = context.watch<DirectSourceManager>();
     final cs = Theme.of(context).colorScheme;
+    final size = MediaQuery.sizeOf(context);
+    // 宽屏才拆两栏：宽度要能同时放下歌词编辑与右栏四列信息；窄屏保留原单列。
+    final wide = size.width >= 1180 && size.height >= 700;
 
     final states = <String>[];
     if (song.isDirect) {
@@ -440,8 +564,8 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
           PlayStatMetric.startCount => startCountLabel(counters.startCount),
           PlayStatMetric.playCount => playCountLabel(playSec, song.duration),
           PlayStatMetric.playTime => playSecLabel(playSec),
-          PlayStatMetric.progress => formatMedianProgress(
-              direct.weight.medianProgressPercentOf(song)),
+          PlayStatMetric.progress =>
+            formatMedianProgress(direct.weight.medianProgressPercentOf(song)),
           PlayStatMetric.skipRate => playRateLabel(counters.skipRate),
           PlayStatMetric.completeRate => playRateLabel(counters.completeRate),
           PlayStatMetric.pointRate => playRateLabel(counters.pointRate),
@@ -462,6 +586,10 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     ];
 
     final unsaved = _unsaved;
+    final contentWidth =
+        wide ? (size.width - 96).clamp(900.0, 1120.0).toDouble() : 460.0;
+    final contentHeight =
+        wide ? (size.height - 220).clamp(460.0, 650.0).toDouble() : null;
 
     return PopScope(
       canPop: !unsaved,
@@ -470,30 +598,41 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
         _requestClose();
       },
       child: AlertDialog(
+        insetPadding: wide ? const EdgeInsets.all(kSpace24) : null,
         title: Text(unsaved ? '歌曲信息 •未保存' : '歌曲信息'),
         content: SizedBox(
-          width: 460,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _CoverHead(
-                  song: song,
+          width: contentWidth,
+          height: contentHeight,
+          child: wide
+              ? _wideBody(
+                  context,
                   states: states,
-                  cs: cs,
-                  onTap: _openCover,
+                  canEmbed: canEmbed,
+                  audio: audio,
+                  stats: stats,
+                  source: source,
+                )
+              : SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _CoverHead(
+                        song: song,
+                        states: states,
+                        cs: cs,
+                        onTap: _openCover,
+                      ),
+                      _section(context, '基本信息', _basicTiles(), first: true),
+                      _lyricsSection(context),
+                      _section(context, '音频信息', audio),
+                      _section(context, '播放统计', stats),
+                      _section(context, '流量', _trafficWidgets()),
+                      _section(context, '来源', source),
+                      _actionRow(context, canEmbed),
+                    ],
+                  ),
                 ),
-                _section(context, '基本信息', _basicTiles(), first: true),
-                _lyricsSection(context),
-                _section(context, '音频信息', audio),
-                _section(context, '播放统计', stats),
-                _section(context, '流量', _trafficWidgets()),
-                _section(context, '来源', source),
-                _actionRow(context, canEmbed),
-              ],
-            ),
-          ),
         ),
         actions: unsaved
             ? appDialogActions(
@@ -510,22 +649,117 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
     );
   }
 
+  /// 宽屏主体：只重排布局。
+  /// 左栏复用原封面控件 + 歌词编辑框；右栏原样复用原基本信息/音频/统计/流量/
+  /// 来源各区与底部动作行（在线获取、嵌入文件），不新增或重做这些控件。
+  Widget _wideBody(
+    BuildContext context, {
+    required List<String> states,
+    required bool canEmbed,
+    required List<Widget> audio,
+    required List<Widget> stats,
+    required List<Widget> source,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          flex: 45,
+          child: Padding(
+            padding: const EdgeInsets.only(left: kSpace8, right: kSpace16),
+            child: _wideLeftPane(context, states),
+          ),
+        ),
+        const VerticalDivider(width: 1, thickness: 1),
+        Expanded(
+          flex: 55,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(left: kSpace24, right: kSpace8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _section(context, '基本信息', _basicTiles(), first: true),
+                _section(context, '音频信息', audio),
+                _section(context, '播放统计', stats),
+                _section(context, '流量', _trafficWidgets()),
+                _section(context, '来源', source),
+                _actionRow(context, canEmbed),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _wideLeftPane(BuildContext context, List<String> states) {
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _CoverHead(
+          song: song,
+          states: states,
+          cs: cs,
+          onTap: _openCover,
+        ),
+        const SizedBox(height: kSpace8),
+        Row(
+          children: [
+            Expanded(child: _sectionLabel(context, '歌词', cs)),
+            Padding(
+              padding: const EdgeInsets.only(bottom: kSpace8),
+              // 与歌词编辑窗的「选择歌词」同控件、同图标、同文案：选本地 .lrc。
+              child: OutlinedButton.icon(
+                onPressed: (_saving || _pickingLyrics) ? null : _pickLyricsFile,
+                icon: const AppIcon(icon: AppIconData.folderOpen, size: 18),
+                label: const Text('选择歌词'),
+              ),
+            ),
+          ],
+        ),
+        Expanded(child: _wideLyricsEditor(cs)),
+      ],
+    );
+  }
+
+  Widget _wideLyricsEditor(ColorScheme cs) {
+    return TextField(
+      key: const ValueKey('song-info-lyrics-editor'),
+      controller: _lyrics,
+      enabled: !_saving,
+      maxLines: null,
+      expands: true,
+      textAlignVertical: TextAlignVertical.top,
+      // 歌词正文比普通字段大一号，保证左栏阅读/编辑舒适。
+      style: TextStyle(fontSize: 15.5, height: 1.7, color: cs.onSurface),
+      cursorColor: cs.primary,
+      decoration: InputDecoration(
+        hintText: '暂无歌词，可粘贴、选择文件或在线获取',
+        border: const OutlineInputBorder(),
+        // 与歌词编辑窗一致：有未保存修改时浅强调底提示。
+        filled: _lyricsDirty,
+        fillColor: _lyricsDirty ? cs.primary.withValues(alpha: 0.04) : null,
+      ),
+    );
+  }
+
   List<Widget> _trafficWidgets() {
     if (_trafficScenes.isEmpty) {
       return [_ro('累计流量', '—')];
     }
     final total = _trafficScenes.fold<int>(0, (a, b) => a + b.bytes);
     return [
-      _ro('累计流量',
-          formatBytes(total, minUnit: ByteUnit.b, zero: '0 B')),
+      _ro('累计流量', formatBytes(total, minUnit: ByteUnit.b, zero: '0 B')),
       for (final r in _trafficScenes)
-        _ro(TrafficScene.parse(r.scene).label,
+        _ro(
+            TrafficScene.parse(r.scene).label,
             '${r.estimatedBytes > 0 ? '≈ ' : ''}'
             '${formatBytes(r.bytes, minUnit: ByteUnit.b, zero: '0 B')}'),
     ];
   }
 
-  /// 基本信息栏：五个字段始终可就地编辑（未读取时输入框为空，可先手填）；
+  /// 基本信息栏：字段始终可就地编辑（未读取时输入框为空，可先手填）；
   /// 流派只读，未读取完成前不展示。
   List<Widget> _basicTiles() {
     final genre = song.genre;
@@ -622,8 +856,12 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
 
   Widget _lyricsSection(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final summary =
-        _lyricSummary == '无' ? '无（点击设置）' : '$_lyricSummary（点击查看/编辑）';
+    // 宽屏改到一半缩成窄屏时，草稿只在本窗内存里；此时不能打开歌词子窗
+    // （子窗读的是库里基线，保存回来会用基线和草稿打架），提示回宽屏续编。
+    final draftDirty = _lyricsDirty;
+    final summary = draftDirty
+        ? '${_summarize(_lyrics.text)}（有未保存修改，拉宽窗口可继续编辑）'
+        : (_lyricSummary == '无' ? '无（点击设置）' : '$_lyricSummary（点击查看/编辑）');
     return Padding(
       padding: const EdgeInsets.only(top: kSpace16, bottom: kSpace4),
       child: Column(
@@ -631,7 +869,10 @@ class _SongInfoDialogState extends State<SongInfoDialog> {
         children: [
           _sectionLabel(context, '歌词', cs),
           InkWell(
-            onTap: _openLyrics,
+            onTap: draftDirty
+                ? () =>
+                    AppToast.show('歌词有未保存修改，请拉宽窗口继续编辑，或先放弃这些修改', isError: true)
+                : _openLyrics,
             borderRadius: BorderRadius.circular(kRadius8),
             child: Padding(
               padding: const EdgeInsets.symmetric(

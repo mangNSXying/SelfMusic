@@ -11,7 +11,10 @@ import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/theme/app_metrics.dart';
+import 'package:selfmusic/widgets/app_icons.dart';
+import 'package:selfmusic/widgets/online_meta_dialog.dart';
 import 'package:selfmusic/widgets/song_info_dialog.dart';
+import 'package:selfmusic/widgets/song_media_edit_dialog.dart';
 import 'package:sqlite3/open.dart';
 
 /// 歌曲信息弹窗布局回归：
@@ -65,19 +68,23 @@ Future<DirectSourceManager> _openDirect() async {
   return direct;
 }
 
-Widget _host(DirectSourceManager direct, Song song) =>
+Widget _host(DirectSourceManager direct, Song song,
+        {Future<String?> Function()? pickLyricsFile}) =>
     MultiProvider(
       providers: [
         ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
         ChangeNotifierProvider<PlayerProvider>(create: (_) => PlayerProvider()),
       ],
       child: MaterialApp(
-        home: Scaffold(body: SongInfoDialog(song: song)),
+        home: Scaffold(
+          body: SongInfoDialog(song: song, pickLyricsFile: pickLyricsFile),
+        ),
       ),
     );
 
 /// 以路由方式打开弹窗：关闭保护用例需要 `Navigator.pop` 只关弹窗不关首页。
-Widget _dialogHost(DirectSourceManager direct, Song song) =>
+Widget _dialogHost(DirectSourceManager direct, Song song,
+        {Future<String?> Function()? pickLyricsFile}) =>
     MultiProvider(
       providers: [
         ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
@@ -90,7 +97,8 @@ Widget _dialogHost(DirectSourceManager direct, Song song) =>
               child: TextButton(
                 onPressed: () => showDialog<void>(
                   context: c,
-                  builder: (_) => SongInfoDialog(song: song),
+                  builder: (_) => SongInfoDialog(
+                      song: song, pickLyricsFile: pickLyricsFile),
                 ),
                 child: const Text('打开歌曲信息'),
               ),
@@ -100,9 +108,11 @@ Widget _dialogHost(DirectSourceManager direct, Song song) =>
       ),
     );
 
-Future<void> _openDialog(WidgetTester tester, DirectSourceManager direct,
-    Song song) async {
-  await tester.pumpWidget(_dialogHost(direct, song));
+Future<void> _openDialog(
+    WidgetTester tester, DirectSourceManager direct, Song song,
+    {Future<String?> Function()? pickLyricsFile}) async {
+  await tester
+      .pumpWidget(_dialogHost(direct, song, pickLyricsFile: pickLyricsFile));
   await tester.tap(find.text('打开歌曲信息'));
   await tester.pumpAndSettle();
 }
@@ -258,7 +268,8 @@ void main() {
 
     expect(find.text('歌曲信息 •未保存'), findsOneWidget);
     expect(find.text('保存'), findsOneWidget);
-    var save = tester.widget<FilledButton>(find.widgetWithText(FilledButton, '保存'));
+    var save =
+        tester.widget<FilledButton>(find.widgetWithText(FilledButton, '保存'));
     expect(save.onPressed, isNotNull, reason: '有改动且标题非空 → 可保存');
 
     // 清空标题 → 保存禁用。
@@ -349,8 +360,8 @@ void main() {
         find.byType(TextField), '[00:01.00]第一行\n[00:02.00]第二行\n');
     await tester.pumpAndSettle();
     await tester.tap(find.text('保存'));
-    await tester.runAsync(() => Future<void>.delayed(
-        const Duration(milliseconds: 200)));
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)));
     await tester.pumpAndSettle();
 
     // 回到主窗：文本字段没变，但缓存里有了待写回文件的内容 → 必须能保存。
@@ -384,8 +395,8 @@ void main() {
     await tester.enterText(find.byType(TextField), '[00:01.00]第一行\n');
     await tester.pumpAndSettle();
     await tester.tap(find.text('保存'));
-    await tester.runAsync(() => Future<void>.delayed(
-        const Duration(milliseconds: 200)));
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)));
     await tester.pumpAndSettle();
 
     expect(find.text('保存'), findsNothing, reason: '缓存已是最终结果');
@@ -453,8 +464,7 @@ void main() {
     });
     final after = await tester.runAsync(
         () async => direct.index.songByRef('local:info', '/music/a.flac'));
-    expect(after!.title, '扫描标题',
-        reason: '没改字段就不该标成用户已编辑，扫描仍应能覆盖标题');
+    expect(after!.title, '扫描标题', reason: '没改字段就不该标成用户已编辑，扫描仍应能覆盖标题');
 
     await tester.pumpWidget(const SizedBox());
     try {
@@ -466,8 +476,8 @@ void main() {
     late final DirectSourceManager direct;
     await tester.runAsync(() async {
       direct = await _openDirect();
-      await direct.index.setLyrics(
-          'local:info', '/music/a.flac', '[00:01.00]Hello\n');
+      await direct.index
+          .setLyrics('local:info', '/music/a.flac', '[00:01.00]Hello\n');
       await direct.index.setTokens(
           'local:info', '/music/a.flac', '[00:01.00]<00:01.00>He<00:01.30>llo');
     });
@@ -540,9 +550,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(direct.index.romajiOf('local:info', '/music/a.flac'),
-        contains('hello-romaji'), reason: '罗马音编辑应落库');
-    expect(direct.index.lyricsOf('local:info', '/music/a.flac'),
-        contains('Hello'), reason: '正文不应被罗马音页的编辑影响');
+        contains('hello-romaji'),
+        reason: '罗马音编辑应落库');
+    expect(
+        direct.index.lyricsOf('local:info', '/music/a.flac'), contains('Hello'),
+        reason: '正文不应被罗马音页的编辑影响');
   });
 
   testWidgets('歌词子窗：整体平移时间轴不清空逐字', (tester) async {
@@ -617,8 +629,7 @@ void main() {
     final tokens = direct.index.tokensOf('local:info', '/music/a.flac') ?? '';
     expect(tokens, contains('[00:00.50]<00:00.50>He<00:00.80>llo'),
         reason: '第 1 行逐字同样提前');
-    expect(tokens, contains('[00:05.00]<00:05.00>Wo'),
-        reason: '第 2 行逐字不动');
+    expect(tokens, contains('[00:05.00]<00:05.00>Wo'), reason: '第 2 行逐字不动');
   });
 
   testWidgets('歌词子窗：库里新增逐字后重新打开可见（对应在线获取回填）', (tester) async {
@@ -642,18 +653,253 @@ void main() {
     // 模拟「在线获取」写入逐字后返回：关掉子窗、写库、再打开。
     await tester.pumpWidget(const SizedBox());
     await tester.runAsync(() async {
-      await direct.index.setTokens('local:info', '/music/a.flac',
-          '[00:01.00]<00:01.00>He<00:01.30>llo');
+      await direct.index.setTokens(
+          'local:info', '/music/a.flac', '[00:01.00]<00:01.00>He<00:01.30>llo');
     });
 
     await _openDialog(tester, direct, _song());
     await tester.tap(find.textContaining('点击查看/编辑'));
     await tester.pumpAndSettle();
 
-    expect(find.text('逐字歌词'), findsOneWidget,
-        reason: '库里有了逐字，重新打开应看到页签');
+    expect(find.text('逐字歌词'), findsOneWidget, reason: '库里有了逐字，重新打开应看到页签');
     await tester.tap(find.text('逐字歌词'));
     await tester.pumpAndSettle();
     expect(find.textContaining('<00:01.00>He'), findsOneWidget);
+  });
+
+  testWidgets('宽屏左右分栏：左栏封面与歌词直接编辑，右栏元数据；窄屏保持单列', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]第一行\n[00:02.00]第二行\n');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+
+    expect(find.widgetWithText(OutlinedButton, '选择歌词'), findsOneWidget,
+        reason: '选择歌词沿用歌词编辑窗的描边按钮样式');
+    expect(
+        find.byWidgetPredicate(
+            (w) => w is AppIcon && w.icon == AppIconData.folderOpen),
+        findsWidgets,
+        reason: '选择歌词沿用文件夹图标');
+    expect(find.text('在线获取'), findsOneWidget, reason: '复用原动作行按钮');
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+    expect(editor, findsOneWidget, reason: '宽屏左栏直接显示歌词编辑框');
+    final field = tester.widget<TextField>(editor);
+    expect(field.controller!.text, contains('第一行'));
+    expect(field.style?.fontSize, 15.5, reason: '歌词字号放大到 15.5');
+    expect(find.textContaining('点击查看/编辑'), findsNothing,
+        reason: '宽屏不再用旧的可点击歌词行');
+
+    expect(find.text('基本信息'), findsOneWidget);
+    expect(find.text('音频信息'), findsOneWidget);
+    expect(find.text('播放统计'), findsOneWidget);
+    expect(find.text('来源'), findsOneWidget);
+    expect(find.text('FLAC'), findsOneWidget);
+
+    // 分栏：歌词编辑框在左，基本信息在右。
+    final editorLeft = tester.getTopLeft(editor).dx;
+    final basicLeft = tester.getTopLeft(find.text('基本信息')).dx;
+    expect(basicLeft, greaterThan(editorLeft));
+    expect(tester.takeException(), isNull);
+
+    // 窄屏（1000×900）仍是原单列：没有歌词编辑框，歌词行点击开子窗。
+    tester.view.physicalSize = const Size(1000, 900);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(_host(direct, _song()));
+    await tester.pumpAndSettle();
+    expect(find.text('选择歌词'), findsNothing);
+    expect(find.byKey(const ValueKey('song-info-lyrics-editor')), findsNothing);
+    expect(find.textContaining('点击查看/编辑'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏歌词直改：进未保存态，保存落库并只保留仍匹配的逐字', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      direct.settings.onlineMetaSaveMode = OnlineMetaSaveMode.appCache;
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]Hello\n[00:05.00]World\n');
+      await direct.index.setTokens('local:info', '/music/a.flac',
+          '[00:01.00]<00:01.00>He<00:01.30>llo\n[00:05.00]<00:05.00>Wo<00:05.30>rld');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+    expect(find.text('歌曲信息 •未保存'), findsNothing, reason: '未改动不应出现未保存标题');
+    expect(find.text('关闭'), findsOneWidget);
+
+    await tester.enterText(editor, '[00:01.00]Hello\n[00:05.00]Changed\n');
+    await tester.pumpAndSettle();
+    expect(find.text('歌曲信息 •未保存'), findsOneWidget, reason: '手改歌词后进入未保存态');
+    expect(find.widgetWithText(FilledButton, '保存'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    // 保存要顺序写歌词与逐字两列（DB 写隔离），分两轮让真实异步完成。
+    for (var i = 0; i < 3; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SongInfoDialog), findsNothing, reason: '保存成功后关窗');
+    expect(direct.index.lyricsOf('local:info', '/music/a.flac'),
+        '[00:01.00]Hello\n[00:05.00]Changed\n');
+    final tokens = direct.index.tokensOf('local:info', '/music/a.flac') ?? '';
+    expect(tokens, contains('[00:01.00]<00:01.00>He'), reason: '行文本未变的逐字保留');
+    expect(tokens, isNot(contains('rld')), reason: '行文本已变的逐字丢弃，避免高亮错位');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏歌词草稿缩窄后：歌词行提示有未保存修改，不会绕过草稿开子窗，保存仍落草稿', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      direct.settings.onlineMetaSaveMode = OnlineMetaSaveMode.appCache;
+      await direct.index
+          .setLyrics('local:info', '/music/a.flac', '[00:01.00]原词\n');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+    await tester.enterText(editor, '[00:02.00]草稿\n');
+    await tester.pumpAndSettle();
+
+    // 未保存就缩窄成单列：草稿仍在内存，歌词行必须提示未保存修改。
+    tester.view.physicalSize = const Size(1000, 900);
+    await tester.pumpAndSettle();
+    expect(find.text('选择歌词'), findsNothing);
+    expect(find.text('歌曲信息 •未保存'), findsOneWidget);
+    final draftRow = find.textContaining('有未保存修改');
+    expect(draftRow, findsOneWidget);
+
+    // 点歌词行不能打开读库基线的子窗（否则会与草稿打架）。
+    await tester.ensureVisible(draftRow);
+    await tester.pumpAndSettle();
+    await tester.tap(draftRow);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(LyricsEditWindow), findsNothing);
+    await tester.pump(const Duration(seconds: 5)); // 等 toast 退场
+    await tester.pumpAndSettle();
+
+    // 直接点保存：仍按内存草稿落库，不丢宽屏里的修改。
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    for (var i = 0; i < 3; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(find.byType(SongInfoDialog), findsNothing);
+    expect(
+        direct.index.lyricsOf('local:info', '/music/a.flac'), '[00:02.00]草稿\n');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏「选择歌词」载入本地 .lrc 到编辑框而不是打开在线窗；取消保留当前内容；在线获取仍走原窗',
+      (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    String? picked = '[00:10.00]文件歌词\n';
+    await _openDialog(tester, direct, _song(),
+        pickLyricsFile: () async => picked);
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+    await tester.enterText(editor, '本地未保存草稿\n');
+    await tester.pumpAndSettle();
+
+    // 选择歌词＝选本地 .lrc 并载入编辑框，绝不打开在线获取窗。
+    await tester.tap(find.text('选择歌词'));
+    await tester.pumpAndSettle();
+    expect(find.byType(OnlineMetaDialog), findsNothing);
+    expect(
+        tester.widget<TextField>(editor).controller!.text, '[00:10.00]文件歌词\n');
+    expect(find.text('歌曲信息 •未保存'), findsOneWidget);
+
+    // 再次打开选择器但取消：当前编辑内容原样保留。
+    picked = null;
+    await tester.tap(find.text('选择歌词'));
+    await tester.pumpAndSettle();
+    expect(
+        tester.widget<TextField>(editor).controller!.text, '[00:10.00]文件歌词\n');
+
+    // 原「在线获取」按钮仍走原在线窗（默认歌词页），不改原入口语义。
+    await tester.ensureVisible(find.text('在线获取'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('在线获取'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(OnlineMetaDialog), findsOneWidget);
+    expect(
+        tester
+            .widget<OnlineMetaDialog>(find.byType(OnlineMetaDialog))
+            .initialTab,
+        0,
+        reason: '复用原在线获取窗，仍默认歌词页');
+    Navigator.of(tester.element(find.byType(OnlineMetaDialog))).pop();
+    await tester.pumpAndSettle();
+    expect(
+        tester.widget<TextField>(editor).controller!.text, '[00:10.00]文件歌词\n',
+        reason: '在线窗未保存歌词，返回后保留当前编辑内容');
+    // 测试环境的 HTTP 会立即失败，清掉流量统计采样定时器再结束用例。
+    await tester.pump(const Duration(seconds: 3));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏常见尺寸不溢出：分栏与底部动作条始终可见', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+    });
+    addTearDown(direct.dispose);
+    addTearDown(tester.view.reset);
+
+    for (final size in const [
+      Size(1180, 700),
+      Size(1280, 720),
+      Size(1366, 768),
+      Size(1600, 1000),
+      Size(1920, 1080),
+    ]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      await tester.pumpWidget(_host(direct, _song()));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: '$size 不应溢出');
+      expect(find.text('选择歌词'), findsOneWidget, reason: '$size 应走左右分栏');
+      final close = find.widgetWithText(TextButton, '关闭');
+      expect(close, findsOneWidget);
+      expect(tester.getBottomLeft(close).dy, lessThanOrEqualTo(size.height),
+          reason: '$size 底部动作条应在视口内');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
   });
 }
