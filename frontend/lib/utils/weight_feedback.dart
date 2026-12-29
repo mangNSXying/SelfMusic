@@ -45,6 +45,8 @@ class WeightFeedbackResult {
 /// 各阶的增益/负增益/上限力度，不移动阈值。
 abstract final class WeightFeedback {
   /// 样本闸门：开播次数不足视为中性（避免 1/1 就触发）。
+  /// 跳过 / 完播要求达到该门槛；点播不设硬闸门，而是按 `startCount / minStarts`
+  /// 折算增益（见 [evaluate]），达到该值后全额生效。
   static const int minStarts = 5;
 
   /// 完播增益与点播增益相乘后的总上限。
@@ -90,13 +92,11 @@ abstract final class WeightFeedback {
     return matched;
   }
 
-  static int _matchCompleteLadder(
-      double completeRate, double netCompleteRate) {
+  static int _matchCompleteLadder(double completeRate, double netCompleteRate) {
     var matched = -1;
     for (var i = 0; i < completeThresholds.length; i++) {
       final t = completeThresholds[i];
-      if (completeRate + 1e-9 >= t.$1 &&
-          netCompleteRate + 1e-9 >= t.$2) {
+      if (completeRate + 1e-9 >= t.$1 && netCompleteRate + 1e-9 >= t.$2) {
         matched = i;
       }
     }
@@ -110,12 +110,14 @@ abstract final class WeightFeedback {
     WeightFeedbackTier completeTier = WeightFeedbackTier.off,
     WeightFeedbackTier pointTier = WeightFeedbackTier.off,
   }) {
-    if (counters.startCount < minStarts) return WeightFeedbackResult.neutral;
+    final enoughSamples = counters.startCount >= minStarts;
 
     var skipGain = 1.0;
     double? skipCap;
     final skipRate = counters.skipRate;
-    if (skipTier != WeightFeedbackTier.off && skipRate != null) {
+    if (enoughSamples &&
+        skipTier != WeightFeedbackTier.off &&
+        skipRate != null) {
       final idx = _matchLadder(skipRate, skipThresholds);
       if (idx >= 0) {
         skipGain = skipGains[skipTier]![idx];
@@ -126,22 +128,29 @@ abstract final class WeightFeedback {
     var completeGain = 1.0;
     final completeRate = counters.completeRate;
     final netCompleteRate = counters.netCompleteRate;
-    if (completeTier != WeightFeedbackTier.off &&
+    if (enoughSamples &&
+        completeTier != WeightFeedbackTier.off &&
         completeRate != null &&
         netCompleteRate != null) {
       final idx = _matchCompleteLadder(completeRate, netCompleteRate);
       if (idx >= 0) completeGain = completeGains[completeTier]![idx];
     }
 
+    // 点播规则不设硬闸门：开播 ≥1 次即可参与，增益按 startCount / minStarts
+    // 线性折算（1 次仅吃到一小部分，达到 minStarts 后全额生效），避免 1/1 满额。
     var pointGain = 1.0;
     final pointRate = counters.pointRate;
     if (pointTier != WeightFeedbackTier.off && pointRate != null) {
       final idx = _matchLadder(pointRate, pointThresholds);
-      if (idx >= 0) pointGain = pointGains[pointTier]![idx];
+      if (idx >= 0) {
+        final raw = pointGains[pointTier]![idx];
+        final confidence =
+            math.min(1.0, counters.startCount / minStarts.toDouble());
+        pointGain = 1.0 + (raw - 1.0) * confidence;
+      }
     }
 
-    final positiveGain =
-        math.min(maxPositiveGain, completeGain * pointGain);
+    final positiveGain = math.min(maxPositiveGain, completeGain * pointGain);
     return WeightFeedbackResult(
       positiveGain: positiveGain,
       skipGain: skipGain,

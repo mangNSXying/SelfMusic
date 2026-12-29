@@ -130,12 +130,11 @@ void main() {
       expect(both.positiveGain, closeTo(WeightFeedback.maxPositiveGain, 1e-9));
     });
 
-    test('样本不足 5 次不触发；关闭档不生效', () {
+    test('跳过/完播样本不足 5 次不触发；关闭档不生效', () {
       final small = WeightFeedback.evaluate(
-        _counters(start: 4, skip: 4, complete: 4, manual: 4),
+        _counters(start: 4, skip: 4, complete: 4),
         skipTier: WeightFeedbackTier.strong,
         completeTier: WeightFeedbackTier.strong,
-        pointTier: WeightFeedbackTier.strong,
       );
       expect(small.positiveGain, 1.0);
       expect(small.skipGain, 1.0);
@@ -150,6 +149,61 @@ void main() {
       expect(off.positiveGain, 1.0);
       expect(off.skipGain, 1.0);
       expect(off.skipCap, isNull);
+    });
+
+    test('点播绕过 5 次闸门：增益按 startCount/5 线性折算至满额', () {
+      double pointGainAt(int start,
+          {int? manual, WeightFeedbackTier tier = WeightFeedbackTier.normal}) {
+        final r = WeightFeedback.evaluate(
+          _counters(start: start, manual: manual ?? start),
+          pointTier: tier,
+        );
+        return r.positiveGain;
+      }
+
+      // 1 次开播、点播率 100% → 正常档第三阶 1.30 折算 1/5：1 + 0.30 × 0.2
+      expect(pointGainAt(1), closeTo(1.06, 1e-9));
+      expect(pointGainAt(2), closeTo(1.12, 1e-9));
+      expect(pointGainAt(3), closeTo(1.18, 1e-9));
+      expect(pointGainAt(4), closeTo(1.24, 1e-9));
+      expect(pointGainAt(5), closeTo(1.30, 1e-9));
+      expect(pointGainAt(100), closeTo(1.30, 1e-9));
+
+      // 强档首播 100% 点播：1 + 0.40 × 0.2
+      expect(
+          pointGainAt(1, tier: WeightFeedbackTier.strong), closeTo(1.08, 1e-9));
+
+      // 小样本同样按阈值阶梯取阶：3 次开播、1 次点播 = 33.3% → 第一阶 1.10，
+      // 再按 3/5 折算：1 + 0.10 × 0.6
+      expect(pointGainAt(3, manual: 1), closeTo(1.06, 1e-9));
+      // 1 次开播 0 次点播 → 点播率 0% 不命中
+      expect(pointGainAt(1, manual: 0), 1.0);
+      // 无开播 → pointRate 为 null 不触发
+      expect(
+        WeightFeedback.evaluate(
+          _counters(start: 0, manual: 0),
+          pointTier: WeightFeedbackTier.strong,
+        ).positiveGain,
+        1.0,
+      );
+    });
+
+    test('小样本点播与完播叠乘仍受 1.40 总上限约束', () {
+      // 正常档：完播需 5 次闸门；小样本下完播不触发，仅点播折算值
+      final small = WeightFeedback.evaluate(
+        _counters(start: 4, skip: 0, complete: 4, manual: 4),
+        completeTier: WeightFeedbackTier.strong,
+        pointTier: WeightFeedbackTier.normal,
+      );
+      expect(small.positiveGain, closeTo(1.24, 1e-9));
+
+      // 满样本叠乘封顶
+      final full = WeightFeedback.evaluate(
+        _counters(start: 10, skip: 0, complete: 10, manual: 10),
+        completeTier: WeightFeedbackTier.strong,
+        pointTier: WeightFeedbackTier.strong,
+      );
+      expect(full.positiveGain, closeTo(WeightFeedback.maxPositiveGain, 1e-9));
     });
 
     test('收藏豁免跳过（withoutSkip 保留正增益）', () {
