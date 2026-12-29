@@ -1021,9 +1021,9 @@ flowchart TD
 
     subgraph LOAD["装载与路由选择（_play → _playDirect → _loadRouteCandidatesOnce）"]
         L1["_loadTrack\n_resetTransientLoadState /\n_applyLoadContinuityState"]
-        L2["_playDirectTracked\n多线路候选 + loadBackoff 重试"]
+        L2["_playDirectTracked / _playDirect\n多线路候选 + _decideLineFailureAction\nloadBackoff 重试"]
         L3["_buildPlaybackRouteCandidates 路由优先级\n用户缓存 → 转码变体缓存 → 转码流 →\n预载缓存 → 直连 URL → MediaProxy/字节流"]
-        L4["_applyPlaybackRoute / _loadTranscodeRoute\n转码 URL + 鉴权头 + seek\nskipTranscode: i > 0"]
+        L4["_executePlaybackRouteCandidate\n_applyPlaybackRoute / _setPlayerUrlWithGuard / _loadTranscodeRoute\n_resolveTranscodeRoute 统一构造\n转码 URL + 鉴权头 + seek · skipTranscode: i > 0"]
         L5["成功\n记录路由/网络指纹/转码偏移\n开播统计/断点/元数据/歌词"]
     end
 
