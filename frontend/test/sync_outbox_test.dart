@@ -95,11 +95,11 @@ void main() {
     // 直接查库：两条事件都必须是物理删除，不能留下 acked=2 的墓碑行。
     final db = sqlite3.open(dbPath);
     addTearDown(db.dispose);
-    final total = db
-        .select('SELECT COUNT(*) c FROM weight_outbox')
-        .first['c'] as int;
+    final total =
+        db.select('SELECT COUNT(*) c FROM weight_outbox').first['c'] as int;
     expect(total, 0, reason: '拒绝的行必须删掉，否则表只增不减');
-    final dead = db.select('SELECT COUNT(*) c FROM weight_outbox WHERE acked=2')
+    final dead = db
+        .select('SELECT COUNT(*) c FROM weight_outbox WHERE acked=2')
         .first['c'] as int;
     expect(dead, 0, reason: '不再写入任何死信墓碑');
   });
@@ -117,8 +117,13 @@ void main() {
     legacy.execute(
         "INSERT INTO weight_outbox(event_uuid, type, payload, occurred_at, "
         "acked, created_at) VALUES(?,?,?,?,2,?)",
-        ['old-tombstone', SyncEventTypes.songLiked, '{}', '2026-01-01T00:00',
-            '2026-01-01T00:00']);
+        [
+          'old-tombstone',
+          SyncEventTypes.songLiked,
+          '{}',
+          '2026-01-01T00:00',
+          '2026-01-01T00:00'
+        ]);
     legacy.dispose();
 
     final index = LocalIndex();
@@ -128,9 +133,8 @@ void main() {
 
     final db = sqlite3.open(dbPath);
     addTearDown(db.dispose);
-    final total = db
-        .select('SELECT COUNT(*) c FROM weight_outbox')
-        .first['c'] as int;
+    final total =
+        db.select('SELECT COUNT(*) c FROM weight_outbox').first['c'] as int;
     expect(total, 0, reason: '升级时清掉存量墓碑');
   });
 
@@ -179,7 +183,8 @@ void main() {
         sourceKey: 'webdav:NAS',
         songRef: 'local/z.mp3',
         title: '本地歌',
-        source: 'webdav');
+        source: 'webdav',
+        origin: 'local');
     await index.applyPlaylistSnapshot(
       uuid: 'puuid-1',
       name: '远端歌单改名',
@@ -206,8 +211,7 @@ void main() {
     // 2 服务端行 + 1 本地直连行
     expect(items.length, 3);
     expect(items.where((e) => e.sourceKey != 'server').length, 1);
-    expect(
-        index.listPlaylists().firstWhere((p) => p.id == pid).name, '远端歌单改名');
+    expect(index.listPlaylists().firstWhere((p) => p.id == pid).name, '远端歌单改名');
 
     // 墓碑：本地硬删
     await index.applyPlaylistSnapshot(
@@ -494,7 +498,8 @@ void main() {
     index.close();
   });
 
-  test('AppSettings 同步三键：默认值、持久化、白名单', () async {    final index = await _openIndex();
+  test('AppSettings 同步三键：默认值、持久化、白名单', () async {
+    final index = await _openIndex();
     final s = AppSettings(index);
     expect(s.syncCursor, 0);
     expect(s.syncEnabled, isTrue);
@@ -591,7 +596,8 @@ void main() {
     index.close();
   });
 
-  test('pull 歌曲快照：按源协议回写直连行 play_meta', () async {    final index = await _openIndex();
+  test('pull 歌曲快照：按源协议回写直连行 play_meta', () async {
+    final index = await _openIndex();
     await index.upsertSongs([
       DirectSongRow(
           sourceKey: 'webdav:NAS',
@@ -711,8 +717,8 @@ void main() {
     final weight = SongWeightStore(index, serverAvailable: () => true);
     expect(await weight.backfill(), 1);
     final pending = await index.pendingOutbox();
-    final baseline = pending
-        .firstWhere((e) => e.type == SyncEventTypes.songProgress);
+    final baseline =
+        pending.firstWhere((e) => e.type == SyncEventTypes.songProgress);
     expect(baseline.payload['baseline'], true);
     final baselineHist = baseline.payload['progress_hist'] as List;
     expect(baselineHist.length, 101);
@@ -754,6 +760,221 @@ void main() {
         index.playMetaOf('server', '/music/snap.mp3').progressHist);
     expect(merged.total, 4);
 
+    index.close();
+  });
+  test('远端删歌真正生效；本地独占项保留；旧 revision 快照不回退', () async {
+    final index = await _openIndex();
+    await index.upsertSource('webdav:NAS', 'webdav', 'NAS', '{}');
+    final sid = await index.ensureSourceUuid('webdav:NAS');
+    await index.applyPlaylistSnapshot(
+      uuid: 'p-del',
+      name: 'p',
+      deleted: false,
+      syncVer: 1,
+      items: [
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'a.mp3',
+            title: 'A',
+            sortOrder: 1),
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'b.mp3',
+            title: 'B',
+            sortOrder: 2),
+      ],
+    );
+    final pid = index.playlistIdOfUuid('p-del')!;
+    // 本地独占项（如本地源歌曲）不参与同步域。
+    await index.addPlaylistItem(pid,
+        sourceKey: 'webdav:NAS',
+        songRef: 'local.mp3',
+        title: 'L',
+        source: 'webdav',
+        origin: 'local');
+
+    // 服务端新版本：b 被删。
+    await index.applyPlaylistSnapshot(
+      uuid: 'p-del',
+      name: 'p',
+      deleted: false,
+      syncVer: 2,
+      items: [
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'a.mp3',
+            title: 'A',
+            sortOrder: 1),
+      ],
+    );
+    var refs = index.playlistItems(pid).map((e) => e.songRef).toList();
+    expect(refs, containsAll(['a.mp3', 'local.mp3']));
+    expect(refs, isNot(contains('b.mp3')), reason: '远端移除的已同步条目必须删除');
+
+    // 旧 revision（还带 b）不能把已删歌复活。
+    await index.applyPlaylistSnapshot(
+      uuid: 'p-del',
+      name: 'p',
+      deleted: false,
+      syncVer: 1,
+      items: [
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'a.mp3',
+            title: 'A',
+            sortOrder: 1),
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'b.mp3',
+            title: 'B',
+            sortOrder: 2),
+      ],
+    );
+    refs = index.playlistItems(pid).map((e) => e.songRef).toList();
+    expect(refs, isNot(contains('b.mp3')));
+    index.close();
+  });
+
+  test('pull 快照叠加本地 pending 增删移，不整单覆盖也不丢失远端删除', () async {
+    final index = await _openIndex();
+    await index.upsertSource('webdav:NAS', 'webdav', 'NAS', '{}');
+    final sid = await index.ensureSourceUuid('webdav:NAS');
+    await index.applyPlaylistSnapshot(
+      uuid: 'p-merge',
+      name: 'p',
+      deleted: false,
+      syncVer: 1,
+      items: [
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'a.mp3',
+            title: 'A',
+            sortOrder: 1),
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'b.mp3',
+            title: 'B',
+            sortOrder: 2),
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'c.mp3',
+            title: 'C',
+            sortOrder: 3),
+      ],
+    );
+    final pid = index.playlistIdOfUuid('p-merge')!;
+    // pending remove b，pending add d（已乐观落库），pending move c before a。
+    await index.removePlaylistItem(pid, 'webdav:NAS', 'b.mp3');
+    await index.addPlaylistItem(pid,
+        sourceKey: 'webdav:NAS',
+        songRef: 'd.mp3',
+        title: 'D',
+        source: 'webdav');
+    await index.enqueueOutbox(SyncEventTypes.playlistItemRemove, {
+      'playlist_uuid': 'p-merge',
+      'source_id': sid,
+      'source': 'webdav',
+      'source_ref': 'b.mp3',
+    });
+    await index.enqueueOutbox(SyncEventTypes.playlistItemAdd, {
+      'playlist_uuid': 'p-merge',
+      'source_id': sid,
+      'source': 'webdav',
+      'source_ref': 'd.mp3',
+      'title': 'D',
+    });
+    await index.enqueueOutbox(SyncEventTypes.playlistItemMove, {
+      'playlist_uuid': 'p-merge',
+      'source_id': sid,
+      'source': 'webdav',
+      'source_ref': 'c.mp3',
+      'anchor_side': 'before',
+      'anchor_source_id': sid,
+      'anchor_source': 'webdav',
+      'anchor_source_ref': 'a.mp3',
+    });
+
+    // 同时服务端新版本删除了 a（本地 pending 未涉及 a）。
+    await index.applyPlaylistSnapshot(
+      uuid: 'p-merge',
+      name: 'p',
+      deleted: false,
+      syncVer: 2,
+      items: [
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'b.mp3',
+            title: 'B',
+            sortOrder: 1),
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'c.mp3',
+            title: 'C',
+            sortOrder: 2),
+      ],
+    );
+    final refs = index.playlistItems(pid).map((e) => e.songRef).toList();
+    expect(refs, isNot(contains('a.mp3')), reason: '服务端删除 a 仍生效');
+    expect(refs, isNot(contains('b.mp3')), reason: '本地 pending 删除 b 保持');
+    expect(refs, contains('c.mp3'));
+    expect(refs, contains('d.mp3'), reason: '本地 pending 新增 d 保持');
+    // c 原本在 pending move 中移动到 a 前；a 已被远端删除，锚点不存在时退回稳定顺序，
+    // 但不能丢 c/d 或复活被删项。
+    expect(refs.length, 2);
+    index.close();
+  });
+  test('pull 快照按语义锚点重放本地 pending move，顺序与服务端变更合并', () async {
+    final index = await _openIndex();
+    await index.upsertSource('webdav:NAS', 'webdav', 'NAS', '{}');
+    final sid = await index.ensureSourceUuid('webdav:NAS');
+    List<SyncedItem> snap3() => [
+          SyncedItem(
+              sourceId: sid,
+              source: 'webdav',
+              songRef: 'a.mp3',
+              title: 'A',
+              sortOrder: 1),
+          SyncedItem(
+              sourceId: sid,
+              source: 'webdav',
+              songRef: 'b.mp3',
+              title: 'B',
+              sortOrder: 2),
+          SyncedItem(
+              sourceId: sid,
+              source: 'webdav',
+              songRef: 'c.mp3',
+              title: 'C',
+              sortOrder: 3),
+        ];
+    await index.applyPlaylistSnapshot(
+        uuid: 'p-move', name: 'p', deleted: false, syncVer: 1, items: snap3());
+    final pid = index.playlistIdOfUuid('p-move')!;
+    await index.enqueueOutbox(SyncEventTypes.playlistItemMove, {
+      'playlist_uuid': 'p-move',
+      'source_id': sid,
+      'source': 'webdav',
+      'source_ref': 'c.mp3',
+      'anchor_side': 'before',
+      'anchor_source_id': sid,
+      'anchor_source': 'webdav',
+      'anchor_source_ref': 'a.mp3',
+    });
+    // 服务端也前进到 rev 2（内容仍 a,b,c）；落库应保留 pending move 到 c,a,b。
+    await index.applyPlaylistSnapshot(
+        uuid: 'p-move', name: 'p', deleted: false, syncVer: 2, items: snap3());
+    expect(index.playlistItems(pid).map((e) => e.songRef).toList(),
+        ['c.mp3', 'a.mp3', 'b.mp3']);
     index.close();
   });
 }

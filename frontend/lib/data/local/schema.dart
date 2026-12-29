@@ -94,7 +94,8 @@ void applySchema(Database db) {
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       name        TEXT NOT NULL,
       description TEXT,
-      created_at  TEXT NOT NULL
+      created_at  TEXT NOT NULL,
+      synced_ver  INTEGER NOT NULL DEFAULT 0
     );
   ''');
   db.execute('''
@@ -109,6 +110,7 @@ void applySchema(Database db) {
       cover_path  TEXT,
       sort_order  INTEGER NOT NULL DEFAULT 0,
       added_at    TEXT NOT NULL,
+      origin      TEXT NOT NULL DEFAULT 'synced',
       UNIQUE (playlist_id, source_key, song_ref)
     );
   ''');
@@ -436,6 +438,11 @@ void applySchema(Database db) {
     db.execute(
         'ALTER TABLE playlists ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
   }
+  // 已应用的服务端歌单 revision（pull 只接受更高版本，避免旧快照回退）。
+  if (!playlistCols.contains('synced_ver')) {
+    db.execute(
+        'ALTER TABLE playlists ADD COLUMN synced_ver INTEGER NOT NULL DEFAULT 0');
+  }
   // 条目归属源（local/smb/webdav）：同步条目事件解析服务端 song_id 用。
   // 既有行留空（NULL），仅新写入行携带。
   final itemCols = db
@@ -444,6 +451,14 @@ void applySchema(Database db) {
       .toSet();
   if (!itemCols.contains('source')) {
     db.execute('ALTER TABLE playlist_items ADD COLUMN source TEXT');
+  }
+  // 条目同步归属：local=仅本机（本地源/未配对补录），synced=服务端同步域。
+  // 远端快照只能删除 synced 且不在快照中的条目，绝不能误删 local。
+  if (!itemCols.contains('origin')) {
+    db.execute(
+        "ALTER TABLE playlist_items ADD COLUMN origin TEXT NOT NULL DEFAULT 'synced'");
+    db.execute("UPDATE playlist_items SET origin='local' "
+        "WHERE source_key='local' OR source_key LIKE 'local:%'");
   }
   // play_meta 为既有 DB 时可能缺 song_json 快照列。
   final metaCols = db

@@ -1072,8 +1072,7 @@ class LocalIndex {
   /// 非默认权重行（补推用）：streak 非零 / factor 非 1.0 / 锁定 / 收藏 / 有进度样本。
   /// 默认态服务端本就是初值，无需补推。
   List<PlayMetaRow> listDirtyPlayMeta() {
-    final rs = _db!.select(
-        'SELECT $kPlayMetaColumns FROM play_meta '
+    final rs = _db!.select('SELECT $kPlayMetaColumns FROM play_meta '
         'WHERE like_streak<>0 OR dislike_streak<>0 OR factor<>1.0 '
         'OR frozen<>0 OR is_favorite<>0 OR play_sec<>0 OR progress_hist IS NOT NULL '
         'OR start_count<>0 OR skip_count<>0 OR complete_count<>0 '
@@ -1721,7 +1720,7 @@ class LocalIndex {
             int playSec,
             PlayCounters counters,
           })>> playWeightStateRowsOfAsync(
-          String sourceKey, Iterable<String> refs) async {
+      String sourceKey, Iterable<String> refs) async {
     final list = refs.toSet().toList();
     final path = _dbPath;
     if (list.isEmpty) return const {};
@@ -1779,8 +1778,7 @@ class LocalIndex {
       return playCountersOf(sourceKey, list);
     }
     try {
-      return await IndexReadWorker.instance
-          .playCounters(path, sourceKey, list);
+      return await IndexReadWorker.instance.playCounters(path, sourceKey, list);
     } catch (_) {
       return playCountersOf(sourceKey, list);
     }
@@ -1899,7 +1897,8 @@ class LocalIndex {
       String? artist,
       String? album,
       String? coverPath,
-      String? source}) {
+      String? source,
+      String? origin}) {
     return _writer!.op<void>('addPlaylistItem', {
       'playlistId': playlistId,
       'sourceKey': sourceKey,
@@ -1909,6 +1908,7 @@ class LocalIndex {
       'album': album,
       'coverPath': coverPath,
       'source': source,
+      'origin': origin,
     });
   }
 
@@ -1922,6 +1922,18 @@ class LocalIndex {
       'rows': rows,
     });
     return [for (final v in res) v as int?];
+  }
+
+  /// 补录（backfill）入队成功后把这些条目纳入同步域，后续远端删除才能生效。
+  Future<void> markPlaylistItemsSynced(
+      int playlistId, List<({String sourceKey, String songRef})> rows) {
+    if (rows.isEmpty) return Future.value();
+    return _writer!.op<void>('markPlaylistItemsSynced', {
+      'playlistId': playlistId,
+      'rows': [
+        for (final r in rows) {'sourceKey': r.sourceKey, 'songRef': r.songRef}
+      ],
+    });
   }
 
   Future<void> removePlaylistItem(
@@ -2181,12 +2193,14 @@ class LocalIndex {
     String? description,
     required bool deleted,
     required List<SyncedItem> items,
+    int? syncVer,
   }) {
     return _writer!.op<void>('applyPlaylistSnapshot', {
       'uuid': uuid,
       'name': name,
       'description': description,
       'deleted': deleted,
+      if (syncVer != null) 'syncVersion': syncVer,
       'items': [
         for (final it in items)
           {
@@ -2369,14 +2383,20 @@ class LocalIndex {
 
   /// 单曲流量 Top N（时间/链路过滤后按 song_key 聚合，SQL 排序限额）。
   Future<List<TrafficSongTotal>> trafficTopSongsInBackground(
-      {String? fromDay, String? throughDay, String? direction, int limit = 10}) {
+      {String? fromDay,
+      String? throughDay,
+      String? direction,
+      int limit = 10}) {
     final path = _dbPath;
     if (path == null) return Future.value(const <TrafficSongTotal>[]);
     return runOffThread(() {
       final db = openIsolateDatabase(path);
       try {
         return trafficTopSongsOf(db,
-            fromDay: fromDay, throughDay: throughDay, direction: direction, limit: limit);
+            fromDay: fromDay,
+            throughDay: throughDay,
+            direction: direction,
+            limit: limit);
       } finally {
         db.dispose();
       }
@@ -2402,16 +2422,19 @@ class LocalIndex {
   }
 
   /// 只返回行为节点，字节始终从明细按 actionId/rootId 聚合。
-  List<Map<String, Object?>> trafficActions(String rootId) => _db!.select(
-      'SELECT * FROM traffic_action WHERE root_id=? ORDER BY started_at, rowid',
-      [rootId]).map((row) => Map<String, Object?>.from(row)).toList();
+  List<Map<String, Object?>> trafficActions(String rootId) => _db!
+      .select(
+          'SELECT * FROM traffic_action WHERE root_id=? ORDER BY started_at, rowid',
+          [rootId])
+      .map((row) => Map<String, Object?>.from(row))
+      .toList();
 
   Future<void> trafficTrimBefore(String cutoffDay, {String? detailCutoff}) =>
-      _writer!.op<void>('trafficTrim', {'cutoff': cutoffDay, 'detail': detailCutoff});
+      _writer!.op<void>(
+          'trafficTrim', {'cutoff': cutoffDay, 'detail': detailCutoff});
 
   /// 清空全部流量记录（页面「清空」入口）。
-  Future<void> trafficClear() =>
-      _writer!.op<void>('trafficTrim', {});
+  Future<void> trafficClear() => _writer!.op<void>('trafficTrim', {});
 
   /// 一级分类汇总（总览卡用；轻量聚合查询）。
   List<TrafficCategoryTotal> trafficCategoryTotals({String? fromDay}) =>
@@ -2596,9 +2619,9 @@ class LocalIndex {
   /// 已落镜像且确有历史内容的歌单版本（条件快照 known 参数用）。
   /// 只报告 `deep_list_json` 非空的行：服务端据此省略 deep_list 才不会丢数据。
   Map<String, int> mirrorHistoryRevs() {
-    final rs = _db!.select(
-        'SELECT playlist_uuid, history_rev FROM breakpoint_mirror '
-        'WHERE deep_list_json IS NOT NULL AND history_rev > 0');
+    final rs =
+        _db!.select('SELECT playlist_uuid, history_rev FROM breakpoint_mirror '
+            'WHERE deep_list_json IS NOT NULL AND history_rev > 0');
     return {
       for (final r in rs)
         r['playlist_uuid'] as String: r['history_rev'] as int? ?? 0,
@@ -3159,8 +3182,7 @@ class LocalIndex {
         for (final s in songs) {
           (refsBySource[s.sourceKey] ??= <String>[]).add(s.sourceRef);
         }
-        final playStates = <
-            String,
+        final playStates = <String,
             Map<
                 String,
                 ({
@@ -4175,8 +4197,7 @@ List<PlayDetailRow> playDetailRowsOf(Database db) {
         startCount: (r['start_count'] as num?)?.toInt() ?? 0,
         skipCount: (r['skip_count'] as num?)?.toInt() ?? 0,
         completeCount: (r['complete_count'] as num?)?.toInt() ?? 0,
-        manualCompleteCount:
-            (r['manual_complete_count'] as num?)?.toInt() ?? 0,
+        manualCompleteCount: (r['manual_complete_count'] as num?)?.toInt() ?? 0,
         trafficBytes: traffic['${r['source_key']}\u0000${r['ref']}']?.$1 ?? 0,
         trafficEstimatedBytes:
             traffic['${r['source_key']}\u0000${r['ref']}']?.$2 ?? 0,
@@ -4253,7 +4274,10 @@ List<TrafficDailyRow> trafficDailyRowsOf(Database db,
     if (fromDay != null) 'day >= ?',
     if (throughDay != null) 'day <= ?',
   ];
-  final args = [if (fromDay != null) fromDay, if (throughDay != null) throughDay];
+  final args = [
+    if (fromDay != null) fromDay,
+    if (throughDay != null) throughDay
+  ];
   final where = clauses.isEmpty ? '' : "WHERE ${clauses.join(' AND ')}";
   final rs = db.select('''
     SELECT day, category, scene, direction, source_key,
@@ -4586,7 +4610,8 @@ class ArtistDirectory {
       remember(name, key);
       if (r['status'] == 'resolved') {
         for (final alias in sql_util.jsonMapList(r['names'])) {
-          if (alias['name'] case final String value) remember(value.trim(), key);
+          if (alias['name'] case final String value)
+            remember(value.trim(), key);
         }
       }
     }

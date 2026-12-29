@@ -15,16 +15,16 @@ const String kSongFromJoin = 'FROM idx_songs i '
 /// `playlist_items` 的完整列清单（`PlaylistItemRow` 映射用）。
 const String kPlaylistItemColumns =
     'id, playlist_id, source_key, song_ref, title, artist, album, '
-    'cover_path, sort_order, source';
+    'cover_path, sort_order, source, origin';
 
 /// `playlist_items` 插入列（三种写法共用）。
 const String kPlaylistItemInsertColumns =
     'playlist_id, source_key, song_ref, title, artist, album, cover_path, '
-    'sort_order, added_at, source';
+    'sort_order, added_at, source, origin';
 
 const String kPlaylistItemInsertSql =
     'INSERT INTO playlist_items($kPlaylistItemInsertColumns) '
-    'VALUES(?,?,?,?,?,?,?,?,?,?)';
+    'VALUES(?,?,?,?,?,?,?,?,?,?,?)';
 
 const String kPlaylistItemInsertIgnoreSql = '$kPlaylistItemInsertSql '
     'ON CONFLICT(playlist_id, source_key, song_ref) DO NOTHING';

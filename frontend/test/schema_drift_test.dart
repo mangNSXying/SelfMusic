@@ -67,9 +67,9 @@ void main() {
 
   test('INSERT 占位符数量与列数一致', () {
     expect(_splitColumns(kPlayMetaColumns).length, 14);
-    expect(kPlaylistItemInsertColumns.split(',').length, 10);
-    expect('?'.allMatches(kPlaylistItemInsertSql).length, 10);
-    expect('?'.allMatches(kPlaylistItemInsertIgnoreSql).length, 10);
+    expect(kPlaylistItemInsertColumns.split(',').length, 11);
+    expect('?'.allMatches(kPlaylistItemInsertSql).length, 11);
+    expect('?'.allMatches(kPlaylistItemInsertIgnoreSql).length, 11);
 
     final mirrorCols = _splitColumns(kBreakpointMirrorColumns);
     expect(mirrorCols.length, 18);

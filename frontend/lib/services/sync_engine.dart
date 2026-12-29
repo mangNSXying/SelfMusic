@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../data/local/app_settings.dart';
 import '../data/local/local_index.dart';
+import '../data/local/playlist_store.dart';
 import '../data/local/sync_entity_key.dart';
 import '../data/local/sync_event_types.dart';
 import '../data/local/syncable_settings.dart';
@@ -260,12 +261,13 @@ class SyncEngine {
       _sseGotReady = false;
       _sseOpenedAt = DateTime.now();
       _sseSub = parseSse(
-        TrafficContext.root('sse', trigger: TrafficTrigger.automatic,
-            purpose: TrafficPurpose.sync).run(() => countTrafficStream(
-          resp.data!.stream,
-          TrafficScene.sse,
-          sourceKey: 'server',
-        )),
+        TrafficContext.root('sse',
+                trigger: TrafficTrigger.automatic, purpose: TrafficPurpose.sync)
+            .run(() => countTrafficStream(
+                  resp.data!.stream,
+                  TrafficScene.sse,
+                  sourceKey: 'server',
+                )),
       ).listen(
         (event) => _onSseEvent(event, generation),
         onError: (Object e, StackTrace st) => _onSseError(generation, e),
@@ -591,8 +593,8 @@ class SyncEngine {
         perfLog('fastPath.skip', '未配对');
         return null;
       }
-      final snap =
-          await api.fetchLatestBreakpoint(historyRevs: index.mirrorHistoryRevs());
+      final snap = await api.fetchLatestBreakpoint(
+          historyRevs: index.mirrorHistoryRevs());
       if (snap == null) {
         perfLog('fastPath.skip', '${sw.elapsedMilliseconds}ms 服务端无断点/端点不可用');
         return null;
@@ -656,8 +658,9 @@ class SyncEngine {
       return inflight;
     }
     // 合并后的同步轮可能包含多个行为的 outbox，单独计量，避免归到某一首歌。
-    final f = TrafficContext.root('sync', purpose: TrafficPurpose.sync,
-        trigger: force ? TrafficTrigger.unknown : TrafficTrigger.automatic)
+    final f = TrafficContext.root('sync',
+            purpose: TrafficPurpose.sync,
+            trigger: force ? TrafficTrigger.unknown : TrafficTrigger.automatic)
         .run(() => _run(pullOnly: pullOnly, force: force, pushOnly: pushOnly));
     _inflight = f;
     return f.whenComplete(() {
@@ -965,6 +968,7 @@ class SyncEngine {
         ..remove('deep_added')
         ..remove('base_deep_list');
     }
+
     // 排查「旧数据覆盖服务端新数据」：先记录本批要推什么、时间戳是多少。
     final byType = <String, int>{};
     for (final e in sendRows) {
@@ -1265,7 +1269,8 @@ class SyncEngine {
       await _noteBreakpointProtocol(data);
       _notePushProtocol(data);
       final pullV2 = (data['breakpoint_protocol'] as num?)?.toInt() == 2;
-      final settingsProtocol = (data['settings_protocol'] as num?)?.toInt() ?? 0;
+      final settingsProtocol =
+          (data['settings_protocol'] as num?)?.toInt() ?? 0;
       final settingsRespFull =
           settingsProtocol < 2 || data['settings_full'] == true;
       if (settingsRespFull) settingsFullSeen = true;
@@ -1337,14 +1342,14 @@ class SyncEngine {
           if (uuid == null || uuid.isEmpty || !seenPlaylists.add(uuid)) {
             continue;
           }
-          if (guard.playlists.contains(uuid)) {
-            guardedPlaylists++;
-            continue;
-          }
+          // 不再因本机有 pending 而跳过整单快照（那会推进 cursor 后永久丢失远端变更）；
+          // 落库层会把未确认的本地条目操作重放到服务端状态上，并在合并时保留本地独占项。
           batch.add(m);
           _dirtyPlaylistUuids.add(uuid);
         }
         if (batch.isNotEmpty) {
+          // 等本地歌单「写库 + outbox 入队」整段完成，避免快照恰好插在两步之间。
+          await PlaylistMutationGate.waitIdle();
           await index.applyPlaylistSnapshots(batch);
           lastPulledPlaylists += batch.length;
           _playlistsDirty = true;
@@ -1524,6 +1529,7 @@ class SyncEngine {
       if (uuid == null || uuid.isEmpty) return;
       perfLog('push.correction',
           'playlist uuid=$uuid name=${s['name']} sync_ver=${s['sync_ver']} items=${(s['items'] as List?)?.length}');
+      await PlaylistMutationGate.waitIdle();
       await index.applyPlaylistSnapshots([s]);
       _playlistsDirty = true;
       _dirtyPlaylistUuids.add(uuid);

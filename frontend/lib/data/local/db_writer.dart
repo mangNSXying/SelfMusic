@@ -713,6 +713,9 @@ Object? _runOp(Database db, String name, Map<String, dynamic> a) {
       return null;
     case 'addPlaylistItems':
       return _opAddPlaylistItems(db, a);
+    case 'markPlaylistItemsSynced':
+      _opMarkPlaylistItemsSynced(db, a);
+      return null;
     case 'updateSongUserMeta':
       _opUpdateSongUserMeta(db, a);
       return null;
@@ -767,7 +770,10 @@ Object? _runOp(Database db, String name, Map<String, dynamic> a) {
       _opArtistMarkExpanded(db, a);
       return null;
     case 'trafficTrim':
-      _inTx(db, () => trimTraffic(db, a['cutoff'] as String?, a['detail'] as String?));
+      _inTx(
+          db,
+          () =>
+              trimTraffic(db, a['cutoff'] as String?, a['detail'] as String?));
       return null;
     case 'trafficUpsert':
       _opTrafficUpsert(db, (a['rows'] as List).cast<Map<String, dynamic>>());
@@ -811,7 +817,8 @@ void _opTrafficUpsert(Database db, List<Map<String, dynamic>> rows) {
   _inTx(db, () {
     writeTrafficFacts(db, rows);
     for (final r in rows) {
-      if (r['ops'] == 0 && r['exact_bytes'] == 0 && r['estimated_bytes'] == 0) continue;
+      if (r['ops'] == 0 && r['exact_bytes'] == 0 && r['estimated_bytes'] == 0)
+        continue;
       db.execute(
         'INSERT INTO traffic_daily('
         'day, category, scene, direction, source_key, song_key, '
@@ -964,8 +971,7 @@ void _opAddPlaySec(Database db, Map<String, dynamic> a) {
   if (sec <= 0) return;
   _migrateRef(db, sourceKey, songRef);
   final cur = _curMeta(db, sourceKey, songRef);
-  upsertPlayMetaRow(db, cur,
-      update: {PlayMetaField.playSec}, addPlaySec: sec);
+  upsertPlayMetaRow(db, cur, update: {PlayMetaField.playSec}, addPlaySec: sec);
 }
 
 void _opSetFavorite(Database db, Map<String, dynamic> a) {
@@ -1200,16 +1206,20 @@ void _opApplySongSnapshot(Database db, Map<String, dynamic> a) {
       'factor': factor,
       'frozen': frozen,
       'favorite': favorite,
-      'playSec': playSec == null ? null : (playSec > cur.playSec ? playSec : cur.playSec),
+      'playSec': playSec == null
+          ? null
+          : (playSec > cur.playSec ? playSec : cur.playSec),
       'progressHist': merged.toJsonOrNull(),
       'startCount': maxOf(startCount, cur.startCount),
       'skipCount': maxOf(skipCount, cur.skipCount),
       'completeCount': maxOf(completeCount, cur.completeCount),
-      'manualCompleteCount': maxOf(manualCompleteCount, cur.manualCompleteCount),
+      'manualCompleteCount':
+          maxOf(manualCompleteCount, cur.manualCompleteCount),
     });
   }
 
-  final byUuid = sourceId == null ? null : sql_util.sourceKeyOfUuid(db, sourceId);
+  final byUuid =
+      sourceId == null ? null : sql_util.sourceKeyOfUuid(db, sourceId);
   if (byUuid != null) {
     write(byUuid, songRef);
     return;
@@ -1242,9 +1252,7 @@ void _opApplySongSnapshotRaw(Database db, Map<String, dynamic> a) {
       final rows = db.select(
           'SELECT file_rev FROM idx_songs WHERE source_key=? AND ref=?',
           [key, ref]);
-      final cur = rows.isEmpty
-          ? 0
-          : (rows.first['file_rev'] as int? ?? 0);
+      final cur = rows.isEmpty ? 0 : (rows.first['file_rev'] as int? ?? 0);
       if (fileRev > cur) {
         db.execute(
             'UPDATE idx_songs SET file_rev=?, mtime=?, meta_read=0 '
@@ -1343,54 +1351,263 @@ void _opApplyPlaylistSnapshot(Database db, Map<String, dynamic> a) {
   final description = a['description'] as String?;
   final deleted = a['deleted'] as bool;
   final items = (a['items'] as List).cast<Map<String, dynamic>>();
+  final rawVer = a['syncVersion'] ?? a['sync_ver'];
+  final syncVer = rawVer is num ? rawVer.toInt() : null;
 
-  final existing =
-      db.select('SELECT id FROM playlists WHERE client_uuid=?', [uuid]);
+  final existing = db.select(
+      'SELECT id, synced_ver FROM playlists WHERE client_uuid=?', [uuid]);
   final id = existing.isEmpty ? null : existing.first['id'] as int;
+  final curVer =
+      existing.isEmpty ? 0 : (existing.first['synced_ver'] as int? ?? 0);
   if (deleted) {
-    if (id != null) _opDeletePlaylist(db, id);
+    if (id == null) return;
+    if (syncVer != null && syncVer <= curVer) return;
+    _opDeletePlaylist(db, id);
     return;
   }
+  if (id != null && syncVer != null && syncVer <= curVer) return;
+
+  // 本歌单尚未确认的本地操作：快照应用后按入队顺序重放，既不整单覆盖也不跳过。
+  final pendingDelete = <String>{};
+  final pendingMetaUpdates = <String>{};
+  final pendingItemOps = <Map<String, dynamic>>[];
+  final outRows =
+      db.select('SELECT type, payload FROM weight_outbox WHERE acked=0 '
+          "AND (type LIKE 'playlist.%') ORDER BY rowid");
+  for (final r in outRows) {
+    final type = r['type'] as String;
+    Map<String, dynamic> pl;
+    try {
+      pl = (jsonDecode(r['payload'] as String) as Map).cast<String, dynamic>();
+    } catch (_) {
+      continue;
+    }
+    final pu = type.startsWith('playlist.item_')
+        ? pl['playlist_uuid']
+        : pl['client_uuid'];
+    if (pu != uuid) continue;
+    if (type == 'playlist.delete') {
+      pendingDelete.add(uuid);
+    } else if (type == 'playlist.update') {
+      pendingMetaUpdates.add(uuid);
+    } else if (type.startsWith('playlist.item_')) {
+      pendingItemOps.add({'type': type, 'payload': pl});
+    }
+  }
+  // 本地已删除歌单但删除事件未上推：不让旧快照把它复活。
+  if (pendingDelete.isNotEmpty) return;
+
   final int pid;
   if (id == null) {
     db.execute(
-        'INSERT INTO playlists(name, description, created_at, client_uuid, deleted) '
-        'VALUES(?,?,?,?,0)',
-        [name, description, DateTime.now().toIso8601String(), uuid]);
+        'INSERT INTO playlists(name, description, created_at, client_uuid, deleted, synced_ver) '
+        'VALUES(?,?,?,?,0,?)',
+        [
+          name,
+          description,
+          DateTime.now().toIso8601String(),
+          uuid,
+          syncVer ?? 0
+        ]);
     pid = db.lastInsertRowId;
   } else {
-    db.execute('UPDATE playlists SET name=?, description=? WHERE id=?',
-        [name, description, id]);
+    if (pendingMetaUpdates.isEmpty) {
+      db.execute('UPDATE playlists SET name=?, description=? WHERE id=?',
+          [name, description, id]);
+    }
     pid = id;
   }
-  db.execute('DELETE FROM playlist_items WHERE playlist_id=? AND source_key=?',
-      [pid, 'server']);
 
-  final existingCovers = <String, String>{};
-  for (final r in db.select(
-      'SELECT source_key, song_ref, cover_path FROM playlist_items '
-      'WHERE playlist_id=? AND cover_path IS NOT NULL',
-      [pid])) {
-    existingCovers['${r['source_key']}|${r['song_ref']}'] =
-        r['cover_path'] as String;
+  String idOf(String key, String ref) => '$key\u0000$ref';
+  ({String key, String ref})? splitId(String v) {
+    final i = v.indexOf('\u0000');
+    if (i <= 0) return null;
+    return (key: v.substring(0, i), ref: v.substring(i + 1));
   }
-  for (final it in items) {
-    String key = 'server';
-    final resolved = it['sourceId'] == null
-        ? null
-        : sql_util.sourceKeyOfUuid(db, it['sourceId'] as String);
-    if (resolved != null) {
-      key = resolved;
-    } else if (it['source'] != null && (it['source'] as String).isNotEmpty) {
-      final kind = it['source'] as String;
-      final peers = db.select('SELECT key FROM sources WHERE kind=?', [kind]);
-      if (peers.length == 1) key = peers.first['key'] as String;
+
+  String resolveKey(Map<String, dynamic> it) {
+    final sid = it['sourceId'] ?? it['source_id'];
+    if (sid is String && sid.isNotEmpty) {
+      final resolved = sql_util.sourceKeyOfUuid(db, sid);
+      if (resolved != null) return resolved;
     }
+    final src = it['source'];
+    if (src is String && src.isNotEmpty) {
+      final peers = db.select('SELECT key FROM sources WHERE kind=?', [src]);
+      if (peers.length == 1) return peers.first['key'] as String;
+    }
+    return 'server';
+  }
+
+  // 现有条目（含本地独占项）及封面缓存。
+  final existingRows = <String, Map<String, dynamic>>{};
+  for (final r in db.select(
+      'SELECT id, source_key, song_ref, title, artist, album, cover_path, '
+      'sort_order, source, origin FROM playlist_items WHERE playlist_id=? '
+      'ORDER BY sort_order, id',
+      [pid])) {
+    final key = r['source_key'] as String;
+    final ref = r['song_ref'] as String;
+    existingRows[idOf(key, ref)] = r.cast<String, dynamic>();
+  }
+  final existingCovers = <String, String>{};
+  for (final e in existingRows.entries) {
+    final cover = e.value['cover_path'] as String?;
+    if (cover != null) existingCovers[e.key] = cover;
+  }
+
+  // 服务端权威条目集合（按服务端顺序）。
+  final meta = <String, Map<String, dynamic>>{};
+  final serverOrder = <String>[];
+  for (final it in items) {
+    final key = resolveKey(it);
     final songRef = it['songRef'] as String;
-    String? cover = existingCovers['$key|$songRef'];
+    final iid = idOf(key, songRef);
+    meta[iid] = {
+      'key': key,
+      'ref': songRef,
+      'title': it['title'],
+      'artist': it['artist'],
+      'album': it['album'],
+      'source': it['source'],
+      'origin': _playlistItemOrigin(key, 'synced'),
+    };
+    if (!serverOrder.contains(iid)) {
+      serverOrder.add(iid);
+    }
+  }
+
+  // 重放未确认的本地条目操作：先按服务端集合起步，再叠加本地增删移。
+  var order = List<String>.of(serverOrder);
+  var members = Set<String>.of(serverOrder);
+  var legacyMove = false;
+  for (final op in pendingItemOps) {
+    final type = op['type'] as String;
+    final pl = (op['payload'] as Map).cast<String, dynamic>();
+    final ref = pl['source_ref'];
+    if (ref is! String || ref.isEmpty) continue;
+    final key = resolveKey(pl);
+    final iid = idOf(key, ref);
+    if (type == 'playlist.item_remove') {
+      order.remove(iid);
+      members.remove(iid);
+      meta.remove(iid);
+      continue;
+    }
+    if (type == 'playlist.item_add') {
+      final old = existingRows[iid];
+      meta[iid] = {
+        'key': key,
+        'ref': ref,
+        'title': old?['title'] ?? pl['title'] ?? ref,
+        'artist': old?['artist'] ?? pl['artist'],
+        'album': old?['album'] ?? pl['album'],
+        'source': old?['source'] ?? pl['source'],
+        'origin': _playlistItemOrigin(key, 'synced'),
+      };
+      if (!members.contains(iid)) {
+        members.add(iid);
+        order.add(iid);
+      }
+      continue;
+    }
+    if (type == 'playlist.item_move') {
+      if (!members.contains(iid)) continue;
+      final side = pl['anchor_side'];
+      final aref = pl['anchor_source_ref'] ?? pl['anchor_ref'];
+      final akeyRaw = pl['anchor_source_id'] is String
+          ? sql_util.sourceKeyOfUuid(db, pl['anchor_source_id'] as String)
+          : null;
+      final akey = akeyRaw ??
+          (pl['anchor_source'] is String && pl['anchor_source'] != 'server'
+              ? resolveKey({
+                  'source': pl['anchor_source'],
+                  'source_ref': aref,
+                })
+              : null);
+      if (side is! String || aref is! String || aref.isEmpty || akey == null) {
+        // 旧客户端只带 sort_order：退回保留本机既有顺序（下面统一处理）。
+        legacyMove = true;
+        continue;
+      }
+      final aid = idOf(akey, aref);
+      if (!order.contains(aid)) continue;
+      order.remove(iid);
+      var ai = order.indexOf(aid);
+      if (ai < 0) {
+        order.add(iid);
+      } else {
+        if (side == 'after') ai++;
+        order.insert(ai.clamp(0, order.length), iid);
+      }
+    }
+  }
+
+  if (legacyMove) {
+    // 无法语义重放的旧移动事件：保留本机既有相对顺序（只删远端已不存在的成员）。
+    final localOrder = existingRows.keys.where(members.contains).toList();
+    final added = order.where((x) => !localOrder.contains(x)).toList();
+    order = [...localOrder, ...added];
+  }
+
+  // 合并本地独占条目：保留其相对位置（跟在前驱之后），不参与服务端集合删除。
+  final localIds = existingRows.entries
+      .where((e) => (e.value['origin'] as String?) == 'local')
+      .map((e) => e.key)
+      .toList();
+  final oldOrder = existingRows.keys.toList();
+  final finalOrder = List<String>.of(order);
+  for (final lid in localIds) {
+    final oi = oldOrder.indexOf(lid);
+    if (oi < 0) continue;
+    var insertAt = 0;
+    for (var k = oi - 1; k >= 0; k--) {
+      final pred = oldOrder[k];
+      final pi = finalOrder.indexOf(pred);
+      if (pi >= 0) {
+        insertAt = pi + 1;
+        break;
+      }
+    }
+    final curIdx = finalOrder.indexOf(lid);
+    if (curIdx >= 0) finalOrder.removeAt(curIdx);
+    finalOrder.insert(insertAt.clamp(0, finalOrder.length), lid);
+  }
+
+  final finalSet = finalOrder.toSet();
+  // 删除同步域内、服务端已不存在且未被本地 pending add 保留的条目；本地独占项永不删。
+  for (final e in existingRows.entries) {
+    final origin = e.value['origin'] as String? ?? 'synced';
+    if (origin == 'local') continue;
+    if (!members.contains(e.key) && !finalSet.contains(e.key)) {
+      db.execute('DELETE FROM playlist_items WHERE id=?', [e.value['id']]);
+    }
+  }
+
+  for (var i = 0; i < finalOrder.length; i++) {
+    final iid = finalOrder[i];
+    final prev = existingRows[iid];
+    final isLocal = (prev?['origin'] as String?) == 'local';
+    if (isLocal) {
+      db.execute('UPDATE playlist_items SET sort_order=? WHERE id=?',
+          [i, prev!['id']]);
+      continue;
+    }
+    final m = meta[iid] ??
+        {
+          'key': splitId(iid)!.key,
+          'ref': splitId(iid)!.ref,
+          'title': prev?['title'] ?? splitId(iid)!.ref,
+          'artist': prev?['artist'],
+          'album': prev?['album'],
+          'source': prev?['source'],
+        };
+    final key = m['key'] as String;
+    final songRef = m['ref'] as String;
+    String? cover = existingCovers[iid];
     if (cover == null) {
       for (final v in webdavRefVariants(songRef)) {
-        cover = existingCovers['$key|$v'];
+        cover = existingCovers[idOf(key, v)];
         if (cover != null) break;
       }
     }
@@ -1400,21 +1617,39 @@ void _opApplyPlaylistSnapshot(Database db, Map<String, dynamic> a) {
           [key, songRef]);
       if (rows.isNotEmpty) cover = rows.first['cover_path'] as String?;
     }
-    db.execute(
-        'DELETE FROM playlist_items WHERE playlist_id=? AND source_key=? AND song_ref=?',
-        [pid, key, songRef]);
-    db.execute(kPlaylistItemInsertSql, [
-      pid,
-      key,
-      songRef,
-      it['title'],
-      it['artist'],
-      it['album'],
-      cover,
-      it['sortOrder'],
-      DateTime.now().toIso8601String(),
-      it['source'],
-    ]);
+    if (prev != null) {
+      db.execute(
+          'UPDATE playlist_items SET title=?, artist=?, album=?, cover_path=?, '
+          'sort_order=?, source=?, origin=? WHERE id=?',
+          [
+            m['title'] ?? songRef,
+            m['artist'],
+            m['album'],
+            cover,
+            i,
+            m['source'],
+            _playlistItemOrigin(key, 'synced'),
+            prev['id'],
+          ]);
+    } else {
+      db.execute(kPlaylistItemInsertSql, [
+        pid,
+        key,
+        songRef,
+        m['title'] ?? songRef,
+        m['artist'],
+        m['album'],
+        cover,
+        i,
+        DateTime.now().toIso8601String(),
+        m['source'],
+        _playlistItemOrigin(key, 'synced'),
+      ]);
+    }
+  }
+
+  if (syncVer != null) {
+    db.execute('UPDATE playlists SET synced_ver=? WHERE id=?', [syncVer, pid]);
   }
 }
 
@@ -1447,6 +1682,7 @@ void _opApplyPlaylistSnapshotRaw(Database db, Map<String, dynamic> p) {
     'description': p['description'],
     'deleted': p['deleted'] == true,
     'items': items,
+    'sync_ver': p['sync_ver'],
   });
 }
 
@@ -1469,7 +1705,8 @@ void _opApplyPlaystateMirror(Database db, Map<String, dynamic> a) {
   // 也不得覆盖本机已有历史（SQL 对 null 保留原值）。
   final historyIncluded = a['history_included'] != false;
   final deep = historyIncluded ? a['deep_list'] : null;
-  final inUpdatedAt = (a['updated_at'] as String?) ?? DateTime.now().toIso8601String();
+  final inUpdatedAt =
+      (a['updated_at'] as String?) ?? DateTime.now().toIso8601String();
   // F4 比较时钟 = 最后操作时间 last_event_at（空则回退 updated_at），
   // 与推送 LWW（occurred_at）/服务端 /playstates/latest 同口径；
   // updated_at 只是服务端写入/上传时间，仅作诊断。
@@ -1489,7 +1726,8 @@ void _opApplyPlaystateMirror(Database db, Map<String, dynamic> a) {
   if (!isV2 && !force && cur.isNotEmpty) {
     final curUpdated = cur.first['updated_at'] as String?;
     final curLast = cur.first['last_event_at'] as String?;
-    final curClock = (curLast == null || curLast.isEmpty) ? curUpdated : curLast;
+    final curClock =
+        (curLast == null || curLast.isEmpty) ? curUpdated : curLast;
     if (curClock != null && inClock.compareTo(curClock) <= 0) return;
   }
   if (isV2 && cur.isNotEmpty) {
@@ -1502,42 +1740,40 @@ void _opApplyPlaystateMirror(Database db, Map<String, dynamic> a) {
   if (isV2) {
     // head 字段只跟随更高 head_rev；deep_list 只跟随更高 history_rev。
     // 这样乱序到达的旧快照不会把新播放头/新历史写回去。
-    db.execute(kBreakpointMirrorV2UpsertSql,
-        [
-          uuid,
-          (a['song_id'] as num?)?.toInt(),
-          a['source_id'],
-          a['source'],
-          a['source_ref'],
-          (a['position_ms'] as num?)?.toInt() ?? 0,
-          deep is List ? jsonEncode(deep) : null,
-          inUpdatedAt,
-          a['device_client_id'],
-          inLastEventAt,
-          inHeadRev,
-          inHistoryRev,
-          a['head_clock'],
-          a['head_op_id'],
-          a['head_session'],
-          (a['head_playing'] == true) ? 1 : 0,
-          a['head_updated_at'],
-          (a['round_played_sec'] as num?)?.toInt() ?? 0,
-        ]);
+    db.execute(kBreakpointMirrorV2UpsertSql, [
+      uuid,
+      (a['song_id'] as num?)?.toInt(),
+      a['source_id'],
+      a['source'],
+      a['source_ref'],
+      (a['position_ms'] as num?)?.toInt() ?? 0,
+      deep is List ? jsonEncode(deep) : null,
+      inUpdatedAt,
+      a['device_client_id'],
+      inLastEventAt,
+      inHeadRev,
+      inHistoryRev,
+      a['head_clock'],
+      a['head_op_id'],
+      a['head_session'],
+      (a['head_playing'] == true) ? 1 : 0,
+      a['head_updated_at'],
+      (a['round_played_sec'] as num?)?.toInt() ?? 0,
+    ]);
   } else {
-    db.execute(kBreakpointMirrorV1UpsertSql,
-        [
-          uuid,
-          (a['song_id'] as num?)?.toInt(),
-          a['source_id'],
-          a['source'],
-          a['source_ref'],
-          (a['position_ms'] as num?)?.toInt() ?? 0,
-          deep is List ? jsonEncode(deep) : null,
-          inUpdatedAt,
-          // 来源设备（自写回声过滤/诊断用；旧快照无该字段时为 null）。
-          a['device_client_id'],
-          inLastEventAt,
-        ]);
+    db.execute(kBreakpointMirrorV1UpsertSql, [
+      uuid,
+      (a['song_id'] as num?)?.toInt(),
+      a['source_id'],
+      a['source'],
+      a['source_ref'],
+      (a['position_ms'] as num?)?.toInt() ?? 0,
+      deep is List ? jsonEncode(deep) : null,
+      inUpdatedAt,
+      // 来源设备（自写回声过滤/诊断用；旧快照无该字段时为 null）。
+      a['device_client_id'],
+      inLastEventAt,
+    ]);
   }
   // 注意：不在这里推进 breakpoint_sync_base。base 必须与「本机已采用的深层
   // 列表」对齐；镜像可能属于非当前歌单，若跟着服务端合并结果前进，本机旧
@@ -1649,14 +1885,16 @@ bool _opApplySourceSnapshot(Database db, Map<String, dynamic> a) {
     if (cur.isNotEmpty) {
       Map<String, dynamic> local = const {};
       try {
-        local = jsonDecode(cur.first['config'] as String) as Map<String, dynamic>;
+        local =
+            jsonDecode(cur.first['config'] as String) as Map<String, dynamic>;
       } catch (_) {}
       if (local.isNotEmpty) {
         final before = merged.length;
         merged = mergeSourceConfig(local: local, remote: merged);
-        perfLog('source.merge',
+        perfLog(
+            'source.merge',
             'key=$hitKey localKeys=$before mergedKeys=${merged.length} '
-            'kept=${merged.length - before}');
+                'kept=${merged.length - before}');
       }
     }
   }
@@ -1734,6 +1972,7 @@ List<int?> _opAddPlaylistItems(Database db, Map<String, dynamic> a) {
         order,
         addedAt,
         r['source'],
+        _playlistItemOrigin(r['sourceKey'] as String, r['origin'] as String?),
       ]);
       if (db.updatedRows > 0) {
         max = order;
@@ -1762,7 +2001,17 @@ void _opAddPlaylistItem(Database db, Map<String, dynamic> a) {
     max + 1,
     DateTime.now().toIso8601String(),
     a['source'],
+    _playlistItemOrigin(a['sourceKey'] as String, a['origin'] as String?),
   ]);
+}
+
+bool _isLocalPlaylistKey(String key) =>
+    key == 'local' || key.startsWith('local:');
+
+String _playlistItemOrigin(String sourceKey, String? requested) {
+  if (_isLocalPlaylistKey(sourceKey)) return 'local';
+  if (requested == 'local') return 'local';
+  return 'synced';
 }
 
 void _opUpdateSongUserMeta(Database db, Map<String, dynamic> a) {
@@ -1810,14 +2059,14 @@ void _opUpdateSongUserMeta(Database db, Map<String, dynamic> a) {
     if (title != null) j['title'] = title.isEmpty ? null : title;
     if (artist != null) j['artist'] = artist.isEmpty ? null : artist;
     if (album != null) j['albumName'] = album.isEmpty ? null : album;
-      if (albumArtist != null) {
-        j['albumArtist'] = albumArtist.isEmpty ? null : albumArtist;
-      }
-      if (clearYear) {
-        j['year'] = null;
-      } else if (year != null) {
-        j['year'] = year;
-      }
+    if (albumArtist != null) {
+      j['albumArtist'] = albumArtist.isEmpty ? null : albumArtist;
+    }
+    if (clearYear) {
+      j['year'] = null;
+    } else if (year != null) {
+      j['year'] = year;
+    }
     db.execute(
         'UPDATE play_meta SET song_json=? WHERE source_key=? AND song_ref=?',
         [jsonEncode(j), sourceKey, songRef]);
@@ -1832,8 +2081,8 @@ void _opUpdateSongUserMeta(Database db, Map<String, dynamic> a) {
 /// 先探测有无含 `%` 的 ref（解码只可能改变这类串）：没有就跳过，不等一次
 /// 全表解码扫描。
 void _migrateLegacyRefsIfNeeded(Database db) {
-  final legacy = db.select(
-      "SELECT 1 FROM play_meta WHERE instr(song_ref, '%') > 0 LIMIT 1");
+  final legacy = db
+      .select("SELECT 1 FROM play_meta WHERE instr(song_ref, '%') > 0 LIMIT 1");
   if (legacy.isEmpty) return;
   _opMigrateMetaRefs(db);
 }
@@ -1928,8 +2177,7 @@ void _opRecordDeepRemovals(Database db, Map<String, dynamic> a) {
 
 /// 无事务的写入体：可由 [op] 直接调用，也可在别的事务内复用
 /// （[Database.execute] 的 BEGIN 不支持嵌套）。
-void _insertDeepRemovals(
-    Database db, List<String> uuids, List<String> refs) {
+void _insertDeepRemovals(Database db, List<String> uuids, List<String> refs) {
   final now = DateTime.now().toIso8601String();
   for (final uuid in uuids) {
     for (final ref in refs) {
@@ -1952,9 +2200,20 @@ List<String> _opTakeDeepRemovals(Database db, String playlistUuid) {
       [playlistUuid]);
   if (rows.isEmpty) return const [];
   final refs = [for (final r in rows) r['source_ref'] as String];
-  db.execute('DELETE FROM deep_removal_outbox WHERE playlist_uuid=?',
-      [playlistUuid]);
+  db.execute(
+      'DELETE FROM deep_removal_outbox WHERE playlist_uuid=?', [playlistUuid]);
   return refs;
+}
+
+void _opMarkPlaylistItemsSynced(Database db, Map<String, dynamic> a) {
+  final playlistId = a['playlistId'] as int;
+  final rows = (a['rows'] as List).cast<Map<String, dynamic>>();
+  for (final r in rows) {
+    db.execute(
+        "UPDATE playlist_items SET origin='synced' "
+        'WHERE playlist_id=? AND source_key=? AND song_ref=?',
+        [playlistId, r['sourceKey'], r['songRef']]);
+  }
 }
 
 void _opMovePlaylistItem(Database db, Map<String, dynamic> a) {
@@ -2026,11 +2285,11 @@ void _opDeleteSource(Database db, String key) {
 /// 修正后恰好指向其后的第一首存活曲。队列被剔空则整行删除（等价于
 /// 无断点，与 `clearResumeState` 同口径）。坏行（非 JSON 数组）原样不动，
 /// 由下一次保存覆盖。[deadAnchor] 命中时锚定一并作废。
-void _prunePlayStateWhere(Database db,
-    bool Function(Map<dynamic, dynamic> e) dead,
+void _prunePlayStateWhere(
+    Database db, bool Function(Map<dynamic, dynamic> e) dead,
     {String? deadAnchor}) {
-  final rs = db.select(
-      'SELECT queue_json, idx, anchor_key FROM play_state WHERE id=1');
+  final rs = db
+      .select('SELECT queue_json, idx, anchor_key FROM play_state WHERE id=1');
   if (rs.isEmpty) return;
   final row = rs.first;
   final List<dynamic> raw;
@@ -2063,12 +2322,11 @@ void _prunePlayStateWhere(Database db,
     return;
   }
   db.execute(
-      'UPDATE play_state SET queue_json=?, idx=?, anchor_key=? WHERE id=1',
-      [
-        jsonEncode(kept),
-        (idx - removedBefore).clamp(0, kept.length - 1),
-        anchorDead ? null : anchor,
-      ]);
+      'UPDATE play_state SET queue_json=?, idx=?, anchor_key=? WHERE id=1', [
+    jsonEncode(kept),
+    (idx - removedBefore).clamp(0, kept.length - 1),
+    anchorDead ? null : anchor,
+  ]);
 }
 
 void _prunePlayStateOfSource(Database db, String key) =>
@@ -2084,8 +2342,8 @@ void _prunePlayStateOfSong(Database db, String key, String ref) =>
 /// 锚定键覆盖 playlist:/liked/songs/album:/artist:/source:（见
 /// `PlayerProvider.anchorFor*`），任何一栈都可能混入被删源/被删歌的引用——播放到
 /// 就是死引用，「上一首」还会直接跳失败。[deadAnchor] 整行作废（源自身锚定）。
-void _pruneDeepListsWhere(Database db,
-    bool Function(Map<dynamic, dynamic> e) dead,
+void _pruneDeepListsWhere(
+    Database db, bool Function(Map<dynamic, dynamic> e) dead,
     {String? deadAnchor}) {
   if (deadAnchor != null) {
     db.execute('DELETE FROM deep_lists WHERE playlist_uuid=?', [deadAnchor]);
@@ -2115,8 +2373,9 @@ void _pruneDeepListsWhere(Database db,
   }
 }
 
-void _pruneDeepListsOfSource(Database db, String key) => _pruneDeepListsWhere(
-    db, (e) => e['sourceKey'] == key, deadAnchor: _sourceAnchor(key));
+void _pruneDeepListsOfSource(Database db, String key) =>
+    _pruneDeepListsWhere(db, (e) => e['sourceKey'] == key,
+        deadAnchor: _sourceAnchor(key));
 
 void _pruneDeepListsOfSong(Database db, String key, String ref) =>
     _pruneDeepListsWhere(
@@ -2159,7 +2418,8 @@ void _recordRemovalForAllPlaylists(Database db, List<String> refs) {
   if (refs.isEmpty) return;
   final wanted = refs.toSet();
   final hit = <String>{};
-  for (final r in db.select('SELECT playlist_uuid, entries_json FROM deep_lists')) {
+  for (final r
+      in db.select('SELECT playlist_uuid, entries_json FROM deep_lists')) {
     final anchor = r['playlist_uuid'] as String;
     final String raw;
     try {
@@ -2182,7 +2442,10 @@ void _recordRemovalForAllPlaylists(Database db, List<String> refs) {
   }
   // 只保留歌单锚定：服务端深层历史按 playlist_uuid 键控，其它锚定（liked/
   // album/source 等）本就不同步。
-  final uuids = [for (final a in hit) if (a.startsWith('playlist:')) a.substring(9)];
+  final uuids = [
+    for (final a in hit)
+      if (a.startsWith('playlist:')) a.substring(9)
+  ];
   if (uuids.isEmpty) return;
   _insertDeepRemovals(db, uuids, refs);
 }

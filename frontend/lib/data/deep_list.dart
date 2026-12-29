@@ -71,6 +71,13 @@ class DeepListController {
     return _entries.length != before;
   }
 
+  /// 容量收缩时丢弃最旧的历史条目，保留尾部（当前曲）与长度不变量。
+  void trimOldestTo(int maxLength) {
+    if (maxLength < 0) maxLength = 0;
+    if (_entries.length <= maxLength) return;
+    _entries.removeRange(0, _entries.length - maxLength);
+  }
+
   void clear() => _entries.clear();
 
   List<Map<String, dynamic>> toJson() => [for (final s in _entries) s.toJson()];

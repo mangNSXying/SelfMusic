@@ -15,6 +15,7 @@ import '../platform/harmonyos/ohos_global_hotkeys.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/navigation_provider.dart';
 import '../providers/player_provider.dart';
+import '../providers/playlists_provider.dart';
 import '../shortcuts/global_hotkey_repeat_guard.dart';
 import '../shortcuts/shortcut_models.dart';
 import '../shortcuts/shortcut_settings.dart';
@@ -461,6 +462,30 @@ class _AppShortcutsState extends State<AppShortcuts> {
     final index = player.currentIndex;
     if (queue.isEmpty || index < 0 || index >= queue.length) return;
     final target = queue[index];
+    final boundUuid = player.syncPlaylistUuid;
+    final playlists = context.read<PlaylistsProvider>();
+    final boundPid = boundUuid == null
+        ? null
+        : playlists.store.index.playlistIdOfUuid(boundUuid);
+    if (boundPid != null) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('从歌单移除'),
+          content: const Text('确定从当前歌单中移除这首歌？'),
+          actions: appDialogActions(
+            c,
+            confirmLabel: '移除',
+            destructive: true,
+            onCancel: () => Navigator.of(c).pop(false),
+            onConfirm: () => Navigator.of(c).pop(true),
+          ),
+        ),
+      );
+      if (ok != true || !mounted) return;
+      await playlists.removeSong(boundPid, target);
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(

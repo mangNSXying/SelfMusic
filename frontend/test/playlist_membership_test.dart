@@ -93,10 +93,10 @@ void main() {
     final id = await store.create('批量');
     Song song(String ref, String title) => Song.direct(
           id: 1,
-          sourceKey: 'local:test',
+          sourceKey: 'webdav:test',
           title: title,
           artist: '歌手',
-          source: 'local',
+          source: 'webdav',
           sourceRef: ref,
           fileSize: 0,
         );

@@ -970,6 +970,67 @@ public class SyncService {
                 }
                 signal = pruneDeepListRef(pl, ref);
             }
+        } else if (SyncEventTypes.PLAYLIST_ITEM_MOVE.equals(t)) {
+            if (sid == null || ref == null || ref.isBlank()) {
+                throw new BizException(40001, "source_id and source_ref required");
+            }
+            List<PlaylistItem> ordered = orderedItems(pl.getId());
+            String protocol = protocolOf(p);
+            java.util.Set<String> movedSids = new java.util.HashSet<>();
+            movedSids.add(sid);
+            if (protocol != null) movedSids.add(LEGACY_PREFIX + protocol);
+            int movedIdx = -1;
+            for (int i = 0; i < ordered.size(); i++) {
+                PlaylistItem it = ordered.get(i);
+                if (movedSids.contains(it.getSourceId()) && ref.equals(it.getSourceRef())) {
+                    movedIdx = i;
+                    break;
+                }
+            }
+            if (movedIdx >= 0) {
+                PlaylistItem moved = ordered.remove(movedIdx);
+                String side = p == null ? null : p.path("anchor_side").asText(null);
+                String anchorRef = p == null ? null : p.path("anchor_source_ref").asText(null);
+                String anchorSid = p == null ? null : p.path("anchor_source_id").asText(null);
+                if (anchorSid == null || anchorSid.isBlank()) {
+                    String anchorProtocol = p == null ? null : p.path("anchor_source").asText(null);
+                    if (anchorProtocol != null && !anchorProtocol.isBlank()
+                            && !"server".equals(anchorProtocol)) {
+                        anchorSid = LEGACY_PREFIX + anchorProtocol;
+                    }
+                }
+                java.util.Set<String> anchorSids = new java.util.HashSet<>();
+                if (anchorSid != null) anchorSids.add(anchorSid);
+                String anchorProtocol = p == null ? null : p.path("anchor_source").asText(null);
+                if (anchorProtocol != null && !anchorProtocol.isBlank()
+                        && !"server".equals(anchorProtocol)) {
+                    anchorSids.add(LEGACY_PREFIX + anchorProtocol);
+                }
+                int anchorIdx = -1;
+                if (anchorRef != null && !anchorSids.isEmpty()
+                        && ("before".equals(side) || "after".equals(side))) {
+                    for (int i = 0; i < ordered.size(); i++) {
+                        PlaylistItem it = ordered.get(i);
+                        if (anchorSids.contains(it.getSourceId()) && anchorRef.equals(it.getSourceRef())) {
+                            anchorIdx = i;
+                            break;
+                        }
+                    }
+                }
+                int insertAt;
+                if (anchorIdx >= 0) {
+                    insertAt = "after".equals(side) ? anchorIdx + 1 : anchorIdx;
+                } else if (p != null && p.has("sort_order")) {
+                    // 旧客户端只带目标 sort_order：夹到当前列表范围，避免丢移动。
+                    insertAt = Math.max(0, Math.min(ordered.size(), p.path("sort_order").asInt(1) - 1));
+                } else {
+                    insertAt = ordered.size();
+                }
+                ordered.add(insertAt, moved);
+                // 服务端规范化排序：每次移动后重排为唯一连续序号，避免并列。
+                for (int i = 0; i < ordered.size(); i++) ordered.get(i).setSortOrder(i + 1);
+                playlistItemRepository.saveAll(ordered);
+            }
         } else {
             if (sid == null || ref == null || ref.isBlank()) {
                 throw new BizException(40001, "source_id and source_ref required");
@@ -988,12 +1049,19 @@ public class SyncService {
             // 补录 item_add 只建行：条目已存在不覆快照（不复活已删条目、不覆新标题），
             // 直接 no-op（版本号亦不推进）。
             if (item != null && isBackfill(p)) return ApplyOutcome.none();
-            if (item == null) {
+            boolean created = item == null;
+            if (created) {
                 item = new PlaylistItem();
                 item.setPlaylist(pl);
+                // 新条目追加到服务端规范顺序末尾；不再信任客户端本地 sort_order，
+                // 避免两端并发新增得到相同序号。
+                int max = 0;
+                for (PlaylistItem it : orderedItems(pl.getId())) {
+                    if (it.getSortOrder() != null) max = Math.max(max, it.getSortOrder());
+                }
+                item.setSortOrder(max + 1);
             }
             applyItemSnapshot(item, p, sid, ref);
-            if (p != null && p.has("sort_order")) item.setSortOrder(p.path("sort_order").asInt(0));
             playlistItemRepository.save(item);
         }
         pl.setSyncVer(nvlLong(pl.getSyncVer()) + 1);
@@ -1038,6 +1106,16 @@ public class SyncService {
         return new BreakpointPushHub.BreakpointSignal(
                 pl.getClientUuid(), nvlLong(st.getHeadRev()), nvlLong(st.getHistoryRev()),
                 st.getHeadDevice(), intent);
+    }
+
+    /** 歌单条目规范顺序：sortOrder 升序，并列按 id 兜底（旧数据可能并列）。 */
+    private List<PlaylistItem> orderedItems(Long playlistId) {
+        List<PlaylistItem> ordered = new ArrayList<>(
+                playlistItemRepository.findByPlaylistIdOrderBySortOrderAsc(playlistId));
+        ordered.sort(Comparator
+                .comparing(PlaylistItem::getSortOrder, Comparator.nullsLast(Integer::compareTo))
+                .thenComparing(PlaylistItem::getId, Comparator.nullsLast(Long::compareTo)));
+        return ordered;
     }
 
     /** 条目身份与展示快照：载荷缺省字段不覆盖已有快照。 */
@@ -1690,7 +1768,7 @@ public class SyncService {
         m.put("updated_at", p.getUpdatedAt() == null ? null : p.getUpdatedAt().toString());
         List<Map<String, Object>> items = new ArrayList<>();
         if (!p.isDeleted()) {
-            for (PlaylistItem it : playlistItemRepository.findByPlaylistIdOrderBySortOrderAsc(p.getId())) {
+            for (PlaylistItem it : orderedItems(p.getId())) {
                 Map<String, Object> im = new LinkedHashMap<>();
                 im.put("source_id", it.getSourceId());
                 im.put("source", it.getSource());

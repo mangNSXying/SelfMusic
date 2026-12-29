@@ -588,6 +588,10 @@ class SelfMusicApp extends StatelessWidget {
         ChangeNotifierProvider<PlaylistsProvider>(
           create: (_) {
             final p = PlaylistsProvider(direct.playlists);
+            // 本地歌单增删改/排序提交后统一驱动播放器队列对账。
+            p.onPlaylistChanged =
+                (uuid) => unawaited(player.reconcilePlaylist(uuid));
+            p.onPlaylistDeleted = player.onPlaylistDeleted;
             // 单曲硬删后增量刷新受影响歌单的计数（与同步回调同一收口）。
             direct.onPlaylistsChanged =
                 (uuids) => p.refresh(changedUuids: uuids);
@@ -680,6 +684,10 @@ class _RootState extends State<Root> with TickerProviderStateMixin {
       scheduleAfterFrame(() {
         if (!mounted) return;
         context.read<PlaylistsProvider>().refresh(changedUuids: uuids);
+        final player = context.read<PlayerProvider>();
+        for (final uuid in uuids) {
+          unawaited(player.reconcilePlaylist(uuid));
+        }
       });
     };
     // 同步拉到更新的远端断点（当前曲/进度/深层列表）后，空闲时套用到播放器：

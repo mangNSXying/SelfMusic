@@ -15,6 +15,12 @@ class PlaylistsProvider extends ChangeNotifier {
   Map<int, int> _counts = {};
   bool loaded = false;
 
+  /// 歌单条目/顺序提交变化后的统一出口（由 main 接到 PlayerProvider 对账）。
+  void Function(String playlistUuid)? onPlaylistChanged;
+
+  /// 歌单被整体删除后的统一出口（播放器据此停播/解绑）。
+  void Function(String playlistUuid)? onPlaylistDeleted;
+
   /// 数据版本号：任何改动置数据（歌单列表/条目/计数）的写路径都会自增。
   /// 详情页用它按版本缓存 `songsOf/itemsOf`，避免每次 provider 通知都重查 SQLite。
   int _dataRevision = 0;
@@ -85,23 +91,44 @@ class PlaylistsProvider extends ChangeNotifier {
   }
 
   void delete(int id) {
-    unawaited(store.delete(id));
-    _playlists = [for (final p in _playlists) if (p.id != id) p];
+    unawaited(() async {
+      // delete 内部会 ensure uuid（legacy 行可能原本为空）；必须先把 uuid 取到，
+      // 删除后本地行已硬删，无法再反查，播放器会收不到停播通知。
+      final uuid = store.index.playlistUuidOf(id) ??
+          await store.index.ensurePlaylistUuid(id);
+      await store.delete(id);
+      onPlaylistDeleted?.call(uuid);
+    }());
+    _playlists = [
+      for (final p in _playlists)
+        if (p.id != id) p
+    ];
     _counts.remove(id);
     _dataRevision++;
     notifyListeners();
   }
 
+  void _notifyChanged(int playlistId) {
+    final uuid = store.index.playlistUuidOf(playlistId);
+    if (uuid != null) onPlaylistChanged?.call(uuid);
+  }
+
   /// 加入歌单（无则新建）。写入后台隔离完成后再刷新计数。
   Future<void> addSong(int playlistId, Song s) async {
     await store.addSong(playlistId, s);
+    await store.index.ensurePlaylistUuid(playlistId);
     _recount(playlistId);
+    _notifyChanged(playlistId);
   }
 
   /// 批量加入歌单：落库后只重查一次计数、只通知一次，返回实际新增条数。
   Future<int> addSongs(int playlistId, List<Song> songs) async {
     final added = await store.addSongs(playlistId, songs);
-    if (added > 0) _recount(playlistId);
+    if (added > 0) {
+      await store.index.ensurePlaylistUuid(playlistId);
+      _recount(playlistId);
+      _notifyChanged(playlistId);
+    }
     return added;
   }
 
@@ -116,10 +143,12 @@ class PlaylistsProvider extends ChangeNotifier {
     for (final s in songs) {
       await store.removeSong(playlistId, s);
     }
+    await store.index.ensurePlaylistUuid(playlistId);
     final count = _countsOf(playlistId);
     _counts[playlistId] = count;
     _dataRevision++;
     notifyListeners();
+    _notifyChanged(playlistId);
     return count;
   }
 
@@ -132,12 +161,18 @@ class PlaylistsProvider extends ChangeNotifier {
   /// 切换「在歌单中」；返回切换后是否在歌单中。
   Future<bool> toggleSong(int playlistId, Song s) async {
     final inPlaylist = await store.toggleSong(playlistId, s);
+    await store.index.ensurePlaylistUuid(playlistId);
     _recount(playlistId);
+    _notifyChanged(playlistId);
     return inPlaylist;
   }
 
   void move(int playlistId, int itemId, int delta) {
-    unawaited(store.move(playlistId, itemId, delta).then((_) => refresh()));
+    unawaited(store.move(playlistId, itemId, delta).then((_) async {
+      await store.index.ensurePlaylistUuid(playlistId);
+      refresh();
+      _notifyChanged(playlistId);
+    }));
   }
 
   /// 歌单内条目行（含 itemId，供上移/下移/移除）。
@@ -151,10 +186,14 @@ class PlaylistsProvider extends ChangeNotifier {
   Song songOf(PlaylistItemRow r) => store.songOf(r);
 
   void moveItemRow(int playlistId, PlaylistItemRow r, int delta) {
-    store.move(playlistId, r.id, delta);
-    // 仅顺序变化：计数不动，只通知重排。
-    _dataRevision++;
-    notifyListeners();
+    // 等落库完成后再自增版本并通知：否则 UI 立即按旧顺序查询并缓存，
+    // 写完成后又没有第二次通知，歌单页与播放队列都会停在旧顺序。
+    unawaited(store.move(playlistId, r.id, delta).then((_) async {
+      await store.index.ensurePlaylistUuid(playlistId);
+      _dataRevision++;
+      notifyListeners();
+      _notifyChanged(playlistId);
+    }));
   }
 
   /// 单歌单计数刷新（1 次查询）：替代全量 refresh 的 N+1 查询。

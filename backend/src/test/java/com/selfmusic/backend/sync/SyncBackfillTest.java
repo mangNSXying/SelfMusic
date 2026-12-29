@@ -247,6 +247,43 @@ class SyncBackfillTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void itemMoveReordersCanonicalListAndRenumbers() {
+        Playlist pl = playlistRow();
+        when(playlists.findByClientUuid("p-1")).thenReturn(Optional.of(pl));
+        PlaylistItem a = new PlaylistItem();
+        a.setId(1L); a.setPlaylist(pl); a.setSourceId("u1"); a.setSource("webdav"); a.setSourceRef("/a.mp3"); a.setSortOrder(1);
+        PlaylistItem b = new PlaylistItem();
+        b.setId(2L); b.setPlaylist(pl); b.setSourceId("u1"); b.setSource("webdav"); b.setSourceRef("/b.mp3"); b.setSortOrder(2);
+        PlaylistItem c = new PlaylistItem();
+        c.setId(3L); c.setPlaylist(pl); c.setSourceId("u1"); c.setSource("webdav"); c.setSourceRef("/c.mp3"); c.setSortOrder(3);
+        when(items.findByPlaylistIdOrderBySortOrderAsc(7L)).thenReturn(List.of(a, b, c));
+
+        ObjectNode p = mapper.createObjectNode();
+        p.put("playlist_uuid", "p-1");
+        p.put("source_id", "u1");
+        p.put("source", "webdav");
+        p.put("source_ref", "/c.mp3");
+        p.put("anchor_side", "before");
+        p.put("anchor_source_id", "u1");
+        p.put("anchor_source", "webdav");
+        p.put("anchor_source_ref", "/a.mp3");
+        Map<String, Object> out = service().push("dev-a",
+                List.of(event("e1", SyncEventTypes.PLAYLIST_ITEM_MOVE, T3, p)));
+
+        assertEquals(List.of("e1"), out.get("applied"));
+        org.mockito.ArgumentCaptor<List<PlaylistItem>> cap =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(items).saveAll(cap.capture());
+        List<PlaylistItem> saved = cap.getValue();
+        assertEquals(List.of("/c.mp3", "/a.mp3", "/b.mp3"),
+                saved.stream().map(PlaylistItem::getSourceRef).toList());
+        assertEquals(List.of(1, 2, 3),
+                saved.stream().map(PlaylistItem::getSortOrder).toList());
+        assertEquals(1L, pl.getSyncVer());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void backfillSourceCreateLosesToSameAddress() {
         when(syncSources.findByClientUuid("src-new")).thenReturn(Optional.empty());
         SyncSource same = new SyncSource();

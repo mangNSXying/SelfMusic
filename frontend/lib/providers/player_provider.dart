@@ -4617,10 +4617,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (songs.isEmpty) return;
     // 统一队列入口：扫描已判定 missing / 索引已无行的直连歌不进入新队列；
     // 起播下标同步映射到过滤后的列表（被点曲不可用时落到其后第一首可播曲）。
-    final filtered = _playableQueue(songs, index);
-    if (filtered.songs.isEmpty) return;
-    songs = filtered.songs;
-    index = filtered.index;
+    if (playlistUuid != null) {
+      // 歌单锚定：队列长度必须严格等于歌单条目数，不因 missing/不可播过滤缩短。
+      // 起播下标仍尽量落到可播曲，但保留完整歌单作为基座。
+      songs = List<Song>.of(songs);
+      index = _playableStartIndex(songs, index);
+    } else {
+      final filtered = _playableQueue(songs, index);
+      if (filtered.songs.isEmpty) return;
+      songs = filtered.songs;
+      index = filtered.index;
+    }
     final resolved = _resolveLiveAll(songs);
     // 起播一批新歌 = 换上下文：旧的「下一首播放」暂存项不再有意义。
     _nextUp = null;
@@ -4733,6 +4740,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _play(target, source: source, fromPlaylist: false, manual: true);
   }
 
+  /// 锚定队列已播完一轮（深层覆盖整个基座）时没有预载替换槽位；
+  /// 本轮方案直接拒绝「下一首播放」，不扩充队列长度。
+  bool get nextUpBlockedByFullRound =>
+      _fusedBase != null &&
+      _deepList != null &&
+      _deepList!.length >= _fusedBase!.length;
+
   /// 「下一首播放」：把 [s] 排到当前曲之后（尚未播放任何内容时直接起播）。
   ///
   /// 锚定上下文里 [_queue] 是「深层历史 ‖ 基座续播段」的融合投影且总长恒等于基座长度，
@@ -4756,6 +4770,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_fusedBase != null && _deepList != null) {
       // 已排在这一格上：幂等，不重复替换自己。
       if (_nextUp != null && _same(_nextUp!, s)) return false;
+      // 深层已覆盖整个基座时没有可替换的剩余歌单槽位；本方案不重建新一轮，
+      // 直接拒绝，保证队列长度不会变成 M+1（新一轮生成留待后续方案）。
+      if (_deepList!.length >= _fusedBase!.length) return false;
       // 预载只有一格：排新的会顶掉原先排的那首（替换语义，队列长度不变）。
       _nextUp = s;
       _rebuildFusedQueue(target: _current);
@@ -4784,6 +4801,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// - 非当前曲：仅修正 [nextIndexAfterRemove] 并通知；
   /// - 当前曲：记一次离开事件后，续播同位置（滑入的那首）；队列被删光则收尾停止。
   void removeAt(int index) {
+    // 运行时队列专用入口：绑定持久化歌单时队列是歌单投影，禁止绕开歌单直接增删。
+    if (_syncPlaylistUuid != null) {
+      debugPrint(
+          '[queue] ignore removeAt while bound to playlist $_syncPlaylistUuid');
+      return;
+    }
     if (index < 0 || index >= _queue.length) return;
     // 删掉的若是「下一首播放」预载项，清空槽位，否则重建后又冒出来。
     if (_nextUp != null && _same(_nextUp!, _queue[index])) _nextUp = null;
@@ -4808,6 +4831,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 清空队列：记录离开事件后停播、清当前曲与断点残留。
   /// 不动持久化歌单，仅运行时播放队列。
   void clearQueue() {
+    if (_syncPlaylistUuid != null) {
+      debugPrint(
+          '[queue] ignore clearQueue while bound to playlist $_syncPlaylistUuid');
+      return;
+    }
     _nextUp = null;
     if (_queue.isEmpty) return;
     _leaveFor(null);
@@ -4861,17 +4889,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 过滤掉扫描已判定 missing / 已配置源里索引已无行的直连歌
   ///（server 歌不受影响）。
-  List<Song> _playableSongs(List<Song> songs) {
-    final idx = _index;
-    if (idx == null || songs.isEmpty) return List<Song>.of(songs);
-    final dead = idx.unavailableKeys(songs);
-    if (dead.isEmpty) return List<Song>.of(songs);
-    return [
-      for (final s in songs)
-        if (!dead.contains((s.sourceKey, s.sourceRef))) s,
-    ];
-  }
-
   bool _isPlayable(Song s) {
     final idx = _index;
     if (idx == null) return true;
@@ -4921,6 +4938,27 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     return (songs: kept, index: mapped ?? 0);
+  }
+
+  /// 歌单锚定起播下标：优先被点曲，不可播则向后、再向前找第一首可播曲；
+  /// 不删除任何条目（队列长度必须等于歌单长度）。
+  int _playableStartIndex(List<Song> songs, int index) {
+    if (songs.isEmpty) return 0;
+    final start = index.clamp(0, songs.length - 1);
+    final idx = _index;
+    if (idx == null) return start;
+    final dead = idx.unavailableKeys(songs);
+    if (dead.isEmpty ||
+        !dead.contains((songs[start].sourceKey, songs[start].sourceRef))) {
+      return start;
+    }
+    for (var i = start + 1; i < songs.length; i++) {
+      if (!dead.contains((songs[i].sourceKey, songs[i].sourceRef))) return i;
+    }
+    for (var i = start - 1; i >= 0; i--) {
+      if (!dead.contains((songs[i].sourceKey, songs[i].sourceRef))) return i;
+    }
+    return start;
   }
 
   /// 两列引用一致性（sourceKey+sourceRef 逐位）：供 mirror 复用基座判定（D），
@@ -8963,7 +9001,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           : idx.playlistIdOfUuid(_syncPlaylistUuid!);
       final deepLen = _deepList?.length ?? 0;
       if (_syncPlaylistUuid != null && pid != null) {
-        final base = _playableSongs(_resolveLiveAll(idx.playlistSongs(pid)));
+        final base = _resolveLiveAll(idx.playlistSongs(pid));
         if (base.isNotEmpty) {
           _fusedBase = base;
           _queue = _fusedQueue(base);
@@ -9063,8 +9101,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     final swSongs = Stopwatch()..start();
-    // 镜像恢复同样跳过扫描后已 missing 的曲，避免远端断点把死引用带回队列。
-    final songs = _playableSongs(idx.playlistSongs(pid));
+    // 歌单锚定：保留完整条目以维持队列长度=歌单长度；起播下标再避开不可播曲。
+    final songs = _resolveLiveAll(idx.playlistSongs(pid));
     perfLog('restoreMirror playlistSongs',
         '${swSongs.elapsedMilliseconds}ms n=${songs.length}');
     if (songs.isEmpty) return false;
@@ -9107,6 +9145,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (dlEntries.isNotEmpty || mirrorCleared) {
       _deepList =
           DeepListController(capacity: songs.length, entries: dlEntries);
+      _deepList!.trimOldestTo(songs.length);
       _persistDeepList();
       _logDeepState('mirror.adopt',
           detail: 'mirrorSongs=${songs.length} cleared=$mirrorCleared '
@@ -9619,7 +9658,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (!reset && _deepList != null && _anchorKey == anchorKey) {
-      if (listSize > 0) _deepList!.capacity = listSize;
+      if (listSize > 0) {
+        _deepList!.capacity = listSize;
+        _deepList!.trimOldestTo(listSize);
+      }
       return;
     }
     _anchorKey = anchorKey;
@@ -9795,6 +9837,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_nextUp != null && _current != null && _same(_nextUp!, _current!)) {
       _nextUp = null;
     }
+    // 预载必须有可替换的剩余歌单槽位（n < base.length）；没有槽位时撤掉预载，
+    // 否则会拼出 M+1 条，破坏“队列长度=歌单长度”。
+    if (_nextUp != null && n >= base.length) _nextUp = null;
     // 预载占掉基座第 n+1 首，故续播段从 n+1（或无预载时的 n）接续，总长守恒。
     final cut = n + (_nextUp != null ? 1 : 0);
     final rest = base.length > cut ? base.sublist(cut) : const <Song>[];
@@ -9826,7 +9871,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 基座快照同步去掉死引用：删歌后旧基座里的残留不再参与续播拼接
     //（歌单路径基座已整体刷新，这里兜住喜欢/专辑等快照锚定）。
     _fusedBase?.removeWhere((e) => _same(e, s));
-    if (newCount != null) dl.capacity = newCount;
+    if (newCount != null) {
+      dl.capacity = newCount;
+      dl.trimOldestTo(newCount);
+    }
     final removedCurrent = _current != null && _same(_current!, s);
     dl.removeRef(s, same: _same);
     _persistDeepList();
@@ -9916,6 +9964,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _pruneDeepListForAnchor(key, dead);
       return;
     }
+    // 统一对账回调与旧 UI 显式调用可能重复到达；已剔除完毕时幂等返回。
+    final hasAny = (_fusedBase?.any(dead) ?? false) ||
+        dl.entries.any(dead) ||
+        _queue.any(dead);
+    if (!hasAny) return;
     // 必须拷贝：后面会对 _fusedBase 原地 removeWhere，直接引用会让“旧歌单
     // 顺序”少掉被删曲、下标右移，续播定位错到后一首。
     final oldBase = _fusedBase == null ? null : List<Song>.of(_fusedBase!);
@@ -9934,13 +9987,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final idx = _index;
     final pid = idx?.playlistIdOfUuid(playlistUuid);
     if (idx != null && pid != null) {
-      final fresh = _playableSongs(_resolveLiveAll(idx.playlistSongs(pid)));
+      final fresh = _resolveLiveAll(idx.playlistSongs(pid));
       _fusedBase = fresh;
       // 歌单已空：深历史不再有合法来源，整栈清空，避免旧条目被融合回队列。
       if (fresh.isEmpty) dl.clear();
       dl.capacity = fresh.length;
+      dl.trimOldestTo(fresh.length);
     } else if (newPlaylistCount != null) {
       dl.capacity = newPlaylistCount;
+      dl.trimOldestTo(newPlaylistCount);
     }
     _persistDeepList();
     _rebuildFusedQueue(target: currentRemoved ? null : cur);
@@ -9972,6 +10027,44 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _play(resolved, source: _curSource, autoAdvanceOnFailure: true);
   }
 
+  /// 歌单内容变化统一对账：本地/同步新增、删除、排序后都由这里驱动播放器投影。
+  /// 保持「队列 = 深层列表 + 剩余歌单」公式，仅刷新基座、修剪深层容量并按需重建。
+  Future<void> reconcilePlaylist(String playlistUuid) async {
+    final idx = _index;
+    if (idx == null) return;
+    final pid = idx.playlistIdOfUuid(playlistUuid);
+    if (pid == null) {
+      onPlaylistDeleted(playlistUuid);
+      return;
+    }
+    final key = PlayerProvider.anchorForPlaylist(playlistUuid);
+    final dl = _deepList;
+    if (_anchorKey != key || dl == null) return;
+    final fresh = _resolveLiveAll(idx.playlistSongs(pid));
+    final oldBase = _fusedBase;
+    final removed = <Song>[];
+    if (oldBase != null) {
+      for (final e in oldBase) {
+        if (fresh.any((n) => _same(n, e))) continue;
+        if (removed.any((r) => _same(r, e))) continue;
+        removed.add(e);
+      }
+    }
+    if (removed.isNotEmpty) {
+      await onPlaylistSongsRemoved(playlistUuid, removed,
+          newPlaylistCount: fresh.length);
+      return;
+    }
+    _fusedBase = fresh;
+    dl.capacity = fresh.length;
+    if (fresh.isEmpty) dl.clear();
+    dl.trimOldestTo(fresh.length);
+    _persistDeepList();
+    _rebuildFusedQueue(target: _current);
+    notifyListeners();
+    _syncSystemMedia();
+  }
+
   /// 歌单删歌联动（单曲入口，转批量收口）。
   Future<void> onPlaylistSongRemoved(String playlistUuid, Song s,
           {int? newPlaylistCount}) =>
@@ -10001,7 +10094,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final before = base.length;
       base.removeWhere(dead);
       baseChanged = base.length != before;
-      if (dl != null) dl.capacity = base.length;
+      if (dl != null) {
+        dl.capacity = base.length;
+        dl.trimOldestTo(base.length);
+      }
     }
     if (dl != null && base != null) {
       if (dlChanged || baseChanged) {
@@ -10042,21 +10138,31 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 歌单被整体删除：解绑其深层列表与断点归属。
+  /// 若正在播放/锚定该歌单，按确认方案停播并清空该歌单现场。
   void onPlaylistDeleted(String playlistUuid) {
     final key = PlayerProvider.anchorForPlaylist(playlistUuid);
+    final active = _anchorKey == key;
     _anchorContexts.remove(key);
-    if (_anchorKey == key) {
+    if (active) {
+      final wasPlaying = _queue.isNotEmpty || _current != null;
       _nextUp = null;
       _deepList = null;
       _anchorKey = null;
       _fusedBase = null;
+      _queue = [];
+      _idx = 0;
       _index?.deleteDeepList(key);
+      if (wasPlaying) {
+        _leaveFor(null);
+        unawaited(_clearStoppedState());
+      }
     }
     _suppressAutoMirror.remove(playlistUuid);
     if (_syncPlaylistUuid == playlistUuid) {
       _syncPlaylistUuid = null;
       _bindV2State(null);
     }
+    notifyListeners();
   }
 
   /// 播放源被删除（本机删除与「其它设备同步删除」共用出口）。

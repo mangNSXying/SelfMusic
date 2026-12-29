@@ -437,8 +437,8 @@ void main() {
 
       await tap(player, uuid, 1); // 点名 s2（已 missing）
       expect(player.current?.sourceRef, 's3', reason: '被点曲不可播时应落到其后第一首可播曲');
-      expect(player.queueLength, 5);
-      expect(_refs(player), isNot(contains('s2')), reason: 'missing 曲不得进入新队列');
+      expect(player.queueLength, 6, reason: '歌单锚定队列必须保留歌单完整长度，missing 曲不缩短队列');
+      expect(_refs(player), contains('s2'), reason: 'missing 曲保留占位，只在起播时避开');
     });
   });
 
@@ -539,7 +539,8 @@ void main() {
       addTearDown(index.close);
       addTearDown(player.dispose);
 
-      final src = _FakeSource()..probeError = const SourceAuthException('HTTP 401');
+      final src = _FakeSource()
+        ..probeError = const SourceAuthException('HTTP 401');
       fake.loadError = StateError('load failed');
       await player.playQueue(
         [_song('s1'), _song('s2')],
@@ -758,6 +759,66 @@ void main() {
       await player.next(); // 应播 s3，而非重播 s1 原地打转
       expect(player.current?.sourceRef, 's3');
       expect(player.currentIndex, 2);
+    });
+  });
+  group('歌单队列曲数严格对账', () {
+    test('本地加歌/排序/删歌后 reconcile 保持队列长度=歌单长度', () async {
+      final (index, player, uuid, pid) = await setup();
+      addTearDown(index.close);
+      addTearDown(player.dispose);
+      await tap(player, uuid, 0);
+      expect(player.queueLength, 6);
+
+      await index.addPlaylistItem(pid,
+          sourceKey: 'webdav:test',
+          songRef: 's7',
+          title: 's7',
+          source: 'webdav');
+      await player.reconcilePlaylist(uuid);
+      expect(player.queueLength, 7);
+      expect(index.playlistItemCount(pid), 7);
+
+      // 上移 s3 到 s2 前：基座顺序随之变化（深层占首位，其余接续），长度仍等于歌单长度。
+      final items = index.playlistItems(pid);
+      final s3row = items.firstWhere((e) => e.songRef == 's3');
+      await index.movePlaylistItem(pid, s3row.id, -1);
+      await player.reconcilePlaylist(uuid);
+      expect(player.queueLength, 7);
+      expect(player.queue[1].sourceRef, 's3');
+
+      // 删歌：基座与深层一起收缩，队列长度仍严格等于歌单。
+      await index.removePlaylistItem(pid, 'webdav:test', 's3');
+      await player.reconcilePlaylist(uuid);
+      expect(player.queueLength, 6);
+      expect(index.playlistItemCount(pid), 6);
+      expect(player.queue.any((e) => e.sourceRef == 's3'), isFalse);
+    });
+
+    test('绑定歌单时 removeAt/clearQueue 不得独立改变队列长度', () async {
+      final (index, player, uuid, _) = await setup();
+      addTearDown(index.close);
+      addTearDown(player.dispose);
+      await tap(player, uuid, 0);
+      player.removeAt(0);
+      expect(player.queueLength, 6);
+      player.clearQueue();
+      expect(player.queueLength, 6);
+      expect(player.current?.sourceRef, 's1');
+    });
+
+    test('深层覆盖整个基座时 playNext 拒绝，不产生 M+1', () async {
+      final (index, player, uuid, _) = await setup();
+      addTearDown(index.close);
+      addTearDown(player.dispose);
+      await tap(player, uuid, 0);
+      for (var i = 0; i < 5; i++) {
+        await player.next();
+      }
+      expect(player.current?.sourceRef, 's6');
+      expect(player.queueLength, 6);
+      expect(player.nextUpBlockedByFullRound, isTrue);
+      expect(player.playNext(_song('x')), isFalse);
+      expect(player.queueLength, 6);
     });
   });
 }
