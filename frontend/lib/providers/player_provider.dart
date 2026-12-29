@@ -200,6 +200,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 未播放任何内容时不用（退化为「立即播放」）。
   Song? _nextUp;
 
+  /// 满轮场景（深层长度 == 基座长度）下选择的「下一首播放」。
+  /// 此时没有可替换的剩余歌单槽位，不参与当前队列投影；到推进边界时开启新一轮：
+  /// 旧深层丢弃，新深层以它为唯一首位（[X] + 基座[1..M)，长度仍为 M）。
+  /// 仅内存保存；若待切换期间按上一首/歌单变长使深层不再满，则转成普通 `_nextUp`。
+  Song? _pendingNewRoundNext;
+
   /// 锚定键构造（调用方传入上下文用）。
   static String anchorForPlaylist(String uuid) => 'playlist:$uuid';
   static String anchorForLiked() => 'liked';
@@ -214,7 +220,30 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   List<Song> _fusedQueue(List<Song> base) {
     final dl = _deepList;
     if (_fusedBase == null || dl == null) return List.of(base);
+    _normalizePendingNewRound();
     return fusedQueueOf(dl.entries, base, nextUp: _nextUp);
+  }
+
+  /// 维护待开启新一轮种子的形状：深层不再满时转普通 `_nextUp`；曲目已变成
+  /// 当前曲时清掉；深层超容量时先收缩。只改待切换状态，不改当前队列拼接。
+  void _normalizePendingNewRound() {
+    final pending = _pendingNewRoundNext;
+    if (pending == null) return;
+    final base = _fusedBase;
+    final dl = _deepList;
+    if (base == null || dl == null) {
+      _pendingNewRoundNext = null;
+      return;
+    }
+    if (dl.length > base.length) dl.trimOldestTo(base.length);
+    if (_current != null && _same(pending, _current!)) {
+      _pendingNewRoundNext = null;
+      return;
+    }
+    if (dl.length < base.length) {
+      _nextUp ??= pending;
+      _pendingNewRoundNext = null;
+    }
   }
 
   /// [_nextUp] 在融合队列中占的位：深层历史长度（即当前曲之后第一位）。
@@ -4631,6 +4660,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final resolved = _resolveLiveAll(songs);
     // 起播一批新歌 = 换上下文：旧的「下一首播放」暂存项不再有意义。
     _nextUp = null;
+    _pendingNewRoundNext = null;
     final key = contextKey ??
         (playlistUuid != null
             ? PlayerProvider.anchorForPlaylist(playlistUuid)
@@ -4740,13 +4770,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _play(target, source: source, fromPlaylist: false, manual: true);
   }
 
-  /// 锚定队列已播完一轮（深层覆盖整个基座）时没有预载替换槽位；
-  /// 本轮方案直接拒绝「下一首播放」，不扩充队列长度。
-  bool get nextUpBlockedByFullRound =>
-      _fusedBase != null &&
-      _deepList != null &&
-      _deepList!.length >= _fusedBase!.length;
-
   /// 「下一首播放」：把 [s] 排到当前曲之后（尚未播放任何内容时直接起播）。
   ///
   /// 锚定上下文里 [_queue] 是「深层历史 ‖ 基座续播段」的融合投影且总长恒等于基座长度，
@@ -4768,14 +4791,23 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       return true;
     }
     if (_fusedBase != null && _deepList != null) {
-      // 已排在这一格上：幂等，不重复替换自己。
-      if (_nextUp != null && _same(_nextUp!, s)) return false;
-      // 深层已覆盖整个基座时没有可替换的剩余歌单槽位；本方案不重建新一轮，
-      // 直接拒绝，保证队列长度不会变成 M+1（新一轮生成留待后续方案）。
-      if (_deepList!.length >= _fusedBase!.length) return false;
-      // 预载只有一格：排新的会顶掉原先排的那首（替换语义，队列长度不变）。
-      _nextUp = s;
-      _rebuildFusedQueue(target: _current);
+      _normalizePendingNewRound();
+      // 深层已覆盖整个基座：没有当前轮的可替换槽位，记为新一轮种子；
+      // 不改当前队列投影，等推进边界再换轮。
+      if (_deepList!.length >= _fusedBase!.length) {
+        if (_pendingNewRoundNext != null && _same(_pendingNewRoundNext!, s)) {
+          return false;
+        }
+        _pendingNewRoundNext = s;
+        _nextUp = null;
+      } else {
+        // 已排在这一格上：幂等，不重复替换自己。
+        if (_nextUp != null && _same(_nextUp!, s)) return false;
+        // 预载只有一格：排新的会顶掉原先排的那首（替换语义，队列长度不变）。
+        _nextUp = s;
+        _pendingNewRoundNext = null;
+        _rebuildFusedQueue(target: _current);
+      }
     } else {
       // 非锚定队列不会被重算：直接把「当前曲之后那一格」换成新歌即可。
       // [_nextUp] 同步记录（不参与拼接，仅供 [_advance] 按身份定位并以点播口径起播）。
@@ -4787,6 +4819,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _queue.add(s);
       }
       _nextUp = s;
+      _pendingNewRoundNext = null;
     }
     // 下一首变了：作废旧的预取/预热，避免预热到已经不该播的那首。
     _peekedNext = null;
@@ -4810,6 +4843,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (index < 0 || index >= _queue.length) return;
     // 删掉的若是「下一首播放」预载项，清空槽位，否则重建后又冒出来。
     if (_nextUp != null && _same(_nextUp!, _queue[index])) _nextUp = null;
+    if (_pendingNewRoundNext != null &&
+        _same(_pendingNewRoundNext!, _queue[index])) {
+      _pendingNewRoundNext = null;
+    }
     final removingCurrent = index == _idx;
     if (removingCurrent) _leaveFor(null);
     _queue.removeAt(index);
@@ -4837,6 +4874,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     _nextUp = null;
+    _pendingNewRoundNext = null;
     if (_queue.isEmpty) return;
     _leaveFor(null);
     _queue = [];
@@ -5009,6 +5047,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (_nextUp != null && _same(_nextUp!, updated)) {
       _nextUp = updated;
+      changed = true;
+    }
+    if (_pendingNewRoundNext != null && _same(_pendingNewRoundNext!, updated)) {
+      _pendingNewRoundNext = updated;
       changed = true;
     }
     if (_peekedNext != null && _same(_peekedNext!, updated)) {
@@ -6744,6 +6786,16 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_queue.isEmpty || _current == null) return null;
     // 单曲循环与 [_advance] 口径一致：连预载也压住，否则会预热一首永远不会播的歌。
     if (_mode == PlayMode.loopOne) return _current;
+    // 满轮待开启新一轮的种子同样优先于普通推进/随机。
+    if (_pendingNewRoundNext != null) {
+      final pending = _pendingNewRoundNext!;
+      if (isForeignLocalSong(pending)) {
+        _peekedNext = null;
+        return null;
+      }
+      _peekedNext = pending;
+      return _peekedNext;
+    }
     // 「下一首播放」优先：预热/系统媒体「下一首」都要与 [_advance] 的口径一致。
     if (_nextUp != null) {
       if (isForeignLocalSong(_nextUp!)) {
@@ -6908,6 +6960,30 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       await _replay(play: play);
       return;
     }
+    // 满轮种子：到推进边界时旧深层列表完成，以该曲开启新一轮深层列表。
+    final pendingNewRound = _pendingNewRoundNext;
+    if (pendingNewRound != null) {
+      _pendingNewRoundNext = null;
+      final dl = _deepList;
+      final base = _fusedBase;
+      if (dl != null &&
+          base != null &&
+          base.isNotEmpty &&
+          !isForeignLocalSong(pendingNewRound)) {
+        dl.clear();
+        dl.pushPlayed(pendingNewRound, same: _same);
+        _persistDeepList();
+        _rebuildFusedQueue(target: pendingNewRound);
+        _logDeepState('advance.newRoundSeed',
+            detail: 'song=${_refTail(pendingNewRound.sourceRef)}');
+        await _play(pendingNewRound,
+            source: _curSource,
+            autoAdvanceOnFailure: autoAdvanceOnFailure,
+            play: play,
+            manual: true);
+        return;
+      }
+    }
     // 「下一首播放」优先于随机抽样与列表循环：无论何种模式，用户排的那首都先播。
     // 用户显式排入的下一首按「点播」口径起播（自然完播时同样 complete_manual +0.1）。
     if (_nextUp != null) {
@@ -7033,6 +7109,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final target = dl.tail;
       if (target != null) {
         if (isForeignLocalSong(target)) return;
+        // 满轮种子在真正退回上一首后转成普通预载槽：此时深层不再满，
+        // 下一首仍应跟随用户选的 X（占当前曲之后的可替换槽位）。
+        if (_pendingNewRoundNext != null) {
+          _nextUp ??= _pendingNewRoundNext;
+          _pendingNewRoundNext = null;
+        }
         if (_fusedBase != null) _rebuildFusedQueue(target: target);
         await _play(target, source: _curSource, fromPlaylist: false);
         return;
@@ -9100,6 +9182,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       perfLog('restoreMirror', 'no local playlist uuid=${m.playlistUuid}');
       return false;
     }
+    _pendingNewRoundNext = null;
     final swSongs = Stopwatch()..start();
     // 歌单锚定：保留完整条目以维持队列长度=歌单长度；起播下标再避开不可播曲。
     final songs = _resolveLiveAll(idx.playlistSongs(pid));
@@ -9510,6 +9593,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       current: cur,
       position: pos,
       nextUp: _nextUp,
+      pendingNewRoundNext: _pendingNewRoundNext,
     );
   }
 
@@ -9521,11 +9605,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _anchorContexts.remove(key);
       return;
     }
-    if (c.nextUp != null && dead(c.nextUp!)) {
+    final nextDead = c.nextUp != null && dead(c.nextUp!);
+    final pendingDead =
+        c.pendingNewRoundNext != null && dead(c.pendingNewRoundNext!);
+    if (nextDead || pendingDead) {
       _anchorContexts[key] = _AnchorContext(
         current: c.current,
         position: c.position,
-        nextUp: null,
+        nextUp: nextDead ? null : c.nextUp,
+        pendingNewRoundNext: pendingDead ? null : c.pendingNewRoundNext,
       );
     }
   }
@@ -9607,11 +9695,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _bindDeepList(key, listSize: resolved.length);
     _fusedBase = resolved;
     _nextUp = cached?.nextUp;
+    _pendingNewRoundNext = cached?.pendingNewRoundNext;
     final savedCurrent = cached?.current;
     if (savedCurrent != null &&
         _nextUp != null &&
         _same(savedCurrent, _nextUp!)) {
       _nextUp = null;
+    }
+    if (savedCurrent != null &&
+        _pendingNewRoundNext != null &&
+        _same(savedCurrent, _pendingNewRoundNext!)) {
+      _pendingNewRoundNext = null;
     }
     _queue = _fusedQueue(resolved);
     final start = index.clamp(0, resolved.length - 1);
@@ -9652,6 +9746,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 解锚后 [_queue] 保留（其中已含「下一首播放」实际位置），暂存区必须清空：
       // 否则 [_nextUpOffset] 会退化成 0，推进时跳回队首。
       _nextUp = null;
+      _pendingNewRoundNext = null;
       _deepList = null;
       _anchorKey = null;
       _fusedBase = null;
@@ -9832,6 +9927,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final base = _fusedBase;
     final dl = _deepList;
     if (base == null || dl == null) return false;
+    _normalizePendingNewRound();
     final n = dl.length;
     // 「下一首播放」预载项已播完（推进到它之后自然出队并让基座补位），避免重复出现在融合队列里。
     if (_nextUp != null && _current != null && _same(_nextUp!, _current!)) {
@@ -9854,6 +9950,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     _idx = n > 0 ? n - 1 : 0;
     if (_queue.isNotEmpty) _current = _queue[_idx.clamp(0, _queue.length - 1)];
+    if (_pendingNewRoundNext != null &&
+        _current != null &&
+        _same(_pendingNewRoundNext!, _current!)) {
+      _pendingNewRoundNext = null;
+    }
     return false;
   }
 
@@ -9868,6 +9969,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_anchorKey != anchorKey || dl == null) return;
     // 歌单里删掉的这首若正排在「下一首播放」，一并撤掉。
     if (_nextUp != null && _same(_nextUp!, s)) _nextUp = null;
+    if (_pendingNewRoundNext != null && _same(_pendingNewRoundNext!, s)) {
+      _pendingNewRoundNext = null;
+    }
     // 基座快照同步去掉死引用：删歌后旧基座里的残留不再参与续播拼接
     //（歌单路径基座已整体刷新，这里兜住喜欢/专辑等快照锚定）。
     _fusedBase?.removeWhere((e) => _same(e, s));
@@ -9980,6 +10084,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     final currentRemoved = cur != null && dead(cur);
     if (_nextUp != null && dead(_nextUp!)) _nextUp = null;
+    if (_pendingNewRoundNext != null && dead(_pendingNewRoundNext!)) {
+      _pendingNewRoundNext = null;
+    }
     _fusedBase?.removeWhere(dead);
     for (final s in songs) {
       dl.removeRef(s, same: _same);
@@ -9990,7 +10097,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final fresh = _resolveLiveAll(idx.playlistSongs(pid));
       _fusedBase = fresh;
       // 歌单已空：深历史不再有合法来源，整栈清空，避免旧条目被融合回队列。
-      if (fresh.isEmpty) dl.clear();
+      if (fresh.isEmpty) {
+        dl.clear();
+        _pendingNewRoundNext = null;
+      }
       dl.capacity = fresh.length;
       dl.trimOldestTo(fresh.length);
     } else if (newPlaylistCount != null) {
@@ -10086,6 +10196,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (i >= 0) currentBaseIndex = i;
     }
     if (_nextUp != null && dead(_nextUp!)) _nextUp = null;
+    if (_pendingNewRoundNext != null && dead(_pendingNewRoundNext!)) {
+      _pendingNewRoundNext = null;
+    }
     final dl = _deepList;
     final dlChanged = dl?.removeIf(dead) ?? false;
     final base = _fusedBase;
@@ -10146,6 +10259,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (active) {
       final wasPlaying = _queue.isNotEmpty || _current != null;
       _nextUp = null;
+      _pendingNewRoundNext = null;
       _deepList = null;
       _anchorKey = null;
       _fusedBase = null;
@@ -10184,6 +10298,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final anchorDead = _anchorKey == PlayerProvider.anchorForSource(sourceKey);
     final nextUpDead = _nextUp != null && dead(_nextUp!);
     if (nextUpDead) _nextUp = null;
+    final pendingDead =
+        _pendingNewRoundNext != null && dead(_pendingNewRoundNext!);
+    if (pendingDead) _pendingNewRoundNext = null;
     final dl = _deepList;
     final dlChanged = dl != null && dl.removeIf(dead);
     final base = _fusedBase;
@@ -10208,7 +10325,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _pruneQueueIf(dead);
     } else if (dl != null && base != null) {
       // 锚定上下文：队列是「深层 ‖ 预载槽 ‖ 基座续播段」的融合投影，整段重算。
-      if (dlChanged || baseChanged || nextUpDead) {
+      if (dlChanged || baseChanged || nextUpDead || pendingDead) {
         _persistDeepList();
         _rebuildFusedQueue(target: currentRemoved ? null : cur);
       }
@@ -10809,11 +10926,13 @@ class _AnchorContext {
   final Song current;
   final Duration position;
   final Song? nextUp;
+  final Song? pendingNewRoundNext;
 
   const _AnchorContext({
     required this.current,
     required this.position,
     this.nextUp,
+    this.pendingNewRoundNext,
   });
 }
 

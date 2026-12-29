@@ -806,7 +806,7 @@ void main() {
       expect(player.current?.sourceRef, 's1');
     });
 
-    test('深层覆盖整个基座时 playNext 拒绝，不产生 M+1', () async {
+    test('深层覆盖整个基座时 playNext 记为新一轮种子，推进时开启新深层', () async {
       final (index, player, uuid, _) = await setup();
       addTearDown(index.close);
       addTearDown(player.dispose);
@@ -816,8 +816,58 @@ void main() {
       }
       expect(player.current?.sourceRef, 's6');
       expect(player.queueLength, 6);
-      expect(player.nextUpBlockedByFullRound, isTrue);
-      expect(player.playNext(_song('x')), isFalse);
+      expect(player.playNext(_song('s2')), isTrue);
+      // 当前旧一轮队列投影暂不变，下一首指向种子。
+      expect(player.queueLength, 6);
+      expect(player.current?.sourceRef, 's6');
+      expect(player.peekNext()?.sourceRef, 's2');
+      await player.next();
+      expect(player.current?.sourceRef, 's2');
+      expect(player.queueLength, 6);
+      expect(player.queue.first.sourceRef, 's2', reason: '新深层列表首位应为选中的下一首');
+    });
+
+    test('满轮种子可被替换，歌单变长后转普通 _nextUp 且长度不失配', () async {
+      final (index, player, uuid, pid) = await setup();
+      addTearDown(index.close);
+      addTearDown(player.dispose);
+      await tap(player, uuid, 0);
+      for (var i = 0; i < 5; i++) {
+        await player.next();
+      }
+      expect(player.playNext(_song('s2')), isTrue);
+      expect(player.playNext(_song('s3')), isTrue);
+      expect(player.playNext(_song('s3')), isFalse);
+      expect(player.peekNext()?.sourceRef, 's3');
+
+      await index.addPlaylistItem(pid,
+          sourceKey: 'webdav:test',
+          songRef: 's7',
+          title: 's7',
+          source: 'webdav');
+      await player.reconcilePlaylist(uuid);
+      expect(player.queueLength, 7);
+      expect(player.peekNext()?.sourceRef, 's3');
+      await player.next();
+      expect(player.current?.sourceRef, 's3');
+      expect(player.queueLength, 7);
+    });
+
+    test('满轮种子期间按上一首会转成普通 _nextUp，下一首仍跟随', () async {
+      final (index, player, uuid, _) = await setup();
+      addTearDown(index.close);
+      addTearDown(player.dispose);
+      await tap(player, uuid, 0);
+      for (var i = 0; i < 5; i++) {
+        await player.next();
+      }
+      expect(player.playNext(_song('s2')), isTrue);
+      await player.prev();
+      expect(player.current?.sourceRef, 's5');
+      expect(player.queueLength, 6);
+      expect(player.peekNext()?.sourceRef, 's2');
+      await player.next();
+      expect(player.current?.sourceRef, 's2');
       expect(player.queueLength, 6);
     });
   });

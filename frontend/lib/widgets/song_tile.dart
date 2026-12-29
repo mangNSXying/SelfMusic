@@ -327,12 +327,7 @@ class SongTile extends StatelessWidget {
       bool favorite, bool disliked, String v) {
     switch (v) {
       case 'play_next':
-        final player = context.read<PlayerProvider>();
-        if (player.nextUpBlockedByFullRound) {
-          AppToast.show('本轮歌单已播完，暂不支持下一首播放', isError: false);
-          break;
-        }
-        final added = player.playNext(song);
+        final added = context.read<PlayerProvider>().playNext(song);
         AppToast.show(added ? '已加入下一首播放' : '已在下一首播放队列中', isError: false);
       case 'favorite':
         direct.setFavorite(song, !favorite);
