@@ -1621,6 +1621,13 @@ class LocalIndex {
   PlayMetaRow? playMetaOrNull(String sourceKey, String songRef) =>
       readPlayMetaOrNull(_db!, sourceKey, songRef);
 
+  /// 全量 play_meta 行（供「收藏与播放统计」备份导出）。
+  List<PlayMetaRow> listAllPlayMeta() {
+    final rs = _db!.select(
+        'SELECT $kPlayMetaColumns FROM play_meta ORDER BY source_key, song_ref');
+    return rs.map(playMetaRowFromRow).toList();
+  }
+
   /// 批量读 factor（纯读）：一次查询拿回 [refs] 内已记录歌曲的权重，未命中不放入。
   /// 返回 map<songRef, factor>；`refs` 过大会超 SQLITE_MAX_VARIABLE_NUMBER，
   /// 因此按 500 分片多次查询（播放队列可达数千首，逐首查是主连接 n 次同步 I/O）。
@@ -1841,6 +1848,35 @@ class LocalIndex {
       'skipCount': skipCount,
       'completeCount': completeCount,
       'manualCompleteCount': manualCompleteCount,
+    });
+  }
+
+  /// 备份导入：写入/合并收藏与播放统计。
+  ///
+  /// [replace] 为 true 时清空本机 play_meta 后恢复备份行；否则按歌曲键合并：
+  /// 收藏取并集、累计计时与各计数取较大值，权重/直方图取播放时长较大的一方。
+  Future<void> importPlayMeta(List<PlayMetaRow> rows, {required bool replace}) {
+    return _writer!.op<void>('importPlayMeta', {
+      'replace': replace,
+      'rows': [
+        for (final r in rows)
+          {
+            'sourceKey': r.sourceKey,
+            'songRef': r.songRef,
+            'likeStreak': r.likeStreak,
+            'dislikeStreak': r.dislikeStreak,
+            'factor': r.factor,
+            'frozen': r.frozen,
+            'favorite': r.favorite,
+            'songJson': r.songJson,
+            'playSec': r.playSec,
+            'progressHist': r.progressHist,
+            'startCount': r.startCount,
+            'skipCount': r.skipCount,
+            'completeCount': r.completeCount,
+            'manualCompleteCount': r.manualCompleteCount,
+          },
+      ],
     });
   }
 
@@ -2832,6 +2868,20 @@ class LocalIndex {
     return {
       for (final r in rs) r['key'] as String: r['value'] as String,
     };
+  }
+
+  /// 备份导入设置：一次写隔离事务内删除 [clearKeys] 并写入 [values]；
+  /// 内存缓存同步更新，保证 UI 立即读到导入后的值。
+  Future<void> settingsImport(Map<String, String> values,
+      {List<String> clearKeys = const []}) async {
+    for (final k in clearKeys) {
+      _settingsCache[k] = _settingsNull;
+    }
+    values.forEach((k, v) => _settingsCache[k] = v);
+    await _writer!.op<void>('importSettings', {
+      'clearKeys': clearKeys,
+      'values': values,
+    });
   }
 
   // ---------- 断点（stage2.md §1.4） ----------

@@ -9,23 +9,77 @@ import '../../theme/theme_provider.dart';
 import 'app_settings.dart';
 import 'local_index.dart';
 
-/// 备份文件类型：仅设置 / 仅歌单 / 兼容旧的综合备份。
-enum BackupKind { settings, playlists, full }
+/// 备份文件类型：设置 / 歌单 / 收藏与播放统计 / 兼容旧的综合备份。
+enum BackupKind { settings, playlists, userdata, full, unknown }
 
-/// 设置 / 歌单导出导入（settings.md §3.5，存储分区）。
+/// 导入方式：合并本机数据，或清空对应范围后按备份替换。
+enum BackupImportMode { merge, replace }
+
+/// 已解析的备份文件（用于导入前预览与确认）。
+class BackupPreview {
+  final File file;
+  final Map<String, dynamic> data;
+  final BackupKind kind;
+  final int schema;
+  final DateTime? exportedAt;
+  final int settingsCount;
+  final int playlistCount;
+  final int playlistItemCount;
+  final int favoriteCount;
+  final int statisticCount;
+
+  const BackupPreview({
+    required this.file,
+    required this.data,
+    required this.kind,
+    required this.schema,
+    required this.exportedAt,
+    required this.settingsCount,
+    required this.playlistCount,
+    required this.playlistItemCount,
+    required this.favoriteCount,
+    required this.statisticCount,
+  });
+
+  String get fileName => p.basename(file.path);
+
+  String get kindLabel => switch (kind) {
+        BackupKind.settings => '设置',
+        BackupKind.playlists => '歌单',
+        BackupKind.userdata => '收藏与播放统计',
+        BackupKind.full => '设置 + 歌单',
+        BackupKind.unknown => '未知',
+      };
+
+  /// 导入弹窗内的内容摘要行。
+  List<String> get summaryLines => [
+        if (settingsCount > 0) '设置 $settingsCount 项（含服务端地址、主题）',
+        if (playlistCount > 0) '歌单 $playlistCount 个、歌曲 $playlistItemCount 首',
+        if (favoriteCount > 0 || statisticCount > 0)
+          '收藏 $favoriteCount 首、播放统计 $statisticCount 条',
+      ];
+}
+
+/// 一次导入的摘要。
+class BackupImportResult {
+  final List<String> parts;
+  const BackupImportResult(this.parts);
+
+  String get message => parts.join('；');
+}
+
+/// 设置 / 歌单 / 收藏与播放统计导出导入（settings.md §3.5，存储分区）。
 ///
-/// **设置与歌单分开导出导入**（含独立文件选择器导入，方便跨机迁移）：
-/// - 导出写入应用支持目录 `selfmusic/backups/` 下
-///   `selfmusic-settings-<时间戳>.json` / `selfmusic-playlists-<时间戳>.json`；
-/// - 导入支持从任意位置选择文件（`file_selector`），按文件内 `type` 字段仅恢复对应部分；
-/// - 兼容旧版综合备份（schema=1 且无 `type`，含 settings+server+theme+playlists）。
-/// 不含令牌与源凭据（flutter_secure_storage 内容不导出）。
+/// - 默认导出写入应用支持目录 `selfmusic/backups/`，也支持导出到任意指定路径；
+/// - 导入支持从任意位置选择文件，导入时选择合并或替换；
+/// - 兼容旧版综合备份（schema=1 且无 `type`）；
+/// - 不含令牌与源凭据（flutter_secure_storage 内容不导出）。
 class BackupService {
   final LocalIndex index;
   final ServerSettings server;
   final ThemeProvider theme;
 
-  static const int schema = 1;
+  static const int schema = 2;
 
   BackupService({
     required this.index,
@@ -39,7 +93,7 @@ class BackupService {
     return d;
   }
 
-  /// 本机备份文件列表（按文件名排序，新的在后）。
+  /// 本机默认备份文件列表（按文件名排序，新的在后）。
   List<File> listBackups() {
     final dir = Directory(_backupDir);
     if (!dir.existsSync()) return const [];
@@ -51,40 +105,90 @@ class BackupService {
       ..sort((a, b) => a.path.compareTo(b.path));
   }
 
-  /// 读取备份文件类型（旧综合备份无 `type` 时按 [BackupKind.full]）。
+  /// 读取备份文件类型（仅按 type 粗判，损坏/未知返回 [BackupKind.unknown]）。
   static BackupKind kindOf(File file) {
     try {
       final data = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
-      return switch (data['type']) {
-        'settings' => BackupKind.settings,
-        'playlists' => BackupKind.playlists,
-        _ => BackupKind.full,
-      };
+      return _kindFromType(data['type'] as String?);
     } catch (_) {
-      return BackupKind.full;
+      return BackupKind.unknown;
     }
   }
 
-  /// 导出设置（app_settings 已知键 + 服务端地址 + 主题偏好）。
-  Future<File> exportSettings() async {
-    // 设置写入为 fire-and-forget（内存缓存先行），导出前等排队写落库。
-    await index.flushWrites();
-    return _write('settings', {
-      'settings': _exportSettings(),
-      'server': <String, dynamic>{'baseUrl': server.baseUrl},
-      'theme': _exportTheme(),
-    });
+  static BackupKind _kindFromType(String? type) => switch (type) {
+        'settings' => BackupKind.settings,
+        'playlists' => BackupKind.playlists,
+        'userdata' => BackupKind.userdata,
+        null => BackupKind.full,
+        _ => BackupKind.unknown,
+      };
+
+  /// 指定位置导出时建议使用的文件名。
+  String suggestedFileName(BackupKind kind) {
+    final type = switch (kind) {
+      BackupKind.settings => 'settings',
+      BackupKind.playlists => 'playlists',
+      BackupKind.userdata => 'userdata',
+      _ => 'backup',
+    };
+    return _fileName(type);
   }
 
-  /// 导出全部歌单（含歌曲快照）。
-  Future<File> exportPlaylists() async {
+  /// 导出设置（app_settings 已知键 + 服务端地址 + 主题偏好）到默认目录。
+  Future<File> exportSettings() =>
+      _exportDefault('settings', () => _settingsBody());
+
+  Future<File> exportSettingsTo(String path) =>
+      _exportToPath(path, 'settings', () => _settingsBody());
+
+  /// 导出全部歌单（含歌曲快照）到默认目录。
+  Future<File> exportPlaylists() =>
+      _exportDefault('playlists', () => _playlistsBody());
+
+  Future<File> exportPlaylistsTo(String path) =>
+      _exportToPath(path, 'playlists', () => _playlistsBody());
+
+  /// 导出收藏与播放统计到默认目录。
+  Future<File> exportUserdata() =>
+      _exportDefault('userdata', () => _userdataBody());
+
+  Future<File> exportUserdataTo(String path) =>
+      _exportToPath(path, 'userdata', () => _userdataBody());
+
+  Map<String, dynamic> _settingsBody() => {
+        'settings': _exportSettings(),
+        'server': <String, dynamic>{'baseUrl': server.baseUrl},
+        'theme': _exportTheme(),
+      };
+
+  Map<String, dynamic> _playlistsBody() => {
+        'playlists': _exportPlaylists(),
+      };
+
+  Map<String, dynamic> _userdataBody() => {
+        'items': _exportPlayMeta(),
+      };
+
+  Future<File> _exportDefault(
+      String type, Map<String, dynamic> Function() body) async {
+    final file = File(p.join(_backupDir, _fileName(type)));
     await index.flushWrites();
-    return _write('playlists', {'playlists': _exportPlaylists()});
+    await _writeTo(file, type, body());
+    return file;
   }
 
-  File _write(String type, Map<String, dynamic> body) {
-    final file = File(p.join(_backupDir, 'selfmusic-$type-${_stamp()}.json'));
-    file.writeAsStringSync(
+  Future<File> _exportToPath(
+      String path, String type, Map<String, dynamic> Function() body) async {
+    final file = File(path);
+    await index.flushWrites();
+    await _writeTo(file, type, body());
+    return file;
+  }
+
+  Future<void> _writeTo(
+      File file, String type, Map<String, dynamic> body) async {
+    await file.parent.create(recursive: true);
+    await file.writeAsString(
         const JsonEncoder.withIndent('  ').convert(<String, dynamic>{
           'schema': schema,
           'type': type,
@@ -92,8 +196,9 @@ class BackupService {
           ...body,
         }),
         flush: true);
-    return file;
   }
+
+  String _fileName(String type) => 'selfmusic-$type-${_stamp()}.json';
 
   Map<String, String> _exportSettings() {
     return {
@@ -129,74 +234,257 @@ class BackupService {
     ];
   }
 
-  /// 从任意位置导入「设置」部分（含兼容旧综合备份）。返回导入摘要。
-  Future<String> importSettings(File file) async {
+  List<Map<String, dynamic>> _exportPlayMeta() {
+    return [
+      for (final r in index.listAllPlayMeta())
+        if (_hasPlayMetaData(r))
+          <String, dynamic>{
+            'sourceKey': r.sourceKey,
+            'ref': r.songRef,
+            'favorite': r.favorite,
+            'songJson': r.songJson,
+            'likeStreak': r.likeStreak,
+            'dislikeStreak': r.dislikeStreak,
+            'factor': r.factor,
+            'frozen': r.frozen,
+            'playSec': r.playSec,
+            'progressHist': r.progressHist,
+            'startCount': r.startCount,
+            'skipCount': r.skipCount,
+            'completeCount': r.completeCount,
+            'manualCompleteCount': r.manualCompleteCount,
+          },
+    ];
+  }
+
+  static bool _hasPlayMetaData(PlayMetaRow r) =>
+      r.favorite ||
+      r.playSec > 0 ||
+      r.startCount > 0 ||
+      r.skipCount > 0 ||
+      r.completeCount > 0 ||
+      r.manualCompleteCount > 0 ||
+      r.likeStreak > 0 ||
+      r.dislikeStreak > 0 ||
+      r.frozen ||
+      (r.factor - 1.0).abs() > 1e-9 ||
+      r.progressHist != null;
+
+  /// 解析并校验备份文件，供导入前展示类型与内容摘要。
+  BackupPreview inspect(File file) {
     final data = _decode(file);
     final type = data['type'] as String?;
-    if (type != null && type != 'settings') {
-      throw FormatException('该文件是${_typeLabel(type)}备份，不含设置数据');
+    final kind = _kindFromType(type);
+    if (kind == BackupKind.unknown) {
+      throw FormatException('不支持的备份类型：$type');
     }
     final settings = (data['settings'] as Map<String, dynamic>?) ?? const {};
-    var restored = 0;
-    for (final k in AppSettings.knownKeys) {
-      final vv = settings[k] as String?;
-      if (vv != null) {
-        index.settingsSet(k, vv);
-        restored++;
+    final playlists = (data['playlists'] as List<dynamic>?) ?? const [];
+    var playlistItems = 0;
+    for (final raw in playlists) {
+      if (raw is Map) {
+        playlistItems += (raw['items'] as List<dynamic>?)?.length ?? 0;
       }
+    }
+    final items = (data['items'] as List<dynamic>?) ?? const [];
+    var favorites = 0;
+    var stats = 0;
+    for (final raw in items) {
+      if (raw is! Map) continue;
+      if (raw['favorite'] == true) favorites++;
+      if (_rowHasStatistics(Map<String, dynamic>.from(raw))) stats++;
+    }
+    final rawExported = data['exportedAt'];
+    DateTime? exportedAt;
+    if (rawExported is String) exportedAt = DateTime.tryParse(rawExported);
+    return BackupPreview(
+      file: file,
+      data: data,
+      kind: kind,
+      schema: data['schema'] as int,
+      exportedAt: exportedAt,
+      settingsCount: settings.length,
+      playlistCount: playlists.length,
+      playlistItemCount: playlistItems,
+      favoriteCount: favorites,
+      statisticCount: stats,
+    );
+  }
+
+  static bool _rowHasStatistics(Map<String, dynamic> m) =>
+      (m['playSec'] as int? ?? 0) > 0 ||
+      (m['startCount'] as int? ?? 0) > 0 ||
+      (m['skipCount'] as int? ?? 0) > 0 ||
+      (m['completeCount'] as int? ?? 0) > 0 ||
+      (m['manualCompleteCount'] as int? ?? 0) > 0;
+
+  /// 按预览结果导入，[mode] 决定合并或替换。
+  Future<BackupImportResult> importBackup(
+      BackupPreview preview, BackupImportMode mode) async {
+    final replace = mode == BackupImportMode.replace;
+    final data = preview.data;
+    final parts = <String>[];
+    final importSettings = preview.kind == BackupKind.settings ||
+        (preview.kind == BackupKind.full && data['settings'] != null);
+    final importPlaylists = preview.kind == BackupKind.playlists ||
+        (preview.kind == BackupKind.full && data['playlists'] != null);
+    final importUserdata = preview.kind == BackupKind.userdata;
+    if (!importSettings && !importPlaylists && !importUserdata) {
+      throw const FormatException('备份文件不含可导入的内容');
+    }
+    if (importSettings) {
+      parts.add(await _importSettingsData(data, replace: replace));
+    }
+    if (importPlaylists) {
+      parts.add(await _importPlaylistsData(data, replace: replace));
+    }
+    if (importUserdata) {
+      parts.add(await _importUserdataData(data, replace: replace));
+    }
+    return BackupImportResult(parts);
+  }
+
+  Future<String> _importSettingsData(Map<String, dynamic> data,
+      {required bool replace}) async {
+    final settings = (data['settings'] as Map<String, dynamic>?) ?? const {};
+    final values = <String, String>{};
+    for (final k in AppSettings.knownKeys) {
+      final vv = settings[k];
+      if (vv is String) values[k] = vv;
     }
     // 旧备份只有 transcode_bitrate：没有新音质键时按旧码率迁移，
     // 避免本机已有的 transcode_quality 让导入的旧码率失效。
     if (settings[AppSettings.kTranscodeQuality] == null) {
-      final rawBitrate = settings[AppSettings.kTranscodeBitrate] as String?;
-      final bitrate = rawBitrate == null ? null : int.tryParse(rawBitrate);
+      final rawBitrate = settings[AppSettings.kTranscodeBitrate];
+      final bitrate = rawBitrate is String ? int.tryParse(rawBitrate) : null;
       if (bitrate != null) {
-        index.settingsSet(AppSettings.kTranscodeQuality,
-            TranscodeQuality.fromBitrate(bitrate).name);
+        values[AppSettings.kTranscodeQuality] =
+            TranscodeQuality.fromBitrate(bitrate).name;
       }
     }
+    final clearKeys = replace
+        ? [
+            for (final k in AppSettings.knownKeys)
+              if (!values.containsKey(k)) k
+          ]
+        : const <String>[];
+    await index.settingsImport(values, clearKeys: clearKeys);
     final serverMap = (data['server'] as Map<String, dynamic>?) ?? const {};
-    final baseUrl = serverMap['baseUrl'] as String?;
-    if (baseUrl != null) await server.setBaseUrl(baseUrl);
+    final baseUrl = serverMap['baseUrl'];
+    if (baseUrl is String) await server.setBaseUrl(baseUrl);
     await _restoreTheme((data['theme'] as Map<String, dynamic>?) ?? const {});
-    return '已导入设置 $restored 项（含服务端地址、主题）';
+    return replace
+        ? '已替换设置 ${values.length} 项（含服务端地址、主题）'
+        : '已合并设置 ${values.length} 项（含服务端地址、主题）';
   }
 
-  /// 从任意位置导入「歌单」部分（含兼容旧综合备份）。返回导入摘要。
-  Future<String> importPlaylists(File file) async {
-    final data = _decode(file);
-    final type = data['type'] as String?;
-    if (type != null && type != 'playlists') {
-      throw FormatException('该文件是${_typeLabel(type)}备份，不含歌单数据');
-    }
+  Future<String> _importPlaylistsData(Map<String, dynamic> data,
+      {required bool replace}) async {
     final playlists =
         (data['playlists'] as List<dynamic>?) ?? const <dynamic>[];
-    var playlistCount = 0;
-    var itemCount = 0;
+    if (replace) {
+      for (final pl in index.listPlaylists()) {
+        await index.deletePlaylist(pl.id);
+      }
+      var itemCount = 0;
+      for (final raw in playlists) {
+        final pl = raw as Map<String, dynamic>;
+        final id = await index.createPlaylist(pl['name'] as String? ?? '未命名歌单',
+            description: pl['description'] as String?);
+        final rows = _playlistItemRows(pl);
+        if (rows.isNotEmpty) {
+          final res = await index.addPlaylistItems(id, rows);
+          itemCount += res.whereType<int>().length;
+        }
+      }
+      return '已替换歌单 ${playlists.length} 个、歌曲 $itemCount 首';
+    }
+    final existingByName = <String, int>{};
+    for (final pl in index.listPlaylists()) {
+      existingByName.putIfAbsent(pl.name, () => pl.id);
+    }
+    var created = 0;
+    var added = 0;
     for (final raw in playlists) {
       final pl = raw as Map<String, dynamic>;
-      final id = await index.createPlaylist(pl['name'] as String? ?? '未命名歌单',
-          description: pl['description'] as String?);
-      playlistCount++;
-      for (final it in (pl['items'] as List<dynamic>? ?? const <dynamic>[])) {
-        final m = it as Map<String, dynamic>;
-        await index.addPlaylistItem(
-          id,
-          sourceKey: m['sourceKey'] as String? ?? '',
-          songRef: m['ref'] as String? ?? '',
-          title: m['title'] as String? ?? '',
-          artist: m['artist'] as String?,
-          album: m['album'] as String?,
-          coverPath: m['coverPath'] as String?,
-        );
-        itemCount++;
+      final name = pl['name'] as String? ?? '未命名歌单';
+      var id = existingByName[name];
+      if (id == null) {
+        id = await index.createPlaylist(name,
+            description: pl['description'] as String?);
+        existingByName[name] = id;
+        created++;
+      }
+      final have = {
+        for (final it in index.playlistItems(id))
+          '${it.sourceKey}\u0000${it.songRef}',
+      };
+      final rows = [
+        for (final r in _playlistItemRows(pl))
+          if (have.add('${r['sourceKey']}\u0000${r['songRef']}')) r,
+      ];
+      if (rows.isNotEmpty) {
+        final res = await index.addPlaylistItems(id, rows);
+        added += res.whereType<int>().length;
       }
     }
-    return '已导入歌单 $playlistCount 个、歌曲 $itemCount 首';
+    return '已合并歌单：新建 $created 个、新增歌曲 $added 首';
   }
 
-  static String _typeLabel(String type) =>
-      type == 'settings' ? '设置' : (type == 'playlists' ? '歌单' : '未知');
+  static List<Map<String, Object?>> _playlistItemRows(Map<String, dynamic> pl) {
+    return [
+      for (final it in (pl['items'] as List<dynamic>? ?? const <dynamic>[]))
+        if (it is Map)
+          {
+            'sourceKey': it['sourceKey'] as String? ?? '',
+            'songRef': it['ref'] as String? ?? '',
+            'title': it['title'] as String? ?? '',
+            'artist': it['artist'] as String?,
+            'album': it['album'] as String?,
+            'coverPath': it['coverPath'] as String?,
+            'source': null,
+            'origin': null,
+          },
+    ];
+  }
+
+  Future<String> _importUserdataData(Map<String, dynamic> data,
+      {required bool replace}) async {
+    final items = (data['items'] as List<dynamic>?) ?? const <dynamic>[];
+    final rows = <PlayMetaRow>[];
+    var favorites = 0;
+    var stats = 0;
+    for (final raw in items) {
+      if (raw is! Map) continue;
+      final m = Map<String, dynamic>.from(raw);
+      final sourceKey = m['sourceKey'];
+      final ref = m['ref'];
+      if (sourceKey is! String || ref is! String) continue;
+      final favorite = m['favorite'] == true;
+      if (favorite) favorites++;
+      if (_rowHasStatistics(m)) stats++;
+      rows.add(PlayMetaRow(
+        sourceKey: sourceKey,
+        songRef: ref,
+        likeStreak: m['likeStreak'] as int? ?? 0,
+        dislikeStreak: m['dislikeStreak'] as int? ?? 0,
+        factor: (m['factor'] as num?)?.toDouble() ?? 1.0,
+        frozen: m['frozen'] == true,
+        favorite: favorite,
+        songJson: m['songJson'] as String?,
+        playSec: m['playSec'] as int? ?? 0,
+        progressHist: m['progressHist'] as String?,
+        startCount: m['startCount'] as int? ?? 0,
+        skipCount: m['skipCount'] as int? ?? 0,
+        completeCount: m['completeCount'] as int? ?? 0,
+        manualCompleteCount: m['manualCompleteCount'] as int? ?? 0,
+      ));
+    }
+    await index.importPlayMeta(rows, replace: replace);
+    return replace
+        ? '已替换收藏 $favorites 首、播放统计 $stats 条'
+        : '已合并收藏与播放统计（备份含收藏 $favorites 首、统计 $stats 条）';
+  }
 
   Map<String, dynamic> _decode(File file) {
     final Map<String, dynamic> data;
@@ -205,8 +493,8 @@ class BackupService {
     } catch (e) {
       throw FormatException('备份文件解析失败：$e');
     }
-    final v = data['schema'] as int?;
-    if (v != schema) {
+    final v = data['schema'];
+    if (v is! int || v < 1 || v > schema) {
       throw FormatException('不支持的备份版本（schema=$v，当前=$schema）');
     }
     return data;
@@ -231,8 +519,11 @@ class BackupService {
     }
   }
 
-  static String _stamp() => DateTime.now()
-      .toIso8601String()
-      .replaceAll(RegExp(r'[-:T]'), '')
-      .substring(0, 14);
+  static String _stamp() {
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${now.year}${two(now.month)}${two(now.day)}-'
+        '${two(now.hour)}${two(now.minute)}${two(now.second)}-'
+        '${now.millisecond.toString().padLeft(3, '0')}';
+  }
 }

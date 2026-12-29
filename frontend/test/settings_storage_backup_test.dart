@@ -149,13 +149,31 @@ void main() {
     expect(find.byType(AlertDialog), findsOneWidget);
     expect(
         tester.getSize(find.byKey(const ValueKey('backupDialogContent'))).width,
-        lessThanOrEqualTo(480),
-        reason: '宽屏下弹窗内容有 480 上限');
-    expect(find.text('导出设置'), findsOneWidget);
-    expect(find.text('导入设置'), findsOneWidget);
-    expect(find.text('导出歌单'), findsOneWidget);
-    expect(find.text('导入歌单'), findsOneWidget);
+        lessThanOrEqualTo(820),
+        reason: '宽屏下弹窗内容有 820 上限');
+    expect(find.text('设置'), findsOneWidget);
+    expect(find.text('歌单'), findsOneWidget);
+    expect(find.text('收藏与播放统计'), findsOneWidget);
+    expect(find.text('导出'), findsWidgets);
+    expect(find.text('导入文件…'), findsOneWidget);
     expect(find.text('本机备份'), findsOneWidget);
     expect(find.text(backupName), findsOneWidget);
+    // 宽屏左右布局：本机备份列表在右侧。
+    expect(
+      tester.getTopLeft(find.text('本机备份')).dx,
+      greaterThan(tester.getTopLeft(find.text('设置')).dx),
+    );
+
+    await tester.tap(find.text(backupName));
+    await tester.pumpAndSettle();
+    expect(find.text('导入备份'), findsOneWidget);
+    expect(find.text('合并'), findsOneWidget);
+    expect(find.text('替换'), findsOneWidget);
+    expect(find.textContaining('将清空本机'), findsNothing);
+    await tester.tap(find.text('替换'));
+    await tester.pump();
+    expect(find.textContaining('重置为默认值'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
   });
 }

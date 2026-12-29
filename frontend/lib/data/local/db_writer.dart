@@ -678,6 +678,12 @@ Object? _runOp(Database db, String name, Map<String, dynamic> a) {
     case 'upsertPlayMeta':
       _opUpsertPlayMeta(db, a);
       return null;
+    case 'importPlayMeta':
+      _opImportPlayMeta(db, a);
+      return null;
+    case 'importSettings':
+      _opImportSettings(db, a);
+      return null;
     case 'setFavorite':
       _opSetFavorite(db, a);
       return null;
@@ -958,6 +964,89 @@ void _opUpsertPlayMeta(Database db, Map<String, dynamic> a) {
     ),
     update: PlayMetaField.values.toSet(),
   );
+}
+
+/// 备份导入 play_meta：replace=清空后写入；merge=逐行合并。
+void _opImportPlayMeta(Database db, Map<String, dynamic> a) {
+  final replace = a['replace'] as bool;
+  final rawRows = (a['rows'] as List).cast<Map<String, dynamic>>();
+  _inTx(db, () {
+    if (replace) db.execute('DELETE FROM play_meta');
+    for (final a in rawRows) {
+      final row = PlayMetaRow(
+        sourceKey: a['sourceKey'] as String,
+        songRef: a['songRef'] as String,
+        likeStreak: a['likeStreak'] as int? ?? 0,
+        dislikeStreak: a['dislikeStreak'] as int? ?? 0,
+        factor: (a['factor'] as num?)?.toDouble() ?? 1.0,
+        frozen: a['frozen'] as bool? ?? false,
+        favorite: a['favorite'] as bool? ?? false,
+        songJson: a['songJson'] as String?,
+        playSec: a['playSec'] as int? ?? 0,
+        progressHist: a['progressHist'] as String?,
+        startCount: a['startCount'] as int? ?? 0,
+        skipCount: a['skipCount'] as int? ?? 0,
+        completeCount: a['completeCount'] as int? ?? 0,
+        manualCompleteCount: a['manualCompleteCount'] as int? ?? 0,
+      );
+      if (replace) {
+        upsertPlayMetaRow(db, row, update: PlayMetaField.values.toSet());
+        continue;
+      }
+      final cur = _curMeta(db, row.sourceKey, row.songRef);
+      final backupHasStats = row.playSec > 0 ||
+          row.startCount > 0 ||
+          row.skipCount > 0 ||
+          row.completeCount > 0 ||
+          row.manualCompleteCount > 0;
+      final backupNewer = backupHasStats && row.playSec >= cur.playSec;
+      final merged = PlayMetaRow(
+        sourceKey: row.sourceKey,
+        songRef: row.songRef,
+        likeStreak:
+            row.likeStreak > cur.likeStreak ? row.likeStreak : cur.likeStreak,
+        dislikeStreak: row.dislikeStreak > cur.dislikeStreak
+            ? row.dislikeStreak
+            : cur.dislikeStreak,
+        factor: backupNewer ? row.factor : cur.factor,
+        frozen: backupNewer ? row.frozen : cur.frozen,
+        favorite: row.favorite || cur.favorite,
+        songJson: row.songJson ?? cur.songJson,
+        playSec: row.playSec > cur.playSec ? row.playSec : cur.playSec,
+        progressHist: backupNewer && row.progressHist != null
+            ? row.progressHist
+            : cur.progressHist,
+        startCount:
+            row.startCount > cur.startCount ? row.startCount : cur.startCount,
+        skipCount:
+            row.skipCount > cur.skipCount ? row.skipCount : cur.skipCount,
+        completeCount: row.completeCount > cur.completeCount
+            ? row.completeCount
+            : cur.completeCount,
+        manualCompleteCount: row.manualCompleteCount > cur.manualCompleteCount
+            ? row.manualCompleteCount
+            : cur.manualCompleteCount,
+      );
+      upsertPlayMetaRow(db, merged, update: PlayMetaField.values.toSet());
+    }
+  });
+}
+
+/// 备份导入 app_settings：单事务删除指定键并覆盖写入。
+void _opImportSettings(Database db, Map<String, dynamic> a) {
+  final clearKeys = (a['clearKeys'] as List).cast<String>();
+  final values = (a['values'] as Map).cast<String, String>();
+  _inTx(db, () {
+    for (final k in clearKeys) {
+      db.execute('DELETE FROM app_settings WHERE key=?', [k]);
+    }
+    values.forEach((k, v) {
+      db.execute(
+          'INSERT INTO app_settings(key, value) VALUES(?,?) '
+          'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+          [k, v]);
+    });
+  });
 }
 
 /// 累计播放时长（秒）：`play_sec += seconds`。

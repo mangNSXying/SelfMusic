@@ -556,7 +556,7 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.storage,
     group: '备份与迁移',
     label: '备份与迁移',
-    aliases: ['备份', '导出设置', '导入设置', '歌单备份', '本机备份'],
+    aliases: ['备份', '导出设置', '导入设置', '歌单备份', '收藏备份', '播放统计备份', '本机备份'],
   ),
 
   // ── 网络 ──────────────────────────────────────────────────────────────
