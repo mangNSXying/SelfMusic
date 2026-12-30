@@ -37,7 +37,7 @@
 
 | 分区 | 键 | 当前状态 | 内容与规划 |
 |------|----|---------|-----------|
-| 界面 | `appearance` | ✅ 已实现 | 主题（明暗 / 强调色 / 背景色 / 恢复默认）/ 文字（自定义字体、歌词行数，§3.7）/ 显示（标题格式、歌手格式、歌手显示方式、简繁转换、播放页显示权重、歌词页显示封面、播放页控件隐藏）/ 动效（切换动画）/ 交互（长按组头 / 震动反馈，§3.8） |
+| 界面 | `appearance` | ✅ 已实现 | 主题（明暗 / 强调色 / 背景色 / 恢复默认）/ 文字（自定义字体、歌词行数，§3.7）/ 显示（标题格式、歌手格式、歌手显示方式、简繁转换、播放页信息栏、歌词页显示封面、播放页控件隐藏）/ 动效（切换动画）/ 交互（长按组头 / 震动反馈，§3.8） |
 | 播放 | `playback` | ✅ 已实现 | 播放行为（默认模式 / 断点续播 / 预载下一首 / 定时行为 / 歌词追焦 / 屏幕常亮 + 限定蓝牙）/ 随机权重（加权随机、次数冷却、曲数冷却、时长削弱、权重曲线）/ 音效（淡入淡出、应用音量、均衡器）/ 播放保护（焦点自动暂停、静音暂停、断连暂停）（§3.2） |
 | 歌曲 | `songs` | ✅ 已实现 | 扫描过滤（时长/大小过滤、仅 Wi-Fi、扫描间隔，**已入库歌曲即时生效**）/ 元数据（歌词与封面来源、保存方式、歌词目录、歌手解析）/ 播放源（备用源同步）（§3.4） |
 | 存储 | `storage` | ✅ 已实现 | 离线缓存（收藏自动缓存）/ 缓存容量（自定义 / 跟随服务端，§3.3）/ 缓存位置（目录展示与迁移）/ 封面缓存（压缩画质、清理缩略图）/ 备份与迁移（设置 / 歌单导出导入、本机备份，§3.5） |
@@ -156,7 +156,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 |------|--------|
 | 播放偏好 | `play_mode_default`、`resume_on_startup`、`preload_next`、`sleep_play_through_default`、`sleep_default_duration_minutes`、`sleep_default_count`、`lyric_focus_idle_sec`、`weighted_random_enabled`、`weighted_draw_cooldown`、`weighted_count_cooldown_ratio`、`curve_weight_enabled`、`curve_weight_points`、`curve_weight_max_sec`、`curve_weight_segments`、`unplayed_weight_boost`、`fade_enabled`、`fade_duration_ms` |
 | 媒体库规则 | `scan_ignore_min_duration_sec`、`scan_ignore_min_size_bytes`、`online_meta_lyric_source`、`online_meta_cover_source`、`online_meta_save_mode`、`lyric_shift_step_ms`、`artist_resolve_auto`、`fallback_auto_repair`、`server_embed_enabled` |
-| 界面偏好（v2，默认关） | `song_title_format`、`song_artist_format`、`artist_display_mode`、`zh_variant`、`player_transition`、`player_show_weight`、`lyrics_show_cover`、`lyric_show_translation`、`lyric_show_romaji`、`lyric_show_switch_button`、`lyric_show_per_char`、`player_auto_hide_idle_sec`、`long_press_collapse_groups` |
+| 界面偏好（v2，默认关） | `song_title_format`、`song_artist_format`、`artist_display_mode`、`zh_variant`、`player_transition`、`player_show_weight`、`player_info_bar_items`、`lyrics_show_cover`、`lyric_show_translation`、`lyric_show_romaji`、`lyric_show_switch_button`、`lyric_show_per_char`、`player_auto_hide_idle_sec`、`long_press_collapse_groups` |
 | 主题外观（v2，默认关） | `theme_mode`、`theme_accent`、`theme_background`（自动背景=`''`） |
 
 **始终本机（不进入同步白名单）**：缓存容量/位置/收藏自动缓存/封面压缩、应用音量、均衡器、焦点/静音/断连暂停、屏幕常亮/限定蓝牙、歌词行数、界面字体/歌词目录、仅 Wi-Fi/扫描间隔、配对与网络凭据、HTTP/自签名、转码、通知栏/托盘、日志、快捷键、视图/排序/筛选/分组/列宽、导航状态、同步总开关/cursor/上次同步。
@@ -248,7 +248,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 设置项 | 键 | 默认 | 说明 |
 |--------|----|------|------|
 | 切换动画 | `player_transition` | `slide` | 播放页、分组、设置、源内、歌单详情等全部页面切换效果：`none` 关闭 / `fade` 淡入 / `slide` 整页滑动（前进从右进、返回从左进，类似抽屉） / `scale` 缩放 |
-| 播放页显示权重 | `player_show_weight` | `true`（显示） | 设置 → 界面 → 显示：播放页是否展示当前歌曲 liked / factor 权重芯片 |
+| 播放页信息栏 | `player_info_bar_items` | 5 项默认（`sourceName`/`format`/`quality`/`line`/`weight`） | 设置 → 界面 → 显示：自定义播放页歌曲信息栏的字段与顺序（16 个字段，已选 1～6 项；支持添加/移除/拖动排序/实时预览/恢复默认）；配置为字段 ID 的 JSON 字符串数组，未知/重复 ID 丢弃、最多保留前 6 项、清洗后为空回退默认；旧键 `player_show_weight` 仅用于迁移（旧开关为关时迁移为不含 `weight` 的 4 项默认）与镜像兼容（写入新键时同步反映配置是否包含 `weight`） |
 | 歌词页显示封面 | `lyrics_show_cover` | `true`（开） | 设置 → 界面 → 显示：竖屏歌词页（第 2 页）顶部是否显示当前曲目专辑封面；关闭时保持原「标题 + 歌词」布局。封面尺寸同时受宽、高与缩放口径约束，不会挤占歌词区 |
 | 歌词页显示译文 | `lyric_show_translation` | `true`（开） | 设置 → 界面 → 显示：歌词页是否在每句原文下方显示译文行。歌词页右下角悬浮按钮可快速切换（同时写译文与罗马音两个键），档位按当前曲实际数据裁剪，见下方「歌词切换按钮」 |
 | 歌词页显示罗马音 | `lyric_show_romaji` | `false`（关） | 设置 → 界面 → 显示：歌词页是否在译文下方再显示一行罗马音。数据来自网易源 `romalrc`，单独存 `song_lyrics.romaji` 列（**不进** LRC 正文，避免污染 sidecar/内嵌标签/鸿蒙系统歌词）；QQ 与 LRCLIB 无此数据 |
@@ -326,7 +326,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 播放列表/播放源/专辑/歌手 列表·卡片切换 | 客户端本地 | ✅ 已实现（`view_mode_*`，§3.4） |
 | 打开播放队列 / 歌单详情自动定位当前曲并强调色显示 | 客户端本地 | ✅ 已实现（按 sourceKey+sourceRef 判当前） |
 | 标题格式、歌手格式、歌手显示方式 | 客户端本地，可同步界面偏好 | ✅ 已实现（§3.7 默认歌名、歌手 · 专辑、智能显示） |
-| `play_mode_default` / `resume_on_startup` / `player_show_weight` | 客户端本地，无后端依赖 | ✅ 已实现 |
+| `play_mode_default` / `resume_on_startup` / `player_show_weight` / `player_info_bar_items` | 客户端本地，无后端依赖 | ✅ 已实现 |
 | 忽略音频过滤、仅 Wi-Fi 扫描 | 直连扫描体验 | ✅ 已实现 |
 | 缓存配置迁入「存储」+ `follow_server` 接线 + `PUT /admin/settings` | 阶段 6 | ✅ 已实现（双来源 UI/解析/生效值 + `GET /admin/config` + 进入分区自动拉取；不可达回退自定义；`PUT` 仅缓存两键 + env 覆盖语义文档化） |
 | 代理设置（转码时机三态 `transcode_mode`：关 / 开 / 非WiFi时开启，兼容旧布尔键 `transcode_enabled`；音质档位 `transcode_quality`：MP3 192/256/320、AAC/ADTS 384/512（旧 opus/m4a 档自动迁移）、FLAC 无损，兼容旧码率键 `transcode_bitrate` + 响度均衡 `transcode_loudnorm`，响度默认关、仅代理转码生效）+ `GET /meta/server` | 阶段 6 | ✅ 已实现（无状态代理，失败回落直连；无 ffmpeg/未配对时灰显；「非WiFi时开启」按实时网卡探测是否为 Wi-Fi） |

@@ -15,11 +15,13 @@ import '../../services/haptics.dart';
 import '../../services/ttc_font.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_provider.dart';
+import '../../utils/player_info_fields.dart';
 import '../../utils/zh_variant.dart';
 import '../../widgets/app_dialog_actions.dart';
 import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
 import '../../widgets/inline_spinner.dart';
+import '../../widgets/player_info_bar.dart';
 import '../../widgets/settings_columns.dart';
 import '../../widgets/settings_layout.dart';
 import '../../widgets/settings_section_header.dart';
@@ -281,13 +283,13 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
               ),
             ),
             _anchor(
-              '播放页显示权重',
-              SettingsTile.toggle(
-                title: '播放页显示权重',
-                description: '在播放页展示当前歌曲的权重',
-                value: _settings.playerShowWeight,
-                onChanged: (v) =>
-                    setState(() => _settings.playerShowWeight = v),
+              '播放页信息栏',
+              SettingsTile.value(
+                title: '播放页信息栏',
+                description: '自定义播放页显示的歌曲信息与顺序',
+                value:
+                    '已选 ${_settings.playerInfoBarItems.length} / ${PlayerInfoFields.maxSelected} 项',
+                onTap: () => _pickPlayerInfoBar(context),
               ),
             ),
             _anchor(
@@ -684,6 +686,20 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
     context.read<DirectSourceManager>().refresh();
   }
 
+  /// 自定义播放页信息栏：添加/移除/拖动排序/恢复默认，每次变更即时持久化。
+  Future<void> _pickPlayerInfoBar(BuildContext context) async {
+    final direct = context.read<DirectSourceManager>();
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _PlayerInfoBarDialog(
+        settings: _settings,
+        direct: direct,
+      ),
+    );
+    if (!mounted) return;
+    setState(() {});
+  }
+
   /// 播放页控件静置自动隐藏秒数（0=不隐藏）。
   Future<void> _pickPlayerAutoHide(BuildContext context) async {
     final current = _settings.playerAutoHideIdleSec;
@@ -700,4 +716,230 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
   }
 
   String _rgb(Color c) => 'rgb(${c.r}, ${c.g}, ${c.b})'.replaceAll('.0', '');
+}
+
+PlayerProvider? _maybePlayerProvider(BuildContext context) {
+  try {
+    return Provider.of<PlayerProvider>(context, listen: false);
+  } on ProviderNotFoundException {
+    return null;
+  }
+}
+
+/// 自定义播放页信息栏弹窗：已显示列表（拖动排序/移除）、可添加列表、
+/// 恢复默认与当前播放曲实时预览。每次操作立即写入设置并通知播放页重建。
+class _PlayerInfoBarDialog extends StatefulWidget {
+  const _PlayerInfoBarDialog({required this.settings, required this.direct});
+
+  final AppSettings settings;
+  final DirectSourceManager direct;
+
+  @override
+  State<_PlayerInfoBarDialog> createState() => _PlayerInfoBarDialogState();
+}
+
+class _PlayerInfoBarDialogState extends State<_PlayerInfoBarDialog> {
+  late List<String> _items;
+
+  @override
+  void initState() {
+    super.initState();
+    _items = List<String>.of(widget.settings.playerInfoBarItems);
+  }
+
+  void _commit(List<String> next) {
+    final cleaned = PlayerInfoFields.sanitize(next);
+    widget.settings.playerInfoBarItems = cleaned;
+    widget.direct.refresh();
+    setState(() => _items = List<String>.of(cleaned));
+  }
+
+  void _add(String id) {
+    if (_items.length >= PlayerInfoFields.maxSelected) return;
+    if (_items.contains(id)) return;
+    _commit([..._items, id]);
+  }
+
+  void _remove(String id) {
+    if (_items.length <= PlayerInfoFields.minSelected) return;
+    _commit(_items.where((x) => x != id).toList());
+  }
+
+  void _reorder(int oldIndex, int newIndex) {
+    if (newIndex == oldIndex) return;
+    final next = List<String>.of(_items);
+    final moved = next.removeAt(oldIndex);
+    next.insert(newIndex, moved);
+    _commit(next);
+  }
+
+  void _reset() {
+    _commit(List<String>.of(PlayerInfoFields.defaultIds));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final atMax = _items.length >= PlayerInfoFields.maxSelected;
+    final atMin = _items.length <= PlayerInfoFields.minSelected;
+    final selected = _items.toSet();
+    final available = [
+      for (final def in PlayerInfoFields.all)
+        if (!selected.contains(def.id)) def,
+    ];
+    final player = _maybePlayerProvider(context);
+
+    return AlertDialog(
+      title: const Text('自定义播放页信息栏'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (player != null)
+                ListenableBuilder(
+                  listenable: Listenable.merge([widget.direct, player]),
+                  builder: (context, _) {
+                    final song = player.current;
+                    if (song == null) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: kSpace16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            '预览',
+                            style: tt.labelSmall?.copyWith(
+                              color: cs.onSurface.withValues(alpha: 0.6),
+                            ),
+                          ),
+                          const SizedBox(height: kSpace8),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: kSpace12, vertical: kSpace12),
+                            decoration: BoxDecoration(
+                              color: cs.surfaceContainerHighest
+                                  .withValues(alpha: 0.35),
+                              borderRadius: BorderRadius.circular(kSpace8),
+                            ),
+                            child: PlayerInfoBar(
+                              items: _items,
+                              data: PlayerInfoBar.contextOf(
+                                song: song,
+                                direct: widget.direct,
+                                player: player,
+                              ),
+                              cs: cs,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              Row(
+                children: [
+                  Text('已显示', style: tt.titleSmall),
+                  const Spacer(),
+                  Text(
+                    '已选 ${_items.length} / ${PlayerInfoFields.maxSelected}',
+                    style: tt.bodySmall,
+                  ),
+                ],
+              ),
+              if (atMin)
+                Padding(
+                  padding: const EdgeInsets.only(top: kSpace4),
+                  child: Text(
+                    '至少保留 1 项',
+                    style: tt.bodySmall?.copyWith(color: cs.tertiary),
+                  ),
+                ),
+              if (atMax)
+                Padding(
+                  padding: const EdgeInsets.only(top: kSpace4),
+                  child: Text(
+                    '最多可选 6 项',
+                    style: tt.bodySmall?.copyWith(color: cs.tertiary),
+                  ),
+                ),
+              const SizedBox(height: kSpace8),
+              ReorderableListView.builder(
+                shrinkWrap: true,
+                primary: false,
+                physics: const NeverScrollableScrollPhysics(),
+                buildDefaultDragHandles: false,
+                itemCount: _items.length,
+                onReorderItem: _reorder,
+                itemBuilder: (context, index) {
+                  final id = _items[index];
+                  final label = PlayerInfoFields.defOf(id)?.label ?? id;
+                  return ListTile(
+                    key: ValueKey<String>('player-info-selected-$id'),
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    horizontalTitleGap: kSpace4,
+                    leading: ReorderableDragStartListener(
+                      index: index,
+                      child: Padding(
+                        padding: const EdgeInsets.all(kSpace8),
+                        child: Icon(
+                          Icons.drag_handle,
+                          key: ValueKey<String>('player-info-drag-$id'),
+                        ),
+                      ),
+                    ),
+                    title: Text(label),
+                    trailing: IconButton(
+                      key: ValueKey<String>('player-info-remove-$id'),
+                      tooltip: atMin ? '至少保留 1 项' : '移除',
+                      onPressed: atMin ? null : () => _remove(id),
+                      icon: const Icon(Icons.remove_circle_outline),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: kSpace12),
+              Text('可添加', style: tt.titleSmall),
+              const SizedBox(height: kSpace8),
+              if (available.isEmpty)
+                Text('已显示全部字段', style: tt.bodySmall)
+              else
+                Wrap(
+                  spacing: kSpace8,
+                  runSpacing: kSpace8,
+                  children: [
+                    for (final def in available)
+                      OutlinedButton.icon(
+                        key: ValueKey<String>('player-info-add-${def.id}'),
+                        onPressed: atMax ? null : () => _add(def.id),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: kSpace12, vertical: kSpace4),
+                          minimumSize: const Size(0, 36),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: const Icon(Icons.add, size: 16),
+                        label: Text(def.label),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: appDialogActionGroup([
+        TextButton.icon(
+          onPressed: _reset,
+          icon: const Icon(Icons.restart_alt, size: 18),
+          label: const Text('恢复默认'),
+        ),
+        appDialogCloseAction(context, label: '关闭'),
+      ]),
+    );
+  }
 }

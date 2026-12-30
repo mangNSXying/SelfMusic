@@ -47,6 +47,7 @@ abstract final class SyncableSettings {
     'zh_variant',
     'player_transition',
     'player_show_weight',
+    'player_info_bar_items',
     'lyrics_show_cover',
     'lyric_show_translation',
     'lyric_show_romaji',

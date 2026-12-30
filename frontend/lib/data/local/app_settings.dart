@@ -6,6 +6,7 @@ import '../../platform/desktop_lyrics/lyrics_style.dart';
 import '../../utils/collection_sort.dart';
 import '../../utils/enum_parse.dart';
 import '../../utils/network_info.dart';
+import '../../utils/player_info_fields.dart';
 import '../../utils/song_groups.dart';
 import '../../utils/weight_curve.dart';
 import '../../utils/weight_feedback.dart';
@@ -388,7 +389,13 @@ class AppSettings {
   /// 随机播放模式下是否启用加权随机（默认开；关=普通随机/不放回）。
   static const String kWeightedRandomEnabled = 'weighted_random_enabled';
   static const String kResumeOnStartup = 'resume_on_startup';
+
+  /// 旧版「播放页显示权重」开关：仅用于迁移与镜像兼容，设置界面不再展示。
   static const String kPlayerShowWeight = 'player_show_weight';
+
+  /// 播放页信息栏字段自选与顺序（字段 ID 的 JSON 字符串数组，见
+  /// `PlayerInfoFields`；默认 `["sourceName","format","quality","line","weight"]`）。
+  static const String kPlayerInfoBarItems = 'player_info_bar_items';
 
   /// 竖屏歌词页显示专辑封面（设置 → 界面 → 显示，默认开）。
   static const String kLyricsShowCover = 'lyrics_show_cover';
@@ -695,6 +702,7 @@ class AppSettings {
   AppSettings(this.index) {
     _migrateEqBands();
     _migrateLyricsToolbarActions();
+    _migratePlayerInfoBarItems();
   }
 
   /// 本地可同步设置变更回调（SyncEngine 注入；远端应用时抑制）。
@@ -864,6 +872,10 @@ class AppSettings {
         final v = _enumByName(DesktopLyricHighlight.values, value);
         if (v == null) return false;
         desktopLyricHighlight = v;
+      } else if (key == kPlayerInfoBarItems) {
+        final parsed = PlayerInfoFields.decodeRemote(value);
+        if (parsed == null) return false;
+        playerInfoBarItems = parsed;
       } else if (key == kPlayerShowWeight) {
         playerShowWeight = value == '1';
       } else if (key == kLyricsShowCover) {
@@ -938,6 +950,18 @@ class AppSettings {
     } catch (_) {
       // 损坏数据保持原样；读取侧会回退默认样式。
     }
+  }
+
+  /// 旧版「播放页显示权重」迁移到新的信息栏配置键：新键缺失时按旧开关生成
+  /// 默认配置（旧开关为 `'0'` 时去掉 weight，否则使用 5 项默认）。
+  void _migratePlayerInfoBarItems() {
+    if (index.settingsGet(kPlayerInfoBarItems) != null) return;
+    final showWeight = (index.settingsGet(kPlayerShowWeight) ?? '1') != '0';
+    index.settingsSet(
+      kPlayerInfoBarItems,
+      PlayerInfoFields.encode(
+          PlayerInfoFields.migratedFromShowWeight(showWeight)),
+    );
   }
 
   // ---------- 缓存（settings.md §3.3） ----------
@@ -1421,9 +1445,48 @@ class AppSettings {
 
   // ---------- 界面分区·显示（settings.md §3.7） ----------
 
+  /// 播放页信息栏字段与顺序（已清洗；未知/重复/超限项按规则丢弃）。
+  /// 新键缺失时回退读取旧版 `player_show_weight`（`'0'` 去掉权重）。
+  List<String> get playerInfoBarItems {
+    final raw = index.settingsGet(kPlayerInfoBarItems);
+    if (raw != null) return PlayerInfoFields.decodeStored(raw);
+    final showWeight = (index.settingsGet(kPlayerShowWeight) ?? '1') != '0';
+    return PlayerInfoFields.migratedFromShowWeight(showWeight);
+  }
+
+  set playerInfoBarItems(List<String> ids) {
+    final cleaned = PlayerInfoFields.sanitize(ids);
+    _syncedSet(kPlayerInfoBarItems, PlayerInfoFields.encode(cleaned));
+    // 旧键仅用于迁移与镜像兼容：表示当前配置是否包含权重。
+    final legacy = cleaned.contains(PlayerInfoFields.idWeight) ? '1' : '0';
+    _syncedSet(kPlayerShowWeight, legacy);
+  }
+
+  /// 旧开关兼容读取：当前配置是否包含权重。
   bool get playerShowWeight =>
-      (index.settingsGet(kPlayerShowWeight) ?? '1') == '1';
-  set playerShowWeight(bool v) => _syncedSet(kPlayerShowWeight, v ? '1' : '0');
+      playerInfoBarItems.contains(PlayerInfoFields.idWeight);
+
+  /// 旧开关兼容写入：按旧语义增减权重项并镜像旧键；受至少 1 项/最多 6 项约束。
+  set playerShowWeight(bool v) {
+    final items = List<String>.of(playerInfoBarItems);
+    final has = items.contains(PlayerInfoFields.idWeight);
+    if (v == has) {
+      _syncedSet(kPlayerShowWeight, v ? '1' : '0');
+      return;
+    }
+    if (v) {
+      if (items.length >= PlayerInfoFields.maxSelected) {
+        // 已选满上限，无法再加入权重：旧键按当前配置镜像为不含权重。
+        _syncedSet(kPlayerShowWeight, '0');
+        return;
+      }
+      items.add(PlayerInfoFields.idWeight);
+    } else {
+      items.remove(PlayerInfoFields.idWeight);
+      if (items.isEmpty) items.add(PlayerInfoFields.idSourceName);
+    }
+    playerInfoBarItems = items;
+  }
 
   /// 竖屏歌词页是否显示专辑封面（默认开）。
   bool get lyricsShowCover =>
@@ -2182,6 +2245,7 @@ class AppSettings {
     kWeightedRandomEnabled,
     kResumeOnStartup,
     kPlayerShowWeight,
+    kPlayerInfoBarItems,
     kLyricsShowCover,
     kLyricShowTranslation,
     kLyricShowRomaji,

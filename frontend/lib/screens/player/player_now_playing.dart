@@ -14,7 +14,6 @@ import '../../providers/player_provider.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../services/haptics.dart';
 import '../../theme/app_metrics.dart';
-import '../../utils/duration_format.dart';
 import '../../widgets/add_to_playlist.dart';
 import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
@@ -22,18 +21,13 @@ import '../../widgets/app_volume_control.dart';
 import '../../widgets/lyrics_content_fab.dart';
 import '../../widgets/lyrics_view.dart';
 import '../../widgets/player_controls.dart';
+import '../../widgets/player_info_bar.dart';
 import '../../widgets/pressable.dart';
 import '../../widgets/sleep_timer_dialog.dart';
 import '../../widgets/song_display.dart';
 import 'player_cover.dart';
 import 'player_credits.dart';
 import '../../theme/app_spacing.dart';
-
-TextStyle? _scaleTextStyle(TextStyle? style, double scale) {
-  final size = style?.fontSize;
-  if (style == null || size == null) return style;
-  return style.copyWith(fontSize: size * scale);
-}
 
 /// 播放页控件静置隐藏标记（改进.txt UI3）：下行控件据此淡出并停止响应。
 /// 用 InheritedWidget 避免把状态穿过 NowPlaying/横屏两套玩家组件层层下传。
@@ -169,7 +163,7 @@ class PlayerEmptyState extends StatelessWidget {
         ),
         SizedBox(height: 32 * scale),
         Text('未在播放',
-            style: _scaleTextStyle(
+            style: scaleTextStyle(
                 Theme.of(context).textTheme.headlineMedium, scale)),
         SizedBox(height: kSpace8 * scale),
         Text(
@@ -248,13 +242,13 @@ class TitleBlock extends StatelessWidget {
     final s = player.current;
     if (s == null) return const SizedBox.shrink();
     final tt = Theme.of(context).textTheme;
-    final titleStyle = _scaleTextStyle(
+    final titleStyle = scaleTextStyle(
         dense
             ? tt.titleMedium?.copyWith(fontWeight: FontWeight.w700)
             : (compact ? tt.titleLarge : tt.headlineSmall)
                 ?.copyWith(fontWeight: FontWeight.w700),
         scale);
-    final artistStyle = _scaleTextStyle(
+    final artistStyle = scaleTextStyle(
         dense ? tt.bodySmall : (compact ? tt.titleSmall : tt.titleMedium),
         scale);
     final credits = SongCredits(s, watchSongDisplay(context, direct.settings));
@@ -278,7 +272,7 @@ class TitleBlock extends StatelessWidget {
   }
 }
 
-/// 元信息行（来源 · 格式 · 时长 + 权重徽标）：竖屏/横屏共用。
+/// 元信息行（字段自选与顺序由 [PlayerInfoBar] 统一渲染）：竖屏/横屏共用。
 class MetaLine extends StatelessWidget {
   final PlayerProvider player;
   final DirectSourceManager direct;
@@ -294,107 +288,11 @@ class MetaLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final s = song;
-    // 线路信息只在「该源配了备用」时出现：单线路源的「主源」是废话。
-    // 取值是实际在用的线路（player.curLine），不是持久化的偏好。
-    // [MetaLine] 的所有调用点传的都是当前曲，不需要再校验归属。
-    final hasFallback = direct.fallbackCountOf(s.sourceKey) > 0;
-    final lineText = !hasFallback
-        ? null
-        : player.curLine == 0
-            ? '主源'
-            : '备用${player.curLine}';
-    return Wrap(
-      alignment: WrapAlignment.center,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: kSpace12 * scale,
-      runSpacing: kSpace8 * scale,
-      children: [
-        Text(
-          [
-            s.source,
-            if (s.format != null && s.format!.isNotEmpty) s.format!,
-            if (formatDuration(s.duration).isNotEmpty)
-              formatDuration(s.duration),
-          ].join(' · '),
-          style: _scaleTextStyle(
-              Theme.of(context).textTheme.bodySmall?.copyWith(
-                    fontFamily: 'monospace',
-                    color: cs.onSurface.withValues(alpha: 0.6),
-                  ),
-              scale),
-        ),
-        if (lineText != null)
-          Tooltip(
-            message: '当前播放线路（主源失败会自动切到备用）',
-            child: Container(
-              padding: EdgeInsets.symmetric(
-                  horizontal: kSpace8 * scale, vertical: kSpace4 * scale),
-              decoration: BoxDecoration(
-                color: (player.curLine == 0
-                        ? cs.surfaceContainerHighest
-                        : cs.tertiary)
-                    .withValues(alpha: player.curLine == 0 ? 0.7 : 0.16),
-                borderRadius: BorderRadius.circular(kSpace8 * scale),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    player.curLine == 0
-                        ? Icons.check_circle_outline
-                        : Icons.swap_horiz,
-                    size: kSpace12 * scale,
-                    color: player.curLine == 0
-                        ? cs.onSurface.withValues(alpha: 0.6)
-                        : cs.tertiary,
-                  ),
-                  SizedBox(width: kSpace4 * scale),
-                  Text(
-                    lineText,
-                    style: _scaleTextStyle(
-                        Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: player.curLine == 0
-                                  ? cs.onSurface.withValues(alpha: 0.6)
-                                  : cs.tertiary,
-                            ),
-                        scale),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        if (direct.settings.playerShowWeight)
-          InkWell(
-            borderRadius: BorderRadius.circular(kSpace8 * scale),
-            onTap: () => AppToast.show('当前曲目的播放权重', isError: false),
-            child: Container(
-              padding: EdgeInsets.symmetric(
-                  horizontal: kSpace8 * scale, vertical: kSpace4 * scale),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerHighest.withValues(alpha: 0.7),
-                borderRadius: BorderRadius.circular(kSpace8 * scale),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.speed,
-                      size: kSpace12 * scale,
-                      color: cs.onSurface.withValues(alpha: 0.6)),
-                  SizedBox(width: kSpace4 * scale),
-                  Text(
-                    '权重 ${player.currentWeightFactor?.toStringAsFixed(1) ?? '—'}',
-                    style: _scaleTextStyle(
-                        Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: cs.onSurface.withValues(alpha: 0.6),
-                            ),
-                        scale),
-                  ),
-                ],
-              ),
-            ),
-          ),
-      ],
+    return PlayerInfoBar(
+      items: direct.settings.playerInfoBarItems,
+      data: PlayerInfoBar.contextOf(song: song, direct: direct, player: player),
+      cs: cs,
+      scale: scale,
     );
   }
 }

@@ -29,6 +29,13 @@ double landscapeUiScale(Size viewport) {
 double _clampScale(double value, double max) =>
     value < 1.0 ? 1.0 : (value > max ? max : value);
 
+/// 按播放页 [scale] 等比缩放文字样式字号；无字号时原样返回。
+TextStyle? scaleTextStyle(TextStyle? style, double scale) {
+  final size = style?.fontSize;
+  if (style == null || size == null) return style;
+  return style.copyWith(fontSize: size * scale);
+}
+
 /// 标准按钮高度（Filled / Outlined / Text）。
 const double kButtonHeight = 40;
 

@@ -94,6 +94,7 @@ void main() {
       AppSettings.kZhVariant,
       AppSettings.kPlayerTransition,
       AppSettings.kPlayerShowWeight,
+      AppSettings.kPlayerInfoBarItems,
       AppSettings.kLyricsShowCover,
       AppSettings.kLyricShowTranslation,
       AppSettings.kLyricShowRomaji,
@@ -107,7 +108,7 @@ void main() {
       ThemeProvider.syncKeyAccent,
       ThemeProvider.syncKeyBackground,
     });
-    expect(SyncableSettings.keys, hasLength(45));
+    expect(SyncableSettings.keys, hasLength(46));
 
     for (final key in SyncableSettings.keys) {
       // 主题存在 ThemeProvider(secure storage)，不在 app_settings.knownKeys。

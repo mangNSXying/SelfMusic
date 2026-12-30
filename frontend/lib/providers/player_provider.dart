@@ -44,6 +44,7 @@ import '../utils/perf_log.dart';
 import '../utils/play_progress.dart';
 import '../utils/weight_feedback.dart';
 import '../utils/play_stats.dart';
+import '../utils/player_info_fields.dart';
 import '../utils/song_title_format.dart';
 import '../utils/weight_curve.dart';
 import '../utils/zh_variant.dart';
@@ -4612,6 +4613,22 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final w = _weight;
     if (s == null || w == null) return null;
     return w.effectiveFactorOf(s);
+  }
+
+  /// 当前活动播放会话的实际转码状态快照（供播放页信息栏「音质」字段）。
+  ///
+  /// 只认活动会话已生效的实际路由：不读取转码设置推断；备用路由交接完成前
+  /// 不计入；实际回落到直连/缓存/代理时 [PlaybackTranscodeSnapshot.isTranscoding]
+  /// 为 false。路由更新后的通知由会话交接/重载/装载流程触发。
+  PlaybackTranscodeSnapshot get playbackTranscode {
+    final route = _activeSession?.route;
+    if (route == null || route.kind != _PlaybackRouteKind.transcode) {
+      return const PlaybackTranscodeSnapshot.none();
+    }
+    return PlaybackTranscodeSnapshot.transcoding(
+      bitrate: route.bitrate,
+      loudnorm: route.loudnorm,
+    );
   }
 
   void setMode(PlayMode m) {

@@ -109,8 +109,8 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   SettingsSearchEntry(
     section: SettingsItem.appearance,
     group: '显示',
-    label: '播放页显示权重',
-    aliases: ['播放页权重信息显示', '权重信息'],
+    label: '播放页信息栏',
+    aliases: ['播放页显示权重', '播放页权重信息显示', '权重信息', '信息栏', '自定义信息栏'],
   ),
   SettingsSearchEntry(
     section: SettingsItem.appearance,

@@ -171,7 +171,12 @@ class DirectSourceManager extends ChangeNotifier {
 
   late AppSettings settings;
   late CacheManager cache;
-  late SongWeightStore weight;
+  SongWeightStore? _weight;
+  SongWeightStore get weight => _weight!;
+  set weight(SongWeightStore v) => _weight = v;
+
+  /// 未初始化时返回 null（如仅测试设置页的轻量场景，供信息栏等只读访问）。
+  SongWeightStore? get weightOrNull => _weight;
   late PlaylistStore playlists;
 
   /// 歌手身份解析服务（歌手处理.txt）：扫描/补读后经 [_reconcileArtists] 唤醒。
