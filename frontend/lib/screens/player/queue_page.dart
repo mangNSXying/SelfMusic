@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../control/control_context.dart';
+import '../../control/playback_control_provider.dart';
 import '../../models/collection_filter.dart';
 import '../../models/song.dart';
 import '../../data/local/app_settings.dart';
@@ -257,10 +259,97 @@ class _QueuePageState extends State<QueuePage>
     setState(_sel.cancel);
   }
 
+  /// 控制端队列页：展示会话队列（只读，点播走 PLAY_ITEM）；不可读时给占位，
+  /// 绝不展示控制端自己的本地队列冒充目标队列。
+  Widget _controllerQueuePage(
+    BuildContext context,
+    PlayerProvider player,
+    DirectSourceManager direct,
+    PlaybackControlProvider control,
+  ) {
+    final queue = control.displayQueue;
+    final index = control.displayIndex;
+    final readable = control.displayQueueReadable;
+    final wide = MediaQuery.sizeOf(context).width >= kSongTileWideInfoWidth;
+    final label = control.isGroup ? '共享队列' : control.activeTargetName;
+    String placeholder = '';
+    if (!readable) {
+      placeholder = control.isGroup
+          ? '共享队列当前无法读取'
+          : '队列在$label上，当前无法在此展示';
+    } else if (queue.isEmpty) {
+      placeholder = '队列为空';
+    }
+    final body = placeholder.isNotEmpty
+        ? Center(child: Text(placeholder))
+        : Column(
+            children: [
+              if (widget.embedded)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                      kSpace8, kSpace8, kSpace8, kSpace4),
+                  child: Row(
+                    children: [
+                      if (widget.leading != null) widget.leading!,
+                      Expanded(
+                        child: Text(
+                          '播放队列（$label）',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleLarge
+                              ?.copyWith(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              Expanded(
+                child: NotificationListener<ScrollMetricsNotification>(
+                  onNotification: (_) {
+                    _focus.onMetricsAvailable();
+                    return false;
+                  },
+                  child: RowList(
+                    controller: _scroll,
+                    count: queue.length,
+                    itemBuilder: (c, i) {
+                      final s = queue[i];
+                      return QueueSongTile(
+                        song: s,
+                        index: i,
+                        playing: i == index,
+                        cache: _rowCache,
+                        direct: direct,
+                        wide: wide,
+                        onEnsureMeta: () {},
+                        onPlay: () => control.playQueueIndex(i),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ],
+          );
+    if (widget.embedded) return body;
+    return Scaffold(
+      appBar: AppBar(
+        leading: widget.leading,
+        title: Text('播放队列（$label）'),
+      ),
+      body: body,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final player = context.watch<PlayerProvider>();
     final direct = context.watch<DirectSourceManager>();
+    final control = watchPlaybackControl(context);
+    if (control?.isControllerView == true) {
+      return _controllerQueuePage(context, player, direct, control!);
+    }
     final queue = player.queue;
     final q = zhSearchFold(_query.trim()).toLowerCase();
     // settingsVersion 覆盖简繁显示切换；zhVariantRevision 覆盖词库预热完成。

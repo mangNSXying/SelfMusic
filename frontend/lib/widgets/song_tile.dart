@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../control/control_context.dart';
 import '../data/sources/music_source.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
@@ -17,6 +18,7 @@ import 'app_dialog_actions.dart';
 import 'app_icons.dart';
 import 'app_toast.dart';
 import 'context_menu.dart';
+import 'playback_device_sheet.dart';
 import 'row_list.dart';
 import 'section_title.dart' show secondaryTextStyle;
 import 'selection_badge.dart';
@@ -192,8 +194,17 @@ class SongTile extends StatelessWidget {
   static HapticStrength _menuStrength(String value) =>
       value == 'favorite' ? HapticStrength.press : HapticStrength.light;
 
+  bool _showPlayToDevice(BuildContext context) {
+    final control = watchPlaybackControl(context);
+    return control != null &&
+        control.showCapsule &&
+        control.hasControllableDevice &&
+        !control.isRemoteTarget;
+  }
+
   Widget _menu(BuildContext context, DirectSourceManager direct, bool favorite,
       bool disliked) {
+    final showPlayToDevice = _showPlayToDevice(context);
     return PopupMenuButton<String>(
       tooltip: '更多',
       icon: const AppIcon(icon: AppIconData.moreVert),
@@ -202,7 +213,8 @@ class SongTile extends StatelessWidget {
         Haptics.fire(_menuStrength(v));
         _handleMenuValue(context, direct, favorite, disliked, v);
       },
-      itemBuilder: (_) => _menuItems(favorite, disliked),
+      itemBuilder: (_) =>
+          _menuItems(favorite, disliked, showPlayToDevice: showPlayToDevice),
     );
   }
 
@@ -232,7 +244,8 @@ class SongTile extends StatelessWidget {
             };
 
   /// 菜单项（三点按钮与右键菜单共用）。
-  List<PopupMenuEntry<String>> _menuItems(bool favorite, bool disliked) {
+  List<PopupMenuEntry<String>> _menuItems(bool favorite, bool disliked,
+      {bool showPlayToDevice = false}) {
     final extra = extraMenuItems;
     return [
       const PopupMenuItem(
@@ -294,6 +307,17 @@ class SongTile extends StatelessWidget {
             ],
           ),
         ),
+      if (showPlayToDevice)
+        const PopupMenuItem(
+          value: 'play_to_device',
+          child: Row(
+            children: [
+              AppIcon(icon: AppIconData.playCircleOutline),
+              SizedBox(width: kSpace12),
+              Text('播放到设备…'),
+            ],
+          ),
+        ),
       const PopupMenuItem(
         value: 'info',
         child: Row(
@@ -346,6 +370,8 @@ class SongTile extends StatelessWidget {
         unawaited(_deleteSong(context, direct));
       case 'playlist':
         showAddToPlaylistSheet(context, song);
+      case 'play_to_device':
+        unawaited(showPlayToDeviceSheet(context, songs: [song]));
       case 'info':
         showDialog<void>(
           context: context,
@@ -363,10 +389,12 @@ class SongTile extends StatelessWidget {
       bool favorite,
       bool disliked,
       TapDownDetails details) async {
+    final showPlayToDevice = _showPlayToDevice(context);
     final picked = await showContextMenuAt<String>(
       context,
       details.globalPosition,
-      items: _menuItems(favorite, disliked),
+      items:
+          _menuItems(favorite, disliked, showPlayToDevice: showPlayToDevice),
     );
     if (picked != null && context.mounted) {
       Haptics.fire(_menuStrength(picked));

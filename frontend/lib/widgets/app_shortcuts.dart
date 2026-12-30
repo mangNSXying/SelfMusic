@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:hotkey_manager/hotkey_manager.dart';
 import 'package:provider/provider.dart';
 
+import '../control/control_context.dart';
+import '../control/playback_control_provider.dart';
+import '../control/playback_executor.dart';
 import '../layout/queue_panel.dart';
 import '../layout/screen_metrics.dart';
 import '../platform/desktop_lyrics/lyrics_toggle.dart';
@@ -324,6 +327,7 @@ class _AppShortcutsState extends State<AppShortcuts> {
     debugPrint('[shortcut] ${action.name}');
     final nav = context.read<NavigationProvider>();
     final player = context.read<PlayerProvider>();
+    final control = readPlaybackControl(context);
     switch (action) {
       case ShortcutAction.playPause:
         unawaited(player.toggle());
@@ -332,13 +336,13 @@ class _AppShortcutsState extends State<AppShortcuts> {
       case ShortcutAction.next:
         unawaited(player.next());
       case ShortcutAction.seekBackward5:
-        unawaited(_seekBy(player, const Duration(seconds: -5)));
+        unawaited(_seekBy(player, const Duration(seconds: -5), control));
       case ShortcutAction.seekForward5:
-        unawaited(_seekBy(player, const Duration(seconds: 5)));
+        unawaited(_seekBy(player, const Duration(seconds: 5), control));
       case ShortcutAction.seekBackward30:
-        unawaited(_seekBy(player, const Duration(seconds: -30)));
+        unawaited(_seekBy(player, const Duration(seconds: -30), control));
       case ShortcutAction.seekForward30:
-        unawaited(_seekBy(player, const Duration(seconds: 30)));
+        unawaited(_seekBy(player, const Duration(seconds: 30), control));
       case ShortcutAction.volumeUp:
         player.nudgeAppVolume(5);
       case ShortcutAction.volumeDown:
@@ -373,10 +377,17 @@ class _AppShortcutsState extends State<AppShortcuts> {
           nav.openPlayer();
         }
       case ShortcutAction.cyclePlayMode:
-        player.cycleMode();
-        AppToast.show('播放模式：${_playModeLabel(player.mode)}', isError: false);
+        if (control?.isControllerView == true) {
+          final cur = playModeFromName(control!.displayPlayModeName);
+          final next = PlayMode.values[(cur.index + 1) % PlayMode.values.length];
+          unawaited(control.requestPlayMode(next.name));
+          AppToast.show('播放模式：${_playModeLabel(next)}', isError: false);
+        } else {
+          player.cycleMode();
+          AppToast.show('播放模式：${_playModeLabel(player.mode)}', isError: false);
+        }
       case ShortcutAction.toggleFavorite:
-        _toggleFavorite(player);
+        _toggleFavorite(player, control);
       case ShortcutAction.toggleSidebar:
         nav.requestSidebarToggle();
       case ShortcutAction.openSettingsAppearance:
@@ -434,21 +445,31 @@ class _AppShortcutsState extends State<AppShortcuts> {
     nav.backToPrevious(keepSearch: splitDetailActive(context));
   }
 
-  Future<void> _seekBy(PlayerProvider player, Duration delta) async {
-    var target = player.position + delta;
+  Future<void> _seekBy(PlayerProvider player, Duration delta,
+      PlaybackControlProvider? control) async {
+    final controllerView = control?.isControllerView == true;
+    var target =
+        (controllerView ? control!.displayPosition : player.position) + delta;
     if (target < Duration.zero) target = Duration.zero;
-    final duration = player.duration;
+    final duration =
+        controllerView ? control!.displayDuration : player.duration;
     if (duration != null && target > duration) target = duration;
     await player.seek(target);
   }
 
-  void _toggleFavorite(PlayerProvider player) {
-    final song = player.current;
+  void _toggleFavorite(PlayerProvider player, PlaybackControlProvider? control) {
+    final controllerView = control?.isControllerView == true;
+    final song = controllerView ? control!.displaySong : player.current;
     if (song == null) {
       AppToast.show('没有正在播放的歌曲', isError: false);
       return;
     }
     final direct = context.read<DirectSourceManager>();
+    if (controllerView &&
+        direct.index.songByRef(song.sourceKey, song.sourceRef) == null) {
+      AppToast.show('当前曲目不在本机曲库中', isError: false);
+      return;
+    }
     final favorite = direct.weight.isFavorite(song);
     unawaited(direct.setFavorite(song, !favorite));
     if (favorite) {

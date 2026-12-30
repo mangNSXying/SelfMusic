@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../control/control_context.dart';
+import '../control/playback_control_provider.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/navigation_provider.dart';
 import '../providers/player_provider.dart';
@@ -140,6 +142,10 @@ class _QueueSheetContentState extends State<_QueueSheetContent> {
 
   @override
   Widget build(BuildContext context) {
+    final control = watchPlaybackControl(context);
+    if (control?.isControllerView == true) {
+      return _controllerQueueView(context, control!);
+    }
     // 订阅收窄：只在队列长度 / 当前曲变化时重建；播放暂停、音量、睡眠定时
     // 等 PlayerProvider 通知不再重建整张队列。
     final queueLength =
@@ -225,6 +231,69 @@ class _QueueSheetContentState extends State<_QueueSheetContent> {
       ),
     );
   }
+
+  /// 控制端队列：展示当前会话队列；不可读取时给只读占位，绝不展示本机旧队列。
+  Widget _controllerQueueView(
+      BuildContext context, PlaybackControlProvider control) {
+    final direct = context.watch<DirectSourceManager>();
+    final queue = control.displayQueue;
+    final index = control.displayIndex;
+    final readable = control.displayQueueReadable;
+    final wide = MediaQuery.sizeOf(context).width >= kSongTileWideInfoWidth;
+    final targetName = control.isGroup ? '共享队列' : control.activeTargetName;
+    String placeholder;
+    if (!readable) {
+      placeholder = control.isGroup
+          ? '共享队列当前无法读取'
+          : '队列在$targetName上，当前无法在此展示';
+    } else if (queue.isEmpty) {
+      placeholder = '队列为空';
+    } else {
+      placeholder = '';
+    }
+    return CustomScrollView(
+      controller: widget.scrollCtrl,
+      slivers: [
+        AppSheetHeader(
+          height: AppSheetTitleBar.heightOf(context),
+          child: AppSheetTitleBar(
+            title: '播放队列',
+            count: queue.length,
+            countLabel: readable && queue.isNotEmpty
+                ? queuePositionLabel(index, queue.length)
+                : targetName,
+            scrollCtrl: widget.scrollCtrl,
+            trailing: LocateCurrentButton(onPressed: widget.scrollCtrl.hasClients ? _jumpToCurrent : null),
+          ),
+        ),
+        if (placeholder.isNotEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: Text(placeholder)),
+          )
+        else
+          SliverRowList(
+            count: queue.length,
+            itemBuilder: (c, i) {
+              final s = queue[i];
+              return QueueSongTile(
+                song: s,
+                index: i,
+                playing: i == index,
+                cache: _rows,
+                direct: direct,
+                wide: wide,
+                onEnsureMeta: () {},
+                onPlay: () => control.playQueueIndex(i),
+              );
+            },
+          ),
+        SliverToBoxAdapter(
+          child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
+        ),
+      ],
+    );
+  }
 }
 
 /// 播放队列面板：纯队列展示（当前歌曲与控制在播放页/迷你条操作）。
@@ -292,8 +361,90 @@ class _QueuePanelState extends State<QueuePanel> {
     return player.currentIndex.clamp(0, player.queue.length - 1);
   }
 
+  Widget _buildControllerPanel(
+      BuildContext context, PlaybackControlProvider control) {
+    final queue = control.displayQueue;
+    final index = control.displayIndex;
+    final readable = control.displayQueueReadable;
+    String placeholder = '';
+    if (!readable) {
+      placeholder = control.isGroup
+          ? '共享队列当前无法读取'
+          : '队列在${control.activeTargetName}上，当前无法在此展示';
+    } else if (queue.isEmpty) {
+      placeholder = '队列为空';
+    }
+    return Container(
+      width: widget.width,
+      color: surfacesOf(context).raised,
+      child: Material(
+        color: Colors.transparent,
+        child: SafeArea(
+          top: true,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    kSpace16, kSpace12, kSpace4, kSpace4),
+                child: Row(
+                  children: [
+                    Text('播放队列',
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(fontWeight: FontWeight.bold)),
+                    const Spacer(),
+                    IconButton(
+                        icon: const Icon(Icons.close),
+                        tooltip: '关闭',
+                        onPressed: () {
+                          Haptics.fire(HapticStrength.light);
+                          widget.onClose();
+                        }),
+                  ],
+                ),
+              ),
+              CountHeader(
+                count: queue.length,
+                label: readable && queue.isNotEmpty
+                    ? queuePositionLabel(index, queue.length)
+                    : (control.isGroup ? '共享队列' : control.activeTargetName),
+                scrollCtrl: _scroll,
+                trailing: LocateCurrentButton(
+                  onPressed: queue.isEmpty ? null : _jumpToCurrent,
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: placeholder.isNotEmpty
+                    ? Center(child: Text(placeholder))
+                    : RowList(
+                        controller: _scroll,
+                        count: queue.length,
+                        itemBuilder: (c, i) {
+                          final s = queue[i];
+                          return SongTile(
+                            song: s,
+                            source: null,
+                            playing: i == index,
+                            onPlay: () => control.playQueueIndex(i),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final control = watchPlaybackControl(context);
+    if (control?.isControllerView == true) {
+      return _buildControllerPanel(context, control!);
+    }
     final player = context.watch<PlayerProvider>();
     final queue = player.queue;
     // 队列晚到（面板常驻挂载时队列还在恢复）：补一次定位。

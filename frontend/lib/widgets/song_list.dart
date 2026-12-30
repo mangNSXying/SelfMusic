@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../control/control_context.dart';
 import '../data/local/local_index.dart';
 import '../data/local/song_weight_store.dart';
 import '../models/collection_filter.dart';
@@ -20,6 +21,7 @@ import 'app_icons.dart';
 import 'header_action_button.dart';
 import '../theme/app_metrics.dart';
 import 'list_selection.dart';
+import 'playback_device_sheet.dart';
 import 'search_input.dart';
 import 'selection_bar.dart';
 import 'song_collection_view.dart';
@@ -335,6 +337,11 @@ class _SongListState extends State<SongList> {
     });
     final groupMode = direct.settings.groupPlaylistDetail;
     final grouped = !searching && groupMode != SongGroupMode.none;
+    final control = watchPlaybackControl(context);
+    final canPlayToDevice = control != null &&
+        control.showCapsule &&
+        control.hasControllableDevice &&
+        !control.isRemoteTarget;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -381,6 +388,24 @@ class _SongListState extends State<SongList> {
                   label: '重播',
                   onPressed: () => _playAll(replay: true),
                 ),
+                if (canPlayToDevice) ...[
+                  const SizedBox(width: kSpace4),
+                  PopupMenuButton<String>(
+                    tooltip: '更多',
+                    icon: const AppIcon(icon: AppIconData.moreVert, size: 20),
+                    onSelected: (v) {
+                      if (v == 'play_to_device') {
+                        showPlayToDeviceSheet(context, songs: List<Song>.of(_songs));
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'play_to_device',
+                        child: Text('播放到设备…'),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ],
           ),

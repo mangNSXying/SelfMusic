@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../control/control_context.dart';
+import '../../control/control_models.dart';
+import '../../control/playback_control_provider.dart';
+import '../../control/playback_executor.dart';
 import '../../services/api_client.dart';
 import '../../theme/app_metrics.dart';
 import '../../widgets/app_icons.dart';
@@ -10,6 +14,7 @@ import '../../widgets/confirm_dialog.dart';
 import '../../widgets/context_menu.dart';
 import '../../widgets/row_action_button.dart';
 import '../../widgets/text_input_dialog.dart';
+import '../../widgets/playback_device_sheet.dart';
 import '../../theme/app_spacing.dart';
 import '../../widgets/row_list.dart' show rowListInsetOf;
 
@@ -33,7 +38,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _load();
+      final control = readPlaybackControl(context);
+      control?.refreshDevices();
+    });
   }
 
   Future<void> _load({bool showLoading = true}) async {
@@ -241,13 +250,18 @@ class _DevicesScreenState extends State<DevicesScreen> {
     return Icons.devices_other;
   }
 
-  static List<PopupMenuEntry<String>> _menuItems({required bool revoked}) {
+  static List<PopupMenuEntry<String>> _menuItems({
+    required bool revoked,
+    bool canHandoff = false,
+  }) {
     if (revoked) {
       return const [PopupMenuItem(value: 'purge', child: Text('删除'))];
     }
-    return const [
-      PopupMenuItem(value: 'rename', child: Text('改名')),
-      PopupMenuItem(value: 'revoke', child: Text('吊销')),
+    return [
+      if (canHandoff)
+        const PopupMenuItem(value: 'handoff', child: Text('接续到这里')),
+      const PopupMenuItem(value: 'rename', child: Text('改名')),
+      const PopupMenuItem(value: 'revoke', child: Text('吊销')),
     ];
   }
 
@@ -258,6 +272,66 @@ class _DevicesScreenState extends State<DevicesScreen> {
       _revoke(d);
     } else if (value == 'purge') {
       _purge(d);
+    } else if (value == 'handoff') {
+      _handoffTo(d);
+    }
+  }
+
+  bool _canHandoffTo(PlaybackControlProvider? control, Map<String, dynamic> d) {
+    if (control == null || control.isRemoteTarget || control.isGroup) {
+      return false;
+    }
+    final dev = control.deviceById(d['clientId'] as String?);
+    if (dev == null || !dev.online || !dev.allowRemote || !dev.supports('handoff')) {
+      return false;
+    }
+    if (control.isRemoteController) {
+      return control.session?.queuePlan.portable == true &&
+          dev.clientId != control.activeTargetId;
+    }
+    if (!control.isLocal) return false;
+    if (!control.player.hasCurrent || control.player.queue.isEmpty) return false;
+    return control.buildPlanForCurrentLocal().portable;
+  }
+
+  Future<void> _handoffTo(Map<String, dynamic> d) async {
+    final control = readPlaybackControl(context);
+    final dev = control?.deviceById(d['clientId'] as String?);
+    if (control == null || dev == null) return;
+    try {
+      await control.handoffToDevice(dev);
+      if (!mounted) return;
+      AppToast.show('已开始接续到「${dev.name}」', isError: false);
+    } catch (e) {
+      if (!mounted) return;
+      AppToast.show(e is ControlFailure ? e.message : '接续失败：$e',
+          isError: true);
+    }
+  }
+
+  Future<void> _remoteDevice(Map<String, dynamic> d) async {
+    final control = readPlaybackControl(context);
+    final dev = control?.deviceById(d['clientId'] as String?);
+    if (control == null || dev == null) return;
+    try {
+      if (control.isRemoteController &&
+          control.activeTargetId != dev.clientId) {
+        final ok = await showConfirmDialog(
+          context,
+          title: '切换遥控设备？',
+          content:
+              '将停止遥控「${control.activeTargetName}」，改为遥控「${dev.name}」。原设备的本机播放不会停止。',
+          confirmLabel: '切换',
+        );
+        if (!ok || !mounted) return;
+      }
+      await control.startRemote(dev);
+      if (!mounted) return;
+      AppToast.show('正在遥控「${dev.name}」', isError: false);
+    } catch (e) {
+      if (!mounted) return;
+      AppToast.show(e is ControlFailure ? e.message : '遥控失败：$e',
+          isError: true);
     }
   }
 
@@ -267,7 +341,10 @@ class _DevicesScreenState extends State<DevicesScreen> {
     final picked = await showContextMenuAt<String>(
       context,
       globalPosition,
-      items: _menuItems(revoked: d['revoked'] == true),
+      items: _menuItems(
+        revoked: d['revoked'] == true,
+        canHandoff: _canHandoffTo(readPlaybackControl(context), d),
+      ),
     );
     if (picked != null && mounted) _handleMenu(d, picked);
   }
@@ -326,6 +403,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     }
 
     final scheme = Theme.of(context).colorScheme;
+    watchPlaybackControl(context);
     final selfDevices = _group(revoked: false, self: true);
     final activeDevices = _group(revoked: false);
     final revokedDevices = _group(revoked: true);
@@ -341,7 +419,14 @@ class _DevicesScreenState extends State<DevicesScreen> {
             devices: selfDevices,
             color: scheme.primary,
             cardBuilder: _buildCard,
-            gridBuilder: _buildGrid,
+            gridBuilder: (devices, cardBuilder) => Padding(
+              padding: const EdgeInsets.symmetric(horizontal: kSpace16),
+              child: Column(
+                children: [
+                  for (final d in devices) _buildSelfPanel(d),
+                ],
+              ),
+            ),
           ),
         if (activeDevices.isNotEmpty)
           _Group(
@@ -389,7 +474,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
               crossAxisCount: cols,
               crossAxisSpacing: 12,
               mainAxisSpacing: 12,
-              mainAxisExtent: 132,
+              mainAxisExtent: 176,
             ),
             itemBuilder: (_, i) => cardBuilder(devices[i]),
           ),
@@ -398,17 +483,263 @@ class _DevicesScreenState extends State<DevicesScreen> {
     );
   }
 
+  Widget _buildSelfPanel(Map<String, dynamic> d) {
+    final scheme = Theme.of(context).colorScheme;
+    final control = watchPlaybackControl(context);
+    final controllerName = control?.controllerName ?? '';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: GestureDetector(
+        onSecondaryTapDown: (details) =>
+            _openMenuAt(d, details.globalPosition),
+        child: AppPanel(
+          key: ValueKey('deviceCard-${d['id']}'),
+          radius: kButtonRadius,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+                kSpace16, kSpace12, kSpace4, kSpace12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(kRadius8),
+                      ),
+                      child: Icon(_iconFor(d['platform'] as String?),
+                          size: 22, color: scheme.primary),
+                    ),
+                    const SizedBox(width: kSpace12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  _deviceName(d),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodyLarge
+                                      ?.copyWith(fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                              _Badge('本机', scheme.primary),
+                            ],
+                          ),
+                          const SizedBox(height: kSpace4),
+                          Text(
+                            [
+                              _platformLabel(d['platform'] as String?),
+                              _meta(d),
+                            ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                    PopupMenuButton<String>(
+                      key: ValueKey('deviceMenu-${d['id']}'),
+                      tooltip: '更多操作',
+                      icon: AppIcon(
+                          icon: AppIconData.moreVert,
+                          size: 20,
+                          color: scheme.onSurfaceVariant),
+                      iconSize: 20,
+                      padding: EdgeInsets.zero,
+                      splashRadius: 18,
+                      onSelected: (v) => _handleMenu(d, v),
+                      itemBuilder: (_) => _menuItems(revoked: false),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: kSpace12),
+                Padding(
+                  padding: const EdgeInsets.only(right: kSpace12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '允许其他设备控制本机播放',
+                              style: TextStyle(
+                                  fontSize: 13.5, fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '仅应用运行时有效；本机播放操作随时可拿回',
+                              style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: scheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch.adaptive(
+                        key: const ValueKey('allowRemoteSwitch'),
+                        value: control?.allowRemote ?? false,
+                        onChanged: control == null
+                            ? null
+                            : (v) => control.setAllowRemote(v),
+                      ),
+                    ],
+                  ),
+                ),
+                if (control?.isRemoteTarget == true) ...[
+                  const SizedBox(height: kSpace8),
+                  Padding(
+                    padding: const EdgeInsets.only(right: kSpace12),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(
+                          kSpace12, kSpace8, kSpace8, kSpace8),
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.07),
+                        borderRadius: BorderRadius.circular(kRadius12),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.cast_connected_rounded,
+                              size: 18, color: scheme.primary),
+                          const SizedBox(width: kSpace8),
+                          Expanded(
+                            child: Text(
+                              '$controllerName 正在遥控本机 · ${control!.displayPlaying ? '播放中' : '已暂停'}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 12.5, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          RowActionTextButton(
+                            label: '停止播放并拿回控制',
+                            color: scheme.primary,
+                            onPressed: () async {
+                              await control.targetStopAndTakeBack();
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                if (control?.isGroup == true) ...[
+                  const SizedBox(height: kSpace8),
+                  Padding(
+                    padding: const EdgeInsets.only(right: kSpace12),
+                    child: Row(
+                      children: [
+                        Icon(Icons.groups_rounded,
+                            size: 18, color: scheme.primary),
+                        const SizedBox(width: kSpace8),
+                        Expanded(
+                          child: Text('正在齐播中 · ${control!.session?.outputs.length ?? 1} 台设备',
+                              style: const TextStyle(
+                                  fontSize: 12.5, fontWeight: FontWeight.w600)),
+                        ),
+                        RowActionTextButton(
+                          label: '管理齐播',
+                          color: scheme.primary,
+                          onPressed: () => showPlaybackControlPanel(context),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _onlineMeta(Map<String, dynamic> d, ControlDevice? dev) {
+    if (dev == null) return '离线 · ${_meta(d)}';
+    if (!dev.online) return '离线 · ${_meta(d)}';
+    if (!dev.allowRemote) return '在线 · 未允许遥控';
+    if (dev.playing) {
+      final title = dev.playingTitle;
+      return title.isEmpty ? '在线 · 正在播放' : '在线 · 正在播放 $title';
+    }
+    return '在线 · 空闲';
+  }
+
   Widget _buildCard(Map<String, dynamic> d) {
     final scheme = Theme.of(context).colorScheme;
     final revoked = d['revoked'] == true;
     final isSelf = _isSelf(d);
+    final control = watchPlaybackControl(context);
+    final dev = control?.deviceById(d['clientId'] as String?);
     final foreground =
         revoked ? scheme.onSurface.withValues(alpha: 0.55) : scheme.onSurface;
     final accent = revoked ? scheme.onSurfaceVariant : scheme.primary;
-    final meta = [
-      _platformLabel(d['platform'] as String?),
-      _meta(d),
-    ].join(' · ');
+    final meta = revoked
+        ? '${_platformLabel(d['platform'] as String?)} · ${_meta(d)}'
+        : '${_platformLabel(d['platform'] as String?)} · ${_onlineMeta(d, dev)}';
+    final canHandoff = _canHandoffTo(control, d);
+
+    Widget? bottom;
+    if (!revoked) {
+      if (dev == null || !dev.online) {
+        bottom = Text('离线不保存遥控命令',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant));
+      } else if (!dev.allowRemote) {
+        bottom = Text('需在该设备上开启允许遥控',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant));
+      } else if (dev.playing && dev.supports('remoteControl')) {
+        if (control?.isRemoteController == true &&
+            control?.activeTargetId == dev.clientId) {
+          bottom = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.check_circle_rounded, size: 16, color: scheme.primary),
+              const SizedBox(width: 4),
+              Text('遥控中',
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w600)),
+            ],
+          );
+        } else {
+          bottom = RowActionTextButton(
+            label: '遥控',
+            color: scheme.primary,
+            onPressed: () => _remoteDevice(d),
+          );
+        }
+      } else if (canHandoff) {
+        bottom = RowActionTextButton(
+          label: '接续到这里',
+          color: scheme.primary,
+          onPressed: () => _handoffTo(d),
+        );
+      } else {
+        bottom = Text('从歌单或歌曲菜单播放到这',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant));
+      }
+    }
 
     return GestureDetector(
       onSecondaryTapDown: (details) => _openMenuAt(d, details.globalPosition),
@@ -417,67 +748,84 @@ class _DevicesScreenState extends State<DevicesScreen> {
         radius: kButtonRadius,
         child: Padding(
           padding:
-              const EdgeInsets.fromLTRB(kSpace16, kSpace12, kSpace4, kSpace12),
-          child: Row(
+              const EdgeInsets.fromLTRB(kSpace16, kSpace12, kSpace4, kSpace8),
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(kRadius8),
-                ),
-                child: Icon(_iconFor(d['platform'] as String?),
-                    size: 22, color: accent),
-              ),
-              const SizedBox(width: kSpace12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(kRadius8),
+                    ),
+                    child: Icon(_iconFor(d['platform'] as String?),
+                        size: 22, color: accent),
+                  ),
+                  const SizedBox(width: kSpace12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Flexible(
-                          child: Text(
-                            _deviceName(d),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style:
-                                Theme.of(context).textTheme.bodyLarge?.copyWith(
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                _deviceName(d),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.copyWith(
                                       color: foreground,
                                       fontWeight: FontWeight.w600,
                                     ),
-                          ),
+                              ),
+                            ),
+                            if (isSelf) _Badge('本机', scheme.primary),
+                            if (revoked) _Badge('已吊销', scheme.error),
+                          ],
                         ),
-                        if (isSelf) _Badge('本机', scheme.primary),
-                        if (revoked) _Badge('已吊销', scheme.error),
+                        const SizedBox(height: kSpace4),
+                        Text(
+                          meta,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
                       ],
                     ),
-                    const SizedBox(height: kSpace4),
-                    Text(
-                      meta,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                  PopupMenuButton<String>(
+                    key: ValueKey('deviceMenu-${d['id']}'),
+                    tooltip: '更多操作',
+                    icon: AppIcon(
+                        icon: AppIconData.moreVert,
+                        size: 20,
+                        color: scheme.onSurfaceVariant),
+                    iconSize: 20,
+                    padding: EdgeInsets.zero,
+                    splashRadius: 18,
+                    onSelected: (v) => _handleMenu(d, v),
+                    itemBuilder: (_) => _menuItems(
+                      revoked: revoked,
+                      canHandoff: canHandoff,
                     ),
-                  ],
+                  ),
+                ],
+              ),
+              if (bottom != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: kSpace8, right: kSpace8),
+                  child: Align(alignment: Alignment.centerLeft, child: bottom),
                 ),
-              ),
-              PopupMenuButton<String>(
-                key: ValueKey('deviceMenu-${d['id']}'),
-                tooltip: '更多操作',
-                icon: AppIcon(icon: AppIconData.moreVert,
-                    size: 20, color: scheme.onSurfaceVariant),
-                iconSize: 20,
-                padding: EdgeInsets.zero,
-                splashRadius: 18,
-                onSelected: (v) => _handleMenu(d, v),
-                itemBuilder: (_) => _menuItems(revoked: revoked),
-              ),
             ],
           ),
         ),
@@ -485,6 +833,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     );
   }
 }
+
 
 /// 单个状态分组：组头（标题 + 数量 + 可选动作）+ 自适应卡片网格。
 class _Group extends StatelessWidget {

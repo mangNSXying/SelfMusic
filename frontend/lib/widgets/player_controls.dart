@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../control/control_context.dart';
+import '../control/playback_executor.dart';
 import '../providers/player_provider.dart';
 import '../services/haptics.dart';
 import '../utils/duration_format.dart';
@@ -31,7 +33,11 @@ class ModeButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final m = player.mode;
+    final control = watchPlaybackControl(context);
+    final controllerView = control?.isControllerView == true;
+    final m = controllerView
+        ? playModeFromName(control!.displayPlayModeName)
+        : player.mode;
     final active = m != PlayMode.sequence;
     return IconButton(
       iconSize: 22 * scale,
@@ -51,7 +57,15 @@ class ModeButton extends StatelessWidget {
       onPressed: () {
         Haptics.fire(HapticStrength.light);
         final next = PlayMode.values[(m.index + 1) % PlayMode.values.length];
-        player.setMode(next);
+        if (controllerView) {
+          control!.requestPlayMode(next.name).catchError((Object e) {
+            AppToast.show('切换播放模式失败：$e', isError: true);
+          });
+        } else if (control != null) {
+          control.requestPlayMode(next.name);
+        } else {
+          player.setMode(next);
+        }
         AppToast.show('播放模式：${_label(next)}', isError: false);
       },
     );
@@ -134,11 +148,14 @@ class PlayPauseButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final control = watchPlaybackControl(context);
     return ListenableBuilder(
-      listenable: player,
+      listenable: Listenable.merge([player, if (control != null) control]),
       builder: (c, _) {
-        // 目标态（provider.playing）：点击后一帧内翻转，不等音频淡出完成。
-        final playing = player.playing;
+        // 控制端显示会话播放态；本地/被控端显示本机 PlayerProvider 目标态。
+        final playing = control?.isControllerView == true
+            ? control!.displayPlaying
+            : player.playing;
         return Pressable(
           onPressed: player.toggle,
           tooltip: playing ? '暂停' : '播放',
@@ -156,130 +173,151 @@ class PlayPauseButton extends StatelessWidget {
 }
 
 class _PlayerSeekState extends State<PlayerSeek> {
-  /// 拖动中的 thumb 位置（毫秒）：拖动过程只更新本地，松手才 seek 一次——
-  /// 直播转码态每次 seek 都重开一条服务端流，逐 tick 发 seek 等于连续重启。
+  /// 拖动中的 thumb 位置（毫秒）：拖动过程只更新本地，松手才 seek 一次。
   double? _dragValue;
 
   @override
   Widget build(BuildContext context) {
+    final control = watchPlaybackControl(context);
+    if (control?.isControllerView == true) {
+      return ListenableBuilder(
+        listenable: Listenable.merge([control!, control.remotePosition]),
+        builder: (c, _) {
+          final pos = control.displayPosition;
+          final dur = control.displayDuration ?? Duration.zero;
+          return _seekUi(context, pos, dur,
+              interactive: !control.reconnecting);
+        },
+      );
+    }
     return StreamBuilder<Duration>(
-      // 高频 UI 流：Android 上原生默认 positionStream 对 4 分钟歌曲只有 5Hz。
       stream: widget.player.positionTickerStream,
       builder: (c, _) {
-        // 位置/时长走 provider：断点恢复装载期返回乐观断点值（首帧进度即对），
-        // 真实 seek 完成后自动切真实值；StreamBuilder 照常逐 tick 刷新播放进度。
         final pos = widget.player.position;
         final dur = widget.player.duration ?? Duration.zero;
-        final max = dur.inMilliseconds.toDouble();
-        final cur = pos.inMilliseconds
-            .toDouble()
-            .clamp(0, max == 0 ? 1 : max)
-            .toDouble();
-        final shown =
-            _dragValue?.clamp(0, max == 0 ? 1 : max).toDouble() ?? cur;
+        return _seekUi(context, pos, dur,
+            interactive: true, showReconnecting: widget.player.reconnecting);
+      },
+    );
+  }
 
-        final slider = SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: widget.compact ? 5 : 4 * widget.scale,
-            thumbShape: RoundSliderThumbShape(
-                enabledThumbRadius: widget.compact ? 5 : 6 * widget.scale),
-            overlayShape: RoundSliderOverlayShape(
-                overlayRadius: widget.compact ? 0 : 14 * widget.scale),
-            activeTrackColor: widget.cs.primary,
-            inactiveTrackColor: widget.cs.onSurface.withValues(alpha: 0.12),
-            thumbColor: widget.cs.primary,
-          ),
-          child: Slider(
-            min: 0,
-            max: max == 0 ? 1 : max,
-            value: shown,
-            onChanged: (v) => setState(() => _dragValue = v),
-            onChangeEnd: (v) {
-              Haptics.fire(HapticStrength.light);
-              setState(() => _dragValue = null);
-              widget.player.seek(Duration(milliseconds: v.toInt()));
-            },
-          ),
-        );
+  Widget _seekUi(
+    BuildContext context,
+    Duration pos,
+    Duration dur, {
+    required bool interactive,
+    bool showReconnecting = false,
+  }) {
+    final max = dur.inMilliseconds.toDouble();
+    final cur = pos.inMilliseconds
+        .toDouble()
+        .clamp(0, max == 0 ? 1 : max)
+        .toDouble();
+    final shown =
+        _dragValue?.clamp(0, max == 0 ? 1 : max).toDouble() ?? cur;
 
-        if (widget.inlineTime) {
-          final timeStyle = TextStyle(
-            fontFamily: 'monospace',
-            fontSize: 14 * widget.scale,
-            color: widget.cs.onSurface.withValues(alpha: 0.62),
-          );
-          return SizedBox(
-            height: widget.inlineHeight,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: slider,
-                ),
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: widget.inlineHeight + widget.inlineTimeGap,
-                  child: Row(
-                    children: [
-                      Text(
-                        formatClock(Duration(milliseconds: shown.toInt())),
-                        maxLines: 1,
-                        style: timeStyle,
-                      ),
-                      const Spacer(),
-                      Text(
-                        formatClock(dur),
-                        maxLines: 1,
-                        style: timeStyle,
-                      ),
-                    ],
+    final slider = SliderTheme(
+      data: SliderTheme.of(context).copyWith(
+        trackHeight: widget.compact ? 5 : 4 * widget.scale,
+        thumbShape: RoundSliderThumbShape(
+            enabledThumbRadius: widget.compact ? 5 : 6 * widget.scale),
+        overlayShape: RoundSliderOverlayShape(
+            overlayRadius: widget.compact ? 0 : 14 * widget.scale),
+        activeTrackColor: widget.cs.primary,
+        inactiveTrackColor: widget.cs.onSurface.withValues(alpha: 0.12),
+        thumbColor: widget.cs.primary,
+      ),
+      child: Slider(
+        min: 0,
+        max: max == 0 ? 1 : max,
+        value: shown,
+        onChanged: interactive ? (v) => setState(() => _dragValue = v) : null,
+        onChangeEnd: interactive
+            ? (v) {
+                Haptics.fire(HapticStrength.light);
+                setState(() => _dragValue = null);
+                widget.player.seek(Duration(milliseconds: v.toInt()));
+              }
+            : null,
+      ),
+    );
+
+    if (widget.inlineTime) {
+      final timeStyle = TextStyle(
+        fontFamily: 'monospace',
+        fontSize: 14 * widget.scale,
+        color: widget.cs.onSurface.withValues(alpha: 0.62),
+      );
+      return SizedBox(
+        height: widget.inlineHeight,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: slider,
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: widget.inlineHeight + widget.inlineTimeGap,
+              child: Row(
+                children: [
+                  Text(
+                    formatClock(Duration(milliseconds: shown.toInt())),
+                    maxLines: 1,
+                    style: timeStyle,
                   ),
-                ),
+                  const Spacer(),
+                  Text(
+                    formatClock(dur),
+                    maxLines: 1,
+                    style: timeStyle,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!widget.compact && showReconnecting)
+          Padding(
+            padding: EdgeInsets.only(bottom: 6 * widget.scale),
+            child: Text(
+              '网络已断开，恢复后自动继续播放…',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12 * widget.scale,
+                color: widget.cs.onSurface.withValues(alpha: 0.6),
+              ),
+            ),
+          ),
+        slider,
+        if (widget.showTime)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: 8 * widget.scale),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(formatClock(Duration(milliseconds: shown.toInt())),
+                    style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 14 * widget.scale)),
+                Text(formatClock(dur),
+                    style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 14 * widget.scale)),
               ],
             ),
-          );
-        }
-
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (!widget.compact && widget.player.reconnecting)
-              Padding(
-                padding: EdgeInsets.only(bottom: 6 * widget.scale),
-                child: Text(
-                  '网络已断开，恢复后自动继续播放…',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 12 * widget.scale,
-                    color: widget.cs.onSurface.withValues(alpha: 0.6),
-                  ),
-                ),
-              ),
-            slider,
-            if (widget.showTime)
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: 8 * widget.scale),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(formatClock(Duration(milliseconds: shown.toInt())),
-                        style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 14 * widget.scale)),
-                    Text(formatClock(dur),
-                        style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 14 * widget.scale)),
-                  ],
-                ),
-              ),
-          ],
-        );
-      },
+          ),
+      ],
     );
   }
 }

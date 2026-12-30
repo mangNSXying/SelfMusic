@@ -33,6 +33,7 @@ import 'services/artist_resolver.dart';
 import 'services/update_checker.dart';
 import 'data/local/app_settings.dart';
 import 'data/local/syncable_settings.dart';
+import 'control/playback_control_provider.dart';
 import 'providers/auth_provider.dart';
 import 'providers/library_provider.dart';
 import 'providers/direct_source_manager.dart';
@@ -495,9 +496,22 @@ class SelfMusicApp extends StatelessWidget {
     // 桌面托盘「退出」与未驻留时的窗口关闭共用同一收口：先停播放器
     //（落库断点/释放 mpv），再由 DesktopTray 退进程。
     DesktopTray.instance.setBeforeQuit(player.shutdown);
+    // 多设备播控代理：与 PlayerProvider 共用同一套底层播放方法；这里构造后
+    // 立即接上入口门，首帧后启动独立控制流（不阻塞启动）。
+    final control = PlaybackControlProvider(
+      api: api,
+      serverSettings: settings,
+      direct: direct,
+      player: player,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      control.start();
+    });
     // 鸿蒙 AVSession 桥接线：attach 注册回推钩子与 direct 监听，
     // 此后播放/暂停/切歌/seek/模式/收藏变化自动同步系统播控卡。
     ohosMediaSession?.attach(player);
+    player.attachSystemMediaSuppressionSink(
+        ohosMediaSession?.setSuppressedForControl);
     // 桌面悬浮歌词：订阅位置流 + 平台事件（拖动位置/系统侧开关变化）。
     // 这里在 player 就绪后接入，与播控卡桥同一时机。
     desktopLyrics.attach(player);
@@ -599,6 +613,7 @@ class SelfMusicApp extends StatelessWidget {
           },
         ),
         ChangeNotifierProvider<PlayerProvider>.value(value: player),
+        ChangeNotifierProvider<PlaybackControlProvider>.value(value: control),
         ChangeNotifierProvider<NavigationProvider>.value(value: nav),
         ChangeNotifierProvider<ShortcutSettings>.value(value: shortcutSettings),
       ],

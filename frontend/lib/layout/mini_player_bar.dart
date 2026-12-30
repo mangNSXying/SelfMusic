@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../control/control_context.dart';
 import '../data/local/app_settings.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
@@ -15,6 +16,8 @@ import '../widgets/app_icons.dart';
 import '../widgets/song_display.dart';
 import '../widgets/app_volume_control.dart';
 import '../widgets/draggable_sheet.dart';
+import '../widgets/playback_boundary_glow.dart';
+import '../widgets/playback_state_capsule.dart';
 import '../widgets/player_controls.dart';
 import '../widgets/player_sheet_anim.dart';
 import '../widgets/pressable.dart';
@@ -251,6 +254,8 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
   @override
   Widget build(BuildContext context) {
     final player = context.watch<PlayerProvider>();
+    final control = watchPlaybackControl(context);
+    final controllerView = control?.isControllerView == true;
     // 订阅收窄（T007）：迷你条只关注队列面板开合（按钮高亮）；播放页可见性、
     // 区段、搜索等变更不再重建迷你条。
     final nav = context.read<NavigationProvider>();
@@ -262,10 +267,13 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
 
     // 队列为空（初次进入）时显示占位条：点按进入播放源页添加歌曲，
     // 保证内容页底部始终有迷你条（改进 B6-U9）。
-    if (player.queue.isEmpty) {
+    if (!controllerView && player.queue.isEmpty) {
       return _buildEmpty(context, nav, cs);
     }
-    final song = player.current ?? player.queue.first;
+    final song = controllerView
+        ? control!.displaySong
+        : (player.current ?? player.queue.first);
+    if (song == null) return const SizedBox.shrink();
 
     // 迷你条叠在内容之上：**卡片外留白不接手势**（Padding 在 GestureDetector
     // 外面），否则底部几像素的留白会挡住下面内容列表的点击/滚动。
@@ -373,7 +381,8 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
       child: Container(
         height: kMiniPlayerBarHeight,
         padding: EdgeInsets.symmetric(horizontal: t.horizontalPadding),
-        decoration: miniBarEdgeDecoration(context),
+        decoration: miniBarEdgeDecorationWithGlow(context,
+            base: miniBarEdgeDecoration(context)),
         child: Row(
           children: [
             Expanded(
@@ -417,7 +426,8 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     return Container(
       height: kMiniPlayerBarHeight,
       padding: const EdgeInsets.symmetric(horizontal: kSpace16),
-      decoration: miniBarEdgeDecoration(context),
+      decoration: miniBarEdgeDecorationWithGlow(context,
+          base: miniBarEdgeDecoration(context)),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -505,13 +515,15 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
                   padding: EdgeInsets.zero,
                   inactiveColor: toolColor,
                 )),
-                const SizedBox(width: kMiniToolGap),
-                _toolSlot(AppVolumeButton(
-                  player: player,
-                  buttonSize: kMiniToolButtonSize,
-                  padding: EdgeInsets.zero,
-                  inactiveColor: toolColor,
-                )),
+                if (watchPlaybackControl(context)?.isControllerView != true) ...[
+                  const SizedBox(width: kMiniToolGap),
+                  _toolSlot(AppVolumeButton(
+                    player: player,
+                    buttonSize: kMiniToolButtonSize,
+                    padding: EdgeInsets.zero,
+                    inactiveColor: toolColor,
+                  )),
+                ],
                 const SizedBox(width: kMiniToolGap),
                 _queueButton(
                   context,
@@ -622,18 +634,30 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
         watchSongDisplay(
             context, context.read<DirectSourceManager>().settings));
     final subtitle = credits.subtitle;
+    final control = watchPlaybackControl(context);
+    final nonLocal = control?.showNonLocalChrome == true;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          credits.title(titleFormat).plain,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context)
-              .textTheme
-              .bodyLarge
-              ?.copyWith(fontWeight: FontWeight.w600),
+        Row(
+          children: [
+            Flexible(
+              child: Text(
+                credits.title(titleFormat).plain,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context)
+                    .textTheme
+                    .bodyLarge
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+            if (nonLocal) ...[
+              const SizedBox(width: 6),
+              const PlaybackStateCapsule(compact: true, interactive: false),
+            ],
+          ],
         ),
         const SizedBox(height: kSpace4),
         songSubtitle(context, subtitle.plain, subtitle,

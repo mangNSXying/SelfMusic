@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../control/control_context.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
@@ -10,6 +11,7 @@ import 'add_to_playlist.dart';
 import 'app_dialog_actions.dart';
 import 'app_icons.dart';
 import 'app_toast.dart';
+import 'playback_device_sheet.dart';
 import 'selection_bar.dart';
 
 /// 集合页通用的前两个多选动作：播放选中 / 加入歌单。
@@ -19,8 +21,13 @@ List<SelectionAction> collectionPlayAddActions(
   VoidCallback clear, {
   required Future<void> Function() play,
   bool addToPlaylist = true,
-}) =>
-    [
+}) {
+  final control = watchPlaybackControl(context);
+  final canPlayToDevice = control != null &&
+      control.showCapsule &&
+      control.hasControllableDevice &&
+      !control.isRemoteTarget;
+  return [
       SelectionAction(
         appIcon: AppIconData.play,
         label: '播放选中',
@@ -42,7 +49,20 @@ List<SelectionAction> collectionPlayAddActions(
                   showAddToPlaylistSheetForSongs(context, selected);
                 },
         ),
+      if (canPlayToDevice)
+        SelectionAction(
+          appIcon: AppIconData.playCircleOutline,
+          label: '播放到设备',
+          onPressed: selected.isEmpty
+              ? null
+              : () {
+                  final songs = List<Song>.of(selected);
+                  clear();
+                  showPlayToDeviceSheet(context, songs: songs);
+                },
+        ),
     ];
+}
 
 enum FavoriteAction { like, unlike }
 

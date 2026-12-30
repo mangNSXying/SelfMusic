@@ -607,7 +607,17 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.network,
     group: '多设备同步',
     label: '设备管理',
-    aliases: ['已配对设备', '设备', '吊销'],
+    aliases: [
+      '已配对设备',
+      '设备',
+      '吊销',
+      '播放设备',
+      '遥控',
+      '多设备播控',
+      '允许遥控',
+      '接续',
+      '齐播',
+    ],
   ),
   SettingsSearchEntry(
     section: SettingsItem.network,

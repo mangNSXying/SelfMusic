@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 
 import 'package:flutter/material.dart';
 
+import '../../control/control_context.dart';
 import '../../layout/player_metrics.dart';
 import '../../models/song.dart';
 import '../../providers/player_provider.dart';
@@ -85,6 +86,30 @@ Widget _withPlayerDrag({
   );
 }
 
+/// 当前应展示的歌曲：本机/被控端用 PlayerProvider；遥控/齐播用会话内容。
+Song? _displaySongFor(BuildContext context, PlayerProvider player) {
+  final control = watchPlaybackControl(context);
+  if (control?.isControllerView == true) return control!.displaySong;
+  return player.current;
+}
+
+bool _isControllerView(BuildContext context) =>
+    watchPlaybackControl(context)?.isControllerView == true;
+
+class _RemoteLyricsPlaceholder extends StatelessWidget {
+  const _RemoteLyricsPlaceholder();
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Center(
+      child: Text(
+        '歌词仅在播放设备上显示',
+        style: TextStyle(fontSize: 13, color: cs.onSurface.withValues(alpha: 0.45)),
+      ),
+    );
+  }
+}
+
 class LandscapePlayer extends StatelessWidget {
   final PlayerProvider player;
   final DirectSourceManager direct;
@@ -108,12 +133,12 @@ class LandscapePlayer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    if (!player.hasCurrent) {
+    final s = _displaySongFor(context, player);
+    if (s == null) {
       return Center(
           child: PlayerEmptyState(
               coverSize: (size.height * 0.3).clamp(96.0, 150.0)));
     }
-    final s = player.current!;
     final leftW = (size.width * 0.42).clamp(220.0, 420.0);
     final rightW = (size.width * 0.16).clamp(70.0, 96.0);
     // 桌面宽屏限宽居中（参照稿 max-width: 820），避免三列被拉得过散。
@@ -145,7 +170,9 @@ class LandscapePlayer extends StatelessWidget {
               child: Stack(
                 children: [
                   Positioned.fill(
-                    child: EdgeFade(
+                    child: _isControllerView(context)
+                        ? const _RemoteLyricsPlaceholder()
+                        : EdgeFade(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 20, vertical: kSpace12),
                       child: LyricsView(player: player, align: 0.47),
@@ -304,7 +331,8 @@ class LandscapePlaylistSplit extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!player.hasCurrent) {
+    final s = _displaySongFor(context, player);
+    if (s == null) {
       return Row(
         children: [
           Expanded(
@@ -322,7 +350,6 @@ class LandscapePlaylistSplit extends StatelessWidget {
         ],
       );
     }
-    final s = player.current!;
     // 右窗按栏内约束定宽（不用 MediaQuery 全屏宽，否则撑爆半栏）；
     // 55:45 左右开，右窗钳在手机横屏可用区间。
     return LayoutBuilder(
@@ -373,12 +400,12 @@ class DesktopLandscapePlayer extends StatelessWidget {
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final m = PlayerMetrics.desktop(size);
-    if (!player.hasCurrent) {
+    final s = _displaySongFor(context, player);
+    if (s == null) {
       return Center(
           child:
               PlayerEmptyState(coverSize: m.emptyCoverSize, scale: m.uiScale));
     }
-    final s = player.current!;
     return Center(
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: m.contentMaxWidth),
@@ -404,7 +431,9 @@ class DesktopLandscapePlayer extends StatelessWidget {
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
                             maxWidth: m.lyricsMaxWidth + m.lyricsPadding * 2),
-                        child: EdgeFade(
+                        child: _isControllerView(context)
+                            ? const _RemoteLyricsPlaceholder()
+                            : EdgeFade(
                           padding: EdgeInsets.symmetric(
                               horizontal: m.lyricsPadding,
                               vertical: 12 * m.uiScale),
@@ -544,7 +573,8 @@ class DesktopPlaylistSplit extends StatelessWidget {
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final m = PlayerMetrics.desktop(size);
-    if (!player.hasCurrent) {
+    final s = _displaySongFor(context, player);
+    if (s == null) {
       return Row(
         children: [
           Expanded(
@@ -561,7 +591,6 @@ class DesktopPlaylistSplit extends StatelessWidget {
         ],
       );
     }
-    final s = player.current!;
     // 右窗按栏内约束定宽（不用全屏宽直算）；封面仍按全屏高算（栏与页同高）。
     return LayoutBuilder(
       builder: (context, c) {

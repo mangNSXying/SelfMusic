@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'package:provider/provider.dart';
 
+import '../../control/control_context.dart';
 import '../../layout/player_metrics.dart';
 import '../../models/song.dart';
 import '../../platform/desktop_lyrics/lyrics_controller.dart';
@@ -22,6 +23,7 @@ import '../../widgets/lyrics_content_fab.dart';
 import '../../widgets/lyrics_view.dart';
 import '../../widgets/player_controls.dart';
 import '../../widgets/player_info_bar.dart';
+import '../../widgets/playback_state_capsule.dart';
 import '../../widgets/pressable.dart';
 import '../../widgets/sleep_timer_dialog.dart';
 import '../../widgets/song_display.dart';
@@ -55,7 +57,9 @@ class LyricsPage extends StatelessWidget {
     final player = context.watch<PlayerProvider>();
     final direct = context.watch<DirectSourceManager>();
     final cs = Theme.of(context).colorScheme;
-    final s = player.current;
+    final control = watchPlaybackControl(context);
+    final controllerView = control?.isControllerView == true;
+    final s = controllerView ? control!.displaySong : player.current;
     final size = MediaQuery.sizeOf(context);
     final m = PlayerMetrics.portrait(size);
     final scale = m.uiScale;
@@ -111,8 +115,18 @@ class LyricsPage extends StatelessWidget {
                                       color:
                                           cs.onSurface.withValues(alpha: 0.5))),
                             )
-                          : LyricsView(
-                              player: player, scale: scale, align: 0.42),
+                          : controllerView
+                              ? Center(
+                                  child: Text(
+                                    '歌词仅在播放设备上显示',
+                                    style: TextStyle(
+                                        fontSize: 13,
+                                        color: cs.onSurface
+                                            .withValues(alpha: 0.45)),
+                                  ),
+                                )
+                              : LyricsView(
+                                  player: player, scale: scale, align: 0.42),
                     ),
                     SizedBox(height: kSpace8 * scale),
                   ],
@@ -196,7 +210,11 @@ class NowPlaying extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final s = player.current!;
+    final control = watchPlaybackControl(context);
+    final s = control?.isControllerView == true
+        ? control!.displaySong
+        : player.current;
+    if (s == null) return const SizedBox.shrink();
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -239,7 +257,11 @@ class TitleBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final s = player.current;
+    final control = watchPlaybackControl(context);
+    final showCapsule = control?.showCapsule == true;
+    final s = control?.isControllerView == true
+        ? control!.displaySong
+        : player.current;
     if (s == null) return const SizedBox.shrink();
     final tt = Theme.of(context).textTheme;
     final titleStyle = scaleTextStyle(
@@ -256,10 +278,25 @@ class TitleBlock extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        PlayerCreditLine(
-          parts: credits.title(direct.settings.songTitleFormat),
-          onOpen: open,
-          style: titleStyle,
+        // 状态胶囊放在歌名所在的标题栏（第一行）末尾，不放到歌手栏。
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: PlayerCreditLine(
+                parts: credits.title(direct.settings.songTitleFormat),
+                onOpen: open,
+                style: titleStyle,
+              ),
+            ),
+            if (showCapsule) ...[
+              SizedBox(width: (dense ? 6 : 8) * scale),
+              PlaybackStateCapsule(
+                compact: dense,
+                scale: dense ? 0.9 : scale,
+              ),
+            ],
+          ],
         ),
         SizedBox(height: (dense ? 2 : (compact ? 4 : 6)) * scale),
         PlayerCreditLine(
@@ -340,12 +377,17 @@ class ToolRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = song;
+    final control = watchPlaybackControl(context);
+    final controllerView = control?.isControllerView == true;
+    final mappedLocally =
+        !controllerView || direct.index.songByRef(s.sourceKey, s.sourceRef) != null;
     final favorite = direct.weight.isFavorite(s);
     final disliked = direct.weight.isDisliked(s);
     final cached = direct.isUserCached(s);
     final icon = kPlayerSecondaryIconSize * scale;
     final buttons = <Widget>[
-      _toolButton(
+      if (mappedLocally)
+        _toolButton(
         context,
         icon: favorite ? AppIconData.heartFilled : AppIconData.heart,
         iconSize: icon,
@@ -362,7 +404,8 @@ class ToolRow extends StatelessWidget {
           AppToast.show(!favorite ? '已加入喜欢' : '已取消喜欢', isError: false);
         },
       ),
-      _toolButton(
+      if (mappedLocally)
+        _toolButton(
         context,
         icon: disliked ? AppIconData.thumbDownFilled : AppIconData.thumbDown,
         iconSize: icon,
@@ -375,7 +418,8 @@ class ToolRow extends StatelessWidget {
               isError: false);
         },
       ),
-      _toolButton(
+      if (mappedLocally)
+        _toolButton(
         context,
         icon: AppIconData.playlistCheck,
         iconSize: icon,
@@ -386,7 +430,8 @@ class ToolRow extends StatelessWidget {
           showEditPlaylistsSheet(context, s);
         },
       ),
-      _toolButton(
+      if (mappedLocally)
+        _toolButton(
         context,
         icon: AppIconData.download,
         iconSize: icon,
@@ -398,17 +443,19 @@ class ToolRow extends StatelessWidget {
           _cache(context, s);
         },
       ),
-      AppVolumeButton(
-        player: player,
-        scale: scale,
-        iconSize: kPlayerSecondaryIconSize,
-        buttonSize: kPlayerSecondaryButtonSize * scale,
-        padding: EdgeInsets.zero,
-      ),
+      // 音量、桌面歌词属于控制端本机项：遥控/齐播时隐藏，避免误以为在调远端。
+      if (!controllerView)
+        AppVolumeButton(
+          player: player,
+          scale: scale,
+          iconSize: kPlayerSecondaryIconSize,
+          buttonSize: kPlayerSecondaryButtonSize * scale,
+          padding: EdgeInsets.zero,
+        ),
       // 桌面歌词开关（仅具备能力的平台显示）。Controller 是 ChangeNotifier，
       // 但没进 Provider 树（全局单例），这里用 ListenableBuilder 只重建这一个
       // 按钮，避免整行工具条跟着重建。
-      if (DesktopLyricsController.instance.isSupported)
+      if (!controllerView && DesktopLyricsController.instance.isSupported)
         ListenableBuilder(
           listenable: DesktopLyricsController.instance,
           builder: (context, _) {
@@ -511,6 +558,8 @@ class ControlRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final control = watchPlaybackControl(context);
+    final controllerView = control?.isControllerView == true;
     final secondary = kPlayerSecondaryButtonSize * scale;
     final skip = kPlayerSkipButtonSize * scale;
     final skipIcon = kPlayerSkipIconSize * scale;
@@ -518,8 +567,11 @@ class ControlRow extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        SleepButton(player: player, cs: cs, scale: scale),
-        SizedBox(width: kSpace8 * scale),
+        // 睡眠定时是控制端本机项，遥控/齐播时隐藏，避免误以为定时会停远端。
+        if (!controllerView) ...[
+          SleepButton(player: player, cs: cs, scale: scale),
+          SizedBox(width: kSpace8 * scale),
+        ],
         Pressable(
           onPressed: player.prev,
           tooltip: '上一首',

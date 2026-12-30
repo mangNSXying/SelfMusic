@@ -12,11 +12,13 @@ import 'package:provider/provider.dart';
 
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../../control/control_context.dart';
 import '../../layout/player_metrics.dart';
 import '../../layout/sidebar.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../providers/navigation_provider.dart';
+import '../../widgets/playback_boundary_glow.dart';
 import '../../services/bluetooth_service.dart';
 import '../../utils/focus_utils.dart';
 import '../../utils/motion.dart';
@@ -541,7 +543,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
           // 否则会与 PageView「右滑进歌单页」抢同一个左缘拖拽。
           drawer: const Sidebar(),
           drawerEnableOpenDragGesture: false,
-          body: Listener(
+          body: PlaybackBoundaryOverlay(
+            child: Listener(
             behavior: HitTestBehavior.translucent,
             onPointerDown: _onBandPointerDown,
             // 横屏铺满到屏幕底：不再让出底部系统手势条（横屏三列控件不与居中的
@@ -680,6 +683,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
               ),
             ),
           ),
+          ),
         ),
       ),
     );
@@ -750,6 +754,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Widget _buildPlayerBody(BuildContext context) {
     final player = context.watch<PlayerProvider>();
     final direct = context.watch<DirectSourceManager>();
+    final control = watchPlaybackControl(context);
+    final hasSong = control?.isControllerView == true
+        ? control!.displaySong != null
+        : player.hasCurrent;
 
     final m = PlayerMetrics.portrait(MediaQuery.sizeOf(context));
 
@@ -770,7 +778,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   math.max(0.0, byHeight),
                 ),
               );
-              return player.hasCurrent
+              return hasSong
                   ? NowPlaying(
                       player: player,
                       direct: direct,
