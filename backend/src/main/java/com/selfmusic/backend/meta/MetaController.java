@@ -79,6 +79,17 @@ public class MetaController {
         data.put("transcodeActive", transcodeService.activeCount());
         data.put("deviceCount", deviceRepository.count());
         data.put("eventCursor", syncEventRepository.maxSeq());
+        // 多设备播控能力声明：旧客户端忽略未知字段；新客户端据此决定是否显示入口。
+        data.put("remoteControl", true);
+        data.put("handoff", true);
+        data.put("groupPlayback", true);
+        java.util.Map<String, Object> playbackControl = new java.util.LinkedHashMap<>();
+        playbackControl.put("protocolVersion", 1);
+        playbackControl.put("remoteControl", true);
+        playbackControl.put("handoff", true);
+        playbackControl.put("groupPlayback", true);
+        playbackControl.put("streamPath", "/api/v1/control/stream");
+        data.put("playbackControl", playbackControl);
         return ApiResponse.ok(data);
     }
 }

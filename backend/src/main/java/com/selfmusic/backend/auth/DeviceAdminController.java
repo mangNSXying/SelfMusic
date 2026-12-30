@@ -2,9 +2,11 @@ package com.selfmusic.backend.auth;
 
 import com.selfmusic.backend.common.ApiResponse;
 import com.selfmusic.backend.common.BizException;
+import com.selfmusic.backend.control.PlaybackControlService;
 import com.selfmusic.backend.domain.entity.Device;
 import com.selfmusic.backend.domain.repository.DeviceRepository;
 import com.selfmusic.backend.sync.BreakpointPushHub;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -16,11 +18,21 @@ public class DeviceAdminController {
 
     private final DeviceRepository deviceRepository;
     private final BreakpointPushHub pushHub;
+    private final PlaybackControlService controlService;
 
+    /** 兼容旧单元测试的构造；Spring 使用带控制服务的构造。 */
     public DeviceAdminController(DeviceRepository deviceRepository,
                                  BreakpointPushHub pushHub) {
+        this(deviceRepository, pushHub, null);
+    }
+
+    @Autowired
+    public DeviceAdminController(DeviceRepository deviceRepository,
+                                 BreakpointPushHub pushHub,
+                                 PlaybackControlService controlService) {
         this.deviceRepository = deviceRepository;
         this.pushHub = pushHub;
+        this.controlService = controlService;
     }
 
     @GetMapping
@@ -43,8 +55,9 @@ public class DeviceAdminController {
                 .orElseThrow(() -> new BizException(40401, "device not found"));
         d.setRevoked(true);
         deviceRepository.save(d);
-        // 已吊销设备不再接收断点推送。
+        // 已吊销设备不再接收断点推送，并立即断开控制流/释放控制租约。
         pushHub.disconnect(d.getClientId());
+        if (controlService != null) controlService.onDeviceRevoked(d.getClientId());
         return ApiResponse.ok();
     }
 

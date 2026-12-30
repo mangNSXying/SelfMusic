@@ -7,11 +7,13 @@ import java.util.UUID;
 
 import com.selfmusic.backend.common.ApiResponse;
 import com.selfmusic.backend.common.BizException;
+import com.selfmusic.backend.control.PlaybackControlService;
 import com.selfmusic.backend.domain.entity.Device;
 import com.selfmusic.backend.domain.repository.DeviceRepository;
 import com.selfmusic.backend.domain.repository.SettingRepository;
 import com.selfmusic.backend.sync.BreakpointPushHub;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
@@ -26,12 +28,15 @@ public class AuthController {
     private final DeviceRepository deviceRepository;
     private final SettingRepository settingRepository;
     private final BreakpointPushHub pushHub;
+    private final PlaybackControlService controlService;
 
+    @Autowired
     public AuthController(DeviceRepository deviceRepository, SettingRepository settingRepository,
-                          BreakpointPushHub pushHub) {
+                          BreakpointPushHub pushHub, PlaybackControlService controlService) {
         this.deviceRepository = deviceRepository;
         this.settingRepository = settingRepository;
         this.pushHub = pushHub;
+        this.controlService = controlService;
     }
 
     @PostMapping("/pair")
@@ -117,6 +122,7 @@ public class AuthController {
             deviceRepository.save(d);
         });
         pushHub.disconnect(clientId);
+        if (controlService != null) controlService.onDeviceRevoked(clientId);
         return ApiResponse.ok();
     }
 
