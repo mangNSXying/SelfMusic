@@ -369,7 +369,14 @@ class _SectionPagerState extends State<SectionPager>
             // 首次横滑前预构建左右邻页（只建可见范围的行），降低滑动首帧构建开销。
             allowImplicitScrolling: _warmNeighbors,
             // 每页独立图层：横滑期间页面平移只重合成、不重栅格化（降低滑动掉帧）。
-            children: [for (final p in _pages) RepaintBoundary(child: p)],
+            // 离屏页关闭 TickerMode：隐藏分组页内的多选不占用返回层。
+            children: [
+              for (var i = 0; i < _pages.length; i++)
+                TickerMode(
+                  enabled: i == target,
+                  child: RepaintBoundary(child: _pages[i]),
+                ),
+            ],
           ),
         ),
       ),

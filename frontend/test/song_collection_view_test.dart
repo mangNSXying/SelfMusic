@@ -9,7 +9,9 @@ import 'package:provider/provider.dart';
 import 'package:selfmusic/models/collection_filter.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
+import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
+import 'package:selfmusic/theme/app_theme.dart';
 import 'package:selfmusic/utils/song_groups.dart';
 import 'package:selfmusic/widgets/app_icons.dart';
 import 'package:selfmusic/widgets/song_collection_view.dart';
@@ -76,6 +78,7 @@ void main() {
     String? folderLabel,
     CollectionFilter? filter,
     ValueChanged<CollectionFilter?>? onFilterChanged,
+    NavigationProvider? nav,
   }) async {
     await tester.pumpWidget(
       MultiProvider(
@@ -83,6 +86,8 @@ void main() {
           ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
           ChangeNotifierProvider<PlayerProvider>(
               create: (_) => PlayerProvider()),
+          if (nav != null)
+            ChangeNotifierProvider<NavigationProvider>.value(value: nav),
         ],
         child: MaterialApp(
           home: Scaffold(
@@ -867,5 +872,37 @@ void main() {
     expect(find.byTooltip('全选'), findsOneWidget);
     expect(find.byTooltip('全不选'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('返回指令退出多选（多选层接入返回链）', (tester) async {
+    final nav = NavigationProvider()..select(NavSection.songs);
+    await pumpView(
+      tester,
+      songs: [
+        _song(1, 'a.mp3', title: '晴天'),
+        _song(2, 'b.mp3', title: '夜曲'),
+      ],
+      mode: SongGroupMode.none,
+      searching: false,
+      onMode: (_) {},
+      nav: nav,
+    );
+
+    await tester.tap(find.byTooltip('多选'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byTooltip('取消选择'), findsOneWidget);
+    expect(nav.hasSelectionLevel, isTrue);
+
+    // 返回先退出多选，不离开当前页。
+    expect(nav.backToPrevious(), isTrue);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byTooltip('取消选择'), findsNothing);
+    expect(find.byTooltip('多选'), findsOneWidget);
+    expect(nav.hasSelectionLevel, isFalse);
+    expect(nav.playerView, isFalse);
+
+    // 下一次返回才作用在页面导航上（内容基座 → 首页）。
+    expect(nav.backToPrevious(), isTrue);
+    expect(nav.playerView, isTrue);
   });
 }

@@ -19,6 +19,7 @@ import '../../widgets/current_song_focus.dart';
 import '../../widgets/list_selection.dart';
 import '../../widgets/locate_current_button.dart';
 import '../../widgets/row_list.dart';
+import '../../widgets/selection_back_level.dart';
 import '../../widgets/selection_bar.dart';
 import '../../widgets/search_input.dart';
 import '../../widgets/song_list.dart';
@@ -61,13 +62,20 @@ class QueuePage extends StatefulWidget {
   State<QueuePage> createState() => _QueuePageState();
 }
 
-class _QueuePageState extends State<QueuePage> {
+class _QueuePageState extends State<QueuePage>
+    with SelectionBackLevelMixin<QueuePage> {
   final TextEditingController _search = TextEditingController();
   String _query = '';
   late CollectionSort _sort;
 
   /// 多选状态：key 一律取「真实队列下标」（可含同名歌，规避按 ref 撞键）。
   final Selection<int> _sel = Selection<int>();
+
+  @override
+  Selection<dynamic> get selection => _sel;
+
+  @override
+  void cancelSelection() => setState(_sel.cancel);
 
   /// 可见序列缓存守卫：队列长度 / 查询词 / 排序 / 筛选任一变化才重算
   /// （播放事件频繁 notify，避免每次 build 重查权重库）。

@@ -543,12 +543,18 @@ class _SourceBrowseViewState extends State<SourceBrowseView>
                               icon: const Icon(Icons.arrow_back),
                               tooltip: inFolder ? '返回上一级' : '返回播放源',
                               // 分栏右栏的返回只清右栏：左栏（源列表）的过滤词保留。
-                              onPressed: inFolder
-                                  ? _up
-                                  : widget.presentation ==
-                                          DetailPresentation.pane
-                                      ? () => nav.exitSource(keepSearch: true)
-                                      : nav.exitSource,
+                              // 多选态先退出多选，再处理目录/源退出。
+                              onPressed: () {
+                                if (nav.exitSelectionLevel()) return;
+                                if (inFolder) {
+                                  _up();
+                                } else if (widget.presentation ==
+                                    DetailPresentation.pane) {
+                                  nav.exitSource(keepSearch: true);
+                                } else {
+                                  nav.exitSource();
+                                }
+                              },
                             ),
                             const SizedBox(width: kSpace4),
                             AppIcon(

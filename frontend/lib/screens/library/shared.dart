@@ -24,9 +24,11 @@ class DetailBackButton extends StatelessWidget {
     return IconButton(
       icon: const Icon(Icons.arrow_back),
       tooltip: '返回',
-      onPressed: () => context
-          .read<NavigationProvider>()
-          .exitDetail(keepSearch: splitDetailActive(context)),
+      onPressed: () {
+        final nav = context.read<NavigationProvider>();
+        if (nav.exitSelectionLevel()) return;
+        nav.exitDetail(keepSearch: splitDetailActive(context));
+      },
     );
   }
 }

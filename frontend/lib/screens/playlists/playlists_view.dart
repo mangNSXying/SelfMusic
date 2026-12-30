@@ -22,6 +22,7 @@ import '../../widgets/detail_presentation.dart';
 import '../../widgets/list_detail_split.dart';
 import '../../widgets/row_list.dart';
 import '../../widgets/section_title.dart' show secondaryTextStyle;
+import '../../widgets/selection_back_level.dart';
 import '../../widgets/selection_badge.dart';
 import '../../widgets/square_card.dart';
 import '../../widgets/list_selection.dart';
@@ -41,8 +42,17 @@ class PlaylistsView extends StatefulWidget {
 }
 
 class _PlaylistsViewState extends State<PlaylistsView>
-    with AutomaticKeepAliveClientMixin, ViewModeState {
+    with
+        AutomaticKeepAliveClientMixin,
+        ViewModeState,
+        SelectionBackLevelMixin<PlaylistsView> {
   final Selection<int> _sel = Selection<int>();
+
+  @override
+  Selection<dynamic> get selection => _sel;
+
+  @override
+  void cancelSelection() => setState(_sel.cancel);
 
   /// 列表/网格共用：计数栏双击回顶。
   final ScrollController _scroll = ScrollController();

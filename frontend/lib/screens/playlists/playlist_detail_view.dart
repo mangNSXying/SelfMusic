@@ -34,8 +34,12 @@ class PlaylistDetailView extends StatelessWidget {
     final nav = context.read<NavigationProvider>();
     final list = SongList(
       playlistId: playlistId,
-      // 返回 = 退回歌单列表：分栏时只清右栏（左栏过滤词保留），整页时沿用原口径。
-      onBack: () => nav.exitPlaylist(keepSearch: splitDetailActive(context)),
+      // 返回 = 退回歌单列表：多选态先退出多选；分栏时只清右栏（左栏过滤词
+      // 保留），整页时沿用原口径。
+      onBack: () {
+        if (nav.exitSelectionLevel()) return;
+        nav.exitPlaylist(keepSearch: splitDetailActive(context));
+      },
       globalSearch: true,
     );
     return CornerFabLayer(

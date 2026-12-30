@@ -486,13 +486,43 @@ class NavigationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 顶部导航返回链的「多选层」栈（底 → 顶）。
+  ///
+  /// 多选模式本身是返回链上的一级：激活且所在表面可见时由页面注册，
+  /// 返回指令先退出最上层多选，再交给页面导航。见 [SelectionBackLevelMixin]。
+  final List<(Object, VoidCallback)> _selectionLevels = [];
+
+  /// 当前是否有可被返回消费的多选层。
+  bool get hasSelectionLevel => _selectionLevels.isNotEmpty;
+
+  /// 注册多选层；返回 token 供 [unregisterSelectionLevel] 注销。
+  Object registerSelectionLevel(VoidCallback onCancel) {
+    final token = Object();
+    _selectionLevels.add((token, onCancel));
+    return token;
+  }
+
+  void unregisterSelectionLevel(Object token) {
+    _selectionLevels.removeWhere((entry) => identical(entry.$1, token));
+  }
+
+  /// 退出最上层多选；没有多选层时返回 false。
+  bool exitSelectionLevel() {
+    if (_selectionLevels.isEmpty) return false;
+    final (_, onCancel) = _selectionLevels.removeLast();
+    onCancel();
+    return true;
+  }
+
   /// 统一返回：只作用于「当前呈现的表面」。
   ///
+  /// - 多选态：先退出最上层多选（多选是返回链上的一级）。
   /// - 首页展开：首页子页 → 播放页；播放页根 → false（调用方转后台/不动作）。
   /// - 内容区：内容栈弹一层；栈空 → 展开首页。
   /// - 窄屏队列浮层 / 路由由调用方在此之前处理（见 main.dart / app_shortcuts）。
   /// - [keepSearch]：分栏时搜索框是左栏过滤器，退右栏不清词。
   bool backToPrevious({bool keepSearch = false}) {
+    if (exitSelectionLevel()) return true;
     if (_playerView) {
       if (_homeBand != homePlayerBand) {
         _homeBand = homePlayerBand;

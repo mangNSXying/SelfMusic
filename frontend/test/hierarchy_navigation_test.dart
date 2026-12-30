@@ -191,5 +191,43 @@ void main() {
       expect(nav.contentRoutes, isEmpty);
       expect(nav.toolPageTitle, isNull);
     });
+
+    test('多选层：返回先退出最上层多选，再走页面导航', () {
+      final nav = NavigationProvider()
+        ..select(NavSection.songs)
+        ..enterPlaylist(3);
+      final log = <String>[];
+      final a = nav.registerSelectionLevel(() => log.add('a'));
+      nav.registerSelectionLevel(() => log.add('b'));
+      expect(nav.hasSelectionLevel, isTrue);
+
+      // 后注册的多选层在上：第一次返回只退出它，不弹页面。
+      expect(nav.backToPrevious(), isTrue);
+      expect(log, ['b']);
+      expect(nav.browsingPlaylistId, 3);
+      expect(nav.hasSelectionLevel, isTrue);
+
+      // 安全注销剩余层（不触发取消回调）后，返回才作用于页面导航。
+      nav.unregisterSelectionLevel(a);
+      expect(nav.hasSelectionLevel, isFalse);
+      expect(log, ['b']);
+      expect(nav.backToPrevious(), isTrue);
+      expect(nav.browsingPlaylistId, isNull);
+    });
+
+    test('播放页内多选：返回先退出多选，再回播放页', () {
+      final nav = NavigationProvider()
+        ..openPlayer()
+        ..reportHomeBand(0);
+      var cancelled = false;
+      nav.registerSelectionLevel(() => cancelled = true);
+
+      expect(nav.backToPrevious(), isTrue);
+      expect(cancelled, isTrue);
+      expect(nav.homeBand, 0, reason: '多选层优先于首页子页返回');
+
+      expect(nav.backToPrevious(), isTrue);
+      expect(nav.homeBand, 1);
+    });
   });
 }

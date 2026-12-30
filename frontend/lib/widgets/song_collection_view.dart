@@ -25,6 +25,7 @@ import 'locate_current_button.dart';
 import 'row_action_button.dart';
 import 'row_list.dart';
 import 'section_title.dart' show secondaryTextStyle;
+import 'selection_back_level.dart';
 import 'selection_badge.dart';
 import 'selection_bar.dart';
 import 'song_row_view.dart';
@@ -165,8 +166,21 @@ class SongCollectionView extends StatefulWidget {
   State<SongCollectionView> createState() => _SongCollectionViewState();
 }
 
-class _SongCollectionViewState extends State<SongCollectionView> {
+class _SongCollectionViewState extends State<SongCollectionView>
+    with SelectionBackLevelMixin<SongCollectionView> {
   final Selection<String> _sel = Selection<String>();
+
+  @override
+  Selection<dynamic> get selection => _sel;
+
+  @override
+  void cancelSelection() {
+    setState(() {
+      _sel.cancel();
+      _selEpoch++;
+    });
+  }
+
   final SongRowCache _rowCache = SongRowCache();
   final SongGroupCache _groupCache = SongGroupCache();
   final SourceFolderTreeCache _folderTreeCache = SourceFolderTreeCache();
@@ -320,6 +334,7 @@ class _SongCollectionViewState extends State<SongCollectionView> {
       _sel.cancel();
       _selEpoch++;
     }
+    syncSelectionBackLevel();
   }
 
   @override

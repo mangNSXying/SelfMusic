@@ -305,7 +305,8 @@ class _AppShortcutsState extends State<AppShortcuts> {
           (action == ShortcutAction.removeFromQueue && nav.queueOpen);
     }
     return switch (action) {
-      ShortcutAction.back => !nav.playerView,
+      ShortcutAction.back =>
+        !nav.playerView || nav.hasSelectionLevel,
       // 歌曲信息/关于软件等工具页没有搜索框：不消费搜索快捷键。
       ShortcutAction.search => nav.toolPageTitle == null,
       ShortcutAction.seekBackward5 ||
@@ -429,7 +430,7 @@ class _AppShortcutsState extends State<AppShortcuts> {
       launcher!.close();
       return;
     }
-    if (nav.playerView) return;
+    if (nav.playerView && !nav.hasSelectionLevel) return;
     nav.backToPrevious(keepSearch: splitDetailActive(context));
   }
 

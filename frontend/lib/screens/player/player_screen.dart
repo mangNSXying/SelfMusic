@@ -94,6 +94,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 当前停留的横滑带页（0=歌单 / 1=播放 / 2=歌词，横屏无第 2 页）。
   int _bandPage = 1;
 
+  /// 横滑带当前页（驱动每页的 `TickerMode`，离屏页的多选不占返回层）。
+  final ValueNotifier<int> _bandPageValue = ValueNotifier<int>(1);
+
   /// 是否停在播放页（播放器带的第 1 页，竖屏分页/横屏整页同位置）——
   /// 只在播放页上计时隐藏。
   bool get _onPlayerPage =>
@@ -268,6 +271,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     // 离开播放页恢复熄屏策略（ohos 经 ohos_bootstrap 注册的平台实现生效）。
     unawaited(WakelockPlus.disable());
     _bandFocusTick.dispose();
+    _bandPageValue.dispose();
     _pageCtrl.dispose();
     super.dispose();
   }
@@ -355,12 +359,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _escFocus.requestFocus();
       return;
     }
-    if (!context.read<NavigationProvider>().playerView) return;
+    final nav = context.read<NavigationProvider>();
+    if (!nav.playerView) return;
+    // 多选是返回链上的一级：播放页内歌单/队列的多选先退出，再回播放页。
+    if (nav.exitSelectionLevel()) return;
     if (!_onPlayerPage) {
       _goToBandPage(1);
       return;
     }
-    context.read<NavigationProvider>().closePlayer();
+    nav.closePlayer();
   }
 
   /// 播放页控件静置隐藏计时（改进.txt UI3）：任何触摸视为交互并重新计时。
@@ -558,6 +565,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       // 预热前滑向邻页：即时补建，避免白板（空闲仍是主触发，见 C）。
                       onPageChanged: (i) {
                         _bandPage = i;
+                        _bandPageValue.value = i;
                         context.read<NavigationProvider>().reportHomeBand(i);
                         if (i != 1 && mounted) _scheduleWarmNeighbors();
                         // 进入歌单页（左邻页）：要求页内列表重新追焦当前播放歌曲
@@ -723,7 +731,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   List<Widget> _pagesFor(bool playerView, List<Widget> Function() build) {
     if (!playerView && _closingPages != null) return _closingPages!;
-    return _closingPages = build();
+    final pages = build();
+    // 离屏页关闭 TickerMode：隐藏页内的多选不占用返回层（与内容栈/分组 pager 同口径）。
+    return _closingPages = [
+      for (final (i, page) in pages.indexed)
+        ValueListenableBuilder<int>(
+          valueListenable: _bandPageValue,
+          builder: (_, band, child) => TickerMode(
+            enabled: band == i,
+            child: child!,
+          ),
+          child: page,
+        ),
+    ];
   }
 
   /// 自适应播放页：整页不滚动，封面尺寸按可用空间计算以恰好放满一屏。

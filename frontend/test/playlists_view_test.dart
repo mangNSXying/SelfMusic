@@ -226,10 +226,19 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('已选 2'), findsOneWidget);
 
-    // 取消选择退出多选
-    await tester.tap(find.byTooltip('取消选择'));
+    // 返回指令（系统返回 / 返回快捷键共用）先退出多选，不弹页面。
+    expect(nav.backToPrevious(), isTrue);
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('已选 2'), findsNothing);
+    expect(find.byTooltip('取消选择'), findsNothing);
+
+    // 再次进入多选，仍可用取消选择按钮退出
+    await tester.longPress(find.text('现有歌单'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('已选 1'), findsOneWidget);
+    await tester.tap(find.byTooltip('取消选择'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('已选 1'), findsNothing);
 
     await tester.runAsync(() async {
       direct.dispose();

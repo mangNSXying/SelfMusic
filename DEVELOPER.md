@@ -871,7 +871,7 @@ abstract class MusicSource {
 **为什么 `itemExtent` 不能省**：没有它时 Sliver 为定位深处目标需从第 0 行逐行排到目标行——千首歌单一帧构建 700+ 行与封面，进入必卡（实测 712 项 vs 16 项，`playlists_view_test` 有回归用例）。
 
 - 标题常驻加粗（`w600`），播放中 / 选中只叠主色区分；封面位恒为封面，播放指示 `graphic_eq` 排在标题之后。
-- 多选勾选框叠在封面左上角；多选态隐藏单曲三点菜单；「已选 N」与批量动作口径 = 当前可见项（搜索过滤后不统计也不作用）；队列面板不参与多选。
+- 多选勾选框叠在封面左上角；多选态隐藏单曲三点菜单；「已选 N」与批量动作口径 = 当前可见项（搜索过滤后不统计也不作用）；队列面板不参与多选。多选态是返回链上的一级：长按/工具条进入多选后，系统返回 / 返回快捷键 / 播放页 ESC 先退出当前可见的多选（见「导航层级与返回」），也可继续点多选栏「取消选择」。
 - 歌曲列表计数栏右侧固定为工具条图标：**多选 / 全部展开 / 全部折叠 / 分类 / 排序 / 筛选**（展开/折叠仅在平铺分组或源页有文件夹时出现，按当前状态禁用）；进入多选后顶栏换成 **全选 / 全不选** 图标 + 批量动作三点菜单；「长按展开/折叠」只影响长按组头/文件夹行行为，不再改变工具条入口。
 - **专辑/歌手/歌曲计数栏另有筛选**：`widgets/collection_filter_button.dart` 的指标菜单（权重 / 播放时长 / 播放次数 / 时长 / 平均进度 / 中位进度 / 开播次数 / 跳过率 / 完播率 / 点播率 / 净完播率）+ 双列滚轮（`WheelColumnInput` 内联输入）；多个指标可叠加、全部满足才命中（AND），点已激活指标可编辑或「清除此项」，底部「清除筛选」清空全部。专辑/歌手按组内歌曲统计中位数、歌曲列表按单曲实际值过滤；平均/中位进度分别取每首歌 `progress_hist` 的长期平均/中位，组内再取中位（两项均读时计算、不落库），无样本的歌不参与/不命中；开播/跳过/完播/点播计数与派生比率同口径（无开播的比率 null 不参与/不命中）。歌曲页的按钮由 `SongCollectionView` 统一挂载（歌曲/喜欢/歌单/源内），队列页单独接入；筛选键按页存 `filter_albums` / `filter_artists` / `filter_songs` 等（JSON 兼容旧单指标格式）；筛选无结果时空态提供「清除筛选」。
 - **源页文件夹树**：`source_folders.dart` 的 `SourceFolderTree` 一次构建完整目录树（`SourceFolderTreeCache` 按路径列表身份缓存），`song_groups.dart` 的 `buildSourceTreeRows` 按展开集合先序扁平成带 `depth` 的行；文件夹行右侧只保留「展开/折叠」箭头（进入目录靠行点击/面包屑），展开状态按 collectionKey 持久化；A 模式长按选中子树，B 模式长按切换该文件夹展开；搜索态仍强制平铺。
@@ -931,6 +931,7 @@ abstract class MusicSource {
 | L3 模态浮层 | 窄屏队列弹层（`AppSheetLauncher`） | 先关浮层 |
 | L4 路由 | 对话框 / 菜单 / 设置子页 / 窄屏歌曲弹层（`Navigator`） | 框架先 pop |
 
+- **多选是返回链上的一级**：`widgets/selection_back_level.dart` 的 `SelectionBackLevelMixin` 在 `Selection.active` 且所在表面可见（`TickerMode` 启用，内容栈被盖住 / 离屏分组 / 播放页横滑带离屏页会关闭）时把取消回调注册到 `NavigationProvider`；`backToPrevious` 先调用 `exitSelectionLevel()` 退出最上层多选，再走原本的播放页子页 / 内容栈返回。注册栈后进先出（如分栏左列表与右栏详情同时多选时先退最近进入的那个），页面销毁 / 多选结束自动注销；没有可见多选时返回行为不变。桌面返回快捷键与播放页 ESC 同样先消费多选层。
 - **单栈事实源**：`NavigationProvider.contentRoutes`（`ContentRoute` sealed：`SettingsRoute / PlaylistRoute / SourceBrowseRoute / AlbumDetailRoute / ArtistDetailRoute / LibraryInfoRoute / AboutRoute`）。`backToPrevious` 只做「弹内容栈 / 首页子页 / 离场」，不再按类型分支；`areaKey` / `areaLevel` / `slideOffset` / `DetailStack` / `AreaSwitcher` 已删除，内容层动画由 `widgets/content_stack.dart` 按 push/pop 驱动。
 - **首页是根**：`openPlayer` 不弹内容栈、不关设置；首页展开时返回不会弹下面看不见的内容栈（首页子页 → 播放页，再离场）。
 - **队列**：窄屏队列弹层是根悬浮层（非路由），`main.dart` 的系统返回与 `app_shortcuts.dart` 的返回快捷键都先关它；宽屏队列面板是常驻 chrome，不参与返回（关闭用面板按钮 / 队列快捷键）。
@@ -938,7 +939,7 @@ abstract class MusicSource {
 - **同一个「弹层」不再混层**：队列弹层在播放页之上、路由之下；歌手 / 专辑歌曲弹层是 modal 路由（最顶）。
 - **设置**：`openSettings` 压栈/同分区替换，不再清掉下层详情；从专辑详情进设置，返回回到原详情。
 - **歌手去重**：同一歌手已在栈内但不在栈顶时，点回它会回退到那一层，不再有「最多两层」裁剪。
-- 回归：`test/nav_subscription_test.dart`、`test/hierarchy_navigation_test.dart`、`test/source_split_test.dart`、`test/album_artist_detail_wide_test.dart`、`test/detail_target_test.dart`、`test/settings_switch_slide_test.dart`、`test/library_info_detail_pages_test.dart`。
+- 回归：`test/nav_subscription_test.dart`、`test/hierarchy_navigation_test.dart`、`test/selection_back_level_test.dart`、`test/source_split_test.dart`、`test/album_artist_detail_wide_test.dart`、`test/detail_target_test.dart`、`test/settings_switch_slide_test.dart`、`test/library_info_detail_pages_test.dart`。
 
 ### 顶栏搜索作用域
 
@@ -986,7 +987,7 @@ SMB/SFTP 原始流默认不再走 just_audio 的 `StreamAudioSource`/Dart 回环
 - **装载前置鉴权探针**：原生装载器（AVPlayer/ExoPlayer）对 401/403 错误响应只会无限缓冲，进度停 0:00 且无任何提示（2026-09-29 密码过期真机实测）。`_loadRouteCandidatesOnce` 在直连 setUrl 前先发 1 字节 Range 探针（`MusicSource.probe`，与取流路径同口径）：401/403 立即失败提示，其余探针异常忽略后继续装载（网络抖动交给播放器重试）
 - **装载看门狗（2026-09-30）**：原生播放器对「主机不可达/无响应」的 open 可能没有应用层超时——历史实测（mdk）IPv6 路由丢失时 prepare 永久挂起，UI 卡 00:00/00:00、点播放无响应。setUrl 统一裹 15s 超时（`PlayerProvider._loadUrlTimeout`），超时按装载失败进入 `loadBackoff` 退避重试、耗尽后走失败提示/自动跳曲；被放弃的迟到结果用 `Future.ignore()` 吞掉防 unhandled。AVPlayer/ExoPlayer 自带连接超时通常先报错，看门狗仅作兜底
 - **自动切歌 play 空转问题（2026-09-30）**：just_audio 的 `play()` 首行 `if (playing) return`——上一首自然播完 playing 不会自动复位，装载下一首后 `play()` 静默空转、平台层收不到播放指令。ohos 表现为切歌无声 + 进度条靠 Dart 时钟插值假走（暂停时回跳 0）；Android 因 ExoPlayer `playWhenReady` 状态跨装载保持而恰好正常。修复在 `PlayerProvider._play`：装载完成需要播放时先 `pause()` 复位 playing 再 `play()`——**该复位逻辑为必要修复，请勿删除或"优化"**，详见该处注释
-- **返回手势 = 逐级返回，根上转后台**：系统返回 / 返回快捷键先走 `NavigationProvider.backToPrevious`（窄屏队列浮层 → 内容栈 → 首页子页 → 首页根）。只在首页根才调用 `platform/app_background.dart`（Android 通道 `com.shamiko.selfmusic/app`、ohos 通道 `selfmusic/app`，均为 `moveToBackground`，后台续播）；桌面端根上不退出（退出走侧栏/托盘）。`main.dart` 的 `_onPopInvoked` 与 `app_shortcuts.dart` 的返回快捷键共用同一顺序，窄屏队列弹层先于导航关闭。调整退出行为只动这两处
+- **返回手势 = 逐级返回，根上转后台**：系统返回 / 返回快捷键先走 `NavigationProvider.backToPrevious`（窄屏队列浮层由调用方先关 → 多选层 → 内容栈 → 首页子页 → 首页根）。只在首页根才调用 `platform/app_background.dart`（Android 通道 `com.shamiko.selfmusic/app`、ohos 通道 `selfmusic/app`，均为 `moveToBackground`，后台续播）；桌面端根上不退出（退出走侧栏/托盘）。`main.dart` 的 `_onPopInvoked` 与 `app_shortcuts.dart` 的返回快捷键共用同一顺序，窄屏队列弹层先于导航关闭。调整退出行为只动这两处
 - **切歌单飞与全局热键去抖（2026-11）**：`next()/prev()` 经 `PlayerProvider._requestSwitch` 串行化——正在推进时新请求只覆盖「待办」一格，当前这次收尾后再推进一首，绝不并发下发 `setUrl`。原因是 just_audio 0.9.x **不会中断并发 load**，桌面适配层 `MediaKitPlayer` 的 `_mediaOpened`/`_loadCompleter` 是跨 load 共享的，旧曲的迟到事件会把新曲装载提前判成功（UI 已切、声音还在旧曲）。同时系统级全局热键按 `GlobalHotkeyRepeatGuard` 给不可重复动作（切歌/播放/模式/收藏等）加 250ms 去抖：Windows `RegisterHotKey` 未带 `MOD_NOREPEAT`，持键时 `WM_HOTKEY` 会按系统重复频率连续投递，而全局路径拿不到 `KeyRepeatEvent` 可过滤。回归：`test/play_switch_coalesce_test.dart`、`test/global_hotkey_repeat_guard_test.dart`
 - **装载失败不留旧声音（2026-11）**：`_play` 开头就更新 `_current` 并通知（界面先走），缓存查询/探针/`setUrl`（15s 超时 + 退避重试）期间旧音源照常在响。装载最终失败时统一 `_pauseSafe()`——不让「界面新曲、声音旧曲」静默存在；`play: false` 的预载/睡眠预切不收口。vendored `just_audio_media_kit` 同步做了装载批次隔离（旧批次的 `open` 结果不得改写共享状态）与「装载中 play/pause 意图落到 mpv」的修正，补丁清单见 `third_party/just_audio_media_kit/PATCHES.md`
 - **桌面端关闭窗口 = 驻留托盘**：`platform/desktop_tray.dart` 用 window_manager 拦截原生关闭事件、tray_manager 提供右键菜单；菜单含当前曲目、播放/暂停、上一首/下一首、添加歌曲、显示主窗口、打开设置与退出。菜单动作由 `main.dart` 的 Root 注入（平台层不反向依赖 Provider），播放状态变化只在一首歌/播放态/曲名变化时重写菜单。默认开，设置→常规→窗口可关。托盘创建失败时关闭仍直接退出（避免窗口藏起来无法找回）；真正退出统一先 `PlayerProvider.shutdown()` 再 `exitAppGracefully()`。全局快捷键打开弹窗（退出/睡眠定时/帮助）前会先恢复窗口

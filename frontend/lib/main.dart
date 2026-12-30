@@ -958,7 +958,7 @@ class _RootState extends State<Root> with TickerProviderStateMixin {
         'settle=${settleMs}ms frames=${frames.length} maxGap=${maxGap}ms over25=$over25 over50=$over50');
   }
 
-  /// 统一返回：模态浮层 → 内容栈 → 首页子页 → 首页根。
+  /// 统一返回：模态浮层 → 多选态 → 内容栈 → 首页子页 → 首页根。
   ///
   /// 窄屏队列弹层是根悬浮层（非路由），先于导航关闭；宽屏队列面板是常驻
   /// chrome，不参与返回。已在首页根时移动端转后台、桌面不退出。
