@@ -83,11 +83,13 @@ class Album {
   /// 无专辑标签（空/null/纯空白 → 'Unknown Album'）保持按专辑歌手原串分组，
   /// 避免杂烩文件被强行并成一张。
   ///
-  /// [factorOf]/[playSecOf]/[progressOf] 提供组内歌曲的权重、累计播放秒数与
-  /// 长期中位进度，用于聚合排序用的统计中位数；不传时对应项为 null。
+  /// [factorOf]/[playSecOf]/[averageProgressOf]/[progressOf] 提供组内歌曲的
+  /// 权重、累计播放秒数、长期平均/中位进度，用于聚合排序用的统计中位数；
+  /// 不传时对应项为 null。
   static List<Album> fromSongs(List<Song> songs,
       {double Function(Song)? factorOf,
       int Function(Song)? playSecOf,
+      double? Function(Song)? averageProgressOf,
       double? Function(Song)? progressOf,
       PlayCounters Function(Song)? countersOf}) {
     final map = <String, List<Song>>{};
@@ -118,6 +120,7 @@ class Album {
         stats: CollectionStats.ofSongs(group,
             factorOf: factorOf,
             playSecOf: playSecOf,
+            averageProgressOf: averageProgressOf,
             progressOf: progressOf,
             countersOf: countersOf),
       );

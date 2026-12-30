@@ -61,6 +61,7 @@ void main() {
       '播放时长',
       '播放次数',
       '时长',
+      '平均进度',
       '中位进度',
       '开播次数',
       '跳过率',
@@ -97,6 +98,7 @@ void main() {
       '播放时长',
       '播放次数',
       '时长',
+      '平均进度',
       '中位进度',
       '开播次数',
       '跳过率',
@@ -106,16 +108,16 @@ void main() {
     ]) {
       expect(find.text(label), findsOneWidget, reason: '缺字段 $label');
     }
-    expect(find.byIcon(Icons.arrow_upward), findsNWidgets(12));
+    expect(find.byIcon(Icons.arrow_upward), findsNWidgets(13));
   });
 
   testWidgets('默认状态点方向按钮 → 该字段升序', (tester) async {
     CollectionSort? picked;
     await openMenu(tester,
         value: CollectionSort.defaultOrder, onChanged: (v) => picked = v);
-    // 默认排序行无按钮；其余 13 行各一个升序箭头。
+    // 默认排序行无按钮；其余 14 行各一个升序箭头。
     final up = find.byIcon(Icons.arrow_upward);
-    expect(up, findsNWidgets(13));
+    expect(up, findsNWidgets(14));
     // 统一顺序下「播放时长」是第 8 个字段（下标 7）。
     await tester.tap(up.at(7));
     await tester.pumpAndSettle();
@@ -178,7 +180,7 @@ void main() {
     // 只有生效的「播放次数」显示降序箭头，其余字段都是升序箭头。
     final down = find.byIcon(Icons.arrow_downward);
     expect(down, findsOneWidget);
-    expect(find.byIcon(Icons.arrow_upward), findsNWidgets(12));
+    expect(find.byIcon(Icons.arrow_upward), findsNWidgets(13));
     expect(_bgOf(tester, down), scheme.primaryContainer);
     expect(tester.widget<Icon>(down).color, scheme.onPrimaryContainer);
 

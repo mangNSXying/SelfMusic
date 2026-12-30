@@ -53,8 +53,9 @@ class SongWeightStore {
   final Map<String, double> _factorCache = {};
   final Map<String, int> _playSecCache = {};
 
-  /// 长期中位进度缓存；`containsKey && value == null` 表示「查过但没有样本」。
-  final Map<String, double?> _progressCache = {};
+  /// 长期平均/中位进度缓存（由直方图读时计算）；命中且两项均 null 表示
+  /// 「查过但没有样本」。
+  final Map<String, PlayProgressPercents> _progressCache = {};
   final Map<
       String,
       ({
@@ -110,8 +111,11 @@ class SongWeightStore {
     _missingDerived.remove(k);
     _factorCache[k] = row.factor;
     _playSecCache[k] = row.playSec;
-    _progressCache[k] =
-        PlayProgressHistogram.fromJson(row.progressHist).medianPercent;
+    final hist = PlayProgressHistogram.fromJson(row.progressHist);
+    _progressCache[k] = PlayProgressPercents(
+      average: hist.meanPercent,
+      median: hist.medianPercent,
+    );
     _weightRowCache[k] = (
       factor: row.factor,
       frozen: row.frozen,
@@ -353,8 +357,7 @@ class SongWeightStore {
     if (index.supportsBackgroundReads) {
       unawaited(warmWeightRowsOf(songs));
     }
-    final result = <
-        String,
+    final result = <String,
         Map<
             String,
             ({
@@ -365,15 +368,14 @@ class SongWeightStore {
               PlayCounters counters,
             })>>{};
     _groupRefs(songs).forEach((key, refs) {
-      final values = <
-          String,
+      final values = <String,
           ({
-            double factor,
-            bool frozen,
-            bool favorite,
-            int playSec,
-            PlayCounters counters,
-          })>{};
+        double factor,
+        bool frozen,
+        bool favorite,
+        int playSec,
+        PlayCounters counters,
+      })>{};
       final missing = <String>[];
       for (final ref in refs) {
         final k = _metaKey(key, ref);
@@ -446,7 +448,15 @@ class SongWeightStore {
   /// 批量读长期中位进度（百分比）：缓存优先，缺失才同步回退。
   ///
   /// 只返回有样本的歌；无播放记录/空直方图的歌不在结果里（排序按 null 处理）。
-  Map<String, Map<String, double>> progressesOf(List<Song> songs) {
+  Map<String, Map<String, double>> progressesOf(List<Song> songs) =>
+      _progressesOf(songs, (p) => p.median);
+
+  /// 批量读长期平均进度（百分比）：与 [progressesOf] 同一次查询/缓存。
+  Map<String, Map<String, double>> averageProgressesOf(List<Song> songs) =>
+      _progressesOf(songs, (p) => p.average);
+
+  Map<String, Map<String, double>> _progressesOf(
+      List<Song> songs, double? Function(PlayProgressPercents) pick) {
     final result = <String, Map<String, double>>{};
     _groupRefs(songs).forEach((key, refs) {
       final values = <String, double>{};
@@ -455,7 +465,7 @@ class SongWeightStore {
         final k = _metaKey(key, ref);
         if (_missingDerived.contains(k)) continue;
         if (_progressCache.containsKey(k)) {
-          final value = _progressCache[k];
+          final value = pick(_progressCache[k]!);
           if (value != null) values[ref] = value;
         } else {
           missing.add(ref);
@@ -463,11 +473,12 @@ class SongWeightStore {
       }
       if (missing.isNotEmpty) {
         try {
-          final fetched = index.playProgressPercentsOf(key, missing);
+          final fetched = index.playProgressStatsOf(key, missing);
           for (final ref in missing) {
-            final value = fetched[ref];
-            // null 也写入缓存：表示查过，只是没有样本。
-            _progressCache[_metaKey(key, ref)] = value;
+            // 无样本也写空记录：表示查过，只是没有样本。
+            final stat = fetched[ref] ?? const PlayProgressPercents();
+            _progressCache[_metaKey(key, ref)] = stat;
+            final value = pick(stat);
             if (value != null) values[ref] = value;
           }
         } catch (_) {
@@ -518,7 +529,8 @@ class SongWeightStore {
     return result;
   }
 
-  /// 后台预热排序键（权重/播放时长/中位进度/播放统计计数）：命中缓存的不再查询。
+  /// 后台预热排序键（权重/播放时长/平均与中位进度/播放统计计数）：
+  /// 命中缓存的不再查询。
   Future<void> warmSortKeysOf(List<Song> songs,
       {bool factors = false,
       bool playSecs = false,
@@ -606,11 +618,11 @@ class SongWeightStore {
         if (missing.isNotEmpty) {
           await _warmOnce('p:$key', () async {
             try {
-              final rows =
-                  await index.playProgressPercentsOfAsync(key, missing);
+              final rows = await index.playProgressStatsOfAsync(key, missing);
               for (final ref in missing) {
-                // 无样本也写 null：表示查过，避免反复查询。
-                _progressCache[_metaKey(key, ref)] = rows[ref];
+                // 无样本也写空记录：表示查过，避免反复查询。
+                _progressCache[_metaKey(key, ref)] =
+                    rows[ref] ?? const PlayProgressPercents();
               }
             } catch (_) {/* 同上 */}
           });
@@ -668,6 +680,7 @@ class SongWeightStore {
     return SongSortKeys(
       factors: factors ? factorsOf(songs) : const {},
       playSecs: playSecs ? playSecsOf(songs) : const {},
+      averages: progresses ? averageProgressesOf(songs) : const {},
       progresses: progresses ? progressesOf(songs) : const {},
       counters: counters ? countersOf(songs) : const {},
     );
@@ -694,15 +707,24 @@ class SongWeightStore {
 
   bool isFavorite(Song s) => metaOf(s).favorite;
 
-  /// 长期中位进度（全历史直方图中位数）；无样本返回 null。
-  double? medianProgressPercentOf(Song s) {
+  PlayProgressPercents _progressOfSong(Song s) {
     final k = _metaKey(s.sourceKey, s.sourceRef);
-    if (_progressCache.containsKey(k)) return _progressCache[k];
-    final median =
-        PlayProgressHistogram.fromJson(metaOf(s).progressHist).medianPercent;
-    _progressCache[k] = median;
-    return median;
+    final cached = _progressCache[k];
+    if (cached != null) return cached;
+    final hist = PlayProgressHistogram.fromJson(metaOf(s).progressHist);
+    final value = PlayProgressPercents(
+      average: hist.meanPercent,
+      median: hist.medianPercent,
+    );
+    _progressCache[k] = value;
+    return value;
   }
+
+  /// 长期中位进度（全历史直方图中位数）；无样本返回 null。
+  double? medianProgressPercentOf(Song s) => _progressOfSong(s).median;
+
+  /// 长期平均进度（全历史直方图均值）；无样本返回 null。
+  double? averageProgressPercentOf(Song s) => _progressOfSong(s).average;
 
   /// 30%~95% 中性离开：进直方图、清零连续完播（like_streak），并按长期
   /// 资格线钳制权重；dislike_streak/收藏/播放时长不变。与推送服务端的
@@ -979,6 +1001,9 @@ class SongSortKeys {
   final Map<String, Map<String, double>> factors;
   final Map<String, Map<String, int>> playSecs;
 
+  /// 长期平均进度（百分比）；没有样本的歌不在 map 里。
+  final Map<String, Map<String, double>> averages;
+
   /// 长期中位进度（百分比）；没有样本的歌不在 map 里。
   final Map<String, Map<String, double>> progresses;
 
@@ -988,6 +1013,7 @@ class SongSortKeys {
   const SongSortKeys({
     this.factors = const {},
     this.playSecs = const {},
+    this.averages = const {},
     this.progresses = const {},
     this.counters = const {},
   });
@@ -997,7 +1023,8 @@ class SongSortKeys {
 
   int playSecOf(Song s) => playSecs[s.sourceKey]?[s.sourceRef] ?? 0;
 
-  /// 无样本返回 null（排序恒排最后 / 筛选不命中）。
+  /// 平均/中位进度无样本返回 null（排序恒排最后 / 筛选不命中）。
+  double? averageProgressOf(Song s) => averages[s.sourceKey]?[s.sourceRef];
   double? progressOf(Song s) => progresses[s.sourceKey]?[s.sourceRef];
 
   /// 播放统计计数；未记录按空计数。

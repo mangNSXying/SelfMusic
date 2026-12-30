@@ -161,6 +161,7 @@ class _SongListState extends State<SongList> {
     final order = songSortOrder(songs, sort,
         factorOf: keys.factorOf,
         playSecOf: keys.playSecOf,
+        averageProgressOf: keys.averageProgressOf,
         progressOf: keys.progressOf,
         countersOf: keys.countersOf);
     _items = [for (final i in order) items[i]];
@@ -312,6 +313,7 @@ class _SongListState extends State<SongList> {
                   filter.matchesSong(_songs[i],
                       factorOf: keys!.factorOf,
                       playSecOf: keys.playSecOf,
+                      averageProgressOf: keys.averageProgressOf,
                       progressOf: keys.progressOf,
                       countersOf: keys.countersOf)))
             i,

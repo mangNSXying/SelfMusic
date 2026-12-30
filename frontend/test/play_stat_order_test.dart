@@ -11,7 +11,7 @@ void main() {
         [for (final m in PlayStatMetric.values) m.sortAsc]);
 
     // 统一顺序固定为：时长 → 权重 → 开播次数 → 播放次数 → 播放时长 →
-    // 跳过率 → 完播率 → 净完播率 → 中位进度 → 点播率。
+    // 跳过率 → 完播率 → 净完播率 → 平均进度 → 中位进度 → 点播率。
     expect(
       [for (final m in PlayStatMetric.values) m.label],
       [
@@ -23,6 +23,7 @@ void main() {
         '跳过率',
         '完播率',
         '净完播率',
+        '平均进度',
         '中位进度',
         '点播率',
       ],

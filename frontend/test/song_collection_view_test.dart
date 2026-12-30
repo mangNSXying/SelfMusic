@@ -305,8 +305,8 @@ void main() {
     // 文件夹递归播放：A 下两首（含 deep）。
     await tester.tap(find.descendant(
       of: find.widgetWithText(ListTile, 'FolderA'),
-      matching: find.byWidgetPredicate(
-          (w) => w is AppIcon && w.icon == AppIconData.play),
+      matching: find
+          .byWidgetPredicate((w) => w is AppIcon && w.icon == AppIconData.play),
     ));
     await tester.pump(const Duration(milliseconds: 20));
     expect(played?.map((s) => s.title), ['A一', 'A二']);
@@ -810,6 +810,7 @@ void main() {
       '播放时长',
       '播放次数',
       '时长',
+      '平均进度',
       '中位进度',
       '开播次数',
       '跳过率',

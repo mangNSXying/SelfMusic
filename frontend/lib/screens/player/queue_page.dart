@@ -191,6 +191,7 @@ class _QueuePageState extends State<QueuePage> {
             filter.matchesSong(queue[i],
                 factorOf: keys.factorOf,
                 playSecOf: keys.playSecOf,
+                averageProgressOf: keys.averageProgressOf,
                 progressOf: keys.progressOf,
                 countersOf: keys.countersOf))
           i,
@@ -204,6 +205,7 @@ class _QueuePageState extends State<QueuePage> {
       for (final i in songSortOrder(songs, _sort,
           factorOf: keys.factorOf,
           playSecOf: keys.playSecOf,
+          averageProgressOf: keys.averageProgressOf,
           progressOf: keys.progressOf,
           countersOf: keys.countersOf))
         matched[i],

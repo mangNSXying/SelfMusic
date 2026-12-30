@@ -86,11 +86,13 @@ class Artist {
 
   /// 从歌曲列表按歌手名分组聚合（非 identity 模式）。
   ///
-  /// [factorOf]/[playSecOf]/[progressOf] 提供歌曲权重、累计播放秒数与长期
-  /// 中位进度，用于聚合排序用的统计中位数；不传时对应项为 null。
+  /// [factorOf]/[playSecOf]/[averageProgressOf]/[progressOf] 提供歌曲权重、
+  /// 累计播放秒数、长期平均/中位进度，用于聚合排序用的统计中位数；不传时
+  /// 对应项为 null。
   static List<Artist> fromSongs(List<Song> songs,
       {double Function(Song)? factorOf,
       int Function(Song)? playSecOf,
+      double? Function(Song)? averageProgressOf,
       double? Function(Song)? progressOf,
       PlayCounters Function(Song)? countersOf}) {
     final map = <String, List<Song>>{};
@@ -111,6 +113,7 @@ class Artist {
         stats: CollectionStats.ofSongs(group,
             factorOf: factorOf,
             playSecOf: playSecOf,
+            averageProgressOf: averageProgressOf,
             progressOf: progressOf,
             countersOf: countersOf),
       );

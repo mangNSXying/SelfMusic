@@ -1,4 +1,4 @@
-/// 播放进度统计（长期中位进度）：动态直方图 + 升权资格线。
+/// 播放进度统计（长期平均/中位进度）：动态直方图 + 升权资格线。
 ///
 /// 进度 = 本轮实播秒数 ÷ 歌曲时长，不取播放条位置。一轮播放（跨暂停/冷启动/
 /// 同曲切歌单累计，切歌时结束）在离开曲目时记一个本轮进度样本（可超过 100%）。
@@ -107,6 +107,20 @@ class PlayProgressHistogram {
     return (lower! + upper!) / 2.0;
   }
 
+  /// 全历史平均值：按桶号加权平均；无样本返回 null。
+  ///
+  /// 样本入桶前已向下取整为整数百分比，桶内实际值落在 `[i, i+1)`，
+  /// 因此该均值略偏低（偏差 <1 个百分点），不落库、读时现算。
+  double? get meanPercent {
+    final n = total;
+    if (n == 0) return null;
+    var sum = 0;
+    for (var i = 0; i < _counts.length; i++) {
+      sum += i * _counts[i];
+    }
+    return sum / n;
+  }
+
   String? toJsonOrNull() => isEmpty ? null : jsonEncode(_counts);
 
   List<int> toList() => List<int>.unmodifiable(_counts);
@@ -182,9 +196,12 @@ bool allowsUpgrade(PlayProgressHistogram hist, double targetFactor) {
 }
 
 /// 界面展示：整数不带小数点，无样本显示 `—`。
-String formatMedianProgress(double? percent) {
+String formatProgressPercent(double? percent) {
   if (percent == null) return '—';
   return percent % 1 == 0
       ? '${percent.toInt()}%'
       : '${percent.toStringAsFixed(1)}%';
 }
+
+/// 中位进度展示（保留旧名兼容既有调用/测试）。
+String formatMedianProgress(double? percent) => formatProgressPercent(percent);

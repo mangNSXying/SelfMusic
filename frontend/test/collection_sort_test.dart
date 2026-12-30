@@ -277,6 +277,23 @@ void main() {
       expect(CollectionStats.ofSongs([_song('x', sourceRef: 'x')]), isNull);
     });
 
+    test('CollectionStats：平均进度取组内有样本歌曲的中位数', () {
+      final songs = [
+        _song('A', sourceRef: 'a'),
+        _song('B', sourceRef: 'b'),
+        _song('C', sourceRef: 'c'),
+      ];
+      final average = {'a': 80.0, 'b': 20.0};
+      final stats = CollectionStats.ofSongs(songs,
+          averageProgressOf: (s) => average[s.sourceRef]);
+      expect(stats?.avgProgress, 50);
+      expect(
+        CollectionStats.ofSongs(songs, averageProgressOf: (_) => null)
+            ?.avgProgress,
+        isNull,
+      );
+    });
+
     test('CollectionStats：中位进度取组内有样本歌曲的中位数', () {
       final songs = [
         _song('A', sourceRef: 'a'),
@@ -301,9 +318,15 @@ void main() {
       ];
       final counters = {
         'a': const PlayCounters(
-            startCount: 4, skipCount: 1, completeCount: 2, manualCompleteCount: 1),
+            startCount: 4,
+            skipCount: 1,
+            completeCount: 2,
+            manualCompleteCount: 1),
         'b': const PlayCounters(
-            startCount: 10, skipCount: 5, completeCount: 5, manualCompleteCount: 5),
+            startCount: 10,
+            skipCount: 5,
+            completeCount: 5,
+            manualCompleteCount: 5),
         'c': const PlayCounters(),
       };
       PlayCounters c(Song s) => counters[s.sourceRef]!;
@@ -362,6 +385,8 @@ void main() {
       expect(CollectionSort.countAsc.isDesc, isFalse);
       expect(CollectionSort.playTimeDesc.lineLabel, '播放时长 ↓');
       expect(CollectionSort.durationAsc.lineLabel, '时长 ↑');
+      expect(CollectionSort.averageProgressDesc.lineLabel, '平均进度 ↓');
+      expect(CollectionSort.averageProgressAsc.isProgress, isTrue);
       expect(CollectionSort.progressDesc.lineLabel, '中位进度 ↓');
       expect(CollectionSort.progressAsc.isProgress, isTrue);
       expect(CollectionSort.durationAsc.isProgress, isFalse);
@@ -369,6 +394,51 @@ void main() {
       for (final v in CollectionSort.values) {
         expect(CollectionSortX.parse(v.name), v);
       }
+    });
+
+    test('平均进度：歌曲升降序，无样本恒排最后', () {
+      final songs = [
+        _song('A', sourceRef: 'a'),
+        _song('B', sourceRef: 'b'),
+        _song('C', sourceRef: 'c'),
+      ];
+      final average = {'a': 80.0, 'b': 20.0}; // c 无样本
+      double? p(Song s) => average[s.sourceRef];
+      expect(
+        [
+          for (final i in songSortOrder(
+              songs, CollectionSort.averageProgressAsc,
+              averageProgressOf: p))
+            songs[i].sourceRef
+        ],
+        ['b', 'a', 'c'],
+      );
+      expect(
+        [
+          for (final i in songSortOrder(
+              songs, CollectionSort.averageProgressDesc,
+              averageProgressOf: p))
+            songs[i].sourceRef
+        ],
+        ['a', 'b', 'c'],
+      );
+    });
+
+    test('平均进度：专辑/歌手按组内中位数升降序，空值恒排最后', () {
+      final items = [
+        (name: 'a', stats: const CollectionStats(avgProgress: 20)),
+        (name: 'b', stats: const CollectionStats(avgProgress: 80)),
+        (name: 'c', stats: null),
+      ];
+      String name(({String name, CollectionStats? stats}) e) => e.name;
+      CollectionStats? stats(({String name, CollectionStats? stats}) e) =>
+          e.stats;
+      List<String> order(CollectionSort sort) => [
+            for (final e in sortByCollection(items, sort, name, statsOf: stats))
+              e.name
+          ];
+      expect(order(CollectionSort.averageProgressAsc), ['a', 'b', 'c']);
+      expect(order(CollectionSort.averageProgressDesc), ['b', 'a', 'c']);
     });
 
     test('中位进度：歌曲升降序，无样本恒排最后', () {

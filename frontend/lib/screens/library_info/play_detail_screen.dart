@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/local/local_index.dart';
@@ -67,6 +67,7 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
       PlayStatMetric.startCount => ('start_count', 95.0, 46.0, 86.0),
       PlayStatMetric.playCount => ('count', 110.0, 50.0, 88.0),
       PlayStatMetric.playTime => ('play_time', 110.0, 50.0, 96.0),
+      PlayStatMetric.avgProgress => ('average', 120.0, 50.0, 110.0),
       PlayStatMetric.progress => ('median', 120.0, 50.0, 110.0),
       PlayStatMetric.skipRate => ('skip_rate', 88.0, 44.0, 76.0),
       PlayStatMetric.completeRate => ('complete_rate', 88.0, 44.0, 76.0),
@@ -192,12 +193,12 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
     return r.playSec / d;
   }
 
-  static String _metricText(PlayDetailRow r, PlayStatMetric m) =>
-      switch (m) {
+  static String _metricText(PlayDetailRow r, PlayStatMetric m) => switch (m) {
         PlayStatMetric.startCount => startCountLabel(r.startCount),
         PlayStatMetric.playCount => playCountLabel(r.playSec, r.duration),
         PlayStatMetric.playTime => playSecLabel(r.playSec),
-        PlayStatMetric.progress => formatMedianProgress(r.medianPercent),
+        PlayStatMetric.avgProgress => formatProgressPercent(r.averagePercent),
+        PlayStatMetric.progress => formatProgressPercent(r.medianPercent),
         PlayStatMetric.skipRate => playRateLabel(r.counters.skipRate),
         PlayStatMetric.completeRate => playRateLabel(r.counters.completeRate),
         PlayStatMetric.pointRate => playRateLabel(r.counters.pointRate),
@@ -206,13 +207,13 @@ class _PlayDetailScreenState extends State<PlayDetailScreen>
         _ => '—',
       };
 
-  static num _metricSortValue(PlayDetailRow r, PlayStatMetric m) =>
-      switch (m) {
+  static num _metricSortValue(PlayDetailRow r, PlayStatMetric m) => switch (m) {
         PlayStatMetric.startCount => r.startCount,
         PlayStatMetric.playCount => _countOf(r),
         PlayStatMetric.playTime => r.playSec,
-        PlayStatMetric.progress =>
-          r.medianPercent ?? double.negativeInfinity,
+        PlayStatMetric.avgProgress =>
+          r.averagePercent ?? double.negativeInfinity,
+        PlayStatMetric.progress => r.medianPercent ?? double.negativeInfinity,
         PlayStatMetric.skipRate =>
           r.counters.skipRate ?? double.negativeInfinity,
         PlayStatMetric.completeRate =>

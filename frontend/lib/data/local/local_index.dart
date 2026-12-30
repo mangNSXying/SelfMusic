@@ -32,7 +32,7 @@ import 'sql_columns.dart';
 import 'traffic_store.dart';
 import 'sql_util.dart' as sql_util;
 
-export 'play_meta_sql.dart' show PlayMetaRow;
+export 'play_meta_sql.dart' show PlayMetaRow, PlayProgressPercents;
 export 'traffic_store.dart' show TrafficQuery, TrafficGroup, TrafficDimension;
 
 /// 手动线路偏好设置项键名（`auto/primary/fb0/fb1`，按源 key 存）。
@@ -1791,24 +1791,24 @@ class LocalIndex {
     }
   }
 
-  /// 批量读长期中位进度（百分比）：解析 `progress_hist`；无样本的歌不在结果里。
-  Map<String, double> playProgressPercentsOf(
+  /// 批量读长期平均/中位进度（百分比）：解析 `progress_hist`；无样本的歌不在结果里。
+  Map<String, PlayProgressPercents> playProgressStatsOf(
           String sourceKey, Iterable<String> refs) =>
-      playProgressPercentsOfDb(_db!, sourceKey, refs);
+      playProgressStatsOfDb(_db!, sourceKey, refs);
 
-  Future<Map<String, double>> playProgressPercentsOfAsync(
+  Future<Map<String, PlayProgressPercents>> playProgressStatsOfAsync(
       String sourceKey, Iterable<String> refs) async {
     final list = refs.toSet().toList();
     final path = _dbPath;
     if (list.isEmpty) return const {};
     if (path == null || IndexReadWorker.instance.inline) {
-      return playProgressPercentsOf(sourceKey, list);
+      return playProgressStatsOf(sourceKey, list);
     }
     try {
       return await IndexReadWorker.instance
-          .playProgressPercents(path, sourceKey, list);
+          .playProgressStats(path, sourceKey, list);
     } catch (_) {
-      return playProgressPercentsOf(sourceKey, list);
+      return playProgressStatsOf(sourceKey, list);
     }
   }
 
@@ -3245,9 +3245,9 @@ class LocalIndex {
           for (final e in refsBySource.entries)
             e.key: playWeightStateRowsOfDb(db, e.key, e.value),
         };
-        final progress = <String, Map<String, double>>{
+        final progress = <String, Map<String, PlayProgressPercents>>{
           for (final e in refsBySource.entries)
-            e.key: playProgressPercentsOfDb(db, e.key, e.value),
+            e.key: playProgressStatsOfDb(db, e.key, e.value),
         };
         final counters = <String, Map<String, PlayCounters>>{
           for (final e in refsBySource.entries)
@@ -3257,13 +3257,17 @@ class LocalIndex {
             playStates[s.sourceKey]?[s.sourceRef]?.factor ?? 1.0;
         int playSecOf(Song s) =>
             playStates[s.sourceKey]?[s.sourceRef]?.playSec ?? 0;
-        double? progressOf(Song s) => progress[s.sourceKey]?[s.sourceRef];
+        double? averageProgressOf(Song s) =>
+            progress[s.sourceKey]?[s.sourceRef]?.average;
+        double? progressOf(Song s) =>
+            progress[s.sourceKey]?[s.sourceRef]?.median;
         PlayCounters countersOf(Song s) =>
             counters[s.sourceKey]?[s.sourceRef] ?? PlayCounters.empty;
         perfPhase('index.snapshot.albumGroups'); // TEMP-PROBE
         final albums = Album.fromSongs(songs,
             factorOf: factorOf,
             playSecOf: playSecOf,
+            averageProgressOf: averageProgressOf,
             progressOf: progressOf,
             countersOf: countersOf);
         perfPhase('index.snapshot.artistGroups'); // TEMP-PROBE
@@ -3618,6 +3622,9 @@ class PlayDetailRow {
   final int? duration;
   final int playSec;
 
+  /// 全历史播放进度平均值；无进度样本为 null。
+  final double? averagePercent;
+
   /// 全历史播放进度中位数；无进度样本为 null。
   final double? medianPercent;
 
@@ -3638,6 +3645,7 @@ class PlayDetailRow {
     this.artist,
     this.duration,
     required this.playSec,
+    this.averagePercent,
     this.medianPercent,
     this.startCount = 0,
     this.skipCount = 0,
@@ -4233,26 +4241,28 @@ List<PlayDetailRow> playDetailRowsOf(Database db) {
     WHERE i.missing=0
     ORDER BY i.id
   ''');
-  return [
-    for (final r in rs)
-      PlayDetailRow(
-        sourceKey: (r['source_key'] as String?) ?? '',
-        ref: (r['ref'] as String?) ?? '',
-        title: (r['title'] as String?) ?? 'Unknown',
-        artist: r['artist'] as String?,
-        duration: (r['duration'] as num?)?.toInt(),
-        playSec: (r['play_sec'] as num?)?.toInt() ?? 0,
-        medianPercent:
-            PlayProgressHistogram.fromJson(r['progress_hist']).medianPercent,
-        startCount: (r['start_count'] as num?)?.toInt() ?? 0,
-        skipCount: (r['skip_count'] as num?)?.toInt() ?? 0,
-        completeCount: (r['complete_count'] as num?)?.toInt() ?? 0,
-        manualCompleteCount: (r['manual_complete_count'] as num?)?.toInt() ?? 0,
-        trafficBytes: traffic['${r['source_key']}\u0000${r['ref']}']?.$1 ?? 0,
-        trafficEstimatedBytes:
-            traffic['${r['source_key']}\u0000${r['ref']}']?.$2 ?? 0,
-      ),
-  ];
+  final out = <PlayDetailRow>[];
+  for (final r in rs) {
+    final hist = PlayProgressHistogram.fromJson(r['progress_hist']);
+    final key = '${r['source_key']}\u0000${r['ref']}';
+    out.add(PlayDetailRow(
+      sourceKey: (r['source_key'] as String?) ?? '',
+      ref: (r['ref'] as String?) ?? '',
+      title: (r['title'] as String?) ?? 'Unknown',
+      artist: r['artist'] as String?,
+      duration: (r['duration'] as num?)?.toInt(),
+      playSec: (r['play_sec'] as num?)?.toInt() ?? 0,
+      averagePercent: hist.meanPercent,
+      medianPercent: hist.medianPercent,
+      startCount: (r['start_count'] as num?)?.toInt() ?? 0,
+      skipCount: (r['skip_count'] as num?)?.toInt() ?? 0,
+      completeCount: (r['complete_count'] as num?)?.toInt() ?? 0,
+      manualCompleteCount: (r['manual_complete_count'] as num?)?.toInt() ?? 0,
+      trafficBytes: traffic[key]?.$1 ?? 0,
+      trafficEstimatedBytes: traffic[key]?.$2 ?? 0,
+    ));
+  }
+  return out;
 }
 
 // ---------- 流量统计查询（歌曲信息 → 流量页） ----------
@@ -4934,6 +4944,7 @@ Map<String, CollectionStats> identityDisplayMediansOf(Database db,
   final playSecs = <String, List<num>>{};
   final playCounts = <String, List<num>>{};
   final durations = <String, List<num>>{};
+  final averageProgresses = <String, List<num>>{};
   final progresses = <String, List<num>>{};
   final startCounts = <String, List<num>>{};
   final skipRates = <String, List<num>>{};
@@ -4964,12 +4975,14 @@ Map<String, CollectionStats> identityDisplayMediansOf(Database db,
     final k = r['k'] as String;
     final sec = (r['play_sec'] as num).toInt();
     final dur = (r['duration'] as num?)?.toInt();
-    final median =
-        PlayProgressHistogram.fromJson(r['progress_hist']).medianPercent;
+    final hist = PlayProgressHistogram.fromJson(r['progress_hist']);
+    final average = hist.meanPercent;
+    final median = hist.medianPercent;
     (weights[k] ??= <num>[]).add((r['factor'] as num).toDouble());
     (playSecs[k] ??= <num>[]).add(sec);
     (playCounts[k] ??= <num>[]).add(playCountOf(sec, dur));
     if (dur != null) (durations[k] ??= <num>[]).add(dur);
+    if (average != null) (averageProgresses[k] ??= <num>[]).add(average);
     if (median != null) (progresses[k] ??= <num>[]).add(median);
     final counters = PlayCounters(
       startCount: (r['start_count'] as num).toInt(),
@@ -4998,6 +5011,7 @@ Map<String, CollectionStats> identityDisplayMediansOf(Database db,
         playSecs: playSecs[k],
         playCounts: playCounts[k],
         durations: durations[k],
+        averageProgresses: averageProgresses[k],
         progresses: progresses[k],
         startCounts: startCounts[k],
         skipRates: skipRates[k],
@@ -5141,6 +5155,7 @@ List<Artist> identityFallbackGroupsOf(Database db,
   final playSecs = <String, List<num>>{};
   final playCounts = <String, List<num>>{};
   final durations = <String, List<num>>{};
+  final averageProgresses = <String, List<num>>{};
   final progresses = <String, List<num>>{};
   final startCounts = <String, List<num>>{};
   final skipRates = <String, List<num>>{};
@@ -5166,12 +5181,14 @@ List<Artist> identityFallbackGroupsOf(Database db,
     final raw = r['raw'] as String;
     final sec = (r['play_sec'] as num).toInt();
     final dur = (r['duration'] as num?)?.toInt();
-    final median =
-        PlayProgressHistogram.fromJson(r['progress_hist']).medianPercent;
+    final hist = PlayProgressHistogram.fromJson(r['progress_hist']);
+    final average = hist.meanPercent;
+    final median = hist.medianPercent;
     (weights[raw] ??= <num>[]).add((r['factor'] as num).toDouble());
     (playSecs[raw] ??= <num>[]).add(sec);
     (playCounts[raw] ??= <num>[]).add(playCountOf(sec, dur));
     if (dur != null) (durations[raw] ??= <num>[]).add(dur);
+    if (average != null) (averageProgresses[raw] ??= <num>[]).add(average);
     if (median != null) (progresses[raw] ??= <num>[]).add(median);
     final counters = PlayCounters(
       startCount: (r['start_count'] as num).toInt(),
@@ -5205,6 +5222,7 @@ List<Artist> identityFallbackGroupsOf(Database db,
           playSecs: playSecs[r['raw']],
           playCounts: playCounts[r['raw']],
           durations: durations[r['raw']],
+          averageProgresses: averageProgresses[r['raw']],
           progresses: progresses[r['raw']],
           startCounts: startCounts[r['raw']],
           skipRates: skipRates[r['raw']],

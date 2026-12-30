@@ -184,6 +184,51 @@ void main() {
     );
   });
 
+  test('平均进度：规范档位、集合/单曲口径与单位文案', () {
+    final spec = CollectionFilterSpec.of(CollectionFilterMetric.avgProgress);
+    expect(spec.label, '平均进度');
+    expect(spec.title, '平均进度范围');
+    expect(spec.values.first, 0);
+    expect(spec.values.last, 100);
+    expect(spec.display(50), '50%');
+    expect(spec.rangeLabel(30, 80), '30–80%');
+
+    const f = CollectionFilter(
+      metric: CollectionFilterMetric.avgProgress,
+      min: 50,
+      max: 90,
+    );
+    expect(f.usesProgress, isTrue);
+    expect(f.matches(const CollectionStats(avgProgress: 60, progress: 10)),
+        isTrue);
+    expect(f.matches(const CollectionStats(avgProgress: 40, progress: 80)),
+        isFalse);
+    expect(f.matches(const CollectionStats()), isFalse);
+
+    final song = _song(duration: 200);
+    expect(
+      f.matchesSong(song,
+          factorOf: (_) => 1.0,
+          playSecOf: (_) => 0,
+          averageProgressOf: (_) => 70),
+      isTrue,
+    );
+    expect(
+      f.matchesSong(song,
+          factorOf: (_) => 1.0,
+          playSecOf: (_) => 0,
+          averageProgressOf: (_) => 30),
+      isFalse,
+    );
+    expect(
+      f.matchesSong(song,
+          factorOf: (_) => 1.0,
+          playSecOf: (_) => 0,
+          averageProgressOf: (_) => null),
+      isFalse,
+    );
+  });
+
   test('开播次数与四项比率：档位、集合/单曲口径', () {
     final song = _song(duration: 200);
     PlayCounters counters(Song s) => const PlayCounters(
@@ -209,13 +254,17 @@ void main() {
       max: 4,
     );
     expect(start.usesCounters, isTrue);
-    expect(const CollectionFilter(
-      metric: CollectionFilterMetric.skipRate,
-      min: 20,
-      max: 30,
-    ).matches(const CollectionStats(skipRate: 25)), isTrue);
-    expect(start.matchesSong(song,
-        factorOf: factor, playSecOf: sec, countersOf: counters), isTrue);
+    expect(
+        const CollectionFilter(
+          metric: CollectionFilterMetric.skipRate,
+          min: 20,
+          max: 30,
+        ).matches(const CollectionStats(skipRate: 25)),
+        isTrue);
+    expect(
+        start.matchesSong(song,
+            factorOf: factor, playSecOf: sec, countersOf: counters),
+        isTrue);
     expect(
         const CollectionFilter(
           metric: CollectionFilterMetric.pointRate,

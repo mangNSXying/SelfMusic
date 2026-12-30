@@ -118,12 +118,14 @@ void main() {
     expect(find.text('歌曲时长'), findsOneWidget);
     // 排序改为单一下拉菜单，展开卡片后只剩明细行这一处。
     expect(find.text('排序：次数 ↓'), findsOneWidget);
+    expect(find.text('长期平均进度'), findsOneWidget);
     expect(find.text('长期中位进度'), findsOneWidget);
-    expect(find.text('100%'), findsOneWidget);
+    expect(find.text('100%'), findsWidgets);
   });
 
   testWidgets('播放数据·宽屏分页表格：只渲染当前页 25 行', (tester) async {
-    tester.view.physicalSize = const Size(1200, 800);
+    // 新增「长期平均进度」列后各列可读下限之和增加，宽度给足以保持自适应表头。
+    tester.view.physicalSize = const Size(1320, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
@@ -135,8 +137,9 @@ void main() {
     // 总量与累计在同一行（右侧），分页条另有 1–25 / 250。
     expect(find.textContaining('共 250 首 · 累计'), findsOneWidget);
     expect(find.text('1–25 / 250'), findsOneWidget);
+    expect(find.text('长期平均进度'), findsOneWidget);
     expect(find.text('长期中位进度'), findsOneWidget);
-    expect(find.text('100%'), findsOneWidget);
+    expect(find.text('100%'), findsWidgets);
     // 第 26 名不在当前页，未被构建。
     expect(find.text('歌曲 224'), findsNothing);
 
@@ -428,8 +431,7 @@ void main() {
     expect(mgr.settings.libraryInfoTable, isFalse);
   });
 
-  testWidgets('表格/冻结开关固定在页签栏右侧：切子页、切形态都不移动',
-      (tester) async {
+  testWidgets('表格/冻结开关固定在页签栏右侧：切子页、切形态都不移动', (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);

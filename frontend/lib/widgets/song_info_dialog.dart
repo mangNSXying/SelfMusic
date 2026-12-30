@@ -568,8 +568,10 @@ class _SongInfoDialogState extends State<SongInfoDialog>
           PlayStatMetric.startCount => startCountLabel(counters.startCount),
           PlayStatMetric.playCount => playCountLabel(playSec, song.duration),
           PlayStatMetric.playTime => playSecLabel(playSec),
+          PlayStatMetric.avgProgress =>
+            formatProgressPercent(direct.weight.averageProgressPercentOf(song)),
           PlayStatMetric.progress =>
-            formatMedianProgress(direct.weight.medianProgressPercentOf(song)),
+            formatProgressPercent(direct.weight.medianProgressPercentOf(song)),
           PlayStatMetric.skipRate => playRateLabel(counters.skipRate),
           PlayStatMetric.completeRate => playRateLabel(counters.completeRate),
           PlayStatMetric.pointRate => playRateLabel(counters.pointRate),

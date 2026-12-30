@@ -90,7 +90,10 @@ void main() {
     expect(withProgress.progressOf(songs[2]), 20);
     expect(withProgress.progressOf(songs[4]), 60);
     expect(withProgress.progressOf(songs[1]), isNull);
+    expect(withProgress.averageProgressOf(songs[0]), 80);
+    expect(withProgress.averageProgressOf(songs[1]), isNull);
     expect(weight.medianProgressPercentOf(songs[0]), 80);
+    expect(weight.averageProgressPercentOf(songs[0]), 80);
 
     // 行缓存命中：直接改库（模拟同步引擎落库）不自动可见，显式失效后可见。
     await index.setFavorite('webdav:a', 'r0', false);

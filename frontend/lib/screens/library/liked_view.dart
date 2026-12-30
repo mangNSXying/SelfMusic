@@ -86,12 +86,14 @@ class _LikedViewState extends State<LikedView>
             .where((s) => filter.matchesSong(s,
                 factorOf: keys.factorOf,
                 playSecOf: keys.playSecOf,
+                averageProgressOf: keys.averageProgressOf,
                 progressOf: keys.progressOf,
                 countersOf: keys.countersOf))
             .toList();
     final songs = sortSongs(filtered, pref,
         factorOf: keys.factorOf,
         playSecOf: keys.playSecOf,
+        averageProgressOf: keys.averageProgressOf,
         progressOf: keys.progressOf,
         countersOf: keys.countersOf);
     _sortedKey = key;

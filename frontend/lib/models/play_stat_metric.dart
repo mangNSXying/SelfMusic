@@ -10,6 +10,7 @@ enum PlayStatMetric {
   skipRate('跳过率', '跳过率', '跳过率'),
   completeRate('完播率', '完播率', '完播率'),
   netCompleteRate('净完播率', '净完播率', '净完播率'),
+  avgProgress('平均进度', '长期平均进度', '长期平均进度'),
   progress('中位进度', '长期中位进度', '长期中位进度'),
   pointRate('点播率', '点播率', '点播率');
 

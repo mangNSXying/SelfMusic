@@ -18,6 +18,7 @@ enum CollectionFilterMetric {
   skipRate,
   completeRate,
   netCompleteRate,
+  avgProgress,
   progress,
   pointRate,
 }
@@ -29,6 +30,7 @@ extension PlayStatMetricFilter on PlayStatMetric {
         PlayStatMetric.startCount => CollectionFilterMetric.startCount,
         PlayStatMetric.playCount => CollectionFilterMetric.playCount,
         PlayStatMetric.playTime => CollectionFilterMetric.playTime,
+        PlayStatMetric.avgProgress => CollectionFilterMetric.avgProgress,
         PlayStatMetric.progress => CollectionFilterMetric.progress,
         PlayStatMetric.skipRate => CollectionFilterMetric.skipRate,
         PlayStatMetric.completeRate => CollectionFilterMetric.completeRate,
@@ -70,12 +72,14 @@ class CollectionFilterRange {
     Song song, {
     required double Function(Song) factorOf,
     required int Function(Song) playSecOf,
+    double? Function(Song)? averageProgressOf,
     double? Function(Song)? progressOf,
     PlayCounters Function(Song)? countersOf,
   }) {
     final v = spec.songValueOf(song,
         factorOf: factorOf,
         playSecOf: playSecOf,
+        averageProgressOf: averageProgressOf,
         progressOf: progressOf,
         countersOf: countersOf);
     return v != null && v >= min - 1e-9 && v <= max + 1e-9;
@@ -189,12 +193,14 @@ class CollectionFilter {
     Song song, {
     required double Function(Song) factorOf,
     required int Function(Song) playSecOf,
+    double? Function(Song)? averageProgressOf,
     double? Function(Song)? progressOf,
     PlayCounters Function(Song)? countersOf,
   }) {
     final v = CollectionFilterSpec.of(metric).songValueOf(song,
         factorOf: factorOf,
         playSecOf: playSecOf,
+        averageProgressOf: averageProgressOf,
         progressOf: progressOf,
         countersOf: countersOf);
     if (v == null || v < min - 1e-9 || v > max + 1e-9) return false;
@@ -202,6 +208,7 @@ class CollectionFilter {
       if (!r.matchesSong(song,
           factorOf: factorOf,
           playSecOf: playSecOf,
+          averageProgressOf: averageProgressOf,
           progressOf: progressOf,
           countersOf: countersOf)) {
         return false;
@@ -222,15 +229,17 @@ class CollectionFilter {
           r.metric == CollectionFilterMetric.playTime ||
           r.metric == CollectionFilterMetric.playCount);
 
-  /// 是否有任一条件依赖长期中位进度（决定进度键预取）。
+  /// 是否有任一条件依赖长期平均/中位进度（决定进度键预取）。
   bool get usesProgress =>
+      metric == CollectionFilterMetric.avgProgress ||
       metric == CollectionFilterMetric.progress ||
-      extra.any((r) => r.metric == CollectionFilterMetric.progress);
+      extra.any((r) =>
+          r.metric == CollectionFilterMetric.avgProgress ||
+          r.metric == CollectionFilterMetric.progress);
 
   /// 是否有任一条件依赖播放统计计数/比率（决定计数键预取）。
   bool get usesCounters =>
-      _isCounterMetric(metric) ||
-      extra.any((r) => _isCounterMetric(r.metric));
+      _isCounterMetric(metric) || extra.any((r) => _isCounterMetric(r.metric));
 
   static bool _isCounterMetric(CollectionFilterMetric m) =>
       m == CollectionFilterMetric.startCount ||
@@ -378,6 +387,18 @@ class CollectionFilterSpec {
     format: (v) => '${v.round()}',
   );
 
+  /// 长期平均进度：0–100%（平均百分比）。
+  static final CollectionFilterSpec avgProgress = CollectionFilterSpec._(
+    metric: CollectionFilterMetric.avgProgress,
+    label: '平均进度',
+    title: '平均进度范围',
+    unit: '%',
+    decimals: 0,
+    values: [for (var p = 0; p <= 100; p++) p],
+    valueOf: (s) => s?.avgProgress,
+    format: (v) => '${v.round()}',
+  );
+
   /// 长期中位进度：0–100%（中位百分比）。
   static final CollectionFilterSpec progress = CollectionFilterSpec._(
     metric: CollectionFilterMetric.progress,
@@ -456,6 +477,7 @@ class CollectionFilterSpec {
         CollectionFilterMetric.playTime => playTime,
         CollectionFilterMetric.playCount => playCount,
         CollectionFilterMetric.duration => duration,
+        CollectionFilterMetric.avgProgress => avgProgress,
         CollectionFilterMetric.progress => progress,
         CollectionFilterMetric.startCount => startCount,
         CollectionFilterMetric.skipRate => skipRate,
@@ -488,11 +510,12 @@ class CollectionFilterSpec {
   String display(num value) => '${format(value)}$_unitSuffix';
 
   /// 单曲口径：权重取单曲 factor、播放统计按单曲 play_sec 派生、时长取歌曲自身、
-  /// 进度取单曲长期中位进度。缺失值返回 null（不命中）。
+  /// 平均/中位进度取单曲对应的长期计算值。缺失值返回 null（不命中）。
   num? songValueOf(
     Song song, {
     required double Function(Song) factorOf,
     required int Function(Song) playSecOf,
+    double? Function(Song)? averageProgressOf,
     double? Function(Song)? progressOf,
     PlayCounters Function(Song)? countersOf,
   }) {
@@ -503,6 +526,7 @@ class CollectionFilterSpec {
         playCountOf(playSecOf(song), song.duration),
       CollectionFilterMetric.duration =>
         song.duration == null ? null : (song.duration! / 60).round(),
+      CollectionFilterMetric.avgProgress => averageProgressOf?.call(song),
       CollectionFilterMetric.progress => progressOf?.call(song),
       CollectionFilterMetric.startCount => countersOf?.call(song).startCount,
       CollectionFilterMetric.skipRate => countersOf?.call(song).skipRate,

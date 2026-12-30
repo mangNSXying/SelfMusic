@@ -16,6 +16,7 @@ void main() {
       expect(h.total, 0);
       expect(h.isEmpty, isTrue);
       expect(h.medianPercent, isNull);
+      expect(h.meanPercent, isNull);
       expect(h.toJsonOrNull(), isNull);
     });
 
@@ -28,6 +29,12 @@ void main() {
     test('偶数样本取中间两桶均值', () {
       final h = _hist([40, 40, 100, 100]);
       expect(h.medianPercent, 70);
+    });
+
+    test('平均进度：按桶号加权平均，可超过 100%', () {
+      expect(_hist([40, 60, 100]).meanPercent, closeTo(200 / 3, 1e-9));
+      expect(_hist([20, 80]).meanPercent, 50);
+      expect(_hist([100, 300]).meanPercent, 200);
     });
 
     test('record 保留 >100% 样本，只钳到安全上限', () {
@@ -158,6 +165,9 @@ void main() {
       expect(formatMedianProgress(null), '—');
       expect(formatMedianProgress(87), '87%');
       expect(formatMedianProgress(87.5), '87.5%');
+      expect(formatProgressPercent(75), '75%');
+      expect(formatProgressPercent(75.25), '75.3%');
+      expect(formatProgressPercent(null), '—');
     });
   });
 }

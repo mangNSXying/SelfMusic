@@ -377,6 +377,7 @@ class _SourceBrowseViewState extends State<SourceBrowseView>
             .where((s) => filter.matchesSong(s,
                 factorOf: keys.factorOf,
                 playSecOf: keys.playSecOf,
+                averageProgressOf: keys.averageProgressOf,
                 progressOf: keys.progressOf,
                 countersOf: keys.countersOf))
             .toList();
@@ -385,6 +386,7 @@ class _SourceBrowseViewState extends State<SourceBrowseView>
     _sortedSongs = sortSongs(visible, pref,
         factorOf: keys.factorOf,
         playSecOf: keys.playSecOf,
+        averageProgressOf: keys.averageProgressOf,
         progressOf: keys.progressOf,
         countersOf: keys.countersOf);
     return _sortedSongs;

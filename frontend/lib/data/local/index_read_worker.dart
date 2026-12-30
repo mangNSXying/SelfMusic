@@ -58,12 +58,12 @@ class IndexReadWorker {
       await _request(path, 'playCounters', sourceKey, refs.toSet().toList())
           as Map<String, PlayCounters>;
 
-  /// 长期中位进度（百分比，只有有样本的歌在结果里）。
-  Future<Map<String, double>> playProgressPercents(
+  /// 长期平均/中位进度（百分比，只有有样本的歌在结果里）。
+  Future<Map<String, PlayProgressPercents>> playProgressStats(
           String path, String sourceKey, Iterable<String> refs) async =>
       await _request(
-              path, 'playProgressPercents', sourceKey, refs.toSet().toList())
-          as Map<String, double>;
+              path, 'playProgressStats', sourceKey, refs.toSet().toList())
+          as Map<String, PlayProgressPercents>;
 
   Future<Map<String, ({double factor, bool frozen})>> playWeightRows(
           String path, String sourceKey, Iterable<String> refs) async =>
@@ -72,19 +72,7 @@ class IndexReadWorker {
 
   /// 抽样权重行 + `play_sec` / 收藏 / 播放统计计数（未播增益 + 表现调权共用）。
   Future<
-      Map<
-          String,
-          ({
-            double factor,
-            bool frozen,
-            bool favorite,
-            int playSec,
-            PlayCounters counters,
-          })>> playWeightStateRows(
-          String path, String sourceKey, Iterable<String> refs) async =>
-      await _request(
-              path, 'playWeightStateRows', sourceKey, refs.toSet().toList())
-          as Map<
+          Map<
               String,
               ({
                 double factor,
@@ -92,7 +80,20 @@ class IndexReadWorker {
                 bool favorite,
                 int playSec,
                 PlayCounters counters,
-              })>;
+              })>>
+      playWeightStateRows(
+              String path, String sourceKey, Iterable<String> refs) async =>
+          await _request(
+                  path, 'playWeightStateRows', sourceKey, refs.toSet().toList())
+              as Map<
+                  String,
+                  ({
+                    double factor,
+                    bool frozen,
+                    bool favorite,
+                    int playSec,
+                    PlayCounters counters,
+                  })>;
 
   Future<Object?> _request(
       String path, String op, String sourceKey, List<String> refs) async {
@@ -216,8 +217,8 @@ void _readWorkerEntry(List<Object?> args) {
           reply['result'] = playSecsOfDb(db!, sourceKey, refs);
         case 'playCounters':
           reply['result'] = playCountersOfDb(db!, sourceKey, refs);
-        case 'playProgressPercents':
-          reply['result'] = playProgressPercentsOfDb(db!, sourceKey, refs);
+        case 'playProgressStats':
+          reply['result'] = playProgressStatsOfDb(db!, sourceKey, refs);
         case 'playWeightRows':
           reply['result'] = playWeightRowsOfDb(db!, sourceKey, refs);
         case 'playWeightStateRows':

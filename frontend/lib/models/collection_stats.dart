@@ -5,14 +5,15 @@ import 'song.dart';
 ///
 /// 口径与歌曲排序一致：权重缺失按 1.0、播放时长缺失按 0；播放次数由
 /// 逐曲 `playCountOf(play_sec, duration)` 派生；时长未知的歌不参与中位数，
-/// 整组都未知时为 null（排序时恒排最后）。进度取每首歌长期中位进度的
-/// 中位数，无样本的歌不参与。播放统计计数/比率同样按组内中位：开播次数
-/// 缺失按 0，比率无开播（null）的歌不参与。
+/// 整组都未知时为 null（排序时恒排最后）。平均/中位进度分别取每首歌长期
+/// 平均进度/中位进度的中位数，无样本的歌不参与。播放统计计数/比率同样按
+/// 组内中位：开播次数缺失按 0，比率无开播（null）的歌不参与。
 class CollectionStats {
   final double? weight;
   final double? playSec;
   final double? playCount;
   final double? duration;
+  final double? avgProgress;
   final double? progress;
   final double? startCount;
   final double? skipRate;
@@ -25,6 +26,7 @@ class CollectionStats {
     this.playSec,
     this.playCount,
     this.duration,
+    this.avgProgress,
     this.progress,
     this.startCount,
     this.skipRate,
@@ -38,6 +40,7 @@ class CollectionStats {
     List<Song> songs, {
     double Function(Song)? factorOf,
     int Function(Song)? playSecOf,
+    double? Function(Song)? averageProgressOf,
     double? Function(Song)? progressOf,
     PlayCounters Function(Song)? countersOf,
   }) {
@@ -46,6 +49,7 @@ class CollectionStats {
     final playSecs = playSecOf == null ? null : <num>[];
     final playCounts = playSecOf == null ? null : <num>[];
     final durations = <num>[];
+    final averageProgresses = averageProgressOf == null ? null : <num>[];
     final progresses = progressOf == null ? null : <num>[];
     final startCounts = countersOf == null ? null : <num>[];
     final skipRates = countersOf == null ? null : <num>[];
@@ -61,6 +65,10 @@ class CollectionStats {
       }
       final d = s.duration;
       if (d != null) durations.add(d);
+      if (averageProgressOf != null) {
+        final p = averageProgressOf(s);
+        if (p != null) averageProgresses!.add(p);
+      }
       if (progressOf != null) {
         final p = progressOf(s);
         if (p != null) progresses!.add(p);
@@ -81,6 +89,7 @@ class CollectionStats {
       playSecs: playSecs,
       playCounts: playCounts,
       durations: durations,
+      averageProgresses: averageProgresses,
       progresses: progresses,
       startCounts: startCounts,
       skipRates: skipRates,
@@ -96,6 +105,7 @@ class CollectionStats {
     Iterable<num>? playSecs,
     Iterable<num>? playCounts,
     Iterable<num>? durations,
+    Iterable<num>? averageProgresses,
     Iterable<num>? progresses,
     Iterable<num>? startCounts,
     Iterable<num>? skipRates,
@@ -107,6 +117,7 @@ class CollectionStats {
     final p = _median(playSecs);
     final c = _median(playCounts);
     final d = _median(durations);
+    final a = _median(averageProgresses);
     final g = _median(progresses);
     final sc = _median(startCounts);
     final sr = _median(skipRates);
@@ -117,6 +128,7 @@ class CollectionStats {
         p == null &&
         c == null &&
         d == null &&
+        a == null &&
         g == null &&
         sc == null &&
         sr == null &&
@@ -130,6 +142,7 @@ class CollectionStats {
       playSec: p,
       playCount: c,
       duration: d,
+      avgProgress: a,
       progress: g,
       startCount: sc,
       skipRate: sr,

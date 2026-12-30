@@ -100,8 +100,7 @@ class PlayMetaRow {
         startCount: startCount ?? this.startCount,
         skipCount: skipCount ?? this.skipCount,
         completeCount: completeCount ?? this.completeCount,
-        manualCompleteCount:
-            manualCompleteCount ?? this.manualCompleteCount,
+        manualCompleteCount: manualCompleteCount ?? this.manualCompleteCount,
       );
 }
 
@@ -196,14 +195,25 @@ Map<String, int> playSecsOfDb(
   return result;
 }
 
-/// 批量读长期中位进度（百分比）：解析 `progress_hist` 直方图。
+/// 一首歌的长期进度统计（由 `progress_hist` 读时计算，不落库）。
+class PlayProgressPercents {
+  /// 长期平均进度（百分比）；无样本为 null。
+  final double? average;
+
+  /// 长期中位进度（百分比）；无样本为 null。
+  final double? median;
+
+  const PlayProgressPercents({this.average, this.median});
+}
+
+/// 批量读长期平均/中位进度（百分比）：解析 `progress_hist` 直方图一次算两者。
 ///
 /// 只返回有样本的歌曲；无行/空直方图的歌不出现在结果里（调用方按 null 处理）。
-Map<String, double> playProgressPercentsOfDb(
+Map<String, PlayProgressPercents> playProgressStatsOfDb(
     Database db, String sourceKey, Iterable<String> refs) {
   final refsList = refs.toSet().toList();
   if (refsList.isEmpty) return const {};
-  final result = <String, double>{};
+  final result = <String, PlayProgressPercents>{};
   final rows = sql_util.selectInChunks(
     db,
     refsList,
@@ -212,9 +222,13 @@ Map<String, double> playProgressPercentsOfDb(
         'WHERE source_key=? AND song_ref IN ($ph)',
   );
   for (final r in rows) {
-    final median =
-        PlayProgressHistogram.fromJson(r['progress_hist']).medianPercent;
-    if (median != null) result[r['song_ref'] as String] = median;
+    final hist = PlayProgressHistogram.fromJson(r['progress_hist']);
+    if (!hist.isEmpty) {
+      result[r['song_ref'] as String] = PlayProgressPercents(
+        average: hist.meanPercent,
+        median: hist.medianPercent,
+      );
+    }
   }
   return result;
 }
@@ -270,26 +284,26 @@ Map<String, ({double factor, bool frozen})> playWeightRowsOfDb(
 /// 与 [playWeightRowsOfDb] 同一条 SQL，仅多取统计列——判定若另起一次查询，
 /// 等于每次抽样多一轮 IN，故合并在这里。
 Map<
-    String,
-    ({
-      double factor,
-      bool frozen,
-      bool favorite,
-      int playSec,
-      PlayCounters counters,
-    })> playWeightStateRowsOfDb(
-    Database db, String sourceKey, Iterable<String> refs) {
+        String,
+        ({
+          double factor,
+          bool frozen,
+          bool favorite,
+          int playSec,
+          PlayCounters counters,
+        })>
+    playWeightStateRowsOfDb(
+        Database db, String sourceKey, Iterable<String> refs) {
   final refsList = refs.toSet().toList();
   if (refsList.isEmpty) return const {};
-  final result = <
-      String,
+  final result = <String,
       ({
-        double factor,
-        bool frozen,
-        bool favorite,
-        int playSec,
-        PlayCounters counters,
-      })>{};
+    double factor,
+    bool frozen,
+    bool favorite,
+    int playSec,
+    PlayCounters counters,
+  })>{};
   final rows = sql_util.selectInChunks(
     db,
     refsList,

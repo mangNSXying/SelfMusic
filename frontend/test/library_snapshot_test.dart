@@ -102,8 +102,10 @@ void main() {
       await index.addPlaySec('local:test', 'a', 300);
       await index.addPlaySec('local:test', 'b', 60);
       await index.addPlaySec('local:test', 'c', 500);
-      // 长期中位进度：a=80% / b=20% / c=60%。
+      // 长期进度：a=80/80/20（中位 80%、平均 60%）/ b=20% / c=60%。
       await index.recordProgress('local:test', 'a', 80);
+      await index.recordProgress('local:test', 'a', 80);
+      await index.recordProgress('local:test', 'a', 20);
       await index.recordProgress('local:test', 'b', 20);
       await index.recordProgress('local:test', 'c', 60);
 
@@ -123,6 +125,8 @@ void main() {
       expect(albumOne.stats!.playSec, 180);
       expect(albumOne.stats!.playCount, closeTo(1.8, 1e-9));
       expect(albumOne.stats!.duration, 100);
+      // 组内先逐曲取平均/中位，再取组内中位数：a 平均 60、b 20 → 40；a 中位 80、b 20 → 50。
+      expect(albumOne.stats!.avgProgress, 40);
       expect(albumOne.stats!.progress, 50);
 
       // 歌手统计中位数：声优X 沿成员边继承组合X 的 a/b/c 三首。
@@ -131,6 +135,7 @@ void main() {
       expect(voice.stats?.playSec, 300);
       expect(voice.stats?.playCount, closeTo(3.0, 1e-9));
       expect(voice.stats?.duration, 100);
+      expect(voice.stats?.avgProgress, 60);
       expect(voice.stats?.progress, 60);
 
       final syncArtists = [
