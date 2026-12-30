@@ -1,7 +1,9 @@
 import 'dart:ffi' show DynamicLibrary;
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:provider/provider.dart';
@@ -12,6 +14,7 @@ import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/theme/app_metrics.dart';
 import 'package:selfmusic/widgets/app_icons.dart';
+import 'package:selfmusic/widgets/app_toast.dart';
 import 'package:selfmusic/widgets/online_meta_dialog.dart';
 import 'package:selfmusic/widgets/song_info_dialog.dart';
 import 'package:selfmusic/widgets/song_media_edit_dialog.dart';
@@ -76,6 +79,7 @@ Widget _host(DirectSourceManager direct, Song song,
         ChangeNotifierProvider<PlayerProvider>(create: (_) => PlayerProvider()),
       ],
       child: MaterialApp(
+        navigatorKey: appNavigatorKey,
         home: Scaffold(
           body: SongInfoDialog(song: song, pickLyricsFile: pickLyricsFile),
         ),
@@ -158,6 +162,59 @@ void main() {
     // 未改动：只有「关闭」，没有「保存」。
     expect(find.text('关闭'), findsOneWidget);
     expect(find.text('保存'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('路径字段双击复制到剪贴板并弹出 toast', (tester) async {
+    final calls = <MethodCall>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') calls.add(call);
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_host(direct, _song()));
+    await tester.pumpAndSettle();
+
+    final path = find.text('/music/a.flac');
+    expect(path, findsOneWidget);
+    expect(calls, isEmpty);
+    await tester.ensureVisible(path);
+    await tester.pumpAndSettle();
+
+    // 单击高亮立即响应（无需等待双击超时）。
+    await tester.tap(path);
+    await tester.pump();
+    final cs = Theme.of(tester.element(path)).colorScheme;
+    expect(tester.widget<Text>(path).style?.color, cs.primary);
+
+    // 等待超过双击窗口后再双击复制。
+    await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 50));
+    await tester.tap(path);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(path);
+    await tester.pump();
+
+    expect(calls, hasLength(1));
+    expect((calls.single.arguments as Map)['text'], '/music/a.flac');
+    expect(find.text('路径已复制'), findsOneWidget);
+
+    // 等 toast 自然过期，避免遗留计时器。
+    await tester.pump(const Duration(milliseconds: 3000));
+    expect(find.text('路径已复制'), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
   });

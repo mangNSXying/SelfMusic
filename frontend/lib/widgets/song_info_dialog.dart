@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -588,7 +590,13 @@ class _SongInfoDialogState extends State<SongInfoDialog>
 
     final source = <Widget>[
       _ro('播放源', '${song.source}（${song.sourceKey}）'),
-      _ro('路径', displayPath, mono: true),
+      _ro(
+        '路径',
+        displayPath,
+        mono: true,
+        copyMessage: '路径已复制',
+        onDoubleTap: () => _copy(context, displayPath, message: '路径已复制'),
+      ),
     ];
 
     final unsaved = _unsaved;
@@ -786,14 +794,18 @@ class _SongInfoDialogState extends State<SongInfoDialog>
   }
 
   Widget _ro(String label, String value,
-      {bool unread = false, bool mono = false}) {
+      {bool unread = false,
+      bool mono = false,
+      String copyMessage = '已复制',
+      VoidCallback? onDoubleTap}) {
     final f = _Field(label, value, unread: unread, mono: mono);
     return _FieldTile(
       field: f,
       selected: _selected == f.key,
       onTap: () =>
           setState(() => _selected = _selected == f.key ? null : f.key),
-      onCopy: () => _copy(context, value),
+      onDoubleTap: onDoubleTap,
+      onCopy: () => _copy(context, value, message: copyMessage),
     );
   }
 
@@ -920,14 +932,15 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     );
   }
 
-  Future<void> _copy(BuildContext context, String text) async {
+  Future<void> _copy(BuildContext context, String text,
+      {String message = '已复制'}) async {
     try {
       await Clipboard.setData(ClipboardData(text: text));
     } catch (e) {
       if (context.mounted) AppToast.error(e, '复制失败');
       return;
     }
-    if (context.mounted) AppToast.show('已复制', isError: false);
+    if (context.mounted) AppToast.show(message, isError: false);
   }
 }
 
@@ -1255,12 +1268,14 @@ class _FieldTile extends StatefulWidget {
   final _Field field;
   final bool selected;
   final VoidCallback? onTap;
+  final VoidCallback? onDoubleTap;
   final VoidCallback? onCopy;
 
   const _FieldTile({
     required this.field,
     required this.selected,
     this.onTap,
+    this.onDoubleTap,
     this.onCopy,
   });
 
@@ -1274,6 +1289,33 @@ class _FieldTileState extends State<_FieldTile> {
 
   bool _hovered = false;
   bool _focused = false;
+  Timer? _doubleTapTimer;
+
+  /// 双击复制由 onTap 手动判时，避免 InkWell 同时注册 onDoubleTap 后
+  /// 单击高亮要等双击超时才响应；单击仍即时切换高亮/展开。
+  void _handleTap() {
+    final onDoubleTap = widget.onDoubleTap;
+    if (onDoubleTap == null) {
+      widget.onTap?.call();
+      return;
+    }
+    if (_doubleTapTimer?.isActive ?? false) {
+      _doubleTapTimer!.cancel();
+      _doubleTapTimer = null;
+      onDoubleTap();
+      return;
+    }
+    widget.onTap?.call();
+    _doubleTapTimer = Timer(kDoubleTapTimeout, () {
+      _doubleTapTimer = null;
+    });
+  }
+
+  @override
+  void dispose() {
+    _doubleTapTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1294,7 +1336,7 @@ class _FieldTileState extends State<_FieldTile> {
       onExit: (_) => setState(() => _hovered = false),
       cursor: SystemMouseCursors.click,
       child: InkWell(
-        onTap: widget.onTap,
+        onTap: _handleTap,
         onLongPress: widget.onCopy,
         onFocusChange: (v) => setState(() => _focused = v),
         borderRadius: BorderRadius.circular(kRadius8),
