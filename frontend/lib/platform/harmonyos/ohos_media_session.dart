@@ -60,6 +60,20 @@ class OhosMediaSessionBridge {
   final bool showControls;
 
   PlayerProvider? _player;
+  bool _suppressedForControl = false;
+
+  /// 控制端遥控/齐播期间清空本机系统媒体会话，避免系统媒体键误控被暂停的本机播放器。
+  void setSuppressedForControl(bool suppressed) {
+    if (_suppressedForControl == suppressed) return;
+    _suppressedForControl = suppressed;
+    if (suppressed) {
+      _metaTimer?.cancel();
+      _metaTimer = null;
+      _destroy();
+    } else {
+      sync(force: true);
+    }
+  }
 
   /// 会话是否已启动（首次播放 start，停止 destroy 后复位）。
   bool _started = false;
@@ -129,6 +143,7 @@ class OhosMediaSessionBridge {
   /// [force]：元数据刚被用户修改（标题/歌手/专辑、封面原地重写）——跳过
   /// 连切防抖与去重，立即推元数据（文案/封面要马上变，不能等状态变化）。
   void sync({bool force = false}) {
+    if (_suppressedForControl) return;
     final p = _player;
     if (p == null) return;
     final s = p.current;

@@ -22,10 +22,29 @@ import '../providers/player_provider.dart';
 class SelfMusicAudioHandler extends BaseAudioHandler {
   PlayerProvider? _player;
 
+  /// 控制端遥控/齐播期间清空本机媒体会话，避免系统媒体键误控本地播放器。
+  bool _suppressedForControl = false;
+
   /// 通知栏是否渲染控制按钮。为 false 时仍注册前台服务，仅隐藏按钮。
   bool showControls;
 
   SelfMusicAudioHandler({this.showControls = true});
+
+  void setSuppressedForControl(bool suppressed) {
+    if (_suppressedForControl == suppressed) return;
+    _suppressedForControl = suppressed;
+    if (suppressed) {
+      mediaItem.add(null);
+      playbackState.add(PlaybackState(
+        controls: const [],
+        systemActions: const {},
+        processingState: AudioProcessingState.idle,
+        playing: false,
+      ));
+    } else {
+      sync(force: true);
+    }
+  }
 
   void attach(PlayerProvider player) {
     _player = player;
@@ -96,7 +115,7 @@ class SelfMusicAudioHandler extends BaseAudioHandler {
   /// 去重看不出来；原生解码缓存键按 path|size|mtime 能拿到新图）。
   void sync({bool force = false}) {
     final p = _player;
-    if (p == null) return;
+    if (p == null || _suppressedForControl) return;
     final s = p.current;
     if (s != null) {
       final id = _songId(s);

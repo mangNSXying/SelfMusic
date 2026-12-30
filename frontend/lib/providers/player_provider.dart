@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:just_audio/just_audio.dart';
 import '../models/song.dart';
+import '../control/playback_ingress_gate.dart';
 import '../data/sources/music_source.dart';
 import '../data/sources/transcode_variant.dart';
 import '../data/sources/direct_audio_source.dart';
@@ -522,11 +523,57 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _systemMediaSync = sync;
   }
 
+  // ---------- 多设备播控入口门与时间线钩子 ----------
+  //
+  // 播放器内部不实现任何遥控逻辑，只暴露两个钩子：
+  // - 入口门把本机公开方法（toggle/next/seek/playQueue...）交给统一调度器；
+  // - 齐播时间线钩子在自然播完/装载失败时压住本地自动切歌。
+  PlaybackIngressGate? _ingressGate;
+  static final Object _ingressBypassZoneKey = Object();
+
+  /// 绕过标记放在 Zone 上：执行器 await 装载期间，本机用户的新点击仍会
+  /// 进入入口门/夺回流程，不会被别的异步链误放行。
+  bool get _isIngressBypassed => Zone.current[_ingressBypassZoneKey] == true;
+
+  void attachIngressGate(PlaybackIngressGate? gate) {
+    _ingressGate = gate;
+  }
+
+  /// 仅供统一执行器/本机夺回后的真实执行使用：绕过入口门直接调用底层方法。
+  Future<T> runWithoutIngress<T>(Future<T> Function() body) {
+    return runZoned(body, zoneValues: {_ingressBypassZoneKey: true});
+  }
+
+  /// 系统媒体会话在控制端遥控/齐播时暂停本地同步；由播控代理注入。
+  bool Function()? _systemMediaSuppressed;
+  void Function(bool suppressed)? _systemMediaSuppressionSink;
+  void attachSystemMediaSuppressed(bool Function()? fn) {
+    _systemMediaSuppressed = fn;
+  }
+
+  /// 平台系统媒体桥（如鸿蒙 AVSession）的抑制/恢复回调。
+  void attachSystemMediaSuppressionSink(void Function(bool)? fn) {
+    _systemMediaSuppressionSink = fn;
+  }
+
   /// [force]：跳过两端 handler 的去重，强制重推当前曲 mediaItem 元数据。
-  /// 用于「同路径封面被原地重写」——artUri/路径字符串不变，去重层看不出来。
+  /// 用于「同路径封面被原地重写」——artUri/路径字符串不变，去重Layer看不出来。
   void _syncSystemMedia({bool force = false}) {
+    if (_systemMediaSuppressed?.call() == true) return;
     _audioHandler?.sync(force: force);
     _systemMediaSync?.call(force: force);
+  }
+
+  /// 控制端进入/退出遥控时主动刷新一次系统媒体会话：遥控/齐播时清空通知栏
+  /// 与媒体按钮（避免误控本地播放器）；退出后恢复真实本地状态。
+  void resyncSystemMediaAfterControlModeChange() {
+    final suppressed = _systemMediaSuppressed?.call() == true;
+    _audioHandler?.setSuppressedForControl(suppressed);
+    _systemMediaSuppressionSink?.call(suppressed);
+    if (!suppressed) {
+      _syncSystemMedia(force: true);
+      _systemMediaSync?.call(force: true);
+    }
   }
 
   /// 影响媒体文案的设置变更后调用（如简繁显示）：立即回推通知栏/鸿蒙播控卡，
@@ -1051,6 +1098,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 到期执行：play-through 时等当前曲放完；否则立即停止（按开关退出/暂停）。
   Future<void> _stopForSleep({required bool atBoundary}) async {
+    final gate = _ingressGate;
+    if (gate != null && gate.groupTimelineOwnsQueue) {
+      // 睡眠定时不参与齐播时间线（不能只暂停某一台导致漂移）。
+      _clearSleep();
+      notifyListeners();
+      return;
+    }
     if (player.playing &&
         _sleepPlayThrough &&
         !atBoundary &&
@@ -1307,6 +1361,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         'pos=${p.position.inMilliseconds}ms '
         'dur=${p.duration?.inMilliseconds ?? -1}ms mode=${_mode.name}');
     _emitWeight(finished);
+    final gate = _ingressGate;
+    // 齐播成员必须先交给协调器时间线处理，不能被本机睡眠定时/自动切歌接管。
+    if (gate != null && !_isIngressBypassed && gate.groupTimelineOwnsQueue) {
+      // 齐播成员：由协调器统一推进共享队列，本地绝不自行切歌。
+      gate.onGroupTimelineTrackCompleted();
+      return;
+    }
     if (_handleTrackCompletedSleep()) return;
     _advance(autoAdvanceOnFailure: true);
   }
@@ -1970,6 +2031,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 唯一的跳歌实现：只统计歌曲级失败（缺歌 / 机制耗尽且无缓存）。
   Future<void> _skipSong(Object? reason, {bool play = true}) async {
     if (_shuttingDown || _disposed) return;
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed && gate.groupTimelineOwnsQueue) {
+      // 齐播成员失败也不得本地跳歌或触发 _finishQueue，统一交给协调器。
+      gate.onGroupTimelineTrackFailed(reason ?? 'load_failed');
+      return;
+    }
     _loadFailStreak++;
     debugPrint('[play] 歌曲级失败 $_loadFailStreak 次: $reason');
     if (_loadFailStreak >= _loadFailSkipLimit) {
@@ -4695,15 +4762,71 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       bool resumeFromBreakpoint = false,
       String? contextKey,
       bool resetAnchor = false,
-      bool switchAnchor = false}) async {
+      bool switchAnchor = false,
+      bool play = true,
+      bool trustQueue = false}) async {
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed) {
+      final handled = await gate.interceptPlaybackCall(
+        LocalIngressRequest('playQueue', {
+          'songs': songs,
+          'index': index,
+          'source': source,
+          'playlistUuid': playlistUuid,
+          'resumeFromBreakpoint': resumeFromBreakpoint,
+          'contextKey': contextKey,
+          'resetAnchor': resetAnchor,
+          'switchAnchor': switchAnchor,
+          'play': play,
+          'trustQueue': trustQueue,
+        }),
+        () => _playQueueLocal(songs,
+            index: index,
+            source: source,
+            playlistUuid: playlistUuid,
+            resumeFromBreakpoint: resumeFromBreakpoint,
+            contextKey: contextKey,
+            resetAnchor: resetAnchor,
+            switchAnchor: switchAnchor,
+            play: play,
+            trustQueue: trustQueue),
+      );
+      if (handled) return;
+    }
+    await _playQueueLocal(songs,
+        index: index,
+        source: source,
+        playlistUuid: playlistUuid,
+        resumeFromBreakpoint: resumeFromBreakpoint,
+        contextKey: contextKey,
+        resetAnchor: resetAnchor,
+        switchAnchor: switchAnchor,
+        play: play,
+        trustQueue: trustQueue);
+  }
+
+  Future<void> _playQueueLocal(List<Song> songs,
+      {int index = 0,
+      MusicSource? source,
+      String? playlistUuid,
+      bool resumeFromBreakpoint = false,
+      String? contextKey,
+      bool resetAnchor = false,
+      bool switchAnchor = false,
+      bool play = true,
+      bool trustQueue = false}) async {
     if (songs.isEmpty) return;
     // 统一队列入口：扫描已判定 missing / 索引已无行的直连歌不进入新队列；
     // 起播下标同步映射到过滤后的列表（被点曲不可用时落到其后第一首可播曲）。
+    // 远端/续播/齐播计划已由 PlanResolver 校验，trustQueue 时保留计划原样
+    // （长度与下标必须与共享时间线一致）。
     if (playlistUuid != null) {
       // 歌单锚定：队列长度必须严格等于歌单条目数，不因 missing/不可播过滤缩短。
       // 起播下标仍尽量落到可播曲，但保留完整歌单作为基座。
       songs = List<Song>.of(songs);
       index = _playableStartIndex(songs, index);
+    } else if (trustQueue) {
+      index = index.clamp(0, songs.length - 1);
     } else {
       final filtered = _playableQueue(songs, index);
       if (filtered.songs.isEmpty) return;
@@ -4752,7 +4875,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _idx = _fusedIndexOf(index.clamp(0, resolved.length - 1), resolved);
       _leaveFor(target);
       notifyListeners();
-      await _play(target, source: source, fromPlaylist: false, manual: true);
+      await _play(target,
+          source: source, play: play, fromPlaylist: false, manual: true);
       return;
     }
 
@@ -4812,6 +4936,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> playAt(int index, {MusicSource? source}) async {
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed) {
+      final handled = await gate.interceptPlaybackCall(
+        LocalIngressRequest('playAt', {'index': index, 'source': source}),
+        () => _playAtLocal(index, source: source),
+      );
+      if (handled) return;
+    }
+    await _playAtLocal(index, source: source);
+  }
+
+  Future<void> _playAtLocal(int index, {MusicSource? source}) async {
     if (index < 0 || index >= _queue.length) return;
     final target = _queue[index];
     if (isForeignLocalSong(target)) {
@@ -7028,7 +7164,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> next() => _requestSwitch(() {
+  Future<void> next() async {
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed) {
+      final handled = await gate.interceptPlaybackCall(
+          const LocalIngressRequest('next'), _nextLocal);
+      if (handled) return;
+    }
+    await _nextLocal();
+  }
+
+  Future<void> _nextLocal() => _requestSwitch(() {
         _userTookOver = true;
         _leaveFor(null);
         return _advance();
@@ -7075,6 +7221,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _advance(
       {bool autoAdvanceOnFailure = false, bool play = true}) async {
     if (_queue.isEmpty || _current == null) return;
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed && gate.groupTimelineOwnsQueue) {
+      // 齐播成员共享队列由服务端时间线推进；睡眠定时/恢复重载等旁路不得本地切歌。
+      return;
+    }
     // 单曲循环是显式的「不要推进」：连 [_nextUp] 也压住，等用户切模式或手动下一首。
     if (_mode == PlayMode.loopOne) {
       await _replay(play: play);
@@ -7206,7 +7357,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _syncSystemMedia();
   }
 
-  Future<void> prev() => _requestSwitch(() {
+  Future<void> prev() async {
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed) {
+      final handled = await gate.interceptPlaybackCall(
+          const LocalIngressRequest('prev'), _prevLocal);
+      if (handled) return;
+    }
+    await _prevLocal();
+  }
+
+  Future<void> _prevLocal() => _requestSwitch(() {
         _userTookOver = true;
         _leaveFor(null);
         return _prevStep();
@@ -7710,6 +7871,16 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// - 淡出收尾窗口（实际已暂停、完成回调仍在途）点「播放」→ 正常恢复，
   ///   归零淡入（此刻音量≈0，无跳变）。
   Future<void> toggle() async {
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed) {
+      final handled = await gate.interceptPlaybackCall(
+          const LocalIngressRequest('toggle'), _toggleLocal);
+      if (handled) return;
+    }
+    await _toggleLocal();
+  }
+
+  Future<void> _toggleLocal() async {
     final cur = _current;
     if (cur != null && isForeignLocalSong(cur) && !player.playing) {
       AppToast.show('非本设备的本地歌曲', isError: false);
@@ -8006,6 +8177,16 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 通知栏「播放」回调（settings.md §3.6）。
   Future<void> resumeFromNotifier() async {
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed) {
+      final handled = await gate.interceptPlaybackCall(
+          const LocalIngressRequest('systemResume'), _resumeFromNotifierLocal);
+      if (handled) return;
+    }
+    await _resumeFromNotifierLocal();
+  }
+
+  Future<void> _resumeFromNotifierLocal() async {
     _cancelBufferHandover(reason: 'resumeNotifier');
     final cur = _current;
     if (cur != null && isForeignLocalSong(cur)) {
@@ -8052,6 +8233,16 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 通知栏「暂停/停止」回调（settings.md §3.6）。
   Future<void> pauseFromNotifier() async {
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed) {
+      final handled = await gate.interceptPlaybackCall(
+          const LocalIngressRequest('systemPause'), _pauseFromNotifierLocal);
+      if (handled) return;
+    }
+    await _pauseFromNotifierLocal();
+  }
+
+  Future<void> _pauseFromNotifierLocal() async {
     _userTookOver = true;
     _cancelBufferHandover(reason: 'pauseNotifier');
     await _fadeOutThenPause();
@@ -8093,6 +8284,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> seek(Duration d) async {
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed) {
+      final handled = await gate.interceptPlaybackCall(
+          LocalIngressRequest('seek', {'positionMs': d.inMilliseconds}),
+          () => _seekLocal(d));
+      if (handled) return;
+    }
+    await _seekLocal(d);
+  }
+
+  Future<void> _seekLocal(Duration d) async {
     _userTookOver = true;
     _cancelBufferHandover(reason: 'seek');
     debugPrint('[play] seek 请求 target=${d.inMilliseconds}ms '

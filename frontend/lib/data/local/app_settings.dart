@@ -1030,6 +1030,14 @@ class AppSettings {
   set allowSelfSigned(bool v) =>
       index.settingsSet(kAllowSelfSigned, v ? '1' : '0');
 
+  /// 多设备播控：允许其他已配对设备控制本机播放。
+  /// 默认关闭；设备本地项，不参与设置同步，也不受配对密钥变化影响。
+  static const String kAllowRemoteControl = 'allow_remote_control';
+  bool get allowRemoteControl =>
+      (index.settingsGet(kAllowRemoteControl) ?? '0') == '1';
+  set allowRemoteControl(bool v) =>
+      index.settingsSet(kAllowRemoteControl, v ? '1' : '0');
+
   // ---------- 多设备状态同步（阶段5，DEVELOPER.md「播放算法与同步协议」） ----------
 
   /// 服务端 cursor：pull 增量基准，SyncEngine 每次成功后推进。

@@ -1,0 +1,2949 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
+
+import '../models/song.dart';
+import '../providers/direct_source_manager.dart';
+import '../providers/player_provider.dart';
+import '../services/api_client.dart';
+import '../services/sse_parser.dart';
+import '../services/server_settings.dart';
+import '../utils/platform_info.dart';
+import '../widgets/app_toast.dart';
+import 'control_models.dart';
+import 'playback_executor.dart';
+import 'playback_ingress_gate.dart';
+
+/// 当前播放控制归属。
+enum PlaybackControlMode { local, remoteController, remoteTarget, group }
+
+/// 多设备播控代理：唯一持有控制流、会话、租约与齐播时间线的客户端状态机。
+///
+/// 它同时实现 [PlaybackIngressGate]：本机 UI 的播放调用可经由它路由到
+/// 远端/齐播，最终所有路径都进入 [PlaybackExecutor] 调用同一个 PlayerProvider。
+class PlaybackControlProvider extends ChangeNotifier
+    with WidgetsBindingObserver
+    implements PlaybackIngressGate {
+  final ApiClient api;
+  final ServerSettings serverSettings;
+  final DirectSourceManager direct;
+  final PlayerProvider player;
+
+  PlaybackControlProvider({
+    required this.api,
+    required this.serverSettings,
+    required this.direct,
+    required this.player,
+  }) {
+    _resolver = PlanResolver(direct);
+    _executor = PlaybackExecutor(player);
+    _dispatcher = PlaybackDispatcher();
+    _lastBaseUrl = serverSettings.baseUrl;
+    player.attachIngressGate(this);
+    player.attachSystemMediaSuppressed(() => _suppressSystemMedia);
+    player.addListener(_onPlayerChanged);
+    serverSettings.addListener(_onServerSettingsChanged);
+  }
+
+  late final PlanResolver _resolver;
+  late final PlaybackExecutor _executor;
+  late final PlaybackDispatcher _dispatcher;
+
+  bool _started = false;
+  bool _disposed = false;
+  String _lastBaseUrl = '';
+  String? _selfId;
+
+  // ---------- 能力 / 在线 ----------
+  bool _serverCapable = false;
+  bool _connected = false;
+  bool _sseConnecting = false;
+  bool _paired = false;
+  int _sseGen = 0;
+  StreamSubscription<SseEvent>? _sseSub;
+  Timer? _idleTimer;
+  Timer? _reconnectTimer;
+  Timer? _lossTimer;
+  Timer? _controllerLostTimer;
+  int _failCount = 0;
+  Future<void> _eventChain = Future.value();
+  Future<void> _refreshDevicesChain = Future.value();
+
+  // ---------- 设备 ----------
+  List<ControlDevice> _devices = const [];
+
+  // ---------- 会话 ----------
+  ControlSession? _session;
+  ControlSession? _groupSetup;
+
+  /// 齐播准备期间胶囊/光晕仍保持进入准备前的状态（例如从遥控发起准备时仍显示
+  /// 遥控中，不带齐播光晕），但不参与播放控制路由，实际模式仍按 [_session] 计算。
+  PlaybackControlMode? _setupChromeMode;
+
+  ControlSession? get session => _session;
+  ControlSession? get groupSetup => _groupSetup;
+
+  // ---------- 时钟 ----------
+  final Stopwatch _mono = Stopwatch()..start();
+  int _clockServerBaseMs = 0;
+  int _clockMonoBaseMs = 0;
+  bool _clockReady = false;
+
+  int get serverNowMs => _clockReady
+      ? _clockServerBaseMs + (_mono.elapsedMilliseconds - _clockMonoBaseMs)
+      : DateTime.now().millisecondsSinceEpoch;
+
+  void _syncClock(int? serverTimeMs) {
+    if (serverTimeMs == null || serverTimeMs <= 0) return;
+    _clockServerBaseMs = serverTimeMs;
+    _clockMonoBaseMs = _mono.elapsedMilliseconds;
+    _clockReady = true;
+  }
+
+  // ---------- 本机状态上报 / 防抖 ----------
+  Timer? _reportDebounce;
+  Timer? _tickTimer;
+  int _localStateVersion = 0;
+  int _tickCount = 0;
+  int _lastPresenceReportTick = -100;
+  int _lastLeaseRenewTick = -100;
+  int _lastGroupAckTick = -100;
+  int _lastTargetReportTick = -100;
+  String? _controlledSessionId;
+  int _localBarrier = 0;
+  final Set<String> _completedCommands = {};
+
+  // ---------- 续播 ----------
+  String? _standbyTransferId;
+  String? _standbySessionId;
+  final Map<String, _PendingHandoffPrepare> _pendingHandoffs = {};
+  bool _handoffApplying = false;
+
+  // ---------- 齐播 ----------
+  int _groupLastAcceptedVersion = 0;
+  int _groupAppliedVersion = 0;
+  String? _groupLoadedItemId;
+  String? _groupLoadedPlanSig;
+  int _groupApplyToken = 0;
+  Timer? _groupStartTimer;
+  bool _groupCorrectionInFlight = false;
+  int _lastGroupCorrectionMs = 0;
+  double _groupDriftMs = 0;
+  String _groupHealth = 'unknown';
+  String? _groupActiveSessionId;
+
+  // ---------- 展示用 ----------
+  final ValueNotifier<Duration> remotePosition =
+      ValueNotifier<Duration>(Duration.zero);
+
+  // ======================================================================
+  // 生命周期与连接
+  // ======================================================================
+
+  void start() {
+    if (_started || _disposed) return;
+    _started = true;
+    WidgetsBinding.instance.addObserver(this);
+    _tickTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      _onTick();
+    });
+    _kickConnection();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _started && !_connected) {
+      _kickConnection();
+    }
+  }
+
+  void _onServerSettingsChanged() {
+    final url = serverSettings.baseUrl;
+    if (url == _lastBaseUrl) return;
+    _lastBaseUrl = url;
+    _restartConnection();
+  }
+
+  void _restartConnection() {
+    _sseGen++;
+    _sseSub?.cancel();
+    _sseSub = null;
+    _sseConnecting = false;
+    _connected = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    _cancelLossTimers();
+    _failCount = 0;
+    _serverCapable = false;
+    _paired = false;
+    notifyListeners();
+    if (_started && !_disposed) _kickConnection();
+  }
+
+  void _kickConnection() {
+    if (!_started || _disposed) return;
+    final gen = _sseGen;
+    if (_connected || _sseConnecting) return;
+    _sseConnecting = true;
+    unawaited(_openControlStream(gen));
+  }
+
+  Future<void> _openControlStream(int gen) async {
+    try {
+      final self = await api.getClientId();
+      final token = await api.getAccessToken();
+      final base = api.dio.options.baseUrl;
+      final paired = base.isNotEmpty &&
+          self != null &&
+          self.isNotEmpty &&
+          token != null &&
+          token.isNotEmpty;
+      final pairedChanged = _paired != paired;
+      final selfChanged = _selfId != self;
+      _paired = paired;
+      _selfId = self;
+      if (pairedChanged || selfChanged) notifyListeners();
+      if (gen != _sseGen) return;
+      if (!paired) {
+        _sseConnecting = false;
+        _scheduleReconnect(gen, const Duration(seconds: 3));
+        return;
+      }
+      if (!await _refreshCapability()) {
+        _sseConnecting = false;
+        _scheduleReconnect(gen, const Duration(seconds: 12));
+        return;
+      }
+      if (gen != _sseGen) return;
+      final allow = direct.settings.allowRemoteControl;
+      final caps = _capabilitiesCsv;
+      final platform = Uri.encodeQueryComponent(PlatformInfo.platform);
+      final path = '/api/v1/control/stream'
+          '?allow_remote=$allow&capabilities=$caps&platform=$platform';
+      final resp = await api.openEventStream(path);
+      if (gen != _sseGen) {
+        // 连接已过期：直接丢弃响应流，不发事件（也不能改动新一代连接的状态）。
+        unawaited(resp.data?.stream.drain<void>().catchError((_) {}));
+        return;
+      }
+      final body = resp.data;
+      if (body == null) throw StateError('empty control stream');
+      _sseConnecting = false;
+      _resetIdle(gen);
+      _sseSub = parseSse(body.stream).listen(
+        (ev) {
+          if (gen != _sseGen) return;
+          _onSseEvent(ev, gen);
+        },
+        onError: (Object e, StackTrace st) => _onSseDown(gen, e.toString()),
+        onDone: () => _onSseDown(gen, 'done'),
+        cancelOnError: true,
+      );
+    } catch (e) {
+      if (gen != _sseGen) return;
+      _sseConnecting = false;
+      _scheduleReconnect(gen, null);
+    }
+  }
+
+  Future<bool> _refreshCapability() async {
+    if (api.dio.options.baseUrl.isEmpty) {
+      _serverCapable = false;
+      return false;
+    }
+    try {
+      final meta = await api.fetchServerMeta();
+      if (meta == null) {
+        if (_serverCapable) {
+          _serverCapable = false;
+          notifyListeners();
+        }
+        return false;
+      }
+      final pc = meta['playbackControl'];
+      final capable = pc is Map
+          ? pc['remoteControl'] == true
+          : meta['remoteControl'] == true;
+      if (_serverCapable != capable) {
+        _serverCapable = capable;
+        notifyListeners();
+      }
+      return capable;
+    } catch (_) {
+      // 网络抖动：若此前已确认服务端能力则继续尝试建流；否则等待重试。
+      return _serverCapable;
+    }
+  }
+
+  String get _capabilitiesCsv => 'remoteControl,handoff,groupPlayback';
+
+  void _scheduleReconnect(int gen, Duration? delay) {
+    if (gen != _sseGen || !_started || _disposed) return;
+    _reconnectTimer?.cancel();
+    final wait = delay ??
+        Duration(
+            milliseconds: math.min(10000, 800 * (1 << math.min(_failCount, 4))));
+    _failCount++;
+    _reconnectTimer = Timer(wait, () {
+      _reconnectTimer = null;
+      _kickConnection();
+    });
+  }
+
+  void _resetIdle(int gen) {
+    _idleTimer?.cancel();
+    _idleTimer = Timer(const Duration(seconds: 45), () {
+      if (gen != _sseGen) return;
+      _onSseDown(gen, 'idle_timeout');
+    });
+  }
+
+  void _onSseDown(int gen, String reason) {
+    if (gen != _sseGen) return;
+    _sseSub?.cancel();
+    _sseSub = null;
+    _sseConnecting = false;
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    if (_connected) {
+      _connected = false;
+      notifyListeners();
+    }
+    _startLossTimers();
+    _scheduleReconnect(gen, null);
+  }
+
+  void _cancelLossTimers() {
+    _lossTimer?.cancel();
+    _lossTimer = null;
+    _controllerLostTimer?.cancel();
+    _controllerLostTimer = null;
+  }
+
+  void _startLossTimers() {
+    _lossTimer?.cancel();
+    _lossTimer = Timer(const Duration(seconds: 6), () {
+      _lossTimer = null;
+      if (_connected) return;
+      final m = mode;
+      if (m == PlaybackControlMode.group) {
+        _handleGroupConnectionLost();
+      } else if (m == PlaybackControlMode.remoteTarget) {
+        _exitTargetModeLocally(notifyServer: false, toast: '控制连接已断开，已恢复本机控制');
+      } else if (m == PlaybackControlMode.remoteController) {
+        notifyListeners(); // 面板内显示「正在重连…」并禁用控件
+      }
+    });
+    if (mode == PlaybackControlMode.remoteController) {
+      _controllerLostTimer?.cancel();
+      _controllerLostTimer = Timer(const Duration(seconds: 36), () {
+        _controllerLostTimer = null;
+        if (_connected) return;
+        if (mode == PlaybackControlMode.remoteController) {
+          _clearSessionLocally();
+          AppToast.show('遥控连接已超时，已回到本机播放', isError: false);
+        }
+      });
+    }
+  }
+
+  void _exitTargetModeLocally(
+      {required bool notifyServer, String? toast}) {
+    final sid = _controlledSessionId ?? _session?.sessionId;
+    final before = mode;
+    _session = null;
+    _groupSetup = null;
+    _setupChromeMode = null;
+    _controlledSessionId = null;
+    _standbySessionId = null;
+    _standbyTransferId = null;
+    _onModeChanged(before);
+    notifyListeners();
+    if (notifyServer && sid != null) {
+      unawaited(_apiPost('/sessions/$sid/local-takeover', {
+        'reason': 'local_user',
+      }).catchError((_) => <String, dynamic>{}));
+    }
+    if (toast != null) AppToast.show(toast, isError: false);
+  }
+
+  void _handleGroupConnectionLost() {
+    if (mode != PlaybackControlMode.group) return;
+    final before = mode;
+    _groupApplyToken++;
+    _groupStartTimer?.cancel();
+    _groupStartTimer = null;
+    _groupActiveSessionId = null;
+    _session = null;
+    _groupSetup = null;
+    _setupChromeMode = null;
+    _onModeChanged(before);
+    notifyListeners();
+    unawaited(_pauseLocalSilently());
+    AppToast.show('与齐播服务端的连接已断开', isError: true);
+  }
+
+  void _onSseEvent(SseEvent ev, int gen) {
+    if (gen != _sseGen) return;
+    _resetIdle(gen);
+    if (ev.event == 'comment') return;
+    _eventChain = _eventChain
+        .then((_) => _handleSseEvent(ev, gen))
+        .catchError((Object e, StackTrace st) {
+      debugPrint('[control] event ${ev.event} failed: $e');
+    });
+  }
+
+  Future<void> _handleSseEvent(SseEvent ev, int gen) async {
+    if (gen != _sseGen || _disposed) return;
+    Map<String, dynamic> data;
+    try {
+      final decoded = jsonDecode(ev.data);
+      if (decoded is! Map) return;
+      data = decoded.map((k, v) => MapEntry(k.toString(), v));
+    } catch (_) {
+      return;
+    }
+    _syncClock(_intOrNull(data['serverTime']));
+    switch (ev.event) {
+      case 'ready':
+        _connected = true;
+        _failCount = 0;
+        _cancelLossTimers();
+        _syncClock(_intOrNull(data['serverTime']));
+        notifyListeners();
+        unawaited(_afterReady());
+      case 'heartbeat':
+        break;
+      case 'device.presence':
+        _applyPresence(data);
+      case 'session.snapshot':
+        _applySnapshot(ControlSession.fromJson(data));
+      case 'session.state':
+        _handleSessionState(data);
+      case 'session.attach':
+        _handleAttach(data);
+      case 'controller.changed':
+        _handleControllerChanged(data);
+      case 'session.ended':
+        _handleSessionEnded(data);
+      case 'control.released':
+        _handleControlReleased(data);
+      case 'command':
+        await _handleRemoteCommand(data);
+      case 'command.result':
+        _handleCommandResult(data);
+      case 'handoff.prepare':
+        await _handleHandoffPrepare(data);
+      case 'handoff.pause':
+        await _handleHandoffPause(data);
+      case 'handoff.commit':
+        await _handleHandoffCommit(data);
+      case 'handoff.rollback':
+        await _handleHandoffRollback(data);
+      case 'handoff.cancel':
+        _handleHandoffCancel(data);
+      case 'handoff.finalize':
+        _handleHandoffFinalize(data);
+      case 'group.prepare':
+        await _handleGroupPrepare(data);
+      case 'group.timeline':
+        _handleGroupTimelineEvent(data);
+      case 'group.left':
+        _handleGroupLeft(data);
+      case 'group.ended':
+        _handleGroupEnded(data);
+      case 'member.sync':
+        _handleMemberSync(data);
+      default:
+        break;
+    }
+  }
+
+  Future<void> _afterReady() async {
+    unawaited(refreshDevices());
+    final s = _session;
+    if (s != null) {
+      try {
+        final fresh = await _apiGet('/sessions/${s.sessionId}');
+        if (!_disposed) _applySnapshot(ControlSession.fromJson(fresh));
+      } on ControlFailure catch (e) {
+        if (e.code == '404' ||
+            e.code == '40404' ||
+            e.code == '40405' ||
+            e.code == '40413') {
+          // 服务端重启或会话已过期：按断开语义回到本机，不自动重建。
+          if (_session?.sessionId == s.sessionId) {
+            _handleSessionLostOnServer(s);
+          }
+        }
+      } catch (_) {}
+    }
+    final setup = _groupSetup;
+    if (setup != null && setup.controllerDeviceId == _selfId) {
+      // 准备中的齐播在重连后以服务端快照为准（快照随 ready 之后补发）。
+    }
+    if (_connected) {
+      unawaited(_reportPresencePlayback(force: true));
+      if (_controlledSessionId != null) {
+        unawaited(_reportTargetState(force: true));
+      }
+    }
+  }
+
+  void _handleSessionLostOnServer(ControlSession s) {
+    final before = mode;
+    _cancelGroupRuntime(s.sessionId);
+    _session = null;
+    _groupSetup = null;
+    _setupChromeMode = null;
+    _controlledSessionId = null;
+    _standbySessionId = null;
+    _standbyTransferId = null;
+    _clearPendingHandoffsFor(s.sessionId);
+    _onModeChanged(before);
+    notifyListeners();
+    if (before == PlaybackControlMode.group) {
+      unawaited(_pauseLocalSilently());
+      AppToast.show('齐播会话已结束', isError: false);
+    } else if (before == PlaybackControlMode.remoteController) {
+      AppToast.show('遥控会话已结束，已回到本机播放', isError: false);
+    } else if (before == PlaybackControlMode.remoteTarget) {
+      AppToast.show('控制连接已结束，已恢复本机控制', isError: false);
+    }
+  }
+
+  // ======================================================================
+  // 状态读取与展示
+  // ======================================================================
+
+  bool get supported => _serverCapable;
+
+  bool get paired => _paired;
+
+  bool get connected => _connected;
+
+  bool get showCapsule => _serverCapable && _paired;
+
+  bool get allowRemote => direct.settings.allowRemoteControl;
+
+  List<ControlDevice> get devices => _devices;
+
+  String? get selfId => _selfId;
+
+  List<ControlDevice> get otherDevices =>
+      _devices.where((d) => d.clientId != _selfId).toList();
+
+  ControlDevice? deviceById(String? id) {
+    if (id == null) return null;
+    for (final d in _devices) {
+      if (d.clientId == id) return d;
+    }
+    return null;
+  }
+
+  /// 除本机外是否存在在线、允许遥控且支持播控的设备（内容菜单入口显示条件）。
+  bool get hasControllableDevice => otherDevices.any(
+      (d) => d.online && d.allowRemote && d.supports('remoteControl'));
+
+  bool isSongPortable(Song s) => _resolver.isPortable(s);
+
+  String nameOf(String? id) {
+    if (id == null) return '未知设备';
+    if (id == _selfId) return '本机';
+    return deviceById(id)?.name ?? _session?.controllerName ?? id;
+  }
+
+  PlaybackControlMode get mode {
+    final s = _session;
+    if (s == null) return PlaybackControlMode.local;
+    if (s.isGroup) {
+      if (s.state != 'preparing' && s.outputOf(_selfId ?? '') != null) {
+        return PlaybackControlMode.group;
+      }
+      if (s.state != 'preparing' && s.controllerDeviceId == _selfId) {
+        return PlaybackControlMode.group;
+      }
+      return PlaybackControlMode.local;
+    }
+    if (s.controllerDeviceId == _selfId) return PlaybackControlMode.remoteController;
+    if (s.kind == 'remote' &&
+        !s.isGroup &&
+        _controlledSessionId == s.sessionId &&
+        s.controllerDeviceId != _selfId) {
+      return PlaybackControlMode.remoteTarget;
+    }
+    final out = s.outputOf(_selfId ?? '');
+    if (out != null) {
+      if (s.kind == 'remote' || s.kind == 'handoff') {
+        if (out.isActive || out.isStandby) return PlaybackControlMode.remoteTarget;
+      }
+    }
+    return PlaybackControlMode.local;
+  }
+
+  bool get isLocal => mode == PlaybackControlMode.local;
+  bool get isRemoteController => mode == PlaybackControlMode.remoteController;
+  bool get isRemoteTarget => mode == PlaybackControlMode.remoteTarget;
+  bool get isGroup => mode == PlaybackControlMode.group;
+
+  PlaybackControlMode get _chromeMode =>
+      _groupSetup != null && _setupChromeMode != null
+          ? _setupChromeMode!
+          : mode;
+
+  /// 非本机状态：用于标题栏胶囊与边界光晕。
+  bool get showNonLocalChrome => _chromeMode != PlaybackControlMode.local;
+
+  String get stateLabel => switch (_chromeMode) {
+        PlaybackControlMode.remoteController => '遥控中',
+        PlaybackControlMode.remoteTarget => '被控中',
+        PlaybackControlMode.group => '齐播中',
+        _ => '本机播放',
+      };
+
+  /// 控制端视图（遥控或齐播成员/控制端）：播放页展示会话内容而不是本地播放器。
+  bool get isControllerView => isRemoteController || isGroup;
+
+  bool get isGroupController => isGroup && _session?.controllerDeviceId == _selfId;
+  bool get isGroupPreparingView => _groupSetup != null;
+
+  bool get isStandby => _standbySessionId != null;
+
+  bool get reconnecting => !_connected && combinedCapable;
+
+  bool get combinedCapable => _serverCapable && _paired;
+
+  bool get _suppressSystemMedia =>
+      _chromeMode == PlaybackControlMode.remoteController ||
+      _chromeMode == PlaybackControlMode.group;
+
+  ControlTransfer? get transfer => _session?.transfer;
+
+  bool get isBusySwitching =>
+      _session?.transfer?.isActive == true ||
+      _session?.state == 'starting' ||
+      _groupSetup != null;
+
+  String? get activeTargetId {
+    final s = _session;
+    if (s == null) return null;
+    if (s.isGroup) return null;
+    for (final o in s.outputs) {
+      if (o.isActive) return o.deviceId;
+    }
+    return null;
+  }
+
+  String get activeTargetName {
+    final id = activeTargetId;
+    if (id == null) return '';
+    return deviceById(id)?.name ?? nameOf(id);
+  }
+
+  String get controllerName => _session?.controllerName ?? nameOf(_session?.controllerDeviceId);
+
+  // ---------- 展示值（本地/被控用 PlayerProvider，遥控/齐播用会话） ----------
+
+  Song? get displaySong {
+    if (!isControllerView) {
+      final setup = _groupSetup;
+      if (setup != null) {
+        final items = setup.queuePlan.items;
+        if (items.isEmpty) return player.current;
+        final i = setup.timeline.itemIndex.clamp(0, items.length - 1);
+        return _resolvePlanSong(items[i]);
+      }
+      return player.current;
+    }
+    final s = _session;
+    if (s == null) return player.current;
+    if (s.isGroup) {
+      final items = s.queuePlan.items;
+      if (items.isEmpty) return null;
+      final i = s.timeline.itemIndex.clamp(0, items.length - 1);
+      return _resolvePlanSong(items[i]);
+    }
+    final raw = s.playback['song'];
+    if (raw is Map) {
+      final m = raw.map((k, v) => MapEntry(k.toString(), v));
+      return _resolveControlSong(m);
+    }
+    final items = s.queuePlan.items;
+    if (items.isEmpty) return null;
+    final idx = _soloDisplayIndex.clamp(0, items.length - 1);
+    return _resolvePlanSong(items[idx]);
+  }
+
+  Song _resolveControlSong(Map<String, dynamic> raw) {
+    final sk = (raw['sourceKey'] ?? '').toString();
+    final sr = (raw['sourceRef'] ?? '').toString();
+    final local = direct.index.songByRef(sk, sr);
+    return songFromControlMap(raw, local: local);
+  }
+
+  Song _resolvePlanSong(QueuePlanItem item) {
+    final sk = (item.songMap['sourceKey'] ?? '').toString();
+    final sr = (item.songMap['sourceRef'] ?? '').toString();
+    return item.song(local: direct.index.songByRef(sk, sr));
+  }
+
+  List<Song> get displayQueue {
+    if (!isControllerView) return player.queue;
+    final s = _session;
+    if (s == null) return const [];
+    if (!s.queuePlan.readable || s.queuePlan.items.isEmpty) return const [];
+    return [for (final item in s.queuePlan.items) _resolvePlanSong(item)];
+  }
+
+  bool get displayQueueReadable {
+    if (!isControllerView) return true;
+    final s = _session;
+    if (s == null) return false;
+    return s.queuePlan.readable && s.queuePlan.items.isNotEmpty;
+  }
+
+  int get _soloDisplayIndex {
+    final s = _session;
+    if (s == null) return 0;
+    final items = s.queuePlan.items;
+    if (items.isEmpty) return 0;
+    final itemId = (s.playback['itemId'] ?? s.timeline.itemId ?? '').toString();
+    if (itemId.isNotEmpty) {
+      final i = items.indexWhere((x) => x.id == itemId);
+      if (i >= 0) return i;
+    }
+    final idx = _intOrNull(s.playback['currentIndex']);
+    if (idx != null) return idx.clamp(0, items.length - 1);
+    return s.timeline.itemIndex.clamp(0, items.length - 1);
+  }
+
+  int get displayIndex {
+    if (!isControllerView) {
+      final setup = _groupSetup;
+      if (setup != null && setup.queuePlan.items.isNotEmpty) {
+        return setup.timeline.itemIndex
+            .clamp(0, setup.queuePlan.items.length - 1);
+      }
+      return player.currentIndex;
+    }
+    final s = _session;
+    if (s == null) return 0;
+    if (s.isGroup) {
+      final n = s.queuePlan.items.length;
+      return n == 0 ? 0 : s.timeline.itemIndex.clamp(0, n - 1);
+    }
+    return _soloDisplayIndex;
+  }
+
+  bool get displayPlaying {
+    if (!isControllerView) return player.playing;
+    final s = _session;
+    if (s == null) return player.playing;
+    if (s.isGroup) return s.timeline.playing;
+    return s.playback['playing'] == true;
+  }
+
+  int get _displayDurationMs {
+    if (!isControllerView) {
+      return player.duration?.inMilliseconds ?? (player.current?.duration ?? 0) * 1000;
+    }
+    final s = _session;
+    if (s == null) return 0;
+    if (s.isGroup) {
+      final items = s.queuePlan.items;
+      if (items.isEmpty) return 0;
+      return items[s.timeline.itemIndex.clamp(0, items.length - 1)].durationMs;
+    }
+    final d = _intOrNull(s.playback['durationMs']);
+    if (d != null && d > 0) return d;
+    final song = displaySong;
+    return (song?.duration ?? 0) * 1000;
+  }
+
+  Duration get displayPosition {
+    if (!isControllerView) {
+      final setup = _groupSetup;
+      if (setup != null) {
+        return Duration(milliseconds: setup.timeline.positionMs);
+      }
+      return player.position;
+    }
+    final s = _session;
+    if (s == null) return Duration.zero;
+    final dur = _displayDurationMs;
+    final ms = s.isGroup
+        ? s.timeline.positionAt(serverNowMs, durationMs: dur)
+        : (s.timeline.playing
+            ? s.timeline.positionAt(serverNowMs, durationMs: dur)
+            : (_intOrNull(s.playback['positionMs']) ??
+                s.timeline.positionAt(serverNowMs, durationMs: dur)));
+    return Duration(milliseconds: ms);
+  }
+
+  Duration? get displayDuration {
+    final ms = _displayDurationMs;
+    return ms > 0 ? Duration(milliseconds: ms) : null;
+  }
+
+  String get displayPlayModeName {
+    if (!isControllerView) return player.mode.name;
+    return _session?.queuePlan.playMode ?? 'sequence';
+  }
+
+  bool get displayBuffering =>
+      isControllerView && _session?.playback['buffering'] == true;
+
+  /// 播放模式动作统一入口：本地/被控直接改本机；遥控/齐播走会话命令。
+  Future<void> requestPlayMode(String modeName) async {
+    final m = mode;
+    if (m == PlaybackControlMode.local) {
+      player.setMode(playModeFromName(modeName));
+      return;
+    }
+    if (m == PlaybackControlMode.remoteTarget) {
+      await _targetLocalTakeoverForAction();
+      player.setMode(playModeFromName(modeName));
+      return;
+    }
+    if (!_connected) {
+      AppToast.show('控制连接已断开，正在重连…', isError: true);
+      return;
+    }
+    await _sendTargetCommand(PlaybackAction.setPlayMode(modeName));
+  }
+
+  /// 控制端队列条目点播：向当前会话提交 PLAY_ITEM。
+  Future<void> playQueueIndex(int index) async {
+    if (!isControllerView) {
+      await player.playAt(index);
+      return;
+    }
+    if (!_connected) {
+      AppToast.show('控制连接已断开，正在重连…', isError: true);
+      return;
+    }
+    await _sendTargetCommand(PlaybackAction.playItem(index));
+  }
+
+  bool get displayQueueUnreadable => isControllerView && !displayQueueReadable;
+
+  /// 供进度条/面板一行状态使用。
+  String? get transientStatusLine {
+    if (reconnecting) return '正在重连…';
+    final s = _session;
+    if (s == null) return null;
+    if (s.transfer != null) {
+      return switch (s.transfer!.phase) {
+        'preparing' => '正在准备…',
+        'pausing_source' || 'committing' => '正在接续…',
+        'rolling_back' => '正在回滚…',
+        'uncertain' => '接续未完成',
+        _ => null,
+      };
+    }
+    if (s.state == 'starting') return '正在切换…';
+    if (displayBuffering) return '正在缓冲…';
+    return null;
+  }
+
+  // ======================================================================
+  // 设备在线与授权
+  // ======================================================================
+
+  void _applyPresence(Map<String, dynamic> data) {
+    final raw = data['devices'];
+    if (raw is! List) return;
+    final list = <ControlDevice>[];
+    for (final e in raw) {
+      if (e is Map) {
+        list.add(ControlDevice.fromJson(
+            e.map((k, v) => MapEntry(k.toString(), v))));
+      }
+    }
+    _devices = list;
+    // 同步当前控制者/目标显示名。
+    final s = _session;
+    if (s != null && s.controllerDeviceId != null) {
+      final c = deviceById(s.controllerDeviceId);
+      if (c != null && c.name != s.controllerName) {
+        _session = s.copyWith(controllerName: c.name);
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshDevices() {
+    _refreshDevicesChain = _refreshDevicesChain.then((_) async {
+      if (!_paired) return;
+      try {
+        final data = await _apiGet('/devices');
+        _applyPresence(data);
+      } catch (_) {}
+    }).catchError((_) {});
+    return _refreshDevicesChain;
+  }
+
+  Future<void> setAllowRemote(bool value) async {
+    direct.settings.allowRemoteControl = value;
+    notifyListeners();
+    if (_paired) {
+      try {
+        await _apiPut('/device', {
+          'allowRemote': value,
+          'capabilities': _splitCaps,
+          'playback': _localSummary(),
+        });
+        await refreshDevices();
+      } catch (e) {
+        AppToast.show('同步授权状态失败：${_messageOf(e)}', isError: true);
+      }
+    }
+  }
+
+  List<String> get _splitCaps => const ['remoteControl', 'handoff', 'groupPlayback'];
+
+  Map<String, dynamic> _localSummary() {
+    final s = player.current;
+    return {
+      'playing': player.playing,
+      'positionMs': player.position.inMilliseconds,
+      'durationMs': player.duration?.inMilliseconds ?? (s?.duration ?? 0) * 1000,
+      if (s != null) 'song': songToPlanMap(s),
+      'updatedAt': DateTime.now().millisecondsSinceEpoch,
+    };
+  }
+
+  Map<String, dynamic> _localPlaybackPayload({bool includeQueue = true}) {
+    final s = player.current;
+    final queue = player.queue;
+    final plan = buildLocalQueuePlan(
+      songs: queue,
+      currentIndex: player.currentIndex,
+      playMode: player.mode.name,
+      isPortable: _resolver.isPortable,
+    );
+    return {
+      'stateVersion': ++_localStateVersion,
+      'playing': player.playing,
+      'positionMs': player.position.inMilliseconds,
+      'durationMs': player.duration?.inMilliseconds ?? (s?.duration ?? 0) * 1000,
+      if (s != null) 'song': songToPlanMap(s),
+      'queueReadable': true,
+      if (includeQueue) 'queuePlan': plan.toJson(),
+      'playMode': player.mode.name,
+      'currentIndex': player.currentIndex,
+      'itemId': s == null ? '' : planItemIdOfSong(s),
+      'buffering': player.reconnecting,
+    };
+  }
+
+  // ======================================================================
+  // 本机 Player 事件与周期任务
+  // ======================================================================
+
+  void _onPlayerChanged() {
+    if (!_started || _disposed) return;
+    _reportDebounce?.cancel();
+    _reportDebounce = Timer(const Duration(milliseconds: 180), () {
+      _reportDebounce = null;
+      if (_disposed) return;
+      unawaited(_reportPresencePlayback(force: false));
+      if (_controlledSessionId != null &&
+          _session?.sessionId == _controlledSessionId) {
+        unawaited(_reportTargetState(force: false));
+      }
+    });
+  }
+
+  void _onTick() {
+    if (_disposed) return;
+    _tickCount++;
+    final controllerView = isControllerView;
+    if (controllerView) {
+      final pos = displayPosition;
+      if (remotePosition.value != pos) remotePosition.value = pos;
+    }
+
+    // 1) 目标端状态心跳（播放中 1s 一次，暂停时靠事件防抖）。
+    if (_controlledSessionId != null &&
+        _connected &&
+        _tickCount - _lastTargetReportTick >= 4) {
+      _lastTargetReportTick = _tickCount;
+      if (player.playing) unawaited(_reportTargetState(force: false));
+    }
+
+    // 2) 在线摘要上报：让其他设备的面板/设备页看到本机播放与空闲状态。
+    if (_connected && _tickCount - _lastPresenceReportTick >= 16) {
+      _lastPresenceReportTick = _tickCount;
+      unawaited(_reportPresencePlayback(force: true));
+    }
+
+    // 3) 租约续期（控制端）。
+    if (_connected &&
+        (isRemoteController || (isGroup && isGroupController)) &&
+        _tickCount - _lastLeaseRenewTick >= 40) {
+      _lastLeaseRenewTick = _tickCount;
+      unawaited(_renewLease());
+    }
+
+    // 4) 齐播漂移检测与同步确认。
+    final s = _session;
+    if (isGroup && s != null && s.isGroupActive && _connected) {
+      if (_tickCount % 4 == 0) unawaited(_checkGroupDrift(s));
+      if (_tickCount - _lastGroupAckTick >= 8) {
+        _lastGroupAckTick = _tickCount;
+        unawaited(_sendTimelineAck(s));
+      }
+    }
+  }
+
+  Future<void> _reportPresencePlayback({required bool force}) async {
+    if (!_paired || !_connected) return;
+    try {
+      await _apiPut('/device', {
+        'allowRemote': direct.settings.allowRemoteControl,
+        'playback': _localSummary(),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _reportTargetState({required bool force}) async {
+    final sid = _controlledSessionId;
+    if (sid == null || _session?.sessionId != sid) return;
+    try {
+      final payload = _localPlaybackPayload();
+      final resp = await _apiPost('/sessions/$sid/state', payload);
+      final accepted = resp['accepted'] != false;
+      if (!accepted) {
+        // 服务端只接受单调 stateVersion：以下一次 payload 继续递增即可。
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _renewLease() async {
+    final s = _session;
+    if (s == null || !_connected) return;
+    if (!(s.controllerDeviceId == _selfId)) return;
+    try {
+      await _apiPost('/sessions/${s.sessionId}/lease', {
+        'action': 'renew',
+        'leaseEpoch': s.leaseEpoch,
+      });
+    } catch (_) {}
+  }
+
+  // ======================================================================
+  // SSE 事件处理：播控
+  // ======================================================================
+
+  bool _involvesSelf(ControlSession s) {
+    if (_selfId == null) return false;
+    if (s.controllerDeviceId == _selfId) return true;
+    return s.outputOf(_selfId!) != null;
+  }
+
+  void _applySnapshot(ControlSession s) {
+    if (s.isGroup) {
+      if (s.state == 'preparing') {
+        if (_groupSetup?.sessionId == s.sessionId ||
+            s.controllerDeviceId == _selfId) {
+          _groupSetup = s;
+          notifyListeners();
+        }
+        return;
+      }
+      if (_session?.sessionId == s.sessionId ||
+          s.outputOf(_selfId ?? '') != null ||
+          s.controllerDeviceId == _selfId) {
+        final before = mode;
+        final existing = _session?.sessionId == s.sessionId ? _session : null;
+        if (_groupSetup?.sessionId == s.sessionId) {
+          _groupSetup = null;
+          _setupChromeMode = null;
+        }
+        // 保留已接收的更新版本时间线，避免旧快照回退时间线。
+        final useIncomingTimeline = existing == null ||
+            s.timeline.version >= (existing.timeline.version);
+        _session = existing == null
+            ? s
+            : s.copyWith(
+                timeline: useIncomingTimeline ? s.timeline : existing.timeline,
+                queuePlan: s.queuePlan.items.isEmpty ? existing.queuePlan : s.queuePlan,
+              );
+        _groupActiveSessionId = s.sessionId;
+        if (existing == null) {
+          _groupLastAcceptedVersion = 0;
+          _groupAppliedVersion = 0;
+          _groupLoadedItemId = null;
+          _groupLoadedPlanSig = null;
+        }
+        _onModeChanged(before);
+        notifyListeners();
+        if (_groupLastAcceptedVersion < _session!.timeline.version) {
+          _acceptGroupTimeline(s.sessionId, _session!.timeline, _session!.queuePlan);
+        }
+      }
+      return;
+    }
+    if (!_involvesSelf(s)) return;
+    final before = mode;
+    final wasControlled = _controlledSessionId;
+    _session = s;
+    if (s.controllerDeviceId == _selfId) {
+      _controlledSessionId = null;
+    } else if (s.outputOf(_selfId ?? '') != null && s.kind == 'remote') {
+      _controlledSessionId = s.sessionId;
+    } else if (s.kind == 'handoff') {
+      // 目标端在 prepare/commit 阶段仍算本机，等 attach 或 committed 后切换。
+      final out = s.outputOf(_selfId ?? '');
+      if (out != null && out.deviceId != _selfId) {
+        _controlledSessionId = null;
+      }
+    }
+    if (wasControlled != _controlledSessionId && _controlledSessionId == null) {
+      // 从被控目标切走（例如接续到其他设备后，源端不再被控）。
+    }
+    _onModeChanged(before);
+    if (mode == PlaybackControlMode.remoteTarget &&
+        _controlledSessionId == s.sessionId) {
+      unawaited(_reportTargetState(force: true));
+    }
+    notifyListeners();
+  }
+
+  void _handleSessionState(Map<String, dynamic> data) {
+    final sid = (data['sessionId'] ?? '').toString();
+    final s = _session;
+    if (s == null || s.sessionId != sid) return;
+    final playback = data['playback'] is Map
+        ? Map<String, dynamic>.from(data['playback'] as Map)
+        : s.playback;
+    final timeline = data['timeline'] is Map
+        ? ControlTimeline.fromJson(
+            Map<String, dynamic>.from(data['timeline'] as Map))
+        : s.timeline;
+    var plan = s.queuePlan;
+    if (data['queuePlan'] is Map && data['queuePlanUpdated'] == true) {
+      plan = QueuePlan.fromJson(Map<String, dynamic>.from(data['queuePlan'] as Map));
+    } else if (data['queuePlan'] is Map && data['queuePlanUpdated'] != false) {
+      final incoming =
+          QueuePlan.fromJson(Map<String, dynamic>.from(data['queuePlan'] as Map));
+      if (incoming.readable == false || incoming.items.isNotEmpty) plan = incoming;
+    }
+    _session = s.copyWith(
+      state: data['state'] is String ? data['state'] as String : s.state,
+      playback: playback,
+      timeline: timeline,
+      queuePlan: plan,
+      revision: _intOrNull(data['revision']) ?? s.revision,
+      stateVersion: _intOrNull(data['stateVersion']) ?? s.stateVersion,
+    );
+    _syncClock(_intOrNull(data['serverTime']));
+    notifyListeners();
+  }
+
+  void _handleAttach(Map<String, dynamic> data) {
+    final sid = (data['sessionId'] ?? '').toString();
+    if (sid.isEmpty || _selfId == null) return;
+    final controller = data['controller'] is Map
+        ? Map<String, dynamic>.from(data['controller'] as Map)
+        : const <String, dynamic>{};
+    final controllerId = controller['deviceId']?.toString();
+    final before = mode;
+    final existing = _session?.sessionId == sid ? _session! : null;
+    _session = ControlSession(
+      sessionId: sid,
+      kind: 'remote',
+      state: 'active',
+      revision: existing?.revision ?? 1,
+      stateVersion: existing?.stateVersion ?? 0,
+      queuePlan: existing?.queuePlan ?? QueuePlan.empty,
+      timeline: existing?.timeline ?? const ControlTimeline(authority: 'output'),
+      playback: existing?.playback ?? const {},
+      outputs: existing?.outputs ?? const [],
+      controllerDeviceId: controllerId,
+      controllerName: controller['name']?.toString(),
+      leaseEpoch: _intOrNull(controller['leaseEpoch']) ??
+          _intOrNull(data['leaseEpoch']) ??
+          existing?.leaseEpoch ??
+          0,
+      group: existing?.group ?? const {},
+    );
+    _controlledSessionId = sid;
+    _onModeChanged(before);
+    notifyListeners();
+    unawaited(_reportTargetState(force: true));
+  }
+
+  void _handleControllerChanged(Map<String, dynamic> data) {
+    final sid = (data['sessionId'] ?? '').toString();
+    final ctrl = data['controller'] is Map
+        ? Map<String, dynamic>.from(data['controller'] as Map)
+        : const <String, dynamic>{};
+    final cid = ctrl['deviceId']?.toString();
+    final cname = ctrl['name']?.toString();
+    final epoch = _intOrNull(ctrl['leaseEpoch']) ?? _intOrNull(data['leaseEpoch']);
+    var changed = false;
+    final cur = _session;
+    if (cur?.sessionId == sid) {
+      if (cur!.kind != 'group' && cid == _selfId) {
+        // 单输出会话把租约交给目标自身：本机既是唯一输出又是控制端，
+        // 控制关系等价于本地播放，不应继续显示「遥控中/被控中」。
+        final before = mode;
+        _session = null;
+        _controlledSessionId = null;
+        _standbySessionId = null;
+        _standbyTransferId = null;
+        _clearPendingHandoffsFor(sid);
+        _onModeChanged(before);
+        changed = true;
+      } else {
+        _session = cur!.copyWith(
+          controllerDeviceId: cid,
+          controllerName: cname,
+          clearController: cid == null,
+          leaseEpoch: epoch,
+        );
+        if (cid != null && cid != _selfId && _session!.kind == 'remote') {
+          _controlledSessionId = sid;
+        }
+        changed = true;
+      }
+    }
+    if (_groupSetup?.sessionId == sid) {
+      _groupSetup = _groupSetup!.copyWith(
+        controllerDeviceId: cid,
+        controllerName: cname,
+        clearController: cid == null,
+        leaseEpoch: epoch,
+      );
+      changed = true;
+    }
+    if (changed) notifyListeners();
+  }
+
+  void _handleSessionEnded(Map<String, dynamic> data) {
+    final sid = (data['sessionId'] ?? '').toString();
+    final reason = (data['reason'] ?? '').toString();
+    final by = data['byDeviceId']?.toString();
+    if (_groupSetup?.sessionId == sid && _session?.sessionId != sid) {
+      _groupSetup = null;
+      _setupChromeMode = null;
+      notifyListeners();
+      if (reason != 'moving_to_group') {
+        AppToast.show('齐播准备已取消', isError: false);
+      }
+      return;
+    }
+    final s = _session;
+    if (s == null || s.sessionId != sid) {
+      if (_groupSetup?.sessionId == sid) {
+        _groupSetup = null;
+        _setupChromeMode = null;
+        notifyListeners();
+      }
+      return;
+    }
+    final before = mode;
+    _session = null;
+    if (_groupSetup?.sessionId == sid) {
+      _groupSetup = null;
+      _setupChromeMode = null;
+    }
+    _controlledSessionId = null;
+    if (_standbySessionId == sid) {
+      _standbySessionId = null;
+      _standbyTransferId = null;
+    }
+    _clearPendingHandoffsFor(sid);
+    _cancelGroupRuntime(sid);
+    _onModeChanged(before);
+    notifyListeners();
+    _toastSessionEnded(s, reason, by);
+  }
+
+  void _toastSessionEnded(ControlSession s, String reason, String? by) {
+    final name = by == null ? '其他设备' : nameOf(by);
+    switch (reason) {
+      case 'lease_taken_over':
+        AppToast.show('控制权已被 $name 接管', isError: false);
+      case 'local_user':
+      case 'local_takeover':
+      case 'stop_take_back':
+      case 'standby_resume':
+        if (by != _selfId) AppToast.show('$name 已在本机拿回控制', isError: false);
+      case 'remote_control_disabled':
+        AppToast.show('$name 已关闭允许遥控', isError: false);
+      case 'target_offline':
+        AppToast.show('$name 已离线，遥控已结束', isError: true);
+      case 'lease_expired':
+        AppToast.show('遥控连接已超时，已回到本机播放', isError: false);
+      case 'handoff_failed':
+        // handoff.finalize 已提示具体失败原因。
+        break;
+      case 'moving_to_group':
+        break;
+      case 'target_offline_disconnected':
+        break;
+      case 'released':
+      case 'handoff_completed':
+      default:
+        break;
+    }
+  }
+
+  void _handleControlReleased(Map<String, dynamic> data) {
+    final sid = (data['sessionId'] ?? '').toString();
+    final reason = (data['reason'] ?? '').toString();
+    final by = data['byDeviceId']?.toString();
+    final s = _session;
+    if (s == null || s.sessionId != sid) return;
+    if (s.isGroup) return;
+    final before = mode;
+    _session = null;
+    _controlledSessionId = null;
+    if (_standbySessionId == sid) {
+      _standbySessionId = null;
+      _standbyTransferId = null;
+    }
+    _clearPendingHandoffsFor(sid);
+    _onModeChanged(before);
+    notifyListeners();
+    if (by == _selfId) return;
+    if (reason == 'released' || reason == 'handoff_completed') return;
+    if (reason == 'remote_control_disabled') {
+      AppToast.show('本机已关闭允许遥控', isError: false);
+    } else if (reason == 'device_revoked') {
+      AppToast.show('控制连接已断开', isError: false);
+    } else if (reason == 'lease_expired') {
+      AppToast.show('控制连接已过期，已恢复本机控制', isError: false);
+    } else if (reason == 'moving_to_group') {
+      // 即将进入齐播准备，不提示。
+    } else if (reason == 'replaced' || reason == 'local_takeover') {
+      // 控制端主动切换，静默退出。
+    } else if (reason == 'local_user' || reason == 'stop_take_back') {
+      // 自己本机夺回后的服务端回声，不重复提示。
+    }
+  }
+
+  Future<void> _handleRemoteCommand(Map<String, dynamic> data) async {
+    final sid = (data['sessionId'] ?? '').toString();
+    final commandId = (data['commandId'] ?? '').toString();
+    final type = (data['type'] ?? '').toString();
+    final payload = data['payload'] is Map
+        ? Map<String, dynamic>.from(data['payload'] as Map)
+        : <String, dynamic>{};
+    final expiresAt = _intOrNull(data['expiresAt']) ?? 0;
+    final leaseEpoch = _intOrNull(data['leaseEpoch']) ?? 0;
+    _syncClock(_intOrNull(data['serverTime']));
+    if (commandId.isEmpty) return;
+
+    final s = _session;
+    if (s == null || s.sessionId != sid) {
+      await _reportCommandResult(sid, commandId, 'rejected', 'no_session');
+      return;
+    }
+    if (s.controllerDeviceId == _selfId) {
+      // 自己的命令不会路由回来；忽略以免自回环。
+      return;
+    }
+    if (leaseEpoch > 0 && s.leaseEpoch > 0 && leaseEpoch != s.leaseEpoch) {
+      await _reportCommandResult(sid, commandId, 'superseded', 'lease_epoch');
+      return;
+    }
+    if (expiresAt > 0 && expiresAt < serverNowMs) {
+      await _reportCommandResult(sid, commandId, 'expired', 'expired');
+      return;
+    }
+    if (_completedCommands.contains(commandId)) {
+      await _reportCommandResult(sid, commandId, 'applied', null);
+      return;
+    }
+
+    PlaybackAction? action;
+    switch (type) {
+      case 'PLAY':
+        action = PlaybackAction.play();
+      case 'PAUSE':
+        action = PlaybackAction.pause();
+      case 'STOP':
+        action = PlaybackAction.stop();
+      case 'NEXT':
+        action = PlaybackAction.next();
+      case 'PREVIOUS':
+        action = PlaybackAction.previous();
+      case 'SEEK':
+        action = PlaybackAction.seek((payload['positionMs'] as num?)?.toInt() ?? 0);
+      case 'SET_PLAY_MODE':
+        action = PlaybackAction.setPlayMode(payload['playMode']?.toString() ?? 'sequence');
+      case 'PLAY_ITEM':
+        action = PlaybackAction.playItem((payload['index'] as num?)?.toInt() ?? 0);
+      case 'START_QUEUE':
+        try {
+          final plan = QueuePlan.fromJson(
+              payload['queuePlan'] is Map
+                  ? Map<String, dynamic>.from(payload['queuePlan'] as Map)
+                  : const {});
+          final songs = _resolver.resolveAll(plan);
+          final startIndex = (payload['startIndex'] as num?)?.toInt() ?? 0;
+          action = PlaybackAction.startQueue({
+            ...payload,
+            '_songs': songs,
+            'startIndex': startIndex,
+          });
+        } catch (e) {
+          await _reportCommandResult(
+              sid, commandId, 'rejected', _failureReason(e));
+          return;
+        }
+      default:
+        await _reportCommandResult(sid, commandId, 'rejected', 'unsupported');
+        return;
+    }
+
+    final barrier = _localBarrier;
+    var superseded = false;
+    final origin = ExecutionOrigin(
+      kind: ExecutionKind.remoteCommand,
+      actorDeviceId: s.controllerDeviceId,
+      controllerDeviceId: s.controllerDeviceId,
+      sessionId: sid,
+      commandId: commandId,
+      leaseEpoch: leaseEpoch,
+      userInitiated: false,
+      receivedAtMs: serverNowMs,
+    );
+    try {
+      await _dispatcher.submit(action, origin, () async {
+        if (_localBarrier != barrier ||
+            _session?.sessionId != sid ||
+            _session?.controllerDeviceId == _selfId ||
+            _session?.controllerDeviceId == null) {
+          superseded = true;
+          return;
+        }
+        await _executor.execute(action!, origin);
+      });
+      // 任务可能被 invalidatePendingRemote 直接丢弃（回调未执行），
+      // 因此返回后仍要检查屏障/会话，不能把已失效命令回报成 applied。
+      if (superseded ||
+          _localBarrier != barrier ||
+          _session?.sessionId != sid ||
+          _session?.controllerDeviceId == _selfId ||
+          _session?.controllerDeviceId == null) {
+        await _reportCommandResult(sid, commandId, 'superseded', 'local_takeover');
+        return;
+      }
+      _completedCommands.add(commandId);
+      if (_completedCommands.length > 256) _completedCommands.clear();
+      await _reportCommandResult(sid, commandId, 'applied', null);
+      await _reportTargetState(force: true);
+    } catch (e) {
+      await _reportCommandResult(sid, commandId, 'rejected', _failureReason(e));
+    }
+  }
+
+  Future<void> _reportCommandResult(
+      String sid, String commandId, String status, String? reason) async {
+    try {
+      await _apiPost('/sessions/$sid/commands/$commandId/result', {
+        'status': status,
+        if (reason != null) 'reason': reason,
+        'stateVersion': ++_localStateVersion,
+      });
+    } catch (_) {}
+  }
+
+  void _handleCommandResult(Map<String, dynamic> data) {
+    final status = (data['status'] ?? '').toString();
+    if (status == 'pending') return;
+    final type = (data['type'] ?? '').toString();
+    if (status == 'applied' &&
+        type == 'START_QUEUE' &&
+        _session != null &&
+        !_session!.isGroup &&
+        _session!.state == 'starting') {
+      // 服务端也会补发 state=active 的 session.state；这里先落状态，避免短暂卡在「正在切换…」。
+      _session = _session!.copyWith(state: 'active');
+      notifyListeners();
+    }
+    if (status == 'rejected' || status == 'expired' || status == 'superseded') {
+      final reason = (data['reason'] ?? '').toString();
+      if (reason != 'local_takeover' && reason != 'lease_epoch') {
+        const labels = {
+          'PLAY': '播放',
+          'PAUSE': '暂停',
+          'STOP': '停止',
+          'SEEK': '定位',
+          'NEXT': '下一首',
+          'PREVIOUS': '上一首',
+          'PLAY_ITEM': '点播',
+          'SET_PLAY_MODE': '切换播放模式',
+          'START_QUEUE': '在目标设备开播',
+        };
+        final label = labels[type] ?? type;
+        AppToast.show('$label未完成${reason.isEmpty ? '' : '：$reason'}', isError: true);
+      }
+    }
+  }
+
+  // ======================================================================
+  // 续播事件与动作
+  // ======================================================================
+
+  void _clearPendingHandoffsFor(String sid) {
+    _pendingHandoffs.removeWhere((_, p) => p.sessionId == sid);
+  }
+
+  Future<void> _handleHandoffPrepare(Map<String, dynamic> data) async {
+    final tid = (data['transferId'] ?? '').toString();
+    final sid = (data['sessionId'] ?? '').toString();
+    if (tid.isEmpty) return;
+    final plan = QueuePlan.fromJson(data['queuePlan'] is Map
+        ? Map<String, dynamic>.from(data['queuePlan'] as Map)
+        : const {});
+    String? error;
+    try {
+      final songs = _resolver.resolveAll(plan);
+      _pendingHandoffs[tid] = _PendingHandoffPrepare(
+        transferId: tid,
+        sessionId: sid,
+        plan: plan,
+        songs: songs,
+        index: (_intOrNull(data['currentIndex']) ?? 0)
+            .clamp(0, math.max(0, songs.length - 1)),
+        positionMs: _intOrNull(data['positionMs']) ?? 0,
+        playing: data['playing'] != false,
+        playMode: normalizePlayModeName(data['playMode']?.toString() ?? plan.playMode),
+        expiresAt: _intOrNull(data['expiresAt']) ?? 0,
+      );
+    } catch (e) {
+      error = _failureReason(e);
+    }
+    await _reportTransferResult(
+      tid,
+      'ready',
+      error == null ? 'ok' : 'failed',
+      message: error,
+    );
+  }
+
+  Future<void> _handleHandoffPause(Map<String, dynamic> data) async {
+    final tid = (data['transferId'] ?? '').toString();
+    final sid = (data['sessionId'] ?? '').toString();
+    if (tid.isEmpty) return;
+    try {
+      // HandoffIngress：暂停并进入待机保护，只有明确回滚或本机用户操作才恢复。
+      await _executor.player.runWithoutIngress(() async {
+        if (player.playing) {
+          await _executor.player.pauseFromNotifier();
+        }
+      });
+      _standbyTransferId = tid;
+      _standbySessionId = sid;
+      final pos = player.position.inMilliseconds;
+      notifyListeners();
+      await _reportTransferResult(tid, 'source_paused', 'ok', positionMs: pos);
+    } catch (e) {
+      await _reportTransferResult(tid, 'source_paused', 'failed',
+          message: _failureReason(e));
+    }
+  }
+
+  Future<void> _handleHandoffCommit(Map<String, dynamic> data) async {
+    final tid = (data['transferId'] ?? '').toString();
+    final sid = (data['sessionId'] ?? '').toString();
+    final token = (data['commitToken'] ?? '').toString();
+    if (tid.isEmpty) return;
+    final prep = _pendingHandoffs.remove(tid);
+    if (prep == null) {
+      await _reportTransferResult(tid, 'started', 'failed',
+          message: '目标端未准备完成', commitToken: token);
+      return;
+    }
+    if (_handoffApplying) {
+      await _reportTransferResult(tid, 'started', 'failed',
+          message: '正在处理另一个接续', commitToken: token);
+      return;
+    }
+    _handoffApplying = true;
+    final wasController = _session?.controllerDeviceId == _selfId;
+    final plan = QueuePlan.fromJson(data['queuePlan'] is Map
+        ? Map<String, dynamic>.from(data['queuePlan'] as Map)
+        : prep.plan.toJson());
+    final tl = ControlTimeline.fromJson(data['timeline'] is Map
+        ? Map<String, dynamic>.from(data['timeline'] as Map)
+        : const {});
+    final songs = plan.items.isEmpty ? prep.songs : _safeResolve(plan, prep.songs);
+    final startIndex = (_intOrNull(data['currentIndex']) ?? prep.index)
+        .clamp(0, math.max(0, songs.length - 1));
+    final startPos = _intOrNull(data['positionMs']) ?? tl.positionMs;
+    final play = data['startPlaying'] != false;
+    final mode = normalizePlayModeName(
+        data['playMode']?.toString() ?? plan.playMode);
+    final origin = ExecutionOrigin(
+      kind: ExecutionKind.handoff,
+      sessionId: sid,
+      transferId: tid,
+      userInitiated: false,
+      receivedAtMs: serverNowMs,
+    );
+    try {
+      final action = PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        'startIndex': startIndex,
+        'positionMs': startPos,
+        'play': play,
+        'playMode': mode,
+        '_songs': songs,
+      });
+      await _dispatcher.submit(action, origin, () async {
+        await _executor.execute(action, origin);
+      }, localPriority: true);
+      _standbySessionId = null;
+      _standbyTransferId = null;
+      if (wasController) {
+        // 接续回控制端自己：本机成为唯一输出，远程控制关系结束。
+        const before = PlaybackControlMode.remoteController;
+        _session = null;
+        _controlledSessionId = null;
+        _groupSetup = null;
+        _setupChromeMode = null;
+        _onModeChanged(before);
+        notifyListeners();
+      }
+      await _reportTransferResult(tid, 'started', 'ok', commitToken: token);
+      unawaited(_reportPresencePlayback(force: true));
+    } catch (e) {
+      await _reportTransferResult(tid, 'started', 'failed',
+          message: _failureReason(e), commitToken: token);
+    } finally {
+      _handoffApplying = false;
+    }
+  }
+
+  List<Song> _safeResolve(QueuePlan plan, List<Song> fallback) {
+    try {
+      return _resolver.resolveAll(plan);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  Future<void> _handleHandoffRollback(Map<String, dynamic> data) async {
+    final tid = (data['transferId'] ?? '').toString();
+    final sid = (data['sessionId'] ?? '').toString();
+    final tl = ControlTimeline.fromJson(data['timeline'] is Map
+        ? Map<String, dynamic>.from(data['timeline'] as Map)
+        : const {});
+    try {
+      // 只有明确的 rollback 指令才自动恢复源端。
+      await _executor.player.runWithoutIngress(() async {
+        await player.seek(Duration(milliseconds: tl.positionMs));
+        if (tl.playing) {
+          if (!player.playing) await player.resumeFromNotifier();
+        } else {
+          if (player.playing) await player.pauseFromNotifier();
+        }
+      });
+      if (_standbySessionId == sid) {
+        _standbySessionId = null;
+        _standbyTransferId = null;
+      }
+      notifyListeners();
+      await _reportTransferResult(tid, 'rollback_done', 'ok');
+    } catch (e) {
+      await _reportTransferResult(tid, 'rollback_done', 'failed',
+          message: _failureReason(e));
+    }
+  }
+
+  void _handleHandoffCancel(Map<String, dynamic> data) {
+    final tid = (data['transferId'] ?? '').toString();
+    _pendingHandoffs.remove(tid);
+    final reason = (data['reason'] ?? '').toString();
+    if (reason.isNotEmpty && _session?.transfer?.id == tid) {
+      // 取消不等于自动恢复源端；状态由服务端快照/回滚决定。
+    }
+    notifyListeners();
+  }
+
+  void _handleHandoffFinalize(Map<String, dynamic> data) {
+    final tid = (data['transferId'] ?? '').toString();
+    final sid = (data['sessionId'] ?? '').toString();
+    final status = (data['status'] ?? '').toString();
+    final reason = data['reason']?.toString();
+    final uncertain = data['uncertain'] == true;
+    if (status == 'completed') {
+      _pendingHandoffs.remove(tid);
+      if (_standbyTransferId == tid) {
+        _standbyTransferId = null;
+        _standbySessionId = null;
+      }
+      notifyListeners();
+      return;
+    }
+    if (status == 'failed') {
+      _pendingHandoffs.remove(tid);
+      if (_standbySessionId == sid && (_standbyTransferId == tid)) {
+        // 源端保持待机；不自动恢复，等待面板里的「继续在本机播放」。
+        AppToast.show(
+          uncertain ? '接续结果待确认，本机保持待机' : '接续失败${reason == null ? '' : '：$reason'}',
+          isError: true,
+        );
+      } else if (!uncertain && reason != null && _session?.sessionId == sid) {
+        AppToast.show('接续失败：$reason', isError: true);
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<void> _reportTransferResult(
+    String transferId,
+    String stage,
+    String status, {
+    String? message,
+    int? positionMs,
+    String? commitToken,
+  }) async {
+    try {
+      await _apiPost('/transfers/$transferId/result', {
+        'stage': stage,
+        'status': status,
+        if (message != null) 'message': message,
+        if (positionMs != null) 'positionMs': positionMs,
+        if (commitToken != null) 'commitToken': commitToken,
+      });
+    } catch (e) {
+      debugPrint('[control] transfer result failed: $e');
+    }
+  }
+
+  // ======================================================================
+  // 齐播事件与动作
+  // ======================================================================
+
+  Future<void> _handleGroupPrepare(Map<String, dynamic> data) async {
+    final sid = (data['sessionId'] ?? '').toString();
+    if (sid.isEmpty) return;
+    final plan = QueuePlan.fromJson(data['queuePlan'] is Map
+        ? Map<String, dynamic>.from(data['queuePlan'] as Map)
+        : const {});
+    final unplayable = <String>[];
+    var playableCount = 0;
+    String? error;
+    for (final item in plan.items) {
+      final r = _resolver.resolve(item);
+      if (r.ok) {
+        playableCount++;
+      } else {
+        unplayable.add(item.id);
+      }
+    }
+    if (playableCount == 0) {
+      error = plan.items.isEmpty ? '队列为空' : '没有本机可播放的曲目';
+    }
+    try {
+      await _apiPost('/sessions/$sid/group/prepare-result', {
+        'ready': error == null,
+        'unplayableItemIds': unplayable,
+        if (error != null) 'error': error,
+      });
+    } catch (e) {
+      debugPrint('[control] group prepare result failed: $e');
+    }
+  }
+
+  void _handleGroupTimelineEvent(Map<String, dynamic> data) {
+    final sid = (data['sessionId'] ?? '').toString();
+    if (sid.isEmpty) return;
+    final tl = ControlTimeline.fromJson(data['timeline'] is Map
+        ? Map<String, dynamic>.from(data['timeline'] as Map)
+        : const {});
+    final plan = QueuePlan.fromJson(data['queuePlan'] is Map
+        ? Map<String, dynamic>.from(data['queuePlan'] as Map)
+        : (_session?.queuePlan.toJson() ?? const {}));
+    _acceptGroupTimeline(sid, tl, plan);
+  }
+
+  void _acceptGroupTimeline(
+      String sid, ControlTimeline tl, QueuePlan plan) {
+    if (_selfId == null) return;
+    var s = _session;
+    if (s?.sessionId != sid) {
+      final setup = _groupSetup?.sessionId == sid ? _groupSetup : null;
+      if (s != null && s.sessionId != sid && !s.isGroup) {
+        // 从遥控直接进入齐播：服务端已结束旧会话，新的齐播时间线为准。
+      }
+      if (setup == null && s == null) {
+        // 非发起成员：可能还没收到快照，先用时间线事件建立组状态。
+      }
+      final before = mode;
+      _session = ControlSession(
+        sessionId: sid,
+        kind: 'group',
+        state: 'active',
+        revision: setup?.revision ?? 1,
+        queuePlan: plan,
+        timeline: tl,
+        playback: setup?.playback ?? const {},
+        outputs: setup?.outputs ?? const [],
+        controllerDeviceId: setup?.controllerDeviceId,
+        controllerName: setup?.controllerName,
+        leaseEpoch: setup?.leaseEpoch ?? 0,
+        group: setup?.group ?? const {'active': true},
+      );
+      if (_groupSetup?.sessionId == sid) {
+        _groupSetup = null;
+        _setupChromeMode = null;
+      }
+      _groupActiveSessionId = sid;
+      _groupLastAcceptedVersion = 0;
+      _groupAppliedVersion = 0;
+      _groupLoadedItemId = null;
+      _groupLoadedPlanSig = null;
+      _onModeChanged(before);
+    }
+    s = _session!;
+    if (tl.version <= _groupLastAcceptedVersion &&
+        _groupActiveSessionId == sid) {
+      return;
+    }
+    _groupLastAcceptedVersion = tl.version;
+    _session = s.copyWith(
+      kind: 'group',
+      state: 'active',
+      queuePlan: plan,
+      timeline: tl,
+      group: {...s.group, 'active': true, 'playMode': plan.playMode},
+    );
+    notifyListeners();
+    unawaited(_applyGroupTimeline(sid, tl, plan, _groupApplyToken + 1));
+  }
+
+  Future<void> _applyGroupTimeline(
+      String sid, ControlTimeline tl, QueuePlan plan, int token) async {
+    final s = _session;
+    if (s == null || s.sessionId != sid || s.outputOf(_selfId ?? '') == null) {
+      return;
+    }
+    if (tl.version <= _groupAppliedVersion &&
+        _groupActiveSessionId == sid &&
+        _groupLoadedItemId != null) {
+      return;
+    }
+    _groupApplyToken = token;
+    final items = plan.items;
+    if (items.isEmpty) return;
+    final index = tl.itemIndex.clamp(0, items.length - 1);
+    final targetItem = items[index];
+    final targetId = targetItem.id;
+    final durationMs = targetItem.durationMs;
+    final planSig = items.map((e) => e.id).join('\u0001');
+    final needLoad = _groupLoadedItemId != targetId ||
+        _groupLoadedPlanSig != planSig ||
+        player.current == null ||
+        planItemIdOfSong(player.current!) != targetId ||
+        player.queueLength != items.length;
+    final positionMs = tl.positionMs;
+    final localSong = _resolvePlanSong(targetItem);
+
+    late List<Song> songs;
+    if (needLoad) {
+      try {
+        songs = _resolver.resolveAll(plan);
+      } catch (e) {
+        _groupHealth = 'error';
+        AppToast.show('齐播无法播放：${_failureReason(e)}', isError: true);
+        return;
+      }
+    } else {
+      songs = const [];
+    }
+
+    await _dispatcher.submit(
+      PlaybackAction(tl.playing ? 'PLAY' : 'PAUSE'),
+      ExecutionOrigin(
+        kind: ExecutionKind.groupTimeline,
+        sessionId: sid,
+        timelineVersion: tl.version,
+        receivedAtMs: serverNowMs,
+      ),
+      () async {
+        if (token != _groupApplyToken || _session?.sessionId != sid) return;
+        await player.runWithoutIngress(() async {
+          if (needLoad) {
+            // 先按时间线装载并立即暂停，再按服务器锚点统一起播。
+            // resetAnchor 强制用齐播共享队列替换旧锚点，避免残留在旧歌单上下文；
+            // play:false 避免装载瞬间先出声再被暂停；trustQueue 保留计划条目与下标对齐。
+            await player.playQueue(songs,
+                index: index,
+                resetAnchor: true,
+                play: false,
+                trustQueue: true);
+            player.setMode(playModeFromName(plan.playMode));
+            if (player.playing) await player.toggle();
+            _groupLoadedItemId = targetId;
+            _groupLoadedPlanSig = planSig;
+            if (positionMs > 0) {
+              await player.seek(Duration(milliseconds: positionMs));
+            }
+          }
+          final expectedNow = tl.positionAt(serverNowMs, durationMs: durationMs);
+          final actual = player.position.inMilliseconds;
+          if (needLoad || !tl.playing || (actual - expectedNow).abs() > 400) {
+            await player.seek(Duration(milliseconds: expectedNow));
+          }
+          _groupStartTimer?.cancel();
+          _groupStartTimer = null;
+          if (!tl.playing) {
+            if (player.playing) await player.toggle();
+          } else {
+            final wait = tl.anchorServerTimeMs - serverNowMs;
+            if (wait > 40) {
+              if (player.playing) await player.toggle();
+              _groupStartTimer = Timer(Duration(milliseconds: wait), () {
+                _groupStartTimer = null;
+                if (token != _groupApplyToken || _session?.sessionId != sid) {
+                  return;
+                }
+                unawaited(_playGroupAtAnchor(sid, tl, token, durationMs));
+              });
+            } else {
+              final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
+              if ((player.position.inMilliseconds - exp).abs() > 450) {
+                await player.seek(Duration(milliseconds: exp));
+              }
+              if (!player.playing) await player.toggle();
+            }
+          }
+        });
+        if (token == _groupApplyToken) {
+          _groupAppliedVersion = tl.version;
+          _groupDriftMs = 0;
+          _groupHealth = 'ok';
+          _lastGroupAckTick = -100;
+          final latest = _session;
+          if (latest != null && latest.sessionId == sid) {
+            await _sendTimelineAck(latest);
+          }
+          notifyListeners();
+        }
+      },
+    );
+    if (needLoad && localSong.title.isEmpty) {
+      // no-op: 仅确保本地解析线程安全
+    }
+  }
+
+  Future<void> _playGroupAtAnchor(
+      String sid, ControlTimeline tl, int token, int durationMs) async {
+    await _dispatcher.submit(
+      PlaybackAction.play(),
+      ExecutionOrigin(
+        kind: ExecutionKind.groupTimeline,
+        sessionId: sid,
+        timelineVersion: tl.version,
+        receivedAtMs: serverNowMs,
+      ),
+      () async {
+        if (token != _groupApplyToken || _session?.sessionId != sid) return;
+        await player.runWithoutIngress(() async {
+          final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
+          if ((player.position.inMilliseconds - exp).abs() > 450) {
+            await player.seek(Duration(milliseconds: exp));
+          }
+          if (!player.playing) await player.toggle();
+        });
+      },
+    );
+  }
+
+  Future<void> _checkGroupDrift(ControlSession s) async {
+    if (!s.isGroupActive || _groupCorrectionInFlight || !_connected) return;
+    if (_groupApplyToken == 0) return;
+    final plan = s.queuePlan;
+    if (plan.items.isEmpty) return;
+    final tl = s.timeline;
+    final index = tl.itemIndex.clamp(0, plan.items.length - 1);
+    final targetId = plan.items[index].id;
+    if (_groupLoadedItemId != targetId) return;
+    if (_groupStartTimer != null) return;
+    final dur = plan.items[index].durationMs;
+    final expected = tl.positionAt(serverNowMs, durationMs: dur);
+    final actual = player.position.inMilliseconds;
+    final diff = (actual - expected).abs();
+    _groupDriftMs = diff.toDouble();
+    final wasHealth = _groupHealth;
+    _groupHealth = diff > 900 ? 'resync' : 'ok';
+    if (_groupHealth != wasHealth) notifyListeners();
+    if (!tl.playing || diff <= 900) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastGroupCorrectionMs < 3000) return;
+    _lastGroupCorrectionMs = now;
+    _groupCorrectionInFlight = true;
+    final token = _groupApplyToken;
+    try {
+      await _dispatcher.submit(
+        PlaybackAction.seek(expected),
+        ExecutionOrigin(
+          kind: ExecutionKind.groupTimeline,
+          sessionId: s.sessionId,
+          timelineVersion: tl.version,
+          receivedAtMs: serverNowMs,
+        ),
+        () async {
+          if (token != _groupApplyToken || _session?.sessionId != s.sessionId) {
+            return;
+          }
+          final exp = tl.positionAt(serverNowMs, durationMs: dur);
+          await player.runWithoutIngress(() async {
+            if ((player.position.inMilliseconds - exp).abs() > 450) {
+              await player.seek(Duration(milliseconds: exp));
+            }
+            if (!player.playing) await player.toggle();
+          });
+        },
+      );
+    } finally {
+      _groupCorrectionInFlight = false;
+    }
+  }
+
+  Future<void> _sendTimelineAck(ControlSession s) async {
+    if (!_connected) return;
+    final tlVersion = _groupAppliedVersion;
+    if (tlVersion <= 0) return;
+    try {
+      await _apiPost('/sessions/${s.sessionId}/timeline/ack', {
+        'timelineVersion': tlVersion,
+        'driftMs': _groupDriftMs,
+        'clockOffsetMs': 0,
+        'health': _groupHealth,
+      });
+    } catch (_) {}
+  }
+
+  void _handleMemberSync(Map<String, dynamic> data) {
+    final sid = (data['sessionId'] ?? '').toString();
+    final s = _session;
+    if (s == null || s.sessionId != sid || !s.isGroup) return;
+    final deviceId = (data['deviceId'] ?? '').toString();
+    final outs = [
+      for (final o in s.outputs)
+        if (o.deviceId == deviceId)
+          ControlOutput(
+            deviceId: o.deviceId,
+            role: o.role,
+            appliedTimelineVersion:
+                _intOrNull(data['timelineVersion']) ?? o.appliedTimelineVersion,
+            driftMs: (data['driftMs'] is num)
+                ? (data['driftMs'] as num).toDouble()
+                : o.driftMs,
+            health: (data['health'] ?? o.health).toString(),
+            error: o.error,
+            unplayableItemIds: o.unplayableItemIds,
+            online: o.online,
+          )
+        else
+          o
+    ];
+    _session = s.copyWith(outputs: outs);
+    notifyListeners();
+  }
+
+  void _handleGroupLeft(Map<String, dynamic> data) {
+    final sid = (data['sessionId'] ?? '').toString();
+    final reason = (data['reason'] ?? '').toString();
+    final keepLocal = data['keepLocal'] != false;
+    if (_groupSetup?.sessionId == sid) {
+      _groupSetup = null;
+      _setupChromeMode = null;
+    }
+    final s = _session;
+    if (s == null || s.sessionId != sid) {
+      notifyListeners();
+      return;
+    }
+    final before = mode;
+    final wasMember = s.outputOf(_selfId ?? '') != null;
+    _session = null;
+    _groupActiveSessionId = null;
+    _controlledSessionId = null;
+    _standbySessionId = null;
+    _standbyTransferId = null;
+    _cancelGroupRuntime(sid);
+    _onModeChanged(before);
+    notifyListeners();
+    if (wasMember && !keepLocal) unawaited(_pauseLocalSilently());
+    if (reason == 'removed' || reason == 'offline' || reason == 'device_revoked') {
+      AppToast.show('你已退出齐播', isError: false);
+    } else if (reason == 'not_selected') {
+      AppToast.show('未加入本次齐播', isError: false);
+    }
+  }
+
+  void _handleGroupEnded(Map<String, dynamic> data) {
+    final sid = (data['sessionId'] ?? '').toString();
+    final keepLocal = data['keepLocal'] == true;
+    final reason = (data['reason'] ?? '').toString();
+    final matched = _session?.sessionId == sid || _groupSetup?.sessionId == sid;
+    if (_groupSetup?.sessionId == sid) {
+      _groupSetup = null;
+      _setupChromeMode = null;
+    }
+    if (_session?.sessionId == sid) {
+      final before = mode;
+      _session = null;
+      _groupActiveSessionId = null;
+      _controlledSessionId = null;
+      _standbySessionId = null;
+      _standbyTransferId = null;
+      _cancelGroupRuntime(sid);
+      _onModeChanged(before);
+      notifyListeners();
+      if (!keepLocal) unawaited(_pauseLocalSilently());
+      if (reason == 'dissolved') {
+        AppToast.show('齐播已结束，继续本机播放', isError: false);
+      } else if (reason == 'ended') {
+        AppToast.show('齐播已结束', isError: false);
+      }
+    } else if (matched) {
+      notifyListeners();
+    }
+  }
+
+  void _cancelGroupRuntime(String sid) {
+    _groupApplyToken++;
+    _groupStartTimer?.cancel();
+    _groupStartTimer = null;
+    _groupLastAcceptedVersion = 0;
+    _groupAppliedVersion = 0;
+    _groupLoadedItemId = null;
+    _groupLoadedPlanSig = null;
+    _groupActiveSessionId = null;
+  }
+
+  // ======================================================================
+  // 模式切换与本地副作用
+  // ======================================================================
+
+  bool _lastMediaSuppressed = false;
+
+  void _onModeChanged(PlaybackControlMode before) {
+    final after = mode;
+    if (before != after) {
+      if (after == PlaybackControlMode.remoteController) {
+        final s = _session;
+        final isLocalHandoffSource =
+            s?.kind == 'handoff' && s?.controllerDeviceId == _selfId;
+        if (!isLocalHandoffSource) {
+          // 进入遥控：先停掉本机出声，避免本机与目标双端同时播放。
+          unawaited(_pauseLocalForRemoteControl());
+        }
+      }
+      if (after == PlaybackControlMode.group) {
+        final s = _session;
+        // 发起端未加入输出集时（准备失败/未被选中但仍保留控制权），
+        // 本机不能继续放旧的本地队列，否则与齐播输出端重叠出声。
+        if (s == null || s.outputOf(_selfId ?? '') == null) {
+          unawaited(_pauseLocalSilently());
+        }
+      }
+      if (before == PlaybackControlMode.remoteController &&
+          after != PlaybackControlMode.remoteController) {
+        // 退出遥控：本机保持暂停（旧队列仍在，可由用户本机继续）。
+      }
+      if (after != PlaybackControlMode.group &&
+          before == PlaybackControlMode.group) {
+        _groupApplyToken++;
+        _groupStartTimer?.cancel();
+        _groupStartTimer = null;
+      }
+      if (before == PlaybackControlMode.remoteTarget &&
+          after != PlaybackControlMode.remoteTarget) {
+        _controlledSessionId = null;
+      }
+      // 模式切换后的展示位置刷新。
+      final pos = displayPosition;
+      if (remotePosition.value != pos) remotePosition.value = pos;
+    }
+    final suppress = _suppressSystemMedia;
+    if (suppress != _lastMediaSuppressed) {
+      _lastMediaSuppressed = suppress;
+      // 延后到当前同步栈结束，避免在构建/事件处理中触发系统通道。
+      scheduleMicrotask(() {
+        if (!_disposed) player.resyncSystemMediaAfterControlModeChange();
+      });
+    }
+  }
+
+  Future<void> _pauseLocalForRemoteControl() async {
+    if (!player.playing) return;
+    try {
+      await _executor.player.runWithoutIngress(() async {
+        if (player.playing) await player.pauseFromNotifier();
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _pauseLocalSilently() async {
+    if (!player.playing) return;
+    try {
+      await _executor.player.runWithoutIngress(() async {
+        if (player.playing) await player.pauseFromNotifier();
+      });
+    } catch (_) {}
+  }
+
+  void _clearSessionLocally() {
+    final before = mode;
+    _session = null;
+    _groupSetup = null;
+    _setupChromeMode = null;
+    _controlledSessionId = null;
+    _standbySessionId = null;
+    _standbyTransferId = null;
+    if (_groupActiveSessionId != null) _cancelGroupRuntime(_groupActiveSessionId!);
+    _onModeChanged(before);
+    notifyListeners();
+  }
+
+  // ======================================================================
+  // 对外操作：播控 / 续播 / 齐播
+  // ======================================================================
+
+  Future<void> startRemote(ControlDevice target) async {
+    if (target.clientId == _selfId) return;
+    final data = await _apiPost('/sessions', {
+      'intent': 'remote',
+      'targetDeviceId': target.clientId,
+    });
+    _applySnapshot(ControlSession.fromJson(data));
+  }
+
+  Future<void> startQueueOnDevice(
+    ControlDevice target, {
+    required QueuePlan plan,
+    required int startIndex,
+    int positionMs = 0,
+    bool play = true,
+  }) async {
+    final data = await _apiPost('/sessions', {
+      'intent': 'start_queue',
+      'targetDeviceId': target.clientId,
+      'queuePlan': plan.toJson(),
+      'startIndex': startIndex,
+      'positionMs': positionMs,
+      'play': play,
+    });
+    _applySnapshot(ControlSession.fromJson(data));
+  }
+
+  /// 从内容菜单把歌曲/歌单直接开播到指定设备。
+  Future<void> playSongsToDevice(
+    ControlDevice target, {
+    required List<Song> songs,
+    int index = 0,
+    int positionMs = 0,
+    bool play = true,
+  }) async {
+    if (songs.isEmpty) {
+      throw const ControlFailure('empty_queue', '没有可播放的歌曲');
+    }
+    final plan = buildLocalQueuePlan(
+      songs: songs,
+      currentIndex: index,
+      playMode: player.mode.name,
+      isPortable: _resolver.isPortable,
+    );
+    await startQueueOnDevice(target,
+        plan: plan, startIndex: index, positionMs: positionMs, play: play);
+  }
+
+  Future<void> exitRemote() async {
+    final s = _session;
+    if (s == null) return;
+    if (s.isGroup) {
+      await leaveGroup();
+      return;
+    }
+    final sid = s.sessionId;
+    final before = mode;
+    _session = null;
+    _controlledSessionId = null;
+    _standbySessionId = null;
+    _standbyTransferId = null;
+    _onModeChanged(before);
+    notifyListeners();
+    try {
+      await _apiDelete('/sessions/$sid/lease');
+    } catch (_) {
+      // 本机退出不等待网络；服务端会在宽限后释放，远端目标继续本机播放。
+    }
+  }
+
+  Future<void> stopRemotePlayback() async {
+    final s = _session;
+    if (s == null) return;
+    if (s.isGroup) {
+      await _sendGroupCommand(PlaybackAction.stop());
+    } else {
+      await _sendRemoteCommand(PlaybackAction.stop());
+    }
+  }
+
+  Future<void> handoffToDevice(ControlDevice target) async {
+    final m = mode;
+    if (m == PlaybackControlMode.remoteController) {
+      final s = _session;
+      if (s == null) return;
+      if (!_resolver.isPortablePlan(s.queuePlan)) {
+        throw const ControlFailure('not_portable', '队列仅本机可播，无法续播');
+      }
+      final data = await _apiPost('/sessions/${s.sessionId}/handoff', {
+        'targetDeviceId': target.clientId,
+        'leaseEpoch': s.leaseEpoch,
+      });
+      _applySnapshot(ControlSession.fromJson(data));
+      return;
+    }
+    if (m != PlaybackControlMode.local) {
+      throw const ControlFailure('busy', '当前状态不能发起续播');
+    }
+    if (!player.hasCurrent || player.queue.isEmpty) {
+      throw const ControlFailure('no_playing', '没有正在播放的内容');
+    }
+    final plan = buildLocalQueuePlan(
+      songs: player.queue,
+      currentIndex: player.currentIndex,
+      playMode: player.mode.name,
+      isPortable: _resolver.isPortable,
+    );
+    if (!plan.portable) {
+      throw const ControlFailure('not_portable', '队列仅本机可播，无法续播');
+    }
+    final data = await _apiPost('/sessions', {
+      'intent': 'handoff_local',
+      'targetDeviceId': target.clientId,
+      'queuePlan': plan.toJson(),
+      'currentIndex': player.currentIndex,
+      'positionMs': player.position.inMilliseconds,
+      'playing': player.playing,
+      'playMode': player.mode.name,
+    });
+    final before = mode;
+    _session = ControlSession.fromJson(data);
+    _onModeChanged(before);
+    notifyListeners();
+  }
+
+  /// 控制端「在这里继续」：把当前遥控会话接续回本机。
+  Future<void> handoffBackToLocal() async {
+    final s = _session;
+    if (s == null || !isRemoteController || _selfId == null) return;
+    if (!_resolver.isPortablePlan(s.queuePlan)) {
+      throw const ControlFailure('not_portable', '队列仅本机可播，无法续播');
+    }
+    final data = await _apiPost('/sessions/${s.sessionId}/handoff', {
+      'targetDeviceId': _selfId,
+      'leaseEpoch': s.leaseEpoch,
+    });
+    _applySnapshot(ControlSession.fromJson(data));
+  }
+
+  /// 待机源端用户手动「继续在本机播放」：不等服务端，先恢复本机并撤销租约。
+  Future<void> resumeStandbyLocally() async {
+    final sid = _standbySessionId;
+    if (sid == null) return;
+    _localBarrier++;
+    _dispatcher.invalidatePendingRemote();
+    final before = mode;
+    final pos = player.position.inMilliseconds;
+    _session = null;
+    _groupSetup = null;
+    _setupChromeMode = null;
+    _controlledSessionId = null;
+    _standbySessionId = null;
+    _standbyTransferId = null;
+    _onModeChanged(before);
+    notifyListeners();
+    unawaited(_apiPost('/sessions/$sid/local-takeover', {
+      'reason': 'standby_resume',
+    }).catchError((_) => <String, dynamic>{}));
+    try {
+      await _executor.player.runWithoutIngress(() async {
+        if (pos > 0) await player.seek(Duration(milliseconds: pos));
+        if (!player.playing) await player.resumeFromNotifier();
+      });
+    } catch (e) {
+      AppToast.show('继续本机播放失败：${_failureReason(e)}', isError: true);
+    }
+  }
+
+  /// 被控端「停止播放并拿回控制」：本机立刻暂停并夺回，不等服务器确认。
+  Future<void> targetStopAndTakeBack() async {
+    final sid = _controlledSessionId ?? _session?.sessionId;
+    _localBarrier++;
+    _dispatcher.invalidatePendingRemote();
+    final before = mode;
+    _session = null;
+    _controlledSessionId = null;
+    _standbySessionId = null;
+    _standbyTransferId = null;
+    _onModeChanged(before);
+    notifyListeners();
+    try {
+      await _executor.player.runWithoutIngress(() async {
+        if (player.playing) await player.pauseFromNotifier();
+      });
+    } catch (_) {}
+    if (sid != null) {
+      try {
+        await _apiPost('/sessions/$sid/local-takeover', {
+          'reason': 'stop_take_back',
+          'stopPlayback': true,
+        });
+      } catch (_) {
+        // 离线时本机屏障已经生效；服务端恢复后因控制流重建而自然结束旧关系。
+      }
+    }
+  }
+
+  // ---------- 齐播操作 ----------
+
+  QueuePlan buildPlanForCurrentLocal() {
+    return buildLocalQueuePlan(
+      songs: player.queue,
+      currentIndex: player.currentIndex,
+      playMode: player.mode.name,
+      isPortable: _resolver.isPortable,
+    );
+  }
+
+  bool get canStartGroupFromCurrent {
+    if (isGroup) return true;
+    if (isRemoteController) {
+      final s = _session;
+      return s != null &&
+          s.kind == 'remote' &&
+          s.transfer == null &&
+          _resolver.isPortablePlan(s.queuePlan);
+    }
+    if (isRemoteTarget) return false;
+    if (_groupSetup != null) return true;
+    if (!player.hasCurrent || player.queue.isEmpty) return false;
+    return _resolver.isPortablePlan(buildPlanForCurrentLocal());
+  }
+
+  String get groupNotAllowedReason {
+    if (canStartGroupFromCurrent) return '';
+    if (_groupSetup != null) return '正在准备齐播';
+    if (isRemoteTarget) return '被控端不能发起齐播';
+    if (isRemoteController) return '队列仅本机可播';
+    if (!player.hasCurrent || player.queue.isEmpty) return '没有正在播放的内容';
+    return '队列仅本机可播';
+  }
+
+  Future<ControlSession> prepareGroup({
+    required List<String> memberDeviceIds,
+    List<String>? exclude,
+  }) async {
+    final m = mode;
+    final priorChromeMode = _chromeMode;
+    late QueuePlan plan;
+    late int index;
+    late int positionMs;
+    late bool playing;
+    late String playMode;
+    if (m == PlaybackControlMode.remoteController) {
+      final s = _session;
+      if (s == null) throw const ControlFailure('no_session', '没有可用的遥控会话');
+      plan = s.queuePlan;
+      if (!_resolver.isPortablePlan(plan)) {
+        throw const ControlFailure('not_portable', '队列仅本机可播，无法齐播');
+      }
+      index = _soloDisplayIndex;
+      positionMs = displayPosition.inMilliseconds;
+      playing = displayPlaying;
+      playMode = plan.playMode;
+    } else {
+      if (!player.hasCurrent || player.queue.isEmpty) {
+        throw const ControlFailure('no_playing', '没有正在播放的内容');
+      }
+      plan = buildPlanForCurrentLocal();
+      if (!_resolver.isPortablePlan(plan)) {
+        throw const ControlFailure('not_portable', '队列仅本机可播，无法齐播');
+      }
+      index = player.currentIndex;
+      positionMs = player.position.inMilliseconds;
+      playing = player.playing;
+      playMode = player.mode.name;
+    }
+    final ids = <String>{
+      if (_selfId != null) _selfId!,
+      for (final id in memberDeviceIds)
+        if (id != _selfId && (exclude == null || !exclude.contains(id))) id,
+    }.toList();
+    final body = {
+      'intent': 'group_prepare',
+      'memberDeviceIds': ids,
+      'queuePlan': {...plan.toJson(), 'playMode': playMode},
+      'currentIndex': index,
+      'positionMs': positionMs,
+      'playing': playing,
+    };
+    final before = mode;
+    final oldSessionId = _session?.sessionId;
+    final data = await _apiPost('/sessions', body);
+    final parsed = ControlSession.fromJson(data);
+    // 服务端若结束了旧的单输出会话，后续 session.ended 不再清掉新的准备态。
+    if (oldSessionId != null && oldSessionId != parsed.sessionId) {
+      if (_session?.sessionId == oldSessionId) {
+        final prev = mode;
+        _session = null;
+        if (_groupSetup == null) {
+          _onModeChanged(prev);
+        }
+      }
+    }
+    _groupSetup = parsed;
+    _setupChromeMode = priorChromeMode == PlaybackControlMode.remoteController
+        ? priorChromeMode
+        : null;
+    if (before != mode) _onModeChanged(before);
+    notifyListeners();
+    return parsed;
+  }
+
+  Future<void> retryGroupDevice(String deviceId) async {
+    final setup = _groupSetup ?? _session;
+    if (setup == null) return;
+    final data = await _apiPost('/sessions/${setup.sessionId}/group/retry',
+        {'deviceId': deviceId, 'leaseEpoch': setup.leaseEpoch});
+    _applyGroupSnapshotWithSetup(ControlSession.fromJson(data));
+  }
+
+  Future<void> startGroup({List<String>? memberDeviceIds}) async {
+    final setup = _groupSetup;
+    if (setup == null) return;
+    final body = <String, dynamic>{
+      'memberDeviceIds': memberDeviceIds ??
+          [
+            for (final o in setup.outputs)
+              if (o.isReady) o.deviceId
+          ],
+      'leaseEpoch': setup.leaseEpoch,
+    };
+    final data = await _apiPost('/sessions/${setup.sessionId}/group/start', body);
+    if (_groupSetup?.sessionId == setup.sessionId) _groupSetup = null;
+    _setupChromeMode = null;
+    final parsed = ControlSession.fromJson(data);
+    _applySnapshot(parsed);
+  }
+
+  void _applyGroupSnapshotWithSetup(ControlSession s) {
+    if (s.state == 'preparing') {
+      _groupSetup = s;
+      notifyListeners();
+    } else {
+      _applySnapshot(s);
+    }
+  }
+
+  Future<void> cancelGroupSetup() async {
+    final setup = _groupSetup;
+    if (setup == null) return;
+    _groupSetup = null;
+    _setupChromeMode = null;
+    notifyListeners();
+    if (setup.controllerDeviceId == _selfId) {
+      try {
+        await _apiPost('/sessions/${setup.sessionId}/group/end', {});
+      } catch (_) {}
+    }
+  }
+
+  /// 退出齐播（仅本机播放）：立即生效，不等服务器；当地播放继续。
+  Future<void> leaveGroup() async {
+    final s = _session;
+    if (s == null || !s.isGroup) return;
+    final sid = s.sessionId;
+    final before = mode;
+    _session = null;
+    _controlledSessionId = null;
+    _standbySessionId = null;
+    _standbyTransferId = null;
+    _cancelGroupRuntime(sid);
+    _onModeChanged(before);
+    notifyListeners();
+    try {
+      await _apiPost('/sessions/$sid/group/leave', {});
+    } catch (_) {}
+  }
+
+  Future<void> removeGroupMember(String deviceId) async {
+    final s = _session;
+    if (s == null || !s.isGroup) return;
+    final data = await _apiPost(
+        '/sessions/${s.sessionId}/group/members/$deviceId/remove',
+        {'leaseEpoch': s.leaseEpoch});
+    if (data['sessionId'] != null) {
+      // 服务端广播快照；此处无需额外处理。
+    }
+  }
+
+  Future<void> endGroup() async {
+    final s = _session ?? _groupSetup;
+    if (s == null || !s.isGroup) return;
+    await _apiPost('/sessions/${s.sessionId}/group/end', {
+      'leaseEpoch': s.leaseEpoch,
+    });
+  }
+
+  // ======================================================================
+  // 入口门实现（本地 UI 调用统一路由）
+  // ======================================================================
+
+  @override
+  bool get groupTimelineOwnsQueue =>
+      mode == PlaybackControlMode.group && (_session?.isGroupActive ?? false);
+
+  @override
+  void onGroupTimelineTrackCompleted() {
+    // 本地自然播完：不本地切歌，由服务端时间线推进后统一下发。
+    final s = _session;
+    if (s != null) unawaited(_sendTimelineAck(s));
+  }
+
+  @override
+  void onGroupTimelineTrackFailed(Object error) {
+    _groupHealth = 'error';
+    notifyListeners();
+    final s = _session;
+    if (s != null) unawaited(_sendTimelineAck(s));
+  }
+
+  @override
+  Future<bool> interceptPlaybackCall(
+      LocalIngressRequest request, Future<void> Function() runLocal) async {
+    final m = mode;
+    final method = request.method;
+
+    if (m == PlaybackControlMode.local) {
+      // 续播准备态（本机作为目标，尚未进入被控）遇到本机操作：视为本机拿回控制，
+      // 撤销服务端准备会话，防止稍后 commit 覆盖用户正在进行的本机播放。
+      if (_pendingHandoffs.isNotEmpty) {
+        final sids = {for (final p in _pendingHandoffs.values) p.sessionId};
+        _pendingHandoffs.clear();
+        final before = mode;
+        if (_session != null && sids.contains(_session!.sessionId)) {
+          _session = null;
+          _onModeChanged(before);
+        }
+        notifyListeners();
+        for (final sid in sids) {
+          unawaited(_apiPost('/sessions/$sid/local-takeover', {
+            'reason': 'local_user',
+          }).catchError((_) => <String, dynamic>{}));
+        }
+      }
+      return false;
+    }
+
+    if (m == PlaybackControlMode.remoteTarget) {
+      // 目标端本机操作永远立即夺回，不等服务器确认。
+      await _targetLocalTakeoverForAction();
+      await runLocal();
+      return true;
+    }
+
+    // 控制端（遥控 / 齐播）：全部播放动作路由到当前会话；退出/选歌另算成员操作。
+    if (!_connected) {
+      AppToast.show('控制连接已断开，正在重连…', isError: true);
+      return true;
+    }
+    if (m == PlaybackControlMode.remoteController &&
+        _session?.transfer?.isActive == true) {
+      AppToast.show('正在接续，暂时不能操作', isError: false);
+      return true;
+    }
+    switch (method) {
+      case 'toggle':
+        if (m == PlaybackControlMode.group) {
+          await _sendGroupCommand(displayPlaying
+              ? PlaybackAction.pause()
+              : PlaybackAction.play());
+        } else {
+          await _sendRemoteCommand(displayPlaying
+              ? PlaybackAction.pause()
+              : PlaybackAction.play());
+        }
+        return true;
+      case 'systemResume':
+        await _sendPlayPauseRemote(play: true);
+        return true;
+      case 'systemPause':
+        await _sendPlayPauseRemote(play: false);
+        return true;
+      case 'next':
+        await _sendTargetCommand(PlaybackAction.next());
+        return true;
+      case 'prev':
+        await _sendTargetCommand(PlaybackAction.previous());
+        return true;
+      case 'seek':
+        final id = await _wrapSeek(request.args['positionMs'] as int? ?? 0);
+        if (id == null) return true;
+        await _sendTargetCommand(PlaybackAction.seek(id));
+        return true;
+      case 'playQueue':
+      case 'playAt':
+        // 控制端在本机列表点歌/选歌：这是成员/控制关系操作，先退出当前控制关系，
+        // 再由同一个 PlayerProvider 在本机播放所选内容。
+        if (m == PlaybackControlMode.group) {
+          await leaveGroup();
+        } else {
+          await exitRemote();
+        }
+        await runLocal();
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  Future<int?> _wrapSeek(int ms) async => ms < 0 ? 0 : ms;
+
+  Future<void> _sendPlayPauseRemote({required bool play}) async {
+    if (mode == PlaybackControlMode.group) {
+      await _sendGroupCommand(
+          play ? PlaybackAction.play() : PlaybackAction.pause());
+    } else {
+      await _sendRemoteCommand(
+          play ? PlaybackAction.play() : PlaybackAction.pause());
+    }
+  }
+
+  Future<void> _sendTargetCommand(PlaybackAction action) async {
+    if (mode == PlaybackControlMode.group) {
+      await _sendGroupCommand(action);
+    } else {
+      await _sendRemoteCommand(action);
+    }
+  }
+
+  Future<void> _targetLocalTakeoverForAction() async {
+    final sid = _controlledSessionId ??
+        (_session?.outputOf(_selfId ?? '') != null ? _session?.sessionId : null);
+    _localBarrier++;
+    _dispatcher.invalidatePendingRemote();
+    final before = mode;
+    _session = null;
+    _controlledSessionId = null;
+    _standbySessionId = null;
+    _standbyTransferId = null;
+    _onModeChanged(before);
+    notifyListeners();
+    if (sid != null) {
+      unawaited(_apiPost('/sessions/$sid/local-takeover', {
+        'reason': 'local_user',
+      }).catchError((_) => <String, dynamic>{}));
+    }
+  }
+
+  // ---------- 控制端命令发送 ----------
+
+  Future<Map<String, dynamic>> _sendRemoteCommand(PlaybackAction action) async {
+    final s = _session;
+    if (s == null) {
+      throw const ControlFailure('no_session', '没有可用的遥控会话');
+    }
+    final resp = await _apiPost('/sessions/${s.sessionId}/commands', {
+      'commandId': _newCommandId(),
+      'leaseEpoch': s.leaseEpoch,
+      'type': action.type,
+      'payload': action.payload,
+    });
+    return resp;
+  }
+
+  Future<Map<String, dynamic>> _sendGroupCommand(PlaybackAction action) async {
+    final s = _session;
+    if (s == null || !s.isGroup) {
+      throw const ControlFailure('no_session', '没有可用的齐播会话');
+    }
+    final resp = await _apiPost('/sessions/${s.sessionId}/commands', {
+      'commandId': _newCommandId(),
+      'type': action.type,
+      'payload': action.payload,
+    });
+    return resp;
+  }
+
+  String _newCommandId() =>
+      'c-${DateTime.now().microsecondsSinceEpoch}-${_rand.nextInt(1 << 20)}';
+
+  static final math.Random _rand = math.Random();
+
+  // ======================================================================
+  // REST 辅助
+  // ======================================================================
+
+  Future<Map<String, dynamic>> _apiGet(String path) async {
+    try {
+      final resp = await api.dio.get('/api/v1/control$path');
+      final data = resp.data is Map
+          ? (resp.data as Map)['data']
+          : null;
+      final map = data is Map
+          ? data.map((k, v) => MapEntry(k.toString(), v))
+          : <String, dynamic>{};
+      _syncClock(_intOrNull(map['serverTime']));
+      return map;
+    } on DioException catch (e) {
+      throw _dioFailure(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> _apiPost(String path,
+      [Map<String, dynamic>? body]) async {
+    try {
+      final resp =
+          await api.dio.post('/api/v1/control$path', data: body ?? const {});
+      final data = resp.data is Map ? (resp.data as Map)['data'] : null;
+      final map = data is Map
+          ? data.map((k, v) => MapEntry(k.toString(), v))
+          : <String, dynamic>{};
+      _syncClock(_intOrNull(map['serverTime']));
+      return map;
+    } on DioException catch (e) {
+      throw _dioFailure(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> _apiPut(String path,
+      [Map<String, dynamic>? body]) async {
+    try {
+      final resp =
+          await api.dio.put('/api/v1/control$path', data: body ?? const {});
+      final data = resp.data is Map ? (resp.data as Map)['data'] : null;
+      final map = data is Map
+          ? data.map((k, v) => MapEntry(k.toString(), v))
+          : <String, dynamic>{};
+      _syncClock(_intOrNull(map['serverTime']));
+      return map;
+    } on DioException catch (e) {
+      throw _dioFailure(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> _apiDelete(String path) async {
+    try {
+      final resp = await api.dio.delete('/api/v1/control$path');
+      final data = resp.data is Map ? (resp.data as Map)['data'] : null;
+      final map = data is Map
+          ? data.map((k, v) => MapEntry(k.toString(), v))
+          : <String, dynamic>{};
+      _syncClock(_intOrNull(map['serverTime']));
+      return map;
+    } on DioException catch (e) {
+      throw _dioFailure(e);
+    }
+  }
+
+  ControlFailure _dioFailure(DioException e) {
+    final status = e.response?.statusCode;
+    final body = e.response?.data;
+    String? msg;
+    String? code;
+    if (body is Map) {
+      code = body['code']?.toString();
+      msg = body['message']?.toString();
+    }
+    if (status == 404) code ??= '404';
+    final m = msg ??
+        switch (e.type) {
+          DioExceptionType.connectionTimeout ||
+          DioExceptionType.receiveTimeout ||
+          DioExceptionType.sendTimeout =>
+            '请求超时',
+          DioExceptionType.connectionError => '无法连接服务端',
+          _ => '请求失败',
+        };
+    return ControlFailure(code ?? 'http_${status ?? 0}', m);
+  }
+
+  // ======================================================================
+  // 清理
+  // ======================================================================
+
+  @override
+  void dispose() {
+    _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
+    _sseGen++;
+    _sseSub?.cancel();
+    _idleTimer?.cancel();
+    _reconnectTimer?.cancel();
+    _cancelLossTimers();
+    _reportDebounce?.cancel();
+    _tickTimer?.cancel();
+    _groupStartTimer?.cancel();
+    serverSettings.removeListener(_onServerSettingsChanged);
+    player.removeListener(_onPlayerChanged);
+    player.attachIngressGate(null);
+    player.attachSystemMediaSuppressed(null);
+    remotePosition.dispose();
+    super.dispose();
+  }
+
+  // ======================================================================
+  // 小工具
+  // ======================================================================
+
+  String _failureReason(Object e) {
+    if (e is ControlFailure) return e.message;
+    return e.toString();
+  }
+
+  String _messageOf(Object e) => _failureReason(e);
+
+  static int? _intOrNull(Object? v) {
+    if (v is num) return v.toInt();
+    if (v == null) return null;
+    return int.tryParse(v.toString());
+  }
+}
+
+class _PendingHandoffPrepare {
+  final String transferId;
+  final String sessionId;
+  final QueuePlan plan;
+  final List<Song> songs;
+  final int index;
+  final int positionMs;
+  final bool playing;
+  final String playMode;
+  final int expiresAt;
+
+  const _PendingHandoffPrepare({
+    required this.transferId,
+    required this.sessionId,
+    required this.plan,
+    required this.songs,
+    required this.index,
+    required this.positionMs,
+    required this.playing,
+    required this.playMode,
+    required this.expiresAt,
+  });
+}
+
