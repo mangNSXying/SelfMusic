@@ -225,7 +225,7 @@ curl http://127.0.0.1:18088/api/v1/health
 # {"status":"UP","service":"SelfMusic API",...}
 ```
 
-首次启动时 Flyway 会自动建表 / 升级，无需手工执行建表 SQL。
+首次启动时 Flyway 会自动建表 / 升级，无需手工执行建表 SQL。已有旧版播放统计数据时，还需要按「[升级与备份](#6-升级与备份)」手动执行一次开播次数修正 SQL（空库执行也无害）。
 
 配对密钥建议直接写在 `.env` 的 `PAIRING_TOKEN`；如果留空，首次初始化生成的密钥会在启动日志中以 `WARN` 打印一次。修改密钥并重启只影响新设备，已配对设备不受影响。
 
@@ -267,6 +267,21 @@ Flyway 会在启动时自动迁移表结构。升级前建议备份 MySQL 与 `.
 ```bash
 mysqldump -h <DB_HOST> -u <DB_USER> -p selfmusic > selfmusic-$(date +%F).sql
 ```
+
+**修正历史开播次数（需要手动执行两个 SQL）**
+
+旧版本中 `start_count` 是后加的统计字段，部分历史歌曲会小于由播放时长派生的播放次数。升级后请执行一次以下两个 SQL（只增不减、可重复执行）：
+
+```bat
+:: 1. 只读预览：查看将修正的行数与样例
+mysql -h <DB_HOST> -P <DB_PORT> -u <DB_USER> -p selfmusic < tool\fix_start_count_preview.sql
+
+:: 2. 备份 song_states 后执行修正
+mysqldump -h <DB_HOST> -P <DB_PORT> -u <DB_USER> -p --single-transaction --no-tablespaces selfmusic song_states > song_states_backup.sql
+mysql -h <DB_HOST> -P <DB_PORT> -u <DB_USER> -p selfmusic < tool\fix_start_count_apply.sql
+```
+
+Linux / macOS 将 `tool\` 换成 `tool/` 即可；也可以登录 `mysql` 客户端后用 `SOURCE D:/path/to/selfmusic/tool/fix_start_count_preview.sql;` / `SOURCE D:/path/to/selfmusic/tool/fix_start_count_apply.sql;` 执行。修正口径为 `start_count = MAX(start_count, progress_hist 所有桶计数之和)`。
 
 ##### 版本号约定
 
