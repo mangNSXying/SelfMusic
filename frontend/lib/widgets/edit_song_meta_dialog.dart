@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../data/local/app_settings.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
@@ -171,22 +172,40 @@ class _EditSongMetaDialogState extends State<EditSongMetaDialog> {
       if (updated != null) {
         context.read<PlayerProvider>().refreshSongMeta(updated);
       }
-      // 内嵌口径：仅本窗“保存”按钮触发；在线获取/封面/歌词子窗只存缓存。
       final embed =
           await embedAfterSaveIfEnabled(context, updated ?? widget.song);
       if (!mounted) return;
       Navigator.of(context).pop();
       final base = widget.song.isDirect ? '已保存歌曲信息（扫描不再覆盖）' : '已保存歌曲信息（本地覆盖）';
-      AppToast.show(
-        switch (embed?.status) {
-          EmbedOutcomeStatus.embedded => '$base，并已将歌词/封面内嵌到歌曲文件',
-          EmbedOutcomeStatus.cancelled => '$base，嵌入已取消（仅应用缓存）',
-          EmbedOutcomeStatus.failed => '$base，未嵌入：${embed?.detail}',
-          EmbedOutcomeStatus.skipped => '$base，未嵌入：${embed?.detail}',
-          null => base,
-        },
-        isError: false,
-      );
+      var suffix = '';
+      var error = false;
+      if (direct.settings.onlineMetaSaveMode == OnlineMetaSaveMode.sidecar) {
+        suffix = '；未写回源文件：文本元数据（sidecar 模式不支持）';
+        error = true;
+      }
+      String msg;
+      switch (embed?.status) {
+        case EmbedOutcomeStatus.embedded:
+          msg = '$base，并已将修改的元数据内嵌到歌曲文件';
+          if (embed?.detail != null && embed!.detail!.isNotEmpty) {
+            msg = '$msg；${embed.detail}';
+            error = true;
+          }
+        case EmbedOutcomeStatus.upToDate:
+          msg = '$base（文件已是最新内容，无需写入）';
+        case EmbedOutcomeStatus.cancelled:
+          msg = '$base，嵌入已取消（仅应用缓存）';
+          error = true;
+        case EmbedOutcomeStatus.failed:
+          msg = '$base，未嵌入：${embed?.detail}';
+          error = true;
+        case EmbedOutcomeStatus.skipped:
+          msg = '$base，未嵌入：${embed?.detail}';
+          error = true;
+        case null:
+          msg = base;
+      }
+      AppToast.show('$msg$suffix', isError: error);
     } finally {
       _saving = false;
     }
@@ -210,7 +229,11 @@ class _EditSongMetaDialogState extends State<EditSongMetaDialog> {
       barrierDismissible: false,
       builder: (_) => EmbedProgressDialog(song: widget.song),
     );
-    if (!mounted || result?.status != EmbedOutcomeStatus.embedded) return;
+    if (!mounted ||
+        (result?.status != EmbedOutcomeStatus.embedded &&
+            result?.status != EmbedOutcomeStatus.upToDate)) {
+      return;
+    }
     _refreshFromIndex();
   }
 

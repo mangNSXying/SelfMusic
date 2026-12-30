@@ -16,6 +16,7 @@ import '../utils/zh_variant.dart';
 import 'app_dialog_actions.dart';
 import 'app_icons.dart';
 import 'app_toast.dart';
+import 'embed_progress_dialog.dart';
 import 'online_meta_detail_dialog.dart';
 import 'online_meta_preview.dart';
 import 'single_choice_dialog.dart';
@@ -616,15 +617,41 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
       // 先通知再判 mounted：保存后立刻关窗也不能丢掉全局刷新信号。
       direct.notifySongMetaChanged();
       player.reloadLyricsIfCurrent(widget.song);
+      final fresh = direct.index.songByRef(
+              widget.song.sourceKey, widget.song.sourceRef) ??
+          widget.song;
+      final embed = await embedAfterSaveIfEnabled(context, fresh);
       if (!mounted) return;
-      AppToast.show(
-        r.sidecarPath != null
-            ? '歌词已保存并覆盖 ${r.sidecarPath}（应用缓存同步）'
-            : r.sidecarSkipped
-                ? '歌词已保存到应用缓存（该源不支持写回，已跳过 sidecar）'
-                : '歌词已保存到应用缓存',
-        isError: false,
-      );
+      var base = r.sidecarPath != null
+          ? '歌词已保存并覆盖 ${r.sidecarPath}（应用缓存同步）'
+          : embed != null
+              ? '歌词已保存'
+              : '歌词已保存到应用缓存';
+      final problems = formatSidecarProblems(
+          skipped: r.skipped, failed: r.failed);
+      var error = problems.isNotEmpty;
+      var suffix = problems;
+      if (embed != null) {
+        switch (embed.status) {
+          case EmbedOutcomeStatus.embedded:
+            if (embed.detail != null && embed.detail!.isNotEmpty) {
+              suffix = '$suffix；${embed.detail}';
+              error = true;
+            }
+          case EmbedOutcomeStatus.upToDate:
+            break;
+          case EmbedOutcomeStatus.cancelled:
+            suffix = '$suffix；未内嵌：已取消（源文件未动）';
+            error = true;
+          case EmbedOutcomeStatus.failed:
+            suffix = '$suffix；未内嵌：${embed.detail}';
+            error = true;
+          case EmbedOutcomeStatus.skipped:
+            suffix = '$suffix；未内嵌：${embed.detail}';
+            error = true;
+        }
+      }
+      AppToast.show('$base$suffix', isError: error);
     } catch (e) {
       if (!mounted) return;
       AppToast.error(e, '保存歌词失败');
@@ -712,14 +739,41 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
       player.refreshSongMeta(updated, forceMedia: true);
     }
     if (!mounted) return;
-    AppToast.show(
-      r.sidecarPath != null
-          ? '封面已保存并覆盖 ${r.sidecarPath}（应用缓存同步）'
-          : r.sidecarSkipped
-              ? '封面已保存到应用缓存（该源不支持写回，已跳过 cover.jpg）'
-              : '封面已保存到应用缓存',
-      isError: false,
-    );
+    final embed = await embedAfterSaveIfEnabled(context, updated ?? widget.song);
+    if (!mounted) return;
+    final base = r.sidecarPath != null
+        ? '封面已保存并覆盖 ${r.sidecarPath}（应用缓存同步）'
+        : embed != null
+            ? '封面已保存'
+            : '封面已保存到应用缓存';
+    final problems = formatSidecarProblems(
+        skipped: r.skipped, failed: r.failed);
+    var error = problems.isNotEmpty;
+    var suffix = problems;
+    if (r.warning != null && r.warning!.isNotEmpty) {
+      suffix = '$suffix；${r.warning}';
+    }
+    if (embed != null) {
+      switch (embed.status) {
+        case EmbedOutcomeStatus.embedded:
+          if (embed.detail != null && embed.detail!.isNotEmpty) {
+            suffix = '$suffix；${embed.detail}';
+            error = true;
+          }
+        case EmbedOutcomeStatus.upToDate:
+          break;
+        case EmbedOutcomeStatus.cancelled:
+          suffix = '$suffix；未内嵌：已取消（源文件未动）';
+          error = true;
+        case EmbedOutcomeStatus.failed:
+          suffix = '$suffix；未内嵌：${embed.detail}';
+          error = true;
+        case EmbedOutcomeStatus.skipped:
+          suffix = '$suffix；未内嵌：${embed.detail}';
+          error = true;
+      }
+    }
+    AppToast.show('$base$suffix', isError: error);
   }
 
   Future<void> _applyTags(
@@ -747,9 +801,41 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
         direct.notifySongMetaChanged();
         player.refreshSongMeta(updated);
       }
+      EmbedOutcome? embed;
+      if (updated != null && mounted) {
+        embed = await embedAfterSaveIfEnabled(context, updated);
+      }
       if (!mounted) return;
       if (updated != null) {
-        AppToast.show('已回填标题/歌手/专辑（扫描不再覆盖）', isError: false);
+        var base = '已回填标题/歌手/专辑（扫描不再覆盖）';
+        var suffix = '';
+        var error = false;
+        if (direct.settings.onlineMetaSaveMode ==
+            OnlineMetaSaveMode.sidecar) {
+          suffix = '；未写回源文件：文本元数据（sidecar 模式不支持）';
+          error = true;
+        }
+        if (embed != null) {
+          switch (embed.status) {
+            case EmbedOutcomeStatus.embedded:
+              if (embed.detail != null && embed.detail!.isNotEmpty) {
+                suffix = '$suffix；${embed.detail}';
+                error = true;
+              }
+            case EmbedOutcomeStatus.upToDate:
+              break;
+            case EmbedOutcomeStatus.cancelled:
+              suffix = '$suffix；未内嵌：已取消（源文件未动）';
+              error = true;
+            case EmbedOutcomeStatus.failed:
+              suffix = '$suffix；未内嵌：${embed.detail}';
+              error = true;
+            case EmbedOutcomeStatus.skipped:
+              suffix = '$suffix；未内嵌：${embed.detail}';
+              error = true;
+          }
+        }
+        AppToast.show('$base$suffix', isError: error);
       } else {
         AppToast.show('在线值与本地一致，无需回填', isError: false);
       }

@@ -856,6 +856,48 @@ class LocalIndex {
     ''', [sourceKey, ref, content, DateTime.now().millisecondsSinceEpoch]);
   }
 
+  /// 原子替换三份歌词（文件重读/sidecar 恢复用）。
+  Future<void> setLyricsBundle(
+    String sourceKey,
+    String ref, {
+    required String content,
+    String? romaji,
+    String? tokens,
+  }) {
+    final r = (romaji ?? '').trim();
+    final t = (tokens ?? '').trim();
+    return _writer!.exec('''
+      INSERT INTO song_lyrics(source_key, ref, content, romaji, tokens, updated_at)
+      VALUES(?,?,?,?,?,?)
+      ON CONFLICT(source_key, ref) DO UPDATE SET
+        content=excluded.content,
+        romaji=excluded.romaji,
+        tokens=excluded.tokens,
+        updated_at=excluded.updated_at
+    ''', [
+      sourceKey,
+      ref,
+      content,
+      r.isEmpty ? null : r,
+      t.isEmpty ? null : t,
+      DateTime.now().millisecondsSinceEpoch,
+    ]);
+  }
+
+  /// 该曲是否需要强制重读全部歌词轨（file_rev 唤醒/文件变化）。
+  bool isLyricsStale(String sourceKey, String songRef) {
+    final rows = _db!.select(
+        'SELECT lyrics_stale FROM idx_songs WHERE source_key=? AND ref=?',
+        [sourceKey, songRef]);
+    return rows.isNotEmpty && (rows.first['lyrics_stale'] as int? ?? 0) == 1;
+  }
+
+  Future<void> clearLyricsStale(String sourceKey, String songRef) {
+    return _writer!.exec(
+        'UPDATE idx_songs SET lyrics_stale=0 WHERE source_key=? AND ref=?',
+        [sourceKey, songRef]);
+  }
+
   /// 读取罗马音歌词（网易 `romalrc` 原文）。无记录返回 null。
   ///
   /// 与 [lyricsOf] 分开存：`content` 必须保持纯净 LRC（它是 sidecar/内嵌/
@@ -927,12 +969,17 @@ class LocalIndex {
     String? value,
     String sourceKey,
     String ref,
-  ) {
+  ) async {
     final variants = webdavRefVariants(ref);
-    return _writer!.exec(
-      'UPDATE song_lyrics SET $column=? WHERE source_key=? AND ref IN '
-      '(${sql_util.sqlPlaceholders(variants.length)})',
-      [value, sourceKey, ...variants],
+    await _writer!.exec(
+      'UPDATE song_lyrics SET $column=?, updated_at=? WHERE source_key=? '
+      'AND ref IN (${sql_util.sqlPlaceholders(variants.length)})',
+      [
+        value,
+        DateTime.now().millisecondsSinceEpoch,
+        sourceKey,
+        ...variants,
+      ],
     );
   }
 

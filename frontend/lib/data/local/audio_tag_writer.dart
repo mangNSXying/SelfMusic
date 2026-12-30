@@ -32,15 +32,38 @@ const int _kCopyChunkBytes = 1024 * 1024;
 class TagEmbedResult {
   final String format;
   final bool lyricsEmbedded;
+  final bool romajiWritten;
+  final bool tokensWritten;
   final bool coverEmbedded;
   final int newSize;
   const TagEmbedResult({
     required this.format,
     required this.lyricsEmbedded,
+    this.romajiWritten = false,
+    this.tokensWritten = false,
     required this.coverEmbedded,
     required this.newSize,
   });
 }
+
+/// 独立附加轨写入意图：默认不触碰既有字段；[replace] 为真时按值写入，
+/// 值为空/空串则删除本应用的独立字段。
+class TagExtraValue {
+  final String? value;
+  final bool replace;
+  const TagExtraValue.keep()
+      : value = null,
+        replace = false;
+  const TagExtraValue.set(this.value) : replace = true;
+}
+
+const String _id3TxxxRomaji = 'SELFMUSIC_ROMAJI';
+const String _id3TxxxTokens = 'SELFMUSIC_TOKENS';
+const String _vorbisRomajiKey = 'SELFMUSIC_ROMAJI';
+const String _vorbisTokensKey = 'SELFMUSIC_TOKENS';
+const String _mp4ExtraMean = 'com.apple.iTunes';
+const String _mp4RomajiName = 'CUSTOM1';
+const String _mp4TokensName = 'CUSTOM2';
 
 /// 用户手改过的文本元数据（仅写非空字段；空值保持文件原样）。
 class TagTextMeta {
@@ -73,16 +96,26 @@ Future<TagEmbedResult> embedAudioTags({
   required String srcPath,
   required String dstPath,
   String? lyrics,
+  String? romaji,
+  bool replaceRomaji = false,
+  String? tokens,
+  bool replaceTokens = false,
   Uint8List? coverBytes,
   TagTextMeta? text,
   String? format,
 }) async {
   final lyric = lyrics?.trim();
   Uint8List? cover = coverBytes;
-  final textMeta = (text != null && !text.isEmpty) ? text : null;
+  final textMeta = text;
+  final rp = replaceRomaji ? romaji?.trim() : null;
+  final tp = replaceTokens ? tokens?.trim() : null;
+  final hasRomajiPatch = replaceRomaji;
+  final hasTokensPatch = replaceTokens;
   if ((lyric == null || lyric.isEmpty) &&
       (cover == null || cover.isEmpty) &&
-      textMeta == null) {
+      textMeta == null &&
+      !hasRomajiPatch &&
+      !hasTokensPatch) {
     throw StateError('歌词、封面与文本元数据均为空，不嵌入');
   }
   if (cover != null && cover.isNotEmpty && !isCompleteImageBytes(cover)) {
@@ -91,24 +124,39 @@ Future<TagEmbedResult> embedAudioTags({
   final fmt = (format ??
           srcPath.substring(srcPath.lastIndexOf('.') + 1).toLowerCase())
       .toLowerCase();
+  final extra = (
+    romaji: rp,
+    replaceRomaji: hasRomajiPatch,
+    tokens: tp,
+    replaceTokens: hasTokensPatch,
+  );
   switch (fmt) {
     case 'mp3':
-      return _embedMp3(srcPath, dstPath, lyric, cover, textMeta);
+      return _embedMp3(srcPath, dstPath, lyric, cover, textMeta, extra);
     case 'flac':
-      return _embedFlac(srcPath, dstPath, lyric, cover, textMeta);
+      return _embedFlac(srcPath, dstPath, lyric, cover, textMeta, extra);
     case 'wav':
-      return _embedRiff(srcPath, dstPath, lyric, cover, textMeta, be: false);
+      return _embedRiff(srcPath, dstPath, lyric, cover, textMeta,
+          be: false, extra: extra);
     case 'aiff':
     case 'aif':
     case 'aifc':
-      return _embedRiff(srcPath, dstPath, lyric, cover, textMeta, be: true);
+      return _embedRiff(srcPath, dstPath, lyric, cover, textMeta,
+          be: true, extra: extra);
     case 'm4a':
     case 'mp4':
-      return _embedM4a(srcPath, dstPath, lyric, cover, textMeta);
+      return _embedM4a(srcPath, dstPath, lyric, cover, textMeta, extra);
     default:
       throw UnsupportedError('不支持内嵌的格式：$fmt');
   }
 }
+
+typedef _ExtraPatch = ({
+  String? romaji,
+  bool replaceRomaji,
+  String? tokens,
+  bool replaceTokens,
+});
 
 // ---------- 小工具 ----------
 
@@ -232,6 +280,49 @@ Uint8List _usltFrameBody(String lyrics) => Uint8List.fromList([
       ...utf8.encode(lyrics),
     ]);
 
+Uint8List _txxxFrameBody(String description, String value) =>
+    Uint8List.fromList([
+      0x03, // UTF-8
+      ...utf8.encode(description),
+      0x00,
+      ...utf8.encode(value),
+    ]);
+
+String? _txxxDescription(Uint8List body) {
+  if (body.isEmpty) return null;
+  final enc = body[0];
+  final b = body.sublist(1);
+  int end;
+  if (enc == 1 || enc == 2) {
+    end = -1;
+    for (var i = 0; i + 1 < b.length; i += 2) {
+      if (b[i] == 0 && b[i + 1] == 0) {
+        end = i;
+        break;
+      }
+    }
+  } else {
+    end = b.indexOf(0);
+  }
+  if (end < 0) return null;
+  final raw = b.sublist(0, end);
+  try {
+    if (enc == 1 || enc == 2) {
+      final out = <int>[];
+      for (var i = 0; i + 1 < raw.length; i += 2) {
+        final c = enc == 1
+            ? (raw[i + 1] << 8) | raw[i]
+            : (raw[i] << 8) | raw[i + 1];
+        out.add(c);
+      }
+      return String.fromCharCodes(out).trim();
+    }
+    return utf8.decode(raw, allowMalformed: true).trim();
+  } catch (_) {
+    return null;
+  }
+}
+
 Uint8List _apicFrameBody(Uint8List img, String mime) => Uint8List.fromList([
       0x03, // UTF-8
       ...mime.codeUnits, 0x00, // mime
@@ -279,7 +370,7 @@ Uint8List _buildId3Tag(
 // ---------- MP3 ----------
 
 Future<TagEmbedResult> _embedMp3(String src, String dst, String? lyrics,
-    Uint8List? cover, TagTextMeta? text) async {
+    Uint8List? cover, TagTextMeta? text, _ExtraPatch extra) async {
   final srcFile = File(src);
   final raf = await srcFile.open();
   int audioStart = 0;
@@ -315,9 +406,21 @@ Future<TagEmbedResult> _embedMp3(String src, String dst, String? lyrics,
   if (text != null) {
     textIds.addAll(['TIT2', 'TPE1', 'TALB', 'TPE2', 'TYER', 'TDRC']);
   }
+  bool dropExtraFrame(_Id3Frame f) {
+    if (f.id != 'TXXX') return false;
+    final desc = _txxxDescription(f.body);
+    if (desc == null) return false;
+    return (extra.replaceRomaji && desc == _id3TxxxRomaji) ||
+        (extra.replaceTokens && desc == _id3TxxxTokens);
+  }
+
   final kept = [
     for (final f in (old?.frames ?? const <_Id3Frame>[]))
-      if (f.id != 'USLT' && f.id != 'APIC' && !textIds.contains(f.id)) f,
+      if (f.id != 'USLT' &&
+          f.id != 'APIC' &&
+          !textIds.contains(f.id) &&
+          !dropExtraFrame(f))
+        f,
   ];
   if (text != null) {
     void put(String id, String? value) {
@@ -342,6 +445,20 @@ Future<TagEmbedResult> _embedMp3(String src, String dst, String? lyrics,
         if (f.id == 'USLT') f,
     ]);
   }
+  if (extra.replaceRomaji) {
+    final v = extra.romaji;
+    if (v != null && v.isNotEmpty) {
+      kept.add(_Id3Frame(
+          'TXXX', _txxxFrameBody(_id3TxxxRomaji, v)));
+    }
+  }
+  if (extra.replaceTokens) {
+    final v = extra.tokens;
+    if (v != null && v.isNotEmpty) {
+      kept.add(_Id3Frame(
+          'TXXX', _txxxFrameBody(_id3TxxxTokens, v)));
+    }
+  }
   if (cover != null && cover.isNotEmpty) {
     kept.add(_Id3Frame('APIC', _apicFrameBody(cover, _coverMime(cover))));
     coverOk = true;
@@ -364,6 +481,8 @@ Future<TagEmbedResult> _embedMp3(String src, String dst, String? lyrics,
   return TagEmbedResult(
       format: 'mp3',
       lyricsEmbedded: lyricOk,
+      romajiWritten: extra.replaceRomaji,
+      tokensWritten: extra.replaceTokens,
       coverEmbedded: coverOk,
       newSize: tag.length + await srcFile.length() - audioStart);
 }
@@ -665,7 +784,7 @@ Future<({int flacStart, Uint8List? id3Tag})> _locateFlac(
 }
 
 Future<TagEmbedResult> _embedFlac(String src, String dst, String? lyrics,
-    Uint8List? cover, TagTextMeta? text) async {
+    Uint8List? cover, TagTextMeta? text, _ExtraPatch extra) async {
   final raf = await File(src).open();
   final fileLen = await raf.length();
   final types = <int>[];
@@ -760,6 +879,8 @@ Future<TagEmbedResult> _embedFlac(String src, String dst, String? lyrics,
     if (lyrics != null && lyrics.isNotEmpty && _isLyricKey(e)) continue;
     final key = _vorbisEntryKey(e);
     if (textKeys.contains(key)) continue;
+    if (extra.replaceRomaji && key == _vorbisRomajiKey) continue;
+    if (extra.replaceTokens && key == _vorbisTokensKey) continue;
     newEntries.add(e);
     if (key.isNotEmpty) keys.add(key);
   }
@@ -780,6 +901,20 @@ Future<TagEmbedResult> _embedFlac(String src, String dst, String? lyrics,
   bool hasLyricKey() => keys.any((k) =>
       k == 'LYRICS' || k == 'UNSYNCEDLYRICS' || k == 'UNSYNCED LYRICS' ||
       k == 'LYRIC');
+  if (extra.replaceRomaji) {
+    final v = extra.romaji;
+    if (v != null && v.isNotEmpty) {
+      newEntries.add(
+          Uint8List.fromList(utf8.encode('$_vorbisRomajiKey=$v')));
+    }
+  }
+  if (extra.replaceTokens) {
+    final v = extra.tokens;
+    if (v != null && v.isNotEmpty) {
+      newEntries.add(
+          Uint8List.fromList(utf8.encode('$_vorbisTokensKey=$v')));
+    }
+  }
   if (lyrics != null && lyrics.isNotEmpty) {
     newEntries.add(Uint8List.fromList(utf8.encode('LYRICS=$lyrics')));
     lyricOk = true;
@@ -839,6 +974,8 @@ Future<TagEmbedResult> _embedFlac(String src, String dst, String? lyrics,
   return TagEmbedResult(
       format: 'flac',
       lyricsEmbedded: lyricOk,
+      romajiWritten: extra.replaceRomaji,
+      tokensWritten: extra.replaceTokens,
       coverEmbedded: coverOk,
       newSize: meta.length + audioLen);
 }
@@ -855,7 +992,7 @@ class _RiffChunk {
 
 Future<TagEmbedResult> _embedRiff(String src, String dst, String? lyrics,
     Uint8List? cover, TagTextMeta? text,
-    {required bool be}) async {
+    {required bool be, required _ExtraPatch extra}) async {
   final raf = await File(src).open();
   final fileLen = await raf.length();
   final hdr = await raf.read(12);
@@ -903,6 +1040,16 @@ Future<TagEmbedResult> _embedRiff(String src, String dst, String? lyrics,
     if (text != null) {
       textIds.addAll(['TIT2', 'TPE1', 'TALB', 'TPE2', 'TYER', 'TDRC']);
     }
+    final dropLyrics = lyrics != null && lyrics.isNotEmpty;
+    final dropCover = cover != null && cover.isNotEmpty;
+    bool dropExtraFrame(_Id3Frame f) {
+      if (f.id != 'TXXX') return false;
+      final desc = _txxxDescription(f.body);
+      if (desc == null) return false;
+      return (extra.replaceRomaji && desc == _id3TxxxRomaji) ||
+          (extra.replaceTokens && desc == _id3TxxxTokens);
+    }
+
     final kept = <_Id3Frame>[];
     for (final c in chunks) {
       final idStr = String.fromCharCodes(c.id);
@@ -911,9 +1058,10 @@ Future<TagEmbedResult> _embedRiff(String src, String dst, String? lyrics,
         if (tag != null) {
           kept.addAll([
             for (final f in tag.frames)
-              if (f.id != 'USLT' &&
-                  f.id != 'APIC' &&
-                  !textIds.contains(f.id))
+              if (!(dropLyrics && f.id == 'USLT') &&
+                  !(dropCover && f.id == 'APIC') &&
+                  !textIds.contains(f.id) &&
+                  !dropExtraFrame(f))
                 f,
           ]);
         }
@@ -936,6 +1084,18 @@ Future<TagEmbedResult> _embedRiff(String src, String dst, String? lyrics,
     if (lyrics != null && lyrics.isNotEmpty) {
       kept.add(_Id3Frame('USLT', _usltFrameBody(lyrics)));
       lyricOk = true;
+    }
+    if (extra.replaceRomaji) {
+      final v = extra.romaji;
+      if (v != null && v.isNotEmpty) {
+        kept.add(_Id3Frame('TXXX', _txxxFrameBody(_id3TxxxRomaji, v)));
+      }
+    }
+    if (extra.replaceTokens) {
+      final v = extra.tokens;
+      if (v != null && v.isNotEmpty) {
+        kept.add(_Id3Frame('TXXX', _txxxFrameBody(_id3TxxxTokens, v)));
+      }
     }
     if (cover != null && cover.isNotEmpty) {
       kept.add(_Id3Frame('APIC', _apicFrameBody(cover, _coverMime(cover))));
@@ -1013,6 +1173,8 @@ Future<TagEmbedResult> _embedRiff(String src, String dst, String? lyrics,
     return TagEmbedResult(
         format: be ? 'aiff' : 'wav',
         lyricsEmbedded: lyricOk,
+        romajiWritten: extra.replaceRomaji,
+        tokensWritten: extra.replaceTokens,
         coverEmbedded: coverOk,
         newSize: total);
   } finally {
@@ -1081,6 +1243,39 @@ Uint8List _mp4Item(String type, Uint8List inner) {
   return out.takeBytes();
 }
 
+/// MP4 freeform `----` 的 mean/name 解析（writer 用于识别本应用独立字段）。
+(String, String)? _mp4FreeformMeanName(Uint8List b, _Box item) {
+  String? mean;
+  String? name;
+  for (final c in _mp4Boxes(b, item.bodyStart, item.end)) {
+    final start = c.bodyStart + 4;
+    if (start > c.end) continue;
+    if (c.type == 'mean') {
+      mean = utf8.decode(b.sublist(start, c.end), allowMalformed: true).trim();
+    } else if (c.type == 'name') {
+      name = utf8.decode(b.sublist(start, c.end), allowMalformed: true).trim();
+    }
+  }
+  if (mean == null || name == null) return null;
+  return (mean, name);
+}
+
+Uint8List _mp4FreeformItem(String mean, String name, String value) {
+  Uint8List fullBoxText(String type, String text) {
+    final bytes = utf8.encode(text);
+    final inner = BytesBuilder()
+      ..add([0, 0, 0, 0])
+      ..add(bytes);
+    return _mp4Item(type, inner.takeBytes());
+  }
+
+  final inner = BytesBuilder()
+    ..add(fullBoxText('mean', mean))
+    ..add(fullBoxText('name', name))
+    ..add(_mp4DataBox(Uint8List.fromList(utf8.encode(value)), 1));
+  return _mp4Item('----', inner.takeBytes());
+}
+
 /// moov 缓冲内递归修 stco（v0）/co64 全体 entry（moov 在前且尺寸变化时）。
 int _fixStco(Uint8List moov, int delta) {
   var fixed = 0;
@@ -1131,7 +1326,7 @@ int _fixStco(Uint8List moov, int delta) {
 }
 
 Future<TagEmbedResult> _embedM4a(String src, String dst, String? lyrics,
-    Uint8List? cover, TagTextMeta? text) async {
+    Uint8List? cover, TagTextMeta? text, _ExtraPatch extra) async {
   if (cover != null && cover.isNotEmpty) {
     final m = _coverMime(cover);
     if (m != 'image/jpeg' && m != 'image/png') {
@@ -1199,6 +1394,19 @@ Future<TagEmbedResult> _embedM4a(String src, String dst, String? lyrics,
       if (dropLyric && it.type == '©lyr') continue;
       if (dropCover && it.type == 'covr') continue;
       if (dropText.contains(it.type)) continue;
+      if (it.type == '----') {
+        final ff = _mp4FreeformMeanName(moov, it);
+        final isRomaji = (ff != null &&
+            ((ff.$1 == _mp4ExtraMean && ff.$2 == _mp4RomajiName) ||
+                (ff.$1 == 'com.selfmusic' && ff.$2 == 'ROMAJI')));
+        final isTokens = (ff != null &&
+            ((ff.$1 == _mp4ExtraMean && ff.$2 == _mp4TokensName) ||
+                (ff.$1 == 'com.selfmusic' && ff.$2 == 'TOKENS')));
+        if ((extra.replaceRomaji && isRomaji) ||
+            (extra.replaceTokens && isTokens)) {
+          continue;
+        }
+      }
       kept.add(Uint8List.sublistView(moov, it.offset, it.end));
     }
     if (text != null) {
@@ -1226,6 +1434,20 @@ Future<TagEmbedResult> _embedM4a(String src, String dst, String? lyrics,
       kept.add(Uint8List.fromList(_mp4Item(
           '©lyr', _mp4DataBox(Uint8List.fromList(utf8.encode(lyricText)), 1))));
       lyricOk = true;
+    }
+    if (extra.replaceRomaji) {
+      final v = extra.romaji;
+      if (v != null && v.isNotEmpty) {
+        kept.add(Uint8List.fromList(
+            _mp4FreeformItem(_mp4ExtraMean, _mp4RomajiName, v)));
+      }
+    }
+    if (extra.replaceTokens) {
+      final v = extra.tokens;
+      if (v != null && v.isNotEmpty) {
+        kept.add(Uint8List.fromList(
+            _mp4FreeformItem(_mp4ExtraMean, _mp4TokensName, v)));
+      }
     }
     if (coverImg != null) {
       final dt = _coverMime(coverImg) == 'image/png' ? 14 : 13;
@@ -1266,6 +1488,8 @@ Future<TagEmbedResult> _embedM4a(String src, String dst, String? lyrics,
     return TagEmbedResult(
         format: 'm4a',
         lyricsEmbedded: lyricOk,
+        romajiWritten: extra.replaceRomaji,
+        tokensWritten: extra.replaceTokens,
         coverEmbedded: coverOk,
         newSize: fileLen + delta);
   } finally {

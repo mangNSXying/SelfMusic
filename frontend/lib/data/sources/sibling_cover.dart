@@ -22,7 +22,7 @@ List<String> siblingImageCandidates(String ref) {
       ])
         '$dir$stem$ext',
     for (final n in const [
-      'cover.jpg', 'cover.png', 'folder.jpg', 'folder.png',
+      'cover.jpg', 'cover.png', 'cover.webp', 'folder.jpg', 'folder.png',
       'front.jpg', 'album.jpg',
     ])
       '$dir$n',

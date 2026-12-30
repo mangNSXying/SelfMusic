@@ -89,7 +89,8 @@ class _RangeFakeSource extends MusicSource {
       {IntRange? range,
       TrafficScene scene = TrafficScene.metaRead,
       String? songKey}) async {
-    requestedRanges.add(range);
+    // sidecar 探测不计入音频读取阶梯断言。
+    if (scene != TrafficScene.lyric) requestedRanges.add(range);
     final start = range?.start ?? 0;
     final length = range?.length ?? bytes.length;
     if (start >= bytes.length) {
@@ -591,5 +592,58 @@ void main() {
         // 同上：best-effort 清理，竞争残留不计失败。
       }
     });
+  });
+
+  test('sidecar 三轨独立读取；file_rev 唤醒后强制替换并清空缺失轨', () async {
+    open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
+    final dir = await Directory.systemTemp.createTemp('selfmusic_sidecar_read_');
+    PathProviderPlatform.instance = _FakePathProvider(dir.path);
+    final index = LocalIndex();
+    await index.open();
+
+    final files = <String, Uint8List>{
+      'Music/a.mp3': noCoverMp3('A'),
+      'Music/a.lrc': Uint8List.fromList(utf8.encode('[00:01.00]sidecar\n')),
+      'Music/a.romaji.lrc': Uint8List.fromList(utf8.encode('[00:01.00]romaji\n')),
+      'Music/a.tokens.lrc':
+          Uint8List.fromList(utf8.encode('[00:01.00]<00:01.00>s\n')),
+    };
+    final src = _RefMapFakeSource(files);
+    await index.upsertSource('webdav:sib', 'webdav', 'sib', '{}');
+    final uuid = await index.ensureSourceUuid('webdav:sib');
+    await index.upsertSongs([
+      DirectSongRow(
+        sourceKey: 'webdav:sib',
+        ref: 'Music/a.mp3',
+        title: 'a',
+        format: 'mp3',
+        size: files['Music/a.mp3']!.length,
+        mtime: 1,
+      ),
+    ]);
+    final song = index.songByRef('webdav:sib', 'Music/a.mp3')!;
+    expect(await enrichSongMeta(index, src, song), isTrue);
+    expect(index.lyricsOf('webdav:sib', 'Music/a.mp3'), contains('sidecar'));
+    expect(index.romajiOf('webdav:sib', 'Music/a.mp3'), contains('romaji'));
+    expect(index.tokensOf('webdav:sib', 'Music/a.mp3'), contains('<00:01.00>'));
+
+    // 模拟其他设备内嵌：file_rev 唤醒；移除逐字 sidecar 与罗马音 -> 强制重读后清空。
+    files['Music/a.romaji.lrc'] =
+        Uint8List.fromList(utf8.encode('[00:01.00]romaji2\n'));
+    files.remove('Music/a.tokens.lrc');
+    await index.applySongSnapshotsRaw([
+      {
+        'source_id': uuid,
+        'source_ref': 'Music/a.mp3',
+        'source': 'webdav',
+        'weight': 1.0,
+        'file_rev': DateTime.now().millisecondsSinceEpoch,
+      }
+    ]);
+    final stale = index.songByRef('webdav:sib', 'Music/a.mp3')!;
+    expect(await enrichSongMeta(index, src, stale), isTrue);
+    expect(index.romajiOf('webdav:sib', 'Music/a.mp3'), contains('romaji2'));
+    expect(index.tokensOf('webdav:sib', 'Music/a.mp3'), isNull);
+    index.close();
   });
 }

@@ -18,7 +18,7 @@ import 'package:path/path.dart' as p;
 import '../data/local/app_settings.dart';
 import '../data/local/cache_manager.dart';
 import '../data/local/audio_metadata.dart';
-import '../data/local/audio_tag_writer.dart';
+import '../data/local/audio_tag_writer.dart' show TagTextMeta, embedAudioTags;
 import '../data/local/local_index.dart';
 import '../data/local/sync_event_types.dart';
 import '../data/sources/music_source.dart';
@@ -47,6 +47,29 @@ enum EmbedPhase {
 typedef EmbedProgressCallback = void Function(
     EmbedPhase phase, double? fraction);
 
+/// 可嵌入的歌词/封面快照（DB 当前状态）。
+class EmbedPayload {
+  final String? lyrics;
+  final String? romaji;
+  final String? tokens;
+  final Uint8List? coverBytes;
+  const EmbedPayload({
+    this.lyrics,
+    this.romaji,
+    this.tokens,
+    this.coverBytes,
+  });
+  bool get isEmpty =>
+      lyrics == null && romaji == null && tokens == null && coverBytes == null;
+}
+
+/// 内嵌执行结果。
+class EmbedResult {
+  final bool noOp;
+  final Map<String, String> cleanupFailed;
+  const EmbedResult({this.noOp = false, this.cleanupFailed = const {}});
+}
+
 class TagEmbedService {
   final LocalIndex index;
   final AppSettings settings;
@@ -60,13 +83,17 @@ class TagEmbedService {
     this.cache,
   });
 
-  /// 该歌是否有可嵌入内容（DB 歌词非空，或封面文件存在且完整）。
+  /// 该歌是否有可嵌入内容（DB 三份歌词非空，或封面文件存在且完整）。
   /// 返回 null 表示无内容。
-  Future<({String? lyrics, Uint8List? coverBytes})?> embeddableContent(
-      Song song) async {
-    final rawLyrics = index.lyricsOf(song.sourceKey, song.sourceRef);
-    final lyrics =
-        (rawLyrics != null && rawLyrics.trim().isNotEmpty) ? rawLyrics : null;
+  Future<EmbedPayload?> embeddableContent(Song song) async {
+    String? norm(String? v) {
+      final s = v?.trim();
+      return (s == null || s.isEmpty) ? null : s;
+    }
+
+    final lyrics = norm(index.lyricsOf(song.sourceKey, song.sourceRef));
+    final romaji = norm(index.romajiOf(song.sourceKey, song.sourceRef));
+    final tokens = norm(index.tokensOf(song.sourceKey, song.sourceRef));
     Uint8List? cover;
     final path = index.songByRef(song.sourceKey, song.sourceRef)?.coverPath ??
         song.coverPath;
@@ -79,8 +106,9 @@ class TagEmbedService {
         }
       } catch (_) {}
     }
-    if (lyrics == null && cover == null) return null;
-    return (lyrics: lyrics, coverBytes: cover);
+    final p = EmbedPayload(
+        lyrics: lyrics, romaji: romaji, tokens: tokens, coverBytes: cover);
+    return p.isEmpty ? null : p;
   }
 
   /// 启动清理：进程被杀留下的 `.selfmusic-embed-*` 超过 1 小时即删。
@@ -131,7 +159,7 @@ class TagEmbedService {
   static final Map<String, Future<void>> _running = {};
 
   /// 同曲串行：两次保存/两个入口同时改同一文件时，后一次等前一次收尾。
-  Future<void> embedSong(
+  Future<EmbedResult> embedSong(
     Song song,
     MusicSource src, {
     EmbedProgressCallback? onProgress,
@@ -143,10 +171,10 @@ class TagEmbedService {
     final previous = _running[key];
     final gate = Completer<void>();
     _running[key] = gate.future;
-    Future<void> run() async {
+    Future<EmbedResult> run() async {
       try {
         if (previous != null) await previous;
-        await _embedSongUnlocked(song, src,
+        return await _embedSongUnlocked(song, src,
             onProgress: onProgress,
             shouldAbort: shouldAbort,
             beforeWrite: beforeWrite,
@@ -162,7 +190,7 @@ class TagEmbedService {
         purpose: TrafficPurpose.embed).run(run);
   }
 
-  Future<void> _embedSongUnlocked(
+  Future<EmbedResult> _embedSongUnlocked(
     Song song,
     MusicSource src, {
     EmbedProgressCallback? onProgress,
@@ -186,21 +214,18 @@ class TagEmbedService {
       throw StateError('没有可嵌入的内容（歌词/封面/文本元数据均为空）');
     }
     final isLocal = src.kind == SourceKind.local;
-
-    if (content != null &&
-        text == null &&
-        await _alreadyEmbedded(src, song, content, isLocal: isLocal)) {
-      onProgress?.call(EmbedPhase.verifying, null);
-      onProgress?.call(EmbedPhase.cleaning, null);
-      return;
+    final existingMeta = await _readFileMeta(src, song, isLocal: isLocal);
+    final plan = _buildPatch(existingMeta, content, text);
+    if (!plan.hasChanges) {
+      return const EmbedResult(noOp: true);
     }
 
     if (!isLocal && settings.serverEmbedEnabled && api != null) {
       try {
-        await _serverEmbed(song, src, content, text,
+        final r = await _serverEmbed(song, src, content, text, plan,
             onProgress: onProgress, shouldAbort: shouldAbort,
             beforeWrite: beforeWrite);
-        return;
+        return r;
       } on _ServerSkipped {
         onServerFallback?.call();
       } on _ServerFailed catch (e) {
@@ -264,18 +289,22 @@ class TagEmbedService {
       checkAborted();
       // ---- 2. 改
       onProgress?.call(EmbedPhase.embedding, null);
-      final r = await embedAudioTags(
+      await embedAudioTags(
         srcPath: tmpIn,
         dstPath: tmpOut,
         format: formatOf(song),
-        lyrics: content?.lyrics,
-        coverBytes: content?.coverBytes,
-        text: text,
+        lyrics: plan.lyricsToWrite,
+        romaji: content?.romaji,
+        replaceRomaji: plan.replaceRomaji,
+        tokens: content?.tokens,
+        replaceTokens: plan.replaceTokens,
+        coverBytes: plan.coverToWrite,
+        text: plan.textToWrite,
       );
       // ---- 3. 验（读侧全路径重读 tmp 产物）
       onProgress?.call(EmbedPhase.verifying, null);
       await _verifyEmbedded(tmpOut, song,
-          wantLyrics: r.lyricsEmbedded, wantCover: r.coverEmbedded);
+          content: content, text: text, cover: content?.coverBytes);
       checkAborted();
       // ---- 4. 落盘（写前钩子：调用方在此暂停正在播放的同曲并等落地）
       await beforeWrite?.call();
@@ -313,7 +342,7 @@ class TagEmbedService {
         // ---- 5. 复验：头确认新标签已生效；失败还原备份。
         onProgress?.call(EmbedPhase.verifyingRemote, null);
         if (!await _remoteOk(src, song, length,
-            wantLyrics: r.lyricsEmbedded, wantCover: r.coverEmbedded)) {
+            content: content, text: text, cover: content?.coverBytes)) {
           await _restoreRemote(src, parent, leaf, tmpIn);
           throw StateError('上传后复验失败，已还原原文件');
         }
@@ -321,9 +350,7 @@ class TagEmbedService {
       }
       // ---- 6. 收尾：删 sidecar + 刷指纹
       onProgress?.call(EmbedPhase.cleaning, null);
-      final online = OnlineMetaService(index: index, settings: settings);
-      await online.deleteSidecars(song, src);
-      await _deleteCustomLyricSidecar(song, src);
+      final cleanupFailed = await _cleanupSidecars(song, src, content?.coverBytes);
       if (isLocal) {
         final st = await File(await _requireLocalPath(src, song)).stat();
         await index.updateFileFingerprint(song.sourceKey, song.sourceRef,
@@ -334,6 +361,7 @@ class TagEmbedService {
             DateTime.now().millisecondsSinceEpoch ~/ 1000);
       }
       await _notifyFileChanged(song);
+      return EmbedResult(noOp: false, cleanupFailed: cleanupFailed);
     } finally {
       for (final t in [tmpIn, tmpOut]) {
         try {
@@ -363,20 +391,44 @@ class TagEmbedService {
     } catch (_) {}
   }
 
-  /// 当前文件已含同样歌词/封面时直接跳过，避免整首下载与写回。
-  Future<bool> _alreadyEmbedded(
-    MusicSource src,
-    Song song,
-    ({String? lyrics, Uint8List? coverBytes}) content, {
-    required bool isLocal,
-  }) async {
+  String? _norm(String? v) {
+    final s = v?.trim();
+    return (s == null || s.isEmpty) ? null : s;
+  }
+
+  bool _sameCover(Uint8List? a, Uint8List? b) {
+    if (a == null || b == null) return a == null && b == null;
+    if (a.length != b.length) return false;
+    return sha256.convert(a).toString() == sha256.convert(b).toString();
+  }
+
+  bool _textMatches(AudioMeta? meta, TagTextMeta text) {
+    if (meta == null) return false;
+    String? norm(String? v) => _norm(v);
+    return norm(meta.title) == norm(text.title) &&
+        norm(meta.artist) == norm(text.artist) &&
+        norm(meta.album) == norm(text.album) &&
+        norm(meta.albumArtist) == norm(text.albumArtist) &&
+        meta.year == text.year;
+  }
+
+  Future<AudioMeta?> _readFileMeta(MusicSource src, Song song,
+      {required bool isLocal}) async {
     Future<Uint8List> readRange(int start, int length) async {
       if (isLocal) {
         final path = await _requireLocalPath(src, song);
         final raf = await File(path).open();
         try {
           await raf.setPosition(start);
-          return await raf.read(length);
+          final out = BytesBuilder();
+          var rest = length;
+          while (rest > 0) {
+            final c = await raf.read(rest > 65536 ? 65536 : rest);
+            if (c.isEmpty) break;
+            out.add(c);
+            rest -= c.length;
+          }
+          return out.takeBytes();
         } finally {
           await raf.close();
         }
@@ -391,33 +443,95 @@ class TagEmbedService {
       return out.takeBytes();
     }
 
-    if (!isLocal && song.fileSize <= 0) return false;
+    if (!isLocal && song.fileSize <= 0) return null;
     try {
       final fileSize = isLocal
           ? await File(await _requireLocalPath(src, song)).length()
           : song.fileSize;
-      final meta = await readAudioMeta(
+      return await readAudioMeta(
         readRange: readRange,
         format: formatOf(song),
         fileSize: fileSize,
       );
-      if (meta == null) return false;
-      final wantLyrics = content.lyrics;
-      if (wantLyrics != null && meta.lyrics != wantLyrics) return false;
-      final wantCover = content.coverBytes;
-      if (wantCover != null) {
-        final got = meta.cover;
-        if (got == null ||
-            got.length != wantCover.length ||
-            sha256.convert(got).toString() !=
-                sha256.convert(wantCover).toString()) {
-          return false;
-        }
-      }
-      return true;
     } catch (_) {
-      return false;
+      return null;
     }
+  }
+
+  _EmbedPlan _buildPatch(AudioMeta? meta, EmbedPayload? content,
+      TagTextMeta? text) {
+    final sameLyrics = meta != null &&
+        _norm(meta.lyrics) == _norm(content?.lyrics);
+    final sameRomaji = meta != null &&
+        _norm(meta.romaji) == _norm(content?.romaji);
+    final sameTokens = meta != null &&
+        _norm(meta.tokens) == _norm(content?.tokens);
+    final sameCover = content?.coverBytes == null ||
+        _sameCover(meta?.cover, content?.coverBytes);
+    final sameText = text == null || _textMatches(meta, text);
+    final lyricsToWrite =
+        content != null && !sameLyrics ? content.lyrics : null;
+    final replaceRomaji = content != null && !sameRomaji;
+    final replaceTokens = content != null && !sameTokens;
+    final coverToWrite = content?.coverBytes != null && !sameCover
+        ? content!.coverBytes
+        : null;
+    final textToWrite = text != null && !sameText ? text : null;
+    final hasChanges = lyricsToWrite != null ||
+        replaceRomaji ||
+        replaceTokens ||
+        coverToWrite != null ||
+        textToWrite != null;
+    return _EmbedPlan(
+      lyricsToWrite: lyricsToWrite,
+      replaceRomaji: replaceRomaji,
+      replaceTokens: replaceTokens,
+      coverToWrite: coverToWrite,
+      textToWrite: textToWrite,
+      hasChanges: hasChanges,
+    );
+  }
+
+  Map<String, String> _verifyExpectedAudio(
+      AudioMeta meta, EmbedPayload? content, TagTextMeta? text, Uint8List? cover) {
+    final failed = <String, String>{};
+    if (content != null) {
+      if (content.lyrics != null && _norm(meta.lyrics) != _norm(content.lyrics)) {
+        failed['标准歌词'] = '内容不一致';
+      }
+      if (_norm(meta.romaji) != _norm(content.romaji)) {
+        failed['罗马音'] = '内容不一致';
+      }
+      if (_norm(meta.tokens) != _norm(content.tokens)) {
+        failed['逐字歌词'] = '内容不一致';
+      }
+      if (cover != null && !_sameCover(meta.cover, cover)) {
+        failed['封面'] = '字节不一致';
+      }
+    }
+    if (text != null && !_textMatches(meta, text)) {
+      failed['文本元数据'] = '字段不一致';
+    }
+    return failed;
+  }
+
+  Future<Map<String, String>> _cleanupSidecars(
+      Song song, MusicSource src, Uint8List? coverBytes) async {
+    final online = OnlineMetaService(index: index, settings: settings);
+    final r = await online.deleteSidecarsDetailed(song, src,
+        coverBytes: coverBytes);
+    return r.failed;
+  }
+
+  /// 当前文件是否已与 DB 可嵌入快照完全一致（供界面判断是否还需“待内嵌”）。
+  Future<bool> isFileUpToDate(Song song, MusicSource src) async {
+    final fresh = index.songByRef(song.sourceKey, song.sourceRef) ?? song;
+    final content = await embeddableContent(fresh);
+    final text = editableText(fresh);
+    if (content == null && text == null) return true;
+    final meta = await _readFileMeta(src, fresh,
+        isLocal: src.kind == SourceKind.local);
+    return !_buildPatch(meta, content, text).hasChanges;
   }
 
   /// 弹窗确认用：当前歌是否真的会走服务端（开关、配对、能力、格式、大小）。
@@ -449,11 +563,12 @@ class TagEmbedService {
     return maxMib <= 0 || song.fileSize <= maxMib * 1024 * 1024;
   }
 
-  Future<void> _serverEmbed(
+  Future<EmbedResult> _serverEmbed(
     Song song,
     MusicSource src,
-    ({String? lyrics, Uint8List? coverBytes})? content,
-    TagTextMeta? text, {
+    EmbedPayload? content,
+    TagTextMeta? text,
+    _EmbedPlan plan, {
     EmbedProgressCallback? onProgress,
     bool Function()? shouldAbort,
     Future<void> Function()? beforeWrite,
@@ -466,15 +581,21 @@ class TagEmbedService {
     final cap = await _serverCapability();
     if (!_capAllows(cap, fresh, src)) throw const _ServerSkipped();
 
-    final cover = content?.coverBytes;
+    final cover = plan.coverToWrite;
     String? mime;
     if (cover != null) {
       mime = _coverMime(cover);
       if (mime == null) throw const _ServerSkipped();
     }
-    final lyrics = content?.lyrics;
+    final lyrics = plan.lyricsToWrite;
     final digest = sha256.convert(utf8.encode(
-        '${song.sourceKey}|${song.sourceRef}|${lyrics ?? ''}|${cover == null ? '' : sha256.convert(cover)}'));
+        '${song.sourceKey}|${song.sourceRef}|${lyrics ?? ''}|'
+        '${plan.replaceRomaji ? (content?.romaji ?? '') : '~'}|'
+        '${plan.replaceTokens ? (content?.tokens ?? '') : '~'}|'
+        '${cover == null ? '' : sha256.convert(cover)}|'
+        '${plan.textToWrite?.title ?? '~'}|${plan.textToWrite?.artist ?? '~'}|'
+        '${plan.textToWrite?.album ?? '~'}|${plan.textToWrite?.albumArtist ?? '~'}|'
+        '${plan.textToWrite?.year ?? '~'}'));
     final idem = digest.toString();
 
     final headers = await src.proxyAuthHeaders(fresh, method: 'POST');
@@ -483,16 +604,19 @@ class TagEmbedService {
       'format': fmt,
       if (fresh.fileSize > 0) 'expected_size': fresh.fileSize,
       if (lyrics != null) 'lyrics': lyrics,
+      if (plan.replaceRomaji) 'romaji': content?.romaji ?? '',
+      if (plan.replaceTokens) 'tokens': content?.tokens ?? '',
       if (cover != null)
         'cover': {'mime': mime, 'data': base64Encode(cover)},
-      if (text != null)
+      if (plan.textToWrite != null)
         'metadata': {
-          if (text.title?.isNotEmpty ?? false) 'title': text.title,
-          if (text.artist?.isNotEmpty ?? false) 'artist': text.artist,
-          if (text.album?.isNotEmpty ?? false) 'album': text.album,
-          if (text.albumArtist?.isNotEmpty ?? false)
-            'album_artist': text.albumArtist,
-          if (text.year != null) 'year': text.year,
+          'title': plan.textToWrite!.title ?? '',
+          'artist': plan.textToWrite!.artist ?? '',
+          'album': plan.textToWrite!.album ?? '',
+          'album_artist': plan.textToWrite!.albumArtist ?? '',
+          'year': plan.textToWrite!.year == null
+              ? ''
+              : '${plan.textToWrite!.year}',
         },
     };
 
@@ -540,8 +664,11 @@ class TagEmbedService {
         try {
           await cache?.deleteSongCache(src, song);
         } catch (_) {}
+        onProgress?.call(EmbedPhase.cleaning, null);
+        final cleanupFailed =
+            await _cleanupSidecars(song, src, content?.coverBytes);
         await _notifyFileChanged(song);
-        return;
+        return EmbedResult(noOp: false, cleanupFailed: cleanupFailed);
       }
       if (state == 'failed') {
         final err = (job['error'] as Map?)?['message']?.toString();
@@ -623,9 +750,14 @@ class TagEmbedService {
     } catch (_) {}
   }
 
-  /// 验签：读侧全路径重读嵌入产物（标题/时长 sanity + 歌词/封面 presence）。
-  Future<void> _verifyEmbedded(String path, Song song,
-      {required bool wantLyrics, required bool wantCover}) async {
+  /// 验签：读侧全路径重读嵌入产物，逐项精确校验。
+  Future<void> _verifyEmbedded(
+    String path,
+    Song song, {
+    EmbedPayload? content,
+    TagTextMeta? text,
+    Uint8List? cover,
+  }) async {
     final fmt = formatOf(song);
     final f = File(path);
     final size = await f.length();
@@ -650,21 +782,25 @@ class TagEmbedService {
     final meta = await readAudioMeta(
         readRange: readRange, format: fmt, fileSize: size);
     if (meta == null) throw StateError('嵌入后文件无法解析，拒绝覆盖');
-    if (wantLyrics && (meta.lyrics == null || meta.lyrics!.trim().isEmpty)) {
-      throw StateError('嵌入后验签失败：歌词未写入');
-    }
-    if (wantCover && (meta.cover == null || meta.cover!.isEmpty)) {
-      throw StateError('嵌入后验签失败：封面未写入');
+    final failed = _verifyExpectedAudio(meta, content, text, cover);
+    if (failed.isNotEmpty) {
+      final detail = failed.entries.map((e) => '${e.key}（${e.value}）').join('、');
+      throw StateError('嵌入后验签失败：$detail');
     }
     if ((meta.title == null || meta.title!.isEmpty) && meta.duration == null) {
       throw StateError('嵌入后验签失败：文件已损坏（标题/时长全无）');
     }
   }
 
-  /// 复验（远端 PUT 后）：直接复用读侧全路径（头阶梯＋尾），与本地验签
-  /// 同口径——固定 256KB 头会在新封面较大时截断误判。
-  Future<bool> _remoteOk(MusicSource src, Song song, int fileSize,
-      {required bool wantLyrics, required bool wantCover}) async {
+  /// 复验（远端 PUT 后）：精确校验。
+  Future<bool> _remoteOk(
+    MusicSource src,
+    Song song,
+    int fileSize, {
+    EmbedPayload? content,
+    TagTextMeta? text,
+    Uint8List? cover,
+  }) async {
     try {
       Future<Uint8List> readRange(int start, int length) async {
         final probe = await src.open(song,
@@ -680,30 +816,10 @@ class TagEmbedService {
       final meta = await readAudioMeta(
           readRange: readRange, format: formatOf(song), fileSize: fileSize);
       if (meta == null) return false;
-      if (wantLyrics && (meta.lyrics == null || meta.lyrics!.trim().isEmpty)) {
-        return false;
-      }
-      if (wantCover && (meta.cover == null || meta.cover!.isEmpty)) {
-        return false;
-      }
-      return true;
+      return _verifyExpectedAudio(meta, content, text, cover).isEmpty;
     } catch (_) {
       return false;
     }
-  }
-
-  Future<void> _deleteCustomLyricSidecar(Song song, MusicSource src) async {
-    try {
-      final dir = settings.onlineMetaLyricDir.trim();
-      if (dir.isEmpty || src.kind != SourceKind.local) return;
-      final base = refStem(song.sourceRef);
-      for (final leaf in ['$base.lrc', '$base.LRC']) {
-        try {
-          final f = File(p.join(dir, leaf));
-          if (await f.exists()) await f.delete();
-        } catch (_) {}
-      }
-    } catch (_) {}
   }
 
   /// 嵌入引擎支持的容器（与 [embedAudioTags] 的 switch 对齐）。
@@ -721,6 +837,23 @@ class TagEmbedService {
       kEmbedFormats.contains(formatOf(song));
 }
 
+
+class _EmbedPlan {
+  final String? lyricsToWrite;
+  final bool replaceRomaji;
+  final bool replaceTokens;
+  final Uint8List? coverToWrite;
+  final TagTextMeta? textToWrite;
+  final bool hasChanges;
+  const _EmbedPlan({
+    required this.lyricsToWrite,
+    required this.replaceRomaji,
+    required this.replaceTokens,
+    required this.coverToWrite,
+    required this.textToWrite,
+    required this.hasChanges,
+  });
+}
 
 /// 服务端不支持/超限：静默回落本机内嵌。
 class _ServerSkipped implements Exception {

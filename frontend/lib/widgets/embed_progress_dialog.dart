@@ -15,7 +15,7 @@ import 'app_toast.dart';
 import '../theme/app_spacing.dart';
 
 /// 嵌入流程结果（对话框返回值；[detail] 为失败/跳过原因）。
-enum EmbedOutcomeStatus { embedded, cancelled, failed, skipped }
+enum EmbedOutcomeStatus { embedded, upToDate, cancelled, failed, skipped }
 
 class EmbedOutcome {
   final EmbedOutcomeStatus status;
@@ -62,6 +62,8 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
   bool _loading = true;
   String? _target;
   bool _hasLyrics = false;
+  bool _hasRomaji = false;
+  bool _hasTokens = false;
   bool _hasCover = false;
   bool _hasText = false;
   int _fileSize = 0;
@@ -85,6 +87,9 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
       deny = '服务端歌曲没有文件，无法嵌入';
     } else if (src == null || !src.supportsWrite) {
       deny = '该源不支持写入，无法嵌入';
+    } else if (!TagEmbedService.supportsFormat(widget.song)) {
+      final fmt = TagEmbedService.formatOf(widget.song);
+      deny = '${fmt.isEmpty ? '该格式' : fmt.toUpperCase()} 暂不支持内嵌';
     } else {
       try {
         final svc =
@@ -104,6 +109,8 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
           _loading = false;
           _target = src.displayPath(widget.song);
           _hasLyrics = content?.lyrics != null;
+          _hasRomaji = content?.romaji != null;
+          _hasTokens = content?.tokens != null;
           _hasCover = content?.coverBytes != null;
           _hasText = text != null;
           _fileSize = widget.song.fileSize;
@@ -155,7 +162,7 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
               settings: direct.settings,
               api: direct.api,
               cache: direct.cache);
-      await svc.embedSong(
+      final result = await svc.embedSong(
         widget.song,
         src,
         onProgress: (phase, fraction) {
@@ -181,12 +188,25 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
       );
       direct.notifySongMetaChanged();
       if (!mounted) return;
+      if (result.noOp) {
+        Navigator.of(context)
+            .pop(const EmbedOutcome(EmbedOutcomeStatus.upToDate, '文件已是最新内容，无需写入'));
+        if (widget.toastOnSuccess) {
+          AppToast.show('文件已是最新内容，无需写入', isError: false);
+        }
+        return;
+      }
+      final cleanupDetail = result.cleanupFailed.isEmpty
+          ? null
+          : 'sidecar 未清理：${result.cleanupFailed.entries.map((e) => '${e.key}（${e.value}）').join('、')}';
       Navigator.of(context)
-          .pop(const EmbedOutcome(EmbedOutcomeStatus.embedded));
+          .pop(EmbedOutcome(EmbedOutcomeStatus.embedded, cleanupDetail));
       if (widget.toastOnSuccess) {
-        AppToast.show(
-            _useServer ? '已由服务端嵌入并清理 sidecar' : '已嵌入到文件并清理 sidecar',
-            isError: false);
+        final base = _useServer ? '已由服务端嵌入' : '已嵌入到文件';
+        final msg = cleanupDetail == null
+            ? '$base并清理 sidecar'
+            : '$base；$cleanupDetail';
+        AppToast.show(msg, isError: cleanupDetail != null);
       }
     } on PreloadAbortedException {
       if (!mounted) return;
@@ -289,24 +309,13 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
         Text('将嵌入',
             style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
         const SizedBox(height: kSpace4),
-        Row(
-          children: [
-            Icon(_hasText ? Icons.check : Icons.close,
-                size: 18, color: _hasText ? Colors.green : cs.outline),
-            const SizedBox(width: kSpace4),
-            const Text('元数据'),
-            const SizedBox(width: kSpace16),
-            Icon(_hasLyrics ? Icons.check : Icons.close,
-                size: 18, color: _hasLyrics ? Colors.green : cs.outline),
-            const SizedBox(width: kSpace4),
-            const Text('歌词'),
-            const SizedBox(width: kSpace16),
-            Icon(_hasCover ? Icons.check : Icons.close,
-                size: 18, color: _hasCover ? Colors.green : cs.outline),
-            const SizedBox(width: kSpace4),
-            const Text('封面'),
-          ],
-        ),
+        Wrap(spacing: kSpace12, runSpacing: kSpace4, children: [
+          _embedCheck('元数据', _hasText, cs),
+          _embedCheck('标准歌词', _hasLyrics, cs),
+          _embedCheck('罗马音', _hasRomaji, cs),
+          _embedCheck('逐字歌词', _hasTokens, cs),
+          _embedCheck('封面', _hasCover, cs),
+        ]),
         const SizedBox(height: kSpace12),
         Text(
           _useServer
@@ -319,8 +328,8 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
         const SizedBox(height: kSpace4),
         Text(
           _useServer
-              ? '同名 sidecar 由服务端在验签通过后删除；本地缓存会失效并在下次播放时重建；同曲在播会在服务端写入前自动暂停，完成后自动恢复。'
-              : '同名 sidecar（<stem>.lrc / cover.jpg）将在验签通过后删除；应用缓存保留；同曲在播将在写盘前自动暂停，完成后自动恢复。',
+              ? '内嵌成功后将清理本曲 sidecar（<stem>.lrc / .romaji.lrc / .tokens.lrc / 匹配封面）；本地缓存失效并在下次播放时重建；同曲在播会在服务端写入前自动暂停，完成后自动恢复。'
+              : '内嵌成功后将清理本曲 sidecar（<stem>.lrc / .romaji.lrc / .tokens.lrc / 匹配封面）；应用缓存保留；同曲在播将在写盘前自动暂停，完成后自动恢复。',
           style: hint,
         ),
         if (_error.isNotEmpty) ...[
@@ -343,6 +352,15 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
       EmbedPhase.cleaning => '清理 sidecar',
       null => '准备中…',
     };
+  }
+
+  Widget _embedCheck(String label, bool on, ColorScheme cs) {
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(on ? Icons.check : Icons.close,
+          size: 18, color: on ? Colors.green : cs.outline),
+      const SizedBox(width: kSpace4),
+      Text(on ? label : '$label（不写入）'),
+    ]);
   }
 
   Widget _progressBody(ColorScheme cs) {

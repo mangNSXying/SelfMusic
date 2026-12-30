@@ -13,6 +13,7 @@ import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
 import '../services/online_meta/online_meta_service.dart';
+import '../services/tag_embed_service.dart';
 import '../services/traffic_stats.dart';
 import '../theme/app_metrics.dart';
 import '../utils/cover_thumb.dart';
@@ -334,6 +335,7 @@ class _SongInfoDialogState extends State<SongInfoDialog>
           });
         }
       }
+      LyricSaveOutcome? lyricOutcome;
       if (hasLyricEdit) {
         final player = context.read<PlayerProvider>();
         final svc = OnlineMetaService(
@@ -341,7 +343,7 @@ class _SongInfoDialogState extends State<SongInfoDialog>
           index: direct.index,
           settings: direct.settings,
         );
-        await svc.applyLyrics(
+        lyricOutcome = await svc.applyLyrics(
           current,
           lyricPlan.content,
           src: direct.sourceByKey(current.sourceKey),
@@ -349,6 +351,7 @@ class _SongInfoDialogState extends State<SongInfoDialog>
           replaceRomaji: lyricPlan.replaceRomaji,
           tokens: lyricPlan.tokens,
           replaceTokens: lyricPlan.replaceTokens,
+          contentChanged: lyricPlan.contentEdited,
         );
         if (!mounted) return;
         // 落库成功后基线/撤回栈归零；随后 notify 触发的索引回填会按库内最新
@@ -360,7 +363,6 @@ class _SongInfoDialogState extends State<SongInfoDialog>
         player.reloadLyricsIfCurrent(current);
         setState(() => _dirty = _fieldsDirty);
       }
-      // 内嵌口径：仅本窗“保存”按钮触发；在线获取/封面/歌词子窗只存缓存。
       final embed = await embedAfterSaveIfEnabled(context, current);
       if (!mounted) return;
       Navigator.of(context).pop();
@@ -371,22 +373,50 @@ class _SongInfoDialogState extends State<SongInfoDialog>
               : hasLyricEdit
                   ? '已保存歌词'
                   : null;
-      AppToast.show(
-        switch (embed?.status) {
-          EmbedOutcomeStatus.embedded =>
-            baseLabel == null ? '已内嵌歌词/封面到歌曲文件' : '$baseLabel，并已将歌词/封面内嵌到歌曲文件',
-          EmbedOutcomeStatus.cancelled =>
-            baseLabel == null ? '嵌入已取消（仅应用缓存）' : '$baseLabel，嵌入已取消（仅应用缓存）',
-          EmbedOutcomeStatus.failed => baseLabel == null
+      var suffix = lyricOutcome == null
+          ? ''
+          : formatSidecarProblems(
+              skipped: lyricOutcome.skipped, failed: lyricOutcome.failed);
+      var error = suffix.isNotEmpty;
+      if (direct.settings.onlineMetaSaveMode == OnlineMetaSaveMode.sidecar &&
+          hasFieldEdit) {
+        suffix =
+            '$suffix；未写回源文件：文本元数据（sidecar 模式不支持）';
+        error = true;
+      }
+      String? msg;
+      switch (embed?.status) {
+        case EmbedOutcomeStatus.embedded:
+          msg = baseLabel == null
+              ? '已内嵌到歌曲文件'
+              : '$baseLabel，并已内嵌到歌曲文件';
+          if (embed?.detail != null && embed!.detail!.isNotEmpty) {
+            msg = '$msg；${embed.detail}';
+            error = true;
+          }
+        case EmbedOutcomeStatus.upToDate:
+          msg = baseLabel == null
+              ? '文件已是最新内容，无需写入'
+              : '$baseLabel（文件已是最新内容，无需写入）';
+        case EmbedOutcomeStatus.cancelled:
+          msg = baseLabel == null
+              ? '嵌入已取消（仅应用缓存）'
+              : '$baseLabel，嵌入已取消（仅应用缓存）';
+          error = true;
+        case EmbedOutcomeStatus.failed:
+          msg = baseLabel == null
               ? '未嵌入：${embed?.detail}'
-              : '$baseLabel，未嵌入：${embed?.detail}',
-          EmbedOutcomeStatus.skipped => baseLabel == null
+              : '$baseLabel，未嵌入：${embed?.detail}';
+          error = true;
+        case EmbedOutcomeStatus.skipped:
+          msg = baseLabel == null
               ? '未嵌入：${embed?.detail}'
-              : '$baseLabel，未嵌入：${embed?.detail}',
-          null => baseLabel ?? '已保存歌曲信息',
-        },
-        isError: false,
-      );
+              : '$baseLabel，未嵌入：${embed?.detail}';
+          error = true;
+        case null:
+          msg = baseLabel ?? '已保存歌曲信息';
+      }
+      AppToast.show('$msg$suffix', isError: error);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -444,7 +474,7 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     if (lyricChanged && _lyricEditor.anyDirty) {
       AppToast.show('已保留当前歌词编辑（在线结果未自动覆盖）', isError: false);
     }
-    _markPendingEmbedIfChanged(before);
+    await _markPendingEmbedIfChanged(before);
   }
 
   /// 宽屏左栏「选择歌词」：复用歌词编辑窗的本地 .lrc 选择入口，把文件内容
@@ -475,8 +505,9 @@ class _SongInfoDialogState extends State<SongInfoDialog>
       builder: (_) => EmbedProgressDialog(song: _cur),
     );
     if (!mounted) return;
-    if (result?.status == EmbedOutcomeStatus.embedded) {
-      // 内容已写进音频文件，无需再保存一次。
+    if (result?.status == EmbedOutcomeStatus.embedded ||
+        result?.status == EmbedOutcomeStatus.upToDate) {
+      // 内容已写进音频文件或文件已是最新，无需再保存一次。
       setState(() => _pendingEmbed = false);
     }
     _refreshFromIndex();
@@ -490,7 +521,7 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     );
     if (!mounted) return;
     _refreshFromIndex();
-    _markPendingEmbedIfChanged(before);
+    await _markPendingEmbedIfChanged(before);
   }
 
   Future<void> _openLyrics() async {
@@ -501,26 +532,62 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     );
     if (!mounted) return;
     _refreshFromIndex();
-    _markPendingEmbedIfChanged(before);
+    await _markPendingEmbedIfChanged(before);
   }
 
-  /// 歌词与封面在缓存侧的当前快照：用于判断子窗/在线窗是否真的改动过。
-  ({String? lyrics, String? cover}) _mediaStamp() {
+  /// 歌词三轨与封面内容（路径+大小+mtime）的当前快照。
+  ({String? lyrics, String? romaji, String? tokens, String? cover}) _mediaStamp() {
     final fresh =
         _direct.index.songByRef(widget.song.sourceKey, widget.song.sourceRef);
+    final coverPath = (fresh ?? widget.song).coverPath;
+    String? cover;
+    if (coverPath != null && coverPath.isNotEmpty) {
+      try {
+        final st = File(coverPath).statSync();
+        cover = '$coverPath|${st.size}|${st.modified.millisecondsSinceEpoch}';
+      } catch (_) {
+        cover = coverPath;
+      }
+    }
     return (
       lyrics:
           _direct.index.lyricsOf(widget.song.sourceKey, widget.song.sourceRef),
-      cover: (fresh ?? widget.song).coverPath,
+      romaji:
+          _direct.index.romajiOf(widget.song.sourceKey, widget.song.sourceRef),
+      tokens:
+          _direct.index.tokensOf(widget.song.sourceKey, widget.song.sourceRef),
+      cover: cover,
     );
   }
 
-  /// 子窗/在线窗回来后，若歌词或封面确有变化且当前是内嵌模式，
-  /// 则标记「待写入文件」，让保存按钮出现（内嵌只在本窗点保存时执行）。
-  void _markPendingEmbedIfChanged(({String? lyrics, String? cover}) before) {
+  /// 子窗/在线窗回来后，若歌词三轨或封面确有变化且当前是内嵌模式，
+  /// 且文件尚未与缓存一致，则标记「待写入文件」，让保存按钮出现。
+  Future<void> _markPendingEmbedIfChanged(
+      ({String? lyrics, String? romaji, String? tokens, String? cover}) before) async {
     if (!_embedMode) return;
     final now = _mediaStamp();
-    if (now.lyrics == before.lyrics && now.cover == before.cover) return;
+    if (now.lyrics == before.lyrics &&
+        now.romaji == before.romaji &&
+        now.tokens == before.tokens &&
+        now.cover == before.cover) {
+      return;
+    }
+    final fresh = _direct.index.songByRef(_cur.sourceKey, _cur.sourceRef) ?? _cur;
+    final src = _direct.sourceByKey(fresh.sourceKey);
+    if (fresh.isDirect &&
+        src != null &&
+        src.supportsWrite &&
+        TagEmbedService.supportsFormat(fresh)) {
+      try {
+        final svc = TagEmbedService(
+            index: _direct.index,
+            settings: _direct.settings,
+            api: _direct.api,
+            cache: _direct.cache);
+        if (await svc.isFileUpToDate(fresh, src)) return;
+      } catch (_) {}
+    }
+    if (!mounted) return;
     setState(() => _pendingEmbed = true);
   }
 

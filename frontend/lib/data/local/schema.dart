@@ -242,6 +242,11 @@ void applySchema(Database db) {
   if (!songCols.contains('file_rev')) {
     db.execute('ALTER TABLE idx_songs ADD COLUMN file_rev INTEGER');
   }
+  // file_rev 唤醒/文件变更后的本地歌词重读标记（仅客户端 DB）。
+  if (!songCols.contains('lyrics_stale')) {
+    db.execute(
+        'ALTER TABLE idx_songs ADD COLUMN lyrics_stale INTEGER NOT NULL DEFAULT 0');
+  }
   // 歌词（内嵌标签 / 同目录 .lrc 原文）：独立表存储，歌曲列表查询不加载大文本。
   db.execute('''
     CREATE TABLE IF NOT EXISTS song_lyrics (
@@ -268,6 +273,24 @@ void applySchema(Database db) {
   if (!lyricCols.contains('tokens')) {
     db.execute('ALTER TABLE song_lyrics ADD COLUMN tokens TEXT');
   }
+  // 任意歌词写入（文件重读、sidecar 写回、手工编辑）都自动清除待重读标记；
+  // 避免额外跨 isolate 写操作，也保证本地编辑不会被稍后的强制重读覆盖。
+  db.execute('''
+    CREATE TRIGGER IF NOT EXISTS trg_song_lyrics_clear_stale_ins
+    AFTER INSERT ON song_lyrics
+    BEGIN
+      UPDATE idx_songs SET lyrics_stale=0
+      WHERE source_key=NEW.source_key AND ref=NEW.ref;
+    END;
+  ''');
+  db.execute('''
+    CREATE TRIGGER IF NOT EXISTS trg_song_lyrics_clear_stale_upd
+    AFTER UPDATE OF content, romaji, tokens ON song_lyrics
+    BEGIN
+      UPDATE idx_songs SET lyrics_stale=0
+      WHERE source_key=NEW.source_key AND ref=NEW.ref;
+    END;
+  ''');
   // 阶段5 同步：本地变更流水（weight_outbox）+ 远端断点镜像（breakpoint_mirror）。
   db.execute('''
     CREATE TABLE IF NOT EXISTS weight_outbox (

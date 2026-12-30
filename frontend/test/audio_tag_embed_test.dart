@@ -421,4 +421,87 @@ void main() {
     expect(after?.title, '只有标题');
   });
 
+  test('罗马音/逐字独立字段：五种容器写入、清空，且不污染标准歌词', () async {
+    const romaji = '[00:01.00]romaji\n[00:05.00]line2';
+    const tokens =
+        '[00:01.00]<00:01.00>第<00:01.20>一<00:01.40>行\n[00:05.00]<00:05.00>第<00:05.20>二';
+    final samples = <String, String>{
+      'mp3': '山本希望 - キズナヒトツ (一份羁绊).mp3',
+      'flac': '周杰伦 - 发如雪.flac',
+      'wav': '01 スタートリップ.wav',
+      'aiff': 'test-audio-aiff-16bit-44khz.aiff',
+      'm4a': 'test-audio-alac-16bit-44khz.m4a',
+    };
+    for (final e in samples.entries) {
+      final src = await _copyToTemp(e.value);
+      final base = '$src.extra-base.${e.key}';
+      await embedAudioTags(
+          srcPath: src, dstPath: base, lyrics: _lyrics, format: e.key);
+      final baseMeta = await _readBack(base, e.key);
+      expect(baseMeta?.lyrics, isNotNull, reason: e.key);
+
+      final out = '$src.extra.${e.key}';
+      await embedAudioTags(
+        srcPath: base,
+        dstPath: out,
+        format: e.key,
+        romaji: romaji,
+        replaceRomaji: true,
+        tokens: tokens,
+        replaceTokens: true,
+      );
+      final after = await _readBack(out, e.key);
+      expect(after?.lyrics, baseMeta!.lyrics, reason: '${e.key} 标准歌词不应被改动');
+      expect(after?.romaji, romaji, reason: '${e.key} romaji');
+      expect(after?.tokens, tokens, reason: '${e.key} tokens');
+
+      final cleared = '$src.extra-clear.${e.key}';
+      await embedAudioTags(
+        srcPath: out,
+        dstPath: cleared,
+        format: e.key,
+        replaceRomaji: true,
+        replaceTokens: true,
+      );
+      final afterClear = await _readBack(cleared, e.key);
+      expect(afterClear?.lyrics, baseMeta.lyrics,
+          reason: '${e.key} 清空附加轨仍不动标准歌词');
+      expect(afterClear?.romaji, isNull, reason: '${e.key} 清空 romaji');
+      expect(afterClear?.tokens, isNull, reason: '${e.key} 清空 tokens');
+    }
+  });
+
+  test('文本元数据清空：五种容器空值删除旧字段', () async {
+    final samples = <String, String>{
+      'mp3': '山本希望 - キズナヒトツ (一份羁绊).mp3',
+      'flac': '周杰伦 - 发如雪.flac',
+      'wav': '01 スタートリップ.wav',
+      'aiff': 'test-audio-aiff-16bit-44khz.aiff',
+      'm4a': 'test-audio-alac-16bit-44khz.m4a',
+    };
+    for (final e in samples.entries) {
+      final src = await _copyToTemp(e.value);
+      final first = '$src.t1.${e.key}';
+      await embedAudioTags(
+        srcPath: src,
+        dstPath: first,
+        format: e.key,
+        text: const TagTextMeta(
+            title: 'T', artist: 'A', album: 'B', albumArtist: 'AA', year: 2020),
+      );
+      final second = '$src.t2.${e.key}';
+      await embedAudioTags(
+        srcPath: first,
+        dstPath: second,
+        format: e.key,
+        text: const TagTextMeta(title: 'T2'),
+      );
+      final after = await _readBack(second, e.key);
+      expect(after?.title, 'T2', reason: e.key);
+      expect(after?.artist, isNull, reason: e.key);
+      expect(after?.album, isNull, reason: e.key);
+      expect(after?.albumArtist, isNull, reason: e.key);
+      expect(after?.year, isNull, reason: e.key);
+    }
+  });
 }

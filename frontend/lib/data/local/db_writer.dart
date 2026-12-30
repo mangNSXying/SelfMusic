@@ -1344,7 +1344,7 @@ void _opApplySongSnapshotRaw(Database db, Map<String, dynamic> a) {
       final cur = rows.isEmpty ? 0 : (rows.first['file_rev'] as int? ?? 0);
       if (fileRev > cur) {
         db.execute(
-            'UPDATE idx_songs SET file_rev=?, mtime=?, meta_read=0 '
+            'UPDATE idx_songs SET file_rev=?, mtime=?, meta_read=0, lyrics_stale=1 '
             'WHERE source_key=? AND ref=?',
             [fileRev, fileRev ~/ 1000, key, ref]);
       }

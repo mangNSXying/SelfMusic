@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../../data/local/app_settings.dart';
 import '../../data/local/audio_metadata.dart';
 import '../../data/local/local_index.dart';
+import '../../data/local/sync_event_types.dart';
 import '../../data/sources/music_source.dart';
 import '../../models/song.dart';
 import '../../utils/cover_thumb.dart';
@@ -40,9 +41,79 @@ import 'string_sim.dart';
 ///   窗口点击保存时调用 `embedAfterSaveIfEnabled`（TagEmbedService）执行，
 ///   其它保存入口只存缓存。嵌入失败/条件不满足时保留缓存结果；
 ///   `deleteSidecars` 供嵌入成功后清理。
+/// 拼接部分失败/跳过的说明（用于 toast 后缀，空表示全部成功）。
+String formatSidecarProblems({
+  Map<String, String> skipped = const {},
+  Map<String, String> failed = const {},
+}) {
+  final parts = <String>[];
+  for (final e in skipped.entries) {
+    parts.add('${_metaItemLabel(e.key)}（${e.value}）');
+  }
+  for (final e in failed.entries) {
+    parts.add('${_metaItemLabel(e.key)}（${e.value}）');
+  }
+  if (parts.isEmpty) return '';
+  return '；未成功：${parts.join('、')}';
+}
+
+String _metaItemLabel(String key) {
+  return switch (key) {
+    'lyrics' => '标准歌词',
+    'romaji' => '罗马音',
+    'tokens' => '逐字歌词',
+    'cover' => '封面',
+    _ => key,
+  };
+}
+
+/// 歌词保存结果（DB 必已写；sidecar/内嵌由调用方协调）。
+class LyricSaveOutcome {
+  final String? sidecarPath;
+  final bool sidecarSkipped;
+  final Map<String, String> written;
+  final Map<String, String> skipped;
+  final Map<String, String> failed;
+  const LyricSaveOutcome({
+    this.sidecarPath,
+    this.sidecarSkipped = false,
+    this.written = const {},
+    this.skipped = const {},
+    this.failed = const {},
+  });
+}
+
+/// 封面保存结果。
+class CoverSaveOutcome {
+  final String? coverPath;
+  final String? sidecarPath;
+  final bool sidecarSkipped;
+  final Map<String, String> written;
+  final Map<String, String> skipped;
+  final Map<String, String> failed;
+
+  /// sidecar 已写入但会被更高优先级封面遮蔽时的提示（如内嵌封面/同名图片优先）。
+  final String? warning;
+  const CoverSaveOutcome({
+    this.coverPath,
+    this.sidecarPath,
+    this.sidecarSkipped = false,
+    this.written = const {},
+    this.skipped = const {},
+    this.failed = const {},
+    this.warning,
+  });
+}
+
 class OnlineMetaService {
   /// 专辑级封面 sidecar 文件名（与 `sibling_cover` 首个通用候选对齐）。
   static const String kCoverSidecarName = 'cover.jpg';
+  static const List<String> kCoverSidecarCandidates = [
+    'cover.jpg',
+    'cover.jpeg',
+    'cover.png',
+    'cover.webp',
+  ];
   final LocalIndex index;
   final AppSettings settings;
   final LrclibProvider lrclib;
@@ -320,22 +391,10 @@ class OnlineMetaService {
 
   // ---------- 应用（保存） ----------
 
-  /// 保存歌词：必写 DB；sidecar 模式下额外写 `.lrc`（embed 模式不在本层
-  /// 触碰源文件，由“歌曲信息”保存时统一内嵌）。
-  /// 返回 sidecar 实际落盘路径（未写时为 null）。
-  ///
-  /// [romaji] 为网易 `romalrc` 原文，单独写 `song_lyrics.romaji` 列：它不进
-  /// `content`（content 是 sidecar/内嵌/鸿蒙系统歌词的唯一来源，必须保持
-  /// 纯净 LRC）。
-  ///
-  /// [replaceRomaji] 决定是否动罗马音列：只有「在线获取」路径显式传 true
-  /// （换候选时 `romaji` 为 null 即清除旧值）；手工编辑歌词、时间轴平移等
-  /// 路径不传，避免把已存的罗马音顺手抹掉。
-  ///
-  /// [tokens] / [replaceTokens] 同理，对应逐字列（Enhanced LRC）。**手工编辑
-  /// 歌词必须传 `replaceTokens: true` 且 `tokens: null` 清空**——文本一改，
-  /// 旧的字符索引全部失效，留着会让逐字高亮错位到不相干的文字上。
-  Future<({String? sidecarPath, bool sidecarSkipped})> applyLyrics(
+  /// 保存歌词：必写 DB；sidecar 模式下按独立文件写/删
+  /// `<stem>.lrc`、`<stem>.romaji.lrc`、`<stem>.tokens.lrc`。
+  /// [contentChanged] 为 false 时不触碰标准 `.lrc`（只改附加轨场景）。
+  Future<LyricSaveOutcome> applyLyrics(
     Song song,
     String content, {
     MusicSource? src,
@@ -343,6 +402,7 @@ class OnlineMetaService {
     bool replaceRomaji = false,
     String? tokens,
     bool replaceTokens = false,
+    bool contentChanged = true,
   }) async {
     final text = content.trim();
     if (text.isEmpty) throw StateError('歌词内容为空');
@@ -354,34 +414,105 @@ class OnlineMetaService {
       await index.setTokens(song.sourceKey, song.sourceRef, tokens);
     }
     if (settings.onlineMetaSaveMode != OnlineMetaSaveMode.sidecar) {
-      return (sidecarPath: null, sidecarSkipped: false);
+      return const LyricSaveOutcome();
     }
-    final path = await _writeSidecarLrc(song, content, src);
-    if (path == null) return (sidecarPath: null, sidecarSkipped: true);
-    return (sidecarPath: path, sidecarSkipped: false);
+    final written = <String, String>{};
+    final skipped = <String, String>{};
+    final failed = <String, String>{};
+    var changed = false;
+    Future<void> runTrack(
+        String item, bool requested, String suffix, String? value) async {
+      if (!requested) return;
+      final v = (value ?? '').trim();
+      try {
+        if (v.isEmpty) {
+          await _deleteSidecarTrack(song, src, suffix);
+          changed = true;
+          written[item] = '';
+        } else {
+          final path = await _writeSidecarFile(song, src, suffix, v);
+          written[item] = path;
+          changed = true;
+        }
+      } on _SidecarSkip catch (e) {
+        skipped[item] = e.reason;
+      } catch (e) {
+        failed[item] = '$e';
+      }
+    }
+
+    await runTrack('lyrics', contentChanged, '.lrc', content);
+    // 标准歌词保存时同时对齐现有三轨 sidecar（写回/清理缺失轨）；
+    // 仅改附加轨时只触碰对应轨，避免重写标准 .lrc。
+    final syncAll = contentChanged;
+    if (replaceRomaji || syncAll) {
+      final v = replaceRomaji
+          ? romaji
+          : index.romajiOf(song.sourceKey, song.sourceRef);
+      await runTrack('romaji', true, '.romaji.lrc', v);
+    }
+    if (replaceTokens || syncAll) {
+      final v = replaceTokens
+          ? tokens
+          : index.tokensOf(song.sourceKey, song.sourceRef);
+      await runTrack('tokens', true, '.tokens.lrc', v);
+    }
+    if (changed) await _notifyFileChanged(song, src);
+    final contentPath = written['lyrics'];
+    final hasProblem = skipped.isNotEmpty || failed.isNotEmpty;
+    return LyricSaveOutcome(
+      sidecarPath: contentPath != null && contentPath.isNotEmpty
+          ? contentPath
+          : null,
+      sidecarSkipped: hasProblem,
+      written: written,
+      skipped: skipped,
+      failed: failed,
+    );
   }
 
-  /// 保存封面：必写 `covers/` 并回填 `cover_path`；sidecar 模式下额外
-  /// 写回源目录 `cover.jpg`（专辑级，同名覆盖）；embed 模式由“歌曲信息”
-  /// 保存时统一内嵌（本层不碰源文件）。
-  /// [src] 为空（服务端歌）或源不支持写时 sidecar 跳过。
-  Future<({String? coverPath, String? sidecarPath, bool sidecarSkipped})>
-      applyCover(Song song, List<int> bytes, {MusicSource? src}) async {
+  /// 保存封面：必写 `covers/` 并回填 `cover_path`；sidecar 模式下写正确
+  /// 扩展名的 `cover.*`（目录级共享）。
+  Future<CoverSaveOutcome> applyCover(Song song, List<int> bytes,
+      {MusicSource? src}) async {
     if (bytes.isEmpty) throw StateError('封面字节为空');
     final u8 = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
     final path = await index.persistCoverChunked(u8, song.sourceRef);
     if (path == null) throw StateError('封面校验失败（疑似截断/非图片）');
-    // 与补读链路同口径：新封面落盘即重建缩略图（persistCover 会删旧缩略图）。
     unawaited(ensureCoverThumb(path));
     await index.enrichSong(song.sourceKey, song.sourceRef, coverPath: path);
     if (settings.onlineMetaSaveMode != OnlineMetaSaveMode.sidecar) {
-      return (coverPath: path, sidecarPath: null, sidecarSkipped: false);
+      return CoverSaveOutcome(coverPath: path);
     }
-    final sidecar = await _writeSidecarCover(song, u8, src);
-    if (sidecar == null) {
-      return (coverPath: path, sidecarPath: null, sidecarSkipped: true);
+    final written = <String, String>{};
+    final skipped = <String, String>{};
+    final failed = <String, String>{};
+    String? sidecar;
+    String? warning;
+    try {
+      final ext = _coverExtOf(u8);
+      if (ext == null) {
+        throw const _SidecarSkip('封面格式不支持写回 sidecar（仅 jpeg/png/webp）');
+      }
+      final leaf = 'cover.$ext';
+      sidecar = await _writeCoverSidecar(song, u8, src, leaf);
+      written['cover'] = sidecar;
+      warning = await _coverSidecarShadowWarning(song, src);
+      await _notifyFileChanged(song, src);
+    } on _SidecarSkip catch (e) {
+      skipped['cover'] = e.reason;
+    } catch (e) {
+      failed['cover'] = '$e';
     }
-    return (coverPath: path, sidecarPath: sidecar, sidecarSkipped: false);
+    return CoverSaveOutcome(
+      coverPath: path,
+      sidecarPath: sidecar,
+      sidecarSkipped: skipped.isNotEmpty || failed.isNotEmpty,
+      written: written,
+      skipped: skipped,
+      failed: failed,
+      warning: warning,
+    );
   }
 
   /// 在线标签回填：只写标题/歌手/专辑（null=不改，''=清空），复用扫描保护语义。
@@ -404,101 +535,377 @@ class OnlineMetaService {
 
   // ---------- sidecar ----------
 
-  /// 歌词 sidecar 写回源目录：自定义歌词目录（仅本地）优先，否则歌曲同目录
-  /// `<stem>.lrc`。同名覆盖（P0）。返回展示用路径；不可写返回 null。
-  Future<String?> _writeSidecarLrc(
-      Song song, String content, MusicSource? src) async {
-    if (src == null || !src.supportsWrite) return null;
+  static String? _coverExtOf(Uint8List bytes) {
+    final mime = imageMimeOf(bytes);
+    return switch (mime) {
+      'image/png' => 'png',
+      'image/webp' => 'webp',
+      'image/jpeg' => 'jpg',
+      _ => null,
+    };
+  }
+
+  /// 写单个歌词 sidecar（独立文件）；不支持写返回 [_SidecarSkip]，其他异常为失败。
+  Future<String> _writeSidecarFile(
+    Song song,
+    MusicSource? src,
+    String suffix,
+    String content,
+  ) async {
+    if (src == null) throw const _SidecarSkip('无可用播放源');
+    if (!src.supportsWrite) throw const _SidecarSkip('该源不支持写回');
+    final customDir = settings.onlineMetaLyricDir.trim();
+    if (customDir.isNotEmpty && src.kind == SourceKind.local) {
+      final dir = Directory(customDir);
+      if (!dir.existsSync()) throw const _SidecarSkip('自定义歌词目录不存在');
+      final leaf = '${_safeFileName(refStem(song.sourceRef))}$suffix';
+      final f = File(p.join(dir.path, leaf));
+      await f.writeAsString(content, flush: true);
+      return f.path;
+    }
+    if (src.kind == SourceKind.local) {
+      final audioPath = await src.localSandboxPath(song);
+      if (audioPath == null || audioPath.isEmpty) {
+        throw const _SidecarSkip('本地路径不可达');
+      }
+      final stem = p.basenameWithoutExtension(audioPath);
+      if (stem.isEmpty) throw const _SidecarSkip('无法确定歌词文件名');
+      final f = File(p.join(p.dirname(audioPath), '$stem$suffix'));
+      await f.writeAsString(content, flush: true);
+      return f.path;
+    }
+    final parent = refParent(song.sourceRef);
+    final leaf = '${refStem(song.sourceRef)}$suffix';
+    if (leaf == suffix) throw const _SidecarSkip('无法确定歌词文件名');
+    final bytes = Uint8List.fromList(utf8.encode(content));
+    await src.uploadSidecar(parent, leaf, Stream.value(bytes), bytes.length);
+    TrafficStats.instance.add(TrafficScene.sidecar, bytes.length,
+        resource: TrafficResource.lyric,
+        direction: TrafficDirection.up,
+        sourceKey: src.key,
+        songKey: songKeyOf(src.key, song.sourceRef));
+    return parent.isEmpty ? leaf : '$parent/$leaf';
+  }
+
+  Future<void> _deleteSidecarTrack(
+      Song song, MusicSource? src, String suffix) async {
+    if (src == null) throw const _SidecarSkip('无可用播放源');
+    if (!src.supportsWrite) throw const _SidecarSkip('该源不支持写回');
+    final customDir = settings.onlineMetaLyricDir.trim();
+    if (customDir.isNotEmpty && src.kind == SourceKind.local) {
+      final base = _safeFileName(refStem(song.sourceRef));
+      for (final sfx in [suffix, suffix.toUpperCase()]) {
+        final f = File(p.join(customDir, '$base$sfx'));
+        if (await f.exists()) await f.delete();
+      }
+    }
+    if (src.kind == SourceKind.local) {
+      final audioPath = await src.localSandboxPath(song);
+      if (audioPath == null || audioPath.isEmpty) return;
+      final stem = p.basenameWithoutExtension(audioPath);
+      if (stem.isEmpty) return;
+      for (final ext in [suffix, suffix.toUpperCase()]) {
+        final f = File(p.join(p.dirname(audioPath), '$stem$ext'));
+        if (await f.exists()) await f.delete();
+      }
+      return;
+    }
+    final parent = refParent(song.sourceRef);
+    final leaf = '${refStem(song.sourceRef)}$suffix';
+    if (leaf == suffix) return;
+    await src.deleteSidecar(parent, leaf);
+    await src.deleteSidecar(
+        parent, '${refStem(song.sourceRef)}${suffix.toUpperCase()}');
+  }
+
+  Future<String> _writeCoverSidecar(
+      Song song, Uint8List bytes, MusicSource? src, String leaf) async {
+    if (src == null) throw const _SidecarSkip('无可用播放源');
+    if (!src.supportsWrite) throw const _SidecarSkip('该源不支持写回');
+    if (src.kind == SourceKind.local) {
+      final audioPath = await src.localSandboxPath(song);
+      if (audioPath == null || audioPath.isEmpty) {
+        throw const _SidecarSkip('本地路径不可达');
+      }
+      final dir = p.dirname(audioPath);
+      final f = File(p.join(dir, leaf));
+      await f.writeAsBytes(bytes, flush: true);
+      // 新文件写入成功后再清理旧扩展名，避免写失败丢旧封面。
+      for (final c in kCoverSidecarCandidates) {
+        if (c == leaf) continue;
+        try {
+          final old = File(p.join(dir, c));
+          if (await old.exists()) await old.delete();
+        } catch (_) {}
+      }
+      return f.path;
+    }
+    final parent = refParent(song.sourceRef);
+    await src.uploadSidecar(parent, leaf, Stream.value(bytes), bytes.length);
+    TrafficStats.instance.add(TrafficScene.sidecar, bytes.length,
+        resource: TrafficResource.cover,
+        direction: TrafficDirection.up,
+        sourceKey: src.key,
+        songKey: songKeyOf(src.key, song.sourceRef));
+    for (final c in kCoverSidecarCandidates) {
+      if (c == leaf) continue;
+      try {
+        await src.deleteSidecar(parent, c);
+      } catch (_) {}
+    }
+    return parent.isEmpty ? leaf : '$parent/$leaf';
+  }
+
+  /// 判断刚写入的 cover.* 是否会被更高优先级封面遮蔽。
+  Future<String?> _coverSidecarShadowWarning(
+      Song song, MusicSource? src) async {
+    if (src == null) return null;
     try {
-      // 自定义歌词目录仅本地有效（远端无意义）。
-      final customDir = settings.onlineMetaLyricDir.trim();
-      if (customDir.isNotEmpty && src.kind == SourceKind.local) {
-        final dir = Directory(customDir);
-        if (!dir.existsSync()) return null;
-        final leaf = '${_safeFileName(refStem(song.sourceRef))}.lrc';
-        final audioPath = await src.localSandboxPath(song);
-        if (audioPath == null || audioPath.isEmpty) return null;
-        final f = File(p.join(dir.path, leaf));
-        await f.writeAsString(content, flush: true);
-        return f.path;
+      if (await _audioHasEmbeddedCover(song, src)) {
+        return '内嵌封面优先，刚写入的 cover.* 不会被本应用采用';
       }
+      final stem = refStem(song.sourceRef);
+      for (final ext in const ['.png', '.jpg', '.jpeg', '.webp', '.PNG', '.JPG']) {
+        if (await _sidecarExists(song, src, '$stem$ext',
+            custom: false, fullLeaf: true)) {
+          return '同名图片优先，刚写入的 cover.* 不会被本应用采用';
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<bool> _audioHasEmbeddedCover(Song song, MusicSource src) async {
+    Future<Uint8List> readRange(int start, int length) async {
       if (src.kind == SourceKind.local) {
-        final audioPath = await src.localSandboxPath(song);
-        if (audioPath == null || audioPath.isEmpty) return null;
-        final dir = p.dirname(audioPath);
-        final stem = p.basenameWithoutExtension(audioPath);
-        if (stem.isEmpty) return null;
-        final f = File(p.join(dir, '$stem.lrc'));
-        await f.writeAsString(content, flush: true);
-        return f.path;
+        final path = await src.localSandboxPath(song);
+        if (path == null) throw StateError('no path');
+        final raf = await File(path).open();
+        try {
+          await raf.setPosition(start);
+          final out = BytesBuilder();
+          var rest = length;
+          while (rest > 0) {
+            final c = await raf.read(rest > 65536 ? 65536 : rest);
+            if (c.isEmpty) break;
+            out.add(c);
+            rest -= c.length;
+          }
+          return out.takeBytes();
+        } finally {
+          await raf.close();
+        }
       }
-      // 远端：经源上传口直写同目录（覆盖语义由各源 PUT/截断保证）。
-      final parent = refParent(song.sourceRef);
-      final leaf = '${refStem(song.sourceRef)}.lrc';
-      if (leaf == '.lrc') return null;
-      final bytes = Uint8List.fromList(utf8.encode(content));
-      await src.uploadSidecar(
-          parent, leaf, Stream.value(bytes), bytes.length);
-      TrafficStats.instance.add(TrafficScene.sidecar, bytes.length,
-          resource: TrafficResource.lyric,
-          direction: TrafficDirection.up,
-          sourceKey: src.key,
-          songKey: songKeyOf(src.key, song.sourceRef));
-      return parent.isEmpty ? leaf : '$parent/$leaf';
+      final opened = await src.open(song,
+          range: IntRange(start, length), scene: TrafficScene.cover);
+      final out = BytesBuilder();
+      await for (final chunk in opened.stream) {
+        out.add(chunk);
+        if (out.length >= length) break;
+      }
+      return out.takeBytes();
+    }
+
+    try {
+      int fileSize = song.fileSize;
+      if (src.kind == SourceKind.local) {
+        final path = await src.localSandboxPath(song);
+        if (path == null) return false;
+        final f = File(path);
+        if (!await f.exists()) return false;
+        fileSize = await f.length();
+      } else if (fileSize <= 0) {
+        return false;
+      }
+      final ext = song.format?.toLowerCase().isNotEmpty == true
+          ? song.format!.toLowerCase()
+          : refStem(song.sourceRef).split('.').last.toLowerCase();
+      final meta = await readAudioMeta(
+          readRange: readRange, format: ext, fileSize: fileSize);
+      return meta?.cover != null && meta!.cover!.isNotEmpty;
     } catch (_) {
-      return null;
+      return false;
     }
   }
 
-  /// 封面 sidecar 写回源目录 `cover.jpg`（专辑级，同名覆盖）。
-  /// 返回展示用路径；不可写返回 null。
-  Future<String?> _writeSidecarCover(
-      Song song, Uint8List bytes, MusicSource? src) async {
-    if (src == null || !src.supportsWrite) return null;
-    try {
-      if (src.kind == SourceKind.local) {
-        final audioPath = await src.localSandboxPath(song);
-        if (audioPath == null || audioPath.isEmpty) return null;
-        final f = File(p.join(p.dirname(audioPath), kCoverSidecarName));
-        await f.writeAsBytes(bytes, flush: true);
-        return f.path;
-      }
-      final parent = refParent(song.sourceRef);
-      await src.uploadSidecar(parent, kCoverSidecarName,
-          Stream.value(bytes), bytes.length);
-      TrafficStats.instance.add(TrafficScene.sidecar, bytes.length,
-          resource: TrafficResource.cover,
-          direction: TrafficDirection.up,
-          sourceKey: src.key,
-          songKey: songKeyOf(src.key, song.sourceRef));
-      return parent.isEmpty
-          ? kCoverSidecarName
-          : '$parent/$kCoverSidecarName';
-    } catch (_) {
-      return null;
+  /// sidecar 写入后复用现有 `file_rev` 唤醒其他设备重读（后端协议不变）。
+  Future<void> _notifyFileChanged(Song song, MusicSource? src) async {
+    if (!settings.syncEnabled || src == null || src.kind == SourceKind.local) {
+      return;
     }
+    final sid = index.sourceUuidOf(song.sourceKey);
+    if (sid == null || sid.isEmpty) return;
+    try {
+      await index.enqueueOutbox(SyncEventTypes.songState, {
+        'source': src.kind.name,
+        'source_ref': song.sourceRef,
+        'source_id': sid,
+        'file_rev': DateTime.now().millisecondsSinceEpoch,
+      });
+    } catch (_) {}
   }
 
-  /// 嵌入后删除 sidecar（嵌入引擎调用点；P4）。
-  ///
-  /// 删歌曲同目录 `<stem>.lrc` + `cover.jpg`（`.LRC` 大写变体一并尝试），
-  /// 不存在按幂等成功。DB（`song_lyrics`/`covers/`）与 `user_edited` 保留。
-  /// 返回实际删掉的展示路径。
-  Future<List<String>> deleteSidecars(Song song, MusicSource? src) async {
-    if (src == null || !src.supportsWrite) return const [];
+  /// 清理本曲 sidecar：三份独立歌词 `.lrc` + 与本曲封面字节匹配的 cover.*。
+  Future<({List<String> deleted, Map<String, String> failed})>
+      deleteSidecarsDetailed(Song song, MusicSource? src,
+          {Uint8List? coverBytes}) async {
+    final deleted = <String>[];
+    final failed = <String, String>{};
+    if (src == null || !src.supportsWrite) return (deleted: deleted, failed: failed);
+    final suffixes = ['.lrc', '.romaji.lrc', '.tokens.lrc'];
+    for (final suffix in suffixes) {
+      for (final entry in [suffix, suffix.toUpperCase()]) {
+        try {
+          final before = await _sidecarExists(song, src, entry, custom: true);
+          if (!before) {
+            final localExists =
+                await _sidecarExists(song, src, entry, custom: false);
+            if (!localExists) continue;
+          }
+          await _deleteSidecarTrack(song, src, suffix);
+          deleted.add(
+              '${refParent(song.sourceRef)}/${refStem(song.sourceRef)}$entry');
+          break;
+        } catch (e) {
+          if (e is! _SidecarSkip) failed[entry] = '$e';
+          break;
+        }
+      }
+    }
+    if (coverBytes != null && coverBytes.isNotEmpty) {
+      final ext = _coverExtOf(coverBytes);
+      if (ext != null) {
+        final leaf = 'cover.$ext';
+        try {
+          final got = await _readSidecarBytes(song, src, leaf, fullLeaf: true);
+          if (got != null && _sameBytes(got, coverBytes)) {
+            final parent = refParent(song.sourceRef);
+            if (src.kind == SourceKind.local) {
+              final audioPath = await src.localSandboxPath(song);
+              if (audioPath != null) {
+                final f = File(p.join(p.dirname(audioPath), leaf));
+                if (await f.exists()) await f.delete();
+              }
+            } else {
+              await src.deleteSidecar(parent, leaf);
+            }
+            deleted.add(parent.isEmpty ? leaf : '$parent/$leaf');
+          }
+        } catch (e) {
+          failed[leaf] = '$e';
+        }
+      }
+    }
+    return (deleted: deleted, failed: failed);
+  }
+
+  /// 旧签名兼容（不带封面字节时只删三份歌词 sidecar）。
+  Future<List<String>> deleteSidecars(Song song, MusicSource? src,
+      {Uint8List? coverBytes}) async {
+    final r = await deleteSidecarsDetailed(song, src, coverBytes: coverBytes);
+    return r.deleted;
+  }
+
+  Future<bool> _sidecarExists(
+      Song song, MusicSource src, String leaf,
+      {required bool custom, bool fullLeaf = false}) async {
+    if (src.kind == SourceKind.local) {
+      if (custom) {
+        if (fullLeaf || leaf.startsWith('cover.')) return false;
+        final dir = settings.onlineMetaLyricDir.trim();
+        if (dir.isEmpty) return false;
+        final f = File(p.join(dir, _safeFileName(refStem(song.sourceRef)) + leaf));
+        return f.exists();
+      }
+      final audioPath = await src.localSandboxPath(song);
+      if (audioPath == null) return false;
+      final name = fullLeaf
+          ? leaf
+          : () {
+              final stem = p.basenameWithoutExtension(audioPath);
+              return stem.isEmpty ? '' : '$stem$leaf';
+            }();
+      if (name.isEmpty) return false;
+      return File(p.join(p.dirname(audioPath), name)).exists();
+    }
+    if (custom) return false;
     final parent = refParent(song.sourceRef);
     final stem = refStem(song.sourceRef);
-    final deleted = <String>[];
-    for (final leaf in ['$stem.lrc', '$stem.LRC', kCoverSidecarName]) {
-      if (leaf == '.lrc' || leaf == '.LRC') continue;
-      try {
-        await src.deleteSidecar(parent, leaf);
-        deleted.add(parent.isEmpty ? leaf : '$parent/$leaf');
-      } catch (_) {
-        // 幂等删除已在各源实现（404/不存在即成功）；其余错误跳过该文件。
+    final name = fullLeaf ? leaf : '$stem$leaf';
+    final ref = parent.isEmpty ? name : '$parent/$name';
+    final probe = Song.direct(
+      id: song.id,
+      sourceKey: song.sourceKey,
+      title: song.title,
+      source: song.source,
+      sourceRef: ref,
+      fileSize: 0,
+      format: leaf.endsWith('.lrc') ? 'lrc' : 'img',
+    );
+    try {
+      final opened =
+          await src.open(probe, range: const IntRange(0, 1), scene: TrafficScene.sidecar);
+      await for (final _ in opened.stream) {
+        break;
       }
+      return true;
+    } catch (_) {
+      return false;
     }
-    return deleted;
+  }
+
+  Future<Uint8List?> _readSidecarBytes(
+      Song song, MusicSource src, String leaf,
+      {required bool fullLeaf}) async {
+    if (src.kind == SourceKind.local) {
+      final audioPath = await src.localSandboxPath(song);
+      if (audioPath == null) return null;
+      final name = fullLeaf
+          ? leaf
+          : '${
+              p.basenameWithoutExtension(audioPath)
+            }$leaf';
+      final f = File(p.join(p.dirname(audioPath), name));
+      if (!await f.exists()) return null;
+      return f.readAsBytes();
+    }
+    final parent = refParent(song.sourceRef);
+    final stem = refStem(song.sourceRef);
+    final name = fullLeaf ? leaf : '$stem$leaf';
+    final ref = parent.isEmpty ? name : '$parent/$name';
+    final probe = Song.direct(
+      id: song.id,
+      sourceKey: song.sourceKey,
+      title: song.title,
+      source: song.source,
+      sourceRef: ref,
+      fileSize: 0,
+      format: 'img',
+    );
+    try {
+      final opened = await src.open(
+        probe,
+        range: const IntRange(0, 16 * 1024 * 1024),
+        scene: TrafficScene.sidecar,
+      );
+      final buf = <int>[];
+      await for (final chunk in opened.stream) {
+        buf.addAll(chunk);
+        if (buf.length > 16 * 1024 * 1024) return null;
+      }
+      if (buf.isEmpty) return null;
+      return Uint8List.fromList(buf);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _sameBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   static String _safeFileName(String s) {
@@ -506,4 +913,11 @@ class OnlineMetaService {
     if (v.isEmpty) return 'unknown';
     return v.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
   }
+}
+
+class _SidecarSkip implements Exception {
+  final String reason;
+  const _SidecarSkip(this.reason);
+  @override
+  String toString() => reason;
 }

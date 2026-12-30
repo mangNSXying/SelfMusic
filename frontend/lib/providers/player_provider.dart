@@ -6809,17 +6809,29 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
 
     String? content = idx?.lyricsOf(s.sourceKey, s.sourceRef);
-    if (content == null && idx != null && src != null && src.supportsDirect) {
-      final lrc = await _fetchSiblingLrc(src, s);
+    final stale = idx?.isLyricsStale(s.sourceKey, s.sourceRef) ?? false;
+    if ((content == null || content.isEmpty || stale) &&
+        idx != null &&
+        src != null &&
+        src.supportsDirect) {
+      final bundle = await readLyricsSidecarBundle(idx, src, s);
       if (_lyricsKey != key) return; // 已切歌：丢弃本次结果
-      final embedded = idx.lyricsOf(s.sourceKey, s.sourceRef);
-      if (embedded != null && embedded.isNotEmpty) {
-        content = embedded;
-      } else if (lrc != null && lrc.trim().isNotEmpty) {
-        idx.setLyrics(s.sourceKey, s.sourceRef, lrc);
-        content = lrc;
-      } else {
+      if (bundle.lrc != null) {
+        if (idx.lyricsOf(s.sourceKey, s.sourceRef) != bundle.lrc) {
+          await idx.setLyrics(s.sourceKey, s.sourceRef, bundle.lrc!);
+        }
+        if (idx.romajiOf(s.sourceKey, s.sourceRef) != bundle.romaji) {
+          await idx.setRomaji(s.sourceKey, s.sourceRef, bundle.romaji);
+        }
+        if (idx.tokensOf(s.sourceKey, s.sourceRef) != bundle.tokens) {
+          await idx.setTokens(s.sourceKey, s.sourceRef, bundle.tokens);
+        }
+        if (stale) await idx.clearLyricsStale(s.sourceKey, s.sourceRef);
+        content = bundle.lrc;
+      } else if (content == null || content.isEmpty) {
         idx.markLyricsMissing(s.sourceKey, s.sourceRef);
+      } else if (stale) {
+        await idx.clearLyricsStale(s.sourceKey, s.sourceRef);
       }
     }
     if (_lyricsKey != key) return;

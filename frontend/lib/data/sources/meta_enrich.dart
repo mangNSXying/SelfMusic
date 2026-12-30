@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
 
 import '../../models/song.dart';
 import '../../platform/harmonyos/ohos_bootstrap.dart' show isOhos;
@@ -9,7 +12,10 @@ import '../../utils/cover_thumb.dart';
 import '../../utils/off_thread.dart' show runOffThreadAsync;
 import '../../utils/main_thread_probe.dart';
 import '../../utils/perf_log.dart';
+import '../../services/traffic_stats.dart';
 import '../../utils/chunked_scheduler.dart' show ChunkYield, yieldToEventLoop;
+import '../../utils/source_ref.dart';
+import '../local/app_settings.dart';
 import '../local/audio_metadata.dart';
 import '../local/local_index.dart';
 import '../local/meta_parse_worker.dart';
@@ -108,27 +114,35 @@ Future<bool> _enrichViaNative(LocalIndex index, MusicSource src, Song song,
       coverPath: cover,
       forceText: forceText);
   // 内嵌歌词：AVMetadata 当前不提供（[res.lyric] 恒空）。需要更新歌词时，
-  // 用后台 isolate 补读同一本地文件的纯 Dart 标签（只取歌词，不覆盖原生字段），
-  // 避免把当年 1.4s 的 Dart 解析搬回主线程。
+  // 用后台 isolate 补读同一本地文件的纯 Dart 标签 + sidecar，三轨一起恢复。
+  final forceAll = forceLyrics || index.isLyricsStale(song.sourceKey, song.sourceRef);
   final existingLyrics = index.lyricsOf(song.sourceKey, song.sourceRef);
-  final needLyrics = forceLyrics ||
+  final needLyrics = forceAll ||
       existingLyrics == null ||
-      existingLyrics.isEmpty;
+      existingLyrics.isEmpty ||
+      index.romajiOf(song.sourceKey, song.sourceRef) == null ||
+      index.tokensOf(song.sourceKey, song.sourceRef) == null;
   if (needLyrics) {
     try {
-      final dartMeta = await _readLocalMetaOffThread(
-          path, song.format ?? formatOfRef(song.sourceRef));
-      final lyrics = dartMeta?.lyrics?.trim();
-      if (lyrics != null && lyrics.isNotEmpty) {
-        final cur = index.lyricsOf(song.sourceKey, song.sourceRef);
-        if (cur == null || cur.isEmpty || forceLyrics) {
-          await index.setLyrics(song.sourceKey, song.sourceRef, lyrics);
-        }
+      final sidecar = await readLyricsSidecarBundle(index, src, song);
+      AudioMeta? dartMeta;
+      if (forceAll ||
+          existingLyrics == null ||
+          existingLyrics.isEmpty ||
+          sidecar.lrc == null && sidecar.romaji == null && sidecar.tokens == null) {
+        dartMeta = await _readLocalMetaOffThread(
+            path, song.format ?? formatOfRef(song.sourceRef));
       }
+      await _persistLyricsBundle(index, song,
+          force: forceAll,
+          content: sidecar.lrc ?? dartMeta?.lyrics,
+          romaji: sidecar.lrc != null ? sidecar.romaji : (sidecar.romaji ?? dartMeta?.romaji),
+          tokens: sidecar.lrc != null ? sidecar.tokens : (sidecar.tokens ?? dartMeta?.tokens));
     } catch (_) {
       // 补歌词失败不影响原生已写入的字段；下次文件变更/播放再试。
     }
   }
+  if (forceAll) index.clearLyricsStale(song.sourceKey, song.sourceRef);
   return true;
 }
 
@@ -172,6 +186,7 @@ Future<AudioMeta?> _readLocalMetaOffThread(String path, String format) {
 /// - 封面落盘改走 [LocalIndex.persistCoverChunked]（哈希/写盘分片让出）。
 Future<bool> _enrichViaDart(LocalIndex index, MusicSource src, Song song,
     {required bool forceText, required bool forceLyrics}) async {
+  final forceAll = forceLyrics || index.isLyricsStale(song.sourceKey, song.sourceRef);
   perfPhase('meta.dart.read'); // TEMP-PROBE
   final meta = await readAudioMeta(
     readRange: (start, length) => _readRange(src, song, start, length),
@@ -218,17 +233,181 @@ Future<bool> _enrichViaDart(LocalIndex index, MusicSource src, Song song,
       year: meta.year,
       coverPath: coverPath,
       forceText: forceText);
-  // 内嵌歌词：仅在尚无歌词记录（或仅有「无歌词」标记）时写入，避免覆盖同名 .lrc/用户内容。
-  final lyrics = meta.lyrics?.trim();
-  if (lyrics != null && lyrics.isNotEmpty) {
+  // sidecar 独立歌词轨：存在 `<stem>.lrc` 时候选 sidecar 集合为准，
+  // 否则回退到音频标签里的标准/独立字段。已有完整三轨且非强制刷新时跳过 sidecar 探测。
+  final existingContent = index.lyricsOf(song.sourceKey, song.sourceRef);
+  final needLyrics = forceAll ||
+      existingContent == null ||
+      existingContent.isEmpty ||
+      index.romajiOf(song.sourceKey, song.sourceRef) == null ||
+      index.tokensOf(song.sourceKey, song.sourceRef) == null;
+  if (needLyrics) {
+    final sidecar = await readLyricsSidecarBundle(index, src, song);
+    final String? lyr;
+    final String? rom;
+    final String? tok;
+    if (sidecar.lrc != null) {
+      lyr = sidecar.lrc;
+      rom = sidecar.romaji;
+      tok = sidecar.tokens;
+    } else {
+      lyr = meta.lyrics;
+      rom = sidecar.romaji ?? meta.romaji;
+      tok = sidecar.tokens ?? meta.tokens;
+    }
     await yieldToEventLoop();
     perfPhase('meta.dart.lyrics'); // TEMP-PROBE
-    final existing = index.lyricsOf(song.sourceKey, song.sourceRef);
-    if (existing == null || existing.isEmpty || forceLyrics) {
-      await index.setLyrics(song.sourceKey, song.sourceRef, lyrics);
-    }
+    await _persistLyricsBundle(index, song,
+        force: forceAll, content: lyr, romaji: rom, tokens: tok);
   }
+  if (forceAll) await index.clearLyricsStale(song.sourceKey, song.sourceRef);
   return true;
+}
+
+/// 持久化三份歌词：force 时整体替换（清空缺失项）；否则只补齐缺失值。
+Future<void> _persistLyricsBundle(
+  LocalIndex index,
+  Song song, {
+  required bool force,
+  String? content,
+  String? romaji,
+  String? tokens,
+}) async {
+  final c = content?.trim() ?? '';
+  final r = (romaji ?? '').trim();
+  final t = (tokens ?? '').trim();
+  if (force) {
+    await index.setLyricsBundle(song.sourceKey, song.sourceRef,
+        content: c, romaji: r, tokens: t);
+    return;
+  }
+  final existing = index.lyricsOf(song.sourceKey, song.sourceRef);
+  if ((existing == null || existing.isEmpty) && c.isNotEmpty) {
+    await index.setLyrics(song.sourceKey, song.sourceRef, c);
+  }
+  if (r.isNotEmpty && (index.romajiOf(song.sourceKey, song.sourceRef) ?? '').isEmpty) {
+    await index.setRomaji(song.sourceKey, song.sourceRef, r);
+  }
+  if (t.isNotEmpty && (index.tokensOf(song.sourceKey, song.sourceRef) ?? '').isEmpty) {
+    await index.setTokens(song.sourceKey, song.sourceRef, t);
+  }
+}
+
+String _sidecarSafeStem(String s) =>
+    s.trim().replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+
+String _decodeSidecarText(List<int> bytes) {
+  if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+    final out = <int>[];
+    for (var i = 2; i + 1 < bytes.length; i += 2) {
+      out.add(bytes[i]);
+      out.add(bytes[i + 1]);
+    }
+    return String.fromCharCodes(out);
+  }
+  if (bytes.length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+    final out = <int>[];
+    for (var i = 2; i + 1 < bytes.length; i += 2) {
+      out.add(bytes[i + 1]);
+      out.add(bytes[i]);
+    }
+    return String.fromCharCodes(out);
+  }
+  return utf8.decode(bytes, allowMalformed: true).replaceFirst('\uFEFF', '');
+}
+
+Future<String?> _readSidecarOne(
+  LocalIndex index,
+  MusicSource src,
+  Song song,
+  String suffix,
+) async {
+  final customDir = index
+      .settingsGet(AppSettings.kOnlineMetaLyricDir)
+      ?.trim() ??
+      '';
+  final upperSuffix = suffix.toUpperCase();
+  if (src.kind == SourceKind.local && customDir.isNotEmpty) {
+    try {
+      final dir = Directory(customDir);
+      if (dir.existsSync()) {
+        for (final sfx in [suffix, upperSuffix]) {
+          final f = File(p.join(customDir,
+              '${_sidecarSafeStem(refStem(song.sourceRef))}$sfx'));
+          if (await f.exists()) {
+            final text = _decodeSidecarText(await f.readAsBytes()).trim();
+            if (text.isNotEmpty) return text;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  if (src.kind == SourceKind.local) {
+    try {
+      final audioPath = await src.localSandboxPath(song);
+      if (audioPath != null && audioPath.isNotEmpty) {
+        final dir = p.dirname(audioPath);
+        final stem = p.basenameWithoutExtension(audioPath);
+        if (stem.isNotEmpty) {
+          for (final sfx in [suffix, upperSuffix]) {
+            final f = File(p.join(dir, '$stem$sfx'));
+            if (await f.exists()) {
+              final text = _decodeSidecarText(await f.readAsBytes()).trim();
+              if (text.isNotEmpty) return text;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+  final parent = refParent(song.sourceRef);
+  final stem = refStem(song.sourceRef);
+  for (final sfx in [suffix, upperSuffix]) {
+    final ref = parent.isEmpty ? '$stem$sfx' : '$parent/$stem$sfx';
+    final probe = Song.direct(
+      id: song.id,
+      sourceKey: song.sourceKey,
+      title: song.title,
+      source: song.source,
+      sourceRef: ref,
+      fileSize: 0,
+      format: 'lrc',
+    );
+    try {
+      final opened = await src.open(
+        probe,
+        range: const IntRange(0, 512 * 1024),
+        scene: TrafficScene.lyric,
+      );
+      final bytes = <int>[];
+      var hitCap = false;
+      await for (final chunk in opened.stream) {
+        bytes.addAll(chunk);
+        if (bytes.length >= 512 * 1024) {
+          hitCap = true;
+          break;
+        }
+      }
+      if (hitCap) continue;
+      if (bytes.isEmpty) continue;
+      final text = _decodeSidecarText(bytes).trim();
+      if (text.isNotEmpty) return text;
+    } catch (_) {}
+  }
+  return null;
+}
+
+/// 公共 sidecar 歌词读取（播放懒加载与元数据补读共用）。
+Future<({String? lrc, String? romaji, String? tokens})> readLyricsSidecarBundle(
+  LocalIndex index,
+  MusicSource src,
+  Song song,
+) async {
+  final lrc = await _readSidecarOne(index, src, song, '.lrc');
+  final romaji = await _readSidecarOne(index, src, song, '.romaji.lrc');
+  final tokens = await _readSidecarOne(index, src, song, '.tokens.lrc');
+  return (lrc: lrc, romaji: romaji, tokens: tokens);
 }
 
 // TEMP-PROBE：单曲补读耗时（>=50ms 才打印，含文件大小）。

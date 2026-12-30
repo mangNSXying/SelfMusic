@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:selfmusic/data/local/app_settings.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
+import 'package:selfmusic/services/online_meta/online_meta_service.dart';
 
 void main() {
   test('在线元数据保存口径：内嵌值可解析，旧值/未知值回退仅应用缓存', () {
@@ -9,6 +10,16 @@ void main() {
     expect(OnlineMetaSaveMode.parse('appCache'), OnlineMetaSaveMode.appCache);
     expect(OnlineMetaSaveMode.parse(null), OnlineMetaSaveMode.appCache);
     expect(OnlineMetaSaveMode.parse('unknown'), OnlineMetaSaveMode.appCache);
+  });
+
+  test('未成功项文案：逐项列出名称与原因', () {
+    final s = formatSidecarProblems(
+      skipped: const {'romaji': '该源不支持写回'},
+      failed: const {'tokens': 'HTTP 500'},
+    );
+    expect(s, contains('罗马音（该源不支持写回）'));
+    expect(s, contains('逐字歌词（HTTP 500）'));
+    expect(formatSidecarProblems(), '');
   });
 
   test('isSidecarFileName：歌词与封面后缀', () {

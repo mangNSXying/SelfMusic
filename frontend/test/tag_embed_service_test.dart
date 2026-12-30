@@ -154,6 +154,14 @@ class _FakeRemoteSource extends MusicSource {
       const {};
 }
 
+class _BadDeleteRemoteSource extends _FakeRemoteSource {
+  _BadDeleteRemoteSource(super.root);
+  @override
+  Future<void> deleteSidecar(String parentRef, String filename) async {
+    throw StateError('delete denied');
+  }
+}
+
 class _FakeServerApi extends ApiClient {
   _FakeServerApi() : super(dio: Dio());
 
@@ -264,9 +272,9 @@ void main() {
         '${root.path}/$ref', 'flac', await File('${root.path}/$ref').length());
     expect(after, isNotNull);
     expect(after!.lyrics, contains('嵌入流程歌'));
-    // sidecar 已清。
+    // 歌词 sidecar 已清；不匹配本曲封面的目录级 cover.jpg 保留。
     expect(await File('${root.path}/sub/song.lrc').exists(), isFalse);
-    expect(await File('${root.path}/sub/cover.jpg').exists(), isFalse);
+    expect(await File('${root.path}/sub/cover.jpg').exists(), isTrue);
     // 指纹已刷（size 变化，mtime 推进）。
     final row = index.songByRef(sourceKey, ref)!;
     expect(row.fileSize, isNot(origBytes.length));
@@ -306,6 +314,88 @@ void main() {
     expect(after!.lyrics, contains('嵌入流程歌'));
     final row = index.songByRef(sourceKey, ref)!;
     expect(row.fileSize, isNot(origBytes.length));
+    index.close();
+  });
+
+  test('本地内嵌三轨：逐字/罗马音独立写入并可清空', () async {
+    final index = await _openIndex();
+    final settings = AppSettings(index);
+    final root = await Directory.systemTemp.createTemp('selfmusic_tracks_');
+    final origBytes = await _fixture();
+    await File('${root.path}/s.flac').writeAsBytes(origBytes);
+    const sourceKey = 'local:t';
+    const ref = 's.flac';
+    await index.upsertSongs([
+      DirectSongRow(
+          sourceKey: sourceKey,
+          ref: ref,
+          title: 's',
+          duration: 30,
+          format: 'flac',
+          size: origBytes.length,
+          mtime: 1),
+    ]);
+    const romaji = '[00:01.00]romaji';
+    const tokens = '[00:01.00]<00:01.00>嵌<00:01.20>入';
+    await index.setLyrics(sourceKey, ref, _lyrics);
+    await index.setRomaji(sourceKey, ref, romaji);
+    await index.setTokens(sourceKey, ref, tokens);
+    final song = index.songByRef(sourceKey, ref)!;
+    final src = LocalDirectSource(name: 't', rootPath: root.path, index: index);
+    final svc = TagEmbedService(index: index, settings: settings);
+    await svc.embedSong(song, src);
+
+    var after = await _readBack(
+        '${root.path}/$ref', 'flac', await File('${root.path}/$ref').length());
+    expect(after, isNotNull);
+    expect(after!.lyrics, contains('嵌入流程歌'));
+    expect(after.romaji, romaji);
+    expect(after.tokens, tokens);
+
+    await index.setRomaji(sourceKey, ref, null);
+    await index.setTokens(sourceKey, ref, null);
+    final song2 = index.songByRef(sourceKey, ref)!;
+    await svc.embedSong(song2, src);
+    after = await _readBack(
+        '${root.path}/$ref', 'flac', await File('${root.path}/$ref').length());
+    expect(after!.lyrics, contains('嵌入流程歌'));
+    expect(after.romaji, isNull);
+    expect(after.tokens, isNull);
+    index.close();
+  });
+
+  test('内嵌幂等：文件已是最新时返回 noOp 且不重复写盘', () async {
+    final index = await _openIndex();
+    final settings = AppSettings(index);
+    final root = await Directory.systemTemp.createTemp('selfmusic_noop_');
+    final origBytes = await _fixture();
+    await File('${root.path}/s.flac').writeAsBytes(origBytes);
+    const sourceKey = 'local:t';
+    const ref = 's.flac';
+    await index.upsertSongs([
+      DirectSongRow(
+          sourceKey: sourceKey,
+          ref: ref,
+          title: 's',
+          duration: 30,
+          format: 'flac',
+          size: origBytes.length,
+          mtime: 1),
+    ]);
+    await index.setLyrics(sourceKey, ref, _lyrics);
+    await index.setRomaji(sourceKey, ref, '[00:01.00]r');
+    await index.setTokens(sourceKey, ref, '[00:01.00]<00:01.00>t');
+    final src = LocalDirectSource(name: 't', rootPath: root.path, index: index);
+    final svc = TagEmbedService(index: index, settings: settings);
+    final first = await svc.embedSong(index.songByRef(sourceKey, ref)!, src);
+    expect(first.noOp, isFalse);
+    final bytes1 = await File('${root.path}/$ref').readAsBytes();
+    final row = index.songByRef(sourceKey, ref)!;
+    // 第二次目录扫描不会变；用同一索引行再嵌入，应识别为 noOp。
+    final second = await svc.embedSong(row, src);
+    expect(second.noOp, isTrue);
+    final bytes2 = await File('${root.path}/$ref').readAsBytes();
+    expect(bytes2, bytes1);
     index.close();
   });
 
@@ -354,6 +444,52 @@ void main() {
     expect(after!.lyrics, contains('嵌入流程歌'));
     expect(after.cover, isNotNull);
     expect(after.cover!.length, bigCover.length);
+    index.close();
+  });
+
+  test('远端内嵌清理：三轨 sidecar 与匹配封面删除，不匹配封面保留', () async {
+    final index = await _openIndex();
+    final settings = AppSettings(index);
+    final root = await Directory.systemTemp.createTemp('selfmusic_cleanup3_');
+    await Directory('${root.path}/sub').create();
+    final origBytes = await _fixture();
+    await File('${root.path}/sub/song.flac').writeAsBytes(origBytes);
+    final cover = Uint8List.fromList([
+      0xFF, 0xD8, 0xFF, 0xE0, 0, 16, 0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0,
+      0, 1, 0, 1, 0xFF, 0xD9,
+    ]);
+    final coverPath = index.persistCover(cover, 'sub/song.flac');
+    await File('${root.path}/sub/cover.jpg').writeAsBytes(cover);
+    await File('${root.path}/sub/song.lrc').writeAsString('old');
+    await File('${root.path}/sub/song.romaji.lrc').writeAsString('old');
+    await File('${root.path}/sub/song.tokens.lrc').writeAsString('old');
+    const sourceKey = 'webdav:t';
+    const ref = 'sub/song.flac';
+    await index.upsertSongs([
+      DirectSongRow(
+          sourceKey: sourceKey,
+          ref: ref,
+          title: 's',
+          duration: 30,
+          format: 'flac',
+          size: origBytes.length,
+          mtime: 1),
+    ]);
+    await index.setLyrics(sourceKey, ref, _lyrics);
+    await index.setRomaji(sourceKey, ref, '[00:01.00]r');
+    await index.setTokens(sourceKey, ref, '[00:01.00]<00:01.00>t');
+    await index.enrichSong(sourceKey, ref, coverPath: coverPath);
+    final song = index.songByRef(sourceKey, ref)!;
+    final svc = TagEmbedService(index: index, settings: settings);
+    await svc.embedSong(song, _FakeRemoteSource(root.path));
+    expect(await File('${root.path}/sub/song.lrc').exists(), isFalse);
+    expect(await File('${root.path}/sub/song.romaji.lrc').exists(), isFalse);
+    expect(await File('${root.path}/sub/song.tokens.lrc').exists(), isFalse);
+    expect(await File('${root.path}/sub/cover.jpg').exists(), isFalse);
+    final after = await _readBack('${root.path}/$ref', 'flac',
+        await File('${root.path}/$ref').length());
+    expect(after?.romaji, '[00:01.00]r');
+    expect(after?.tokens, '[00:01.00]<00:01.00>t');
     index.close();
   });
 
@@ -553,6 +689,48 @@ void main() {
     index.close();
   });
 
+  test('服务端内嵌请求：携带三轨歌词与元数据清空标记', () async {
+    final index = await _openIndex();
+    final settings = AppSettings(index);
+    settings.serverEmbedEnabled = true;
+    final root = await Directory.systemTemp.createTemp('selfmusic_serverbody_');
+    await Directory('${root.path}/sub').create();
+    final origBytes = await _fixture();
+    await File('${root.path}/sub/song.flac').writeAsBytes(origBytes);
+    const sourceKey = 'webdav:t';
+    const ref = 'sub/song.flac';
+    await index.upsertSongs([
+      DirectSongRow(
+          sourceKey: sourceKey,
+          ref: ref,
+          title: '发如雪',
+          artist: '周杰伦',
+          duration: 302,
+          format: 'flac',
+          size: origBytes.length,
+          mtime: 1),
+    ]);
+    await index.setLyrics(sourceKey, ref, _lyrics);
+    await index.setRomaji(sourceKey, ref, '[00:01.00]romaji');
+    await index.setTokens(sourceKey, ref, '[00:01.00]<00:01.00>tokens');
+    await index.updateSongUserMeta(sourceKey, ref,
+        title: '新标题', artist: '');
+    final api = _FakeServerApi();
+    api.nextFileSize = origBytes.length + 100;
+    final svc = TagEmbedService(index: index, settings: settings, api: api);
+    await svc.embedSong(index.songByRef(sourceKey, ref)!,
+        _FakeRemoteSource(root.path));
+    expect(api.bodies, hasLength(1));
+    final body = api.bodies.first;
+    expect(body['lyrics'], contains('嵌入流程歌'));
+    expect(body['romaji'], '[00:01.00]romaji');
+    expect(body['tokens'], '[00:01.00]<00:01.00>tokens');
+    final meta = body['metadata'] as Map;
+    expect(meta['title'], '新标题');
+    expect(meta['artist'], '', reason: '清空字段要以空串传给服务端执行删除');
+    index.close();
+  });
+
   test('内嵌格式预检：支持的容器与回退口径', () {
     Song song(String ref, [String? format]) => Song(
           id: 0,
@@ -575,5 +753,35 @@ void main() {
     // song.format 优先于 ref 后缀；均无则判不支持。
     expect(TagEmbedService.supportsFormat(song('a.ogg', 'flac')), isTrue);
     expect(TagEmbedService.supportsFormat(song('noext')), isFalse);
+  });
+
+  test('内嵌 cleanup 失败：结果明确报告 sidecar 未清理', () async {
+    final index = await _openIndex();
+    final settings = AppSettings(index);
+    final root = await Directory.systemTemp.createTemp('selfmusic_cleanfail_');
+    await Directory('${root.path}/sub').create();
+    final origBytes = await _fixture();
+    await File('${root.path}/sub/song.flac').writeAsBytes(origBytes);
+    await File('${root.path}/sub/song.lrc').writeAsString('old');
+    const sourceKey = 'webdav:t';
+    const ref = 'sub/song.flac';
+    await index.upsertSongs([
+      DirectSongRow(
+          sourceKey: sourceKey,
+          ref: ref,
+          title: 's',
+          duration: 30,
+          format: 'flac',
+          size: origBytes.length,
+          mtime: 1),
+    ]);
+    await index.setLyrics(sourceKey, ref, _lyrics);
+    final song = index.songByRef(sourceKey, ref)!;
+    final svc = TagEmbedService(index: index, settings: settings);
+    final res = await svc.embedSong(song, _BadDeleteRemoteSource(root.path));
+    expect(res.noOp, isFalse);
+    expect(res.cleanupFailed, isNotEmpty);
+    expect(res.cleanupFailed.keys.join(), contains('lrc'));
+    index.close();
   });
 }

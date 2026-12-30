@@ -34,6 +34,7 @@
   - [冷启动主线程预算（有意保留的同步点）](#冷启动主线程预算有意保留的同步点)
   - [客户端扫描与元数据](#客户端扫描与元数据实现要点)
   - [客户端同步与缓存批处理](#客户端同步与缓存批处理)
+  - [元数据保存能力矩阵](#元数据保存能力矩阵)
   - [歌词与后台播放](#歌词与后台播放)
   - [列表 / 卡片 / 多选](#列表-卡片-多选)
   - [鸿蒙适配](#鸿蒙适配)
@@ -340,11 +341,11 @@ selfmusic/
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST | `/embed/jobs` | 创建作业：`{origin, format, expected_size?, lyrics?, cover:{mime,data}?}` + 三类 `X-Origin-*` 凭据头 + 可选 `Idempotency-Key`；`202 {job_id,state,...}`。origin 必须落在已同步同类源之下 |
+| POST | `/embed/jobs` | 创建作业：`{origin, format, expected_size?, lyrics?, romaji?, tokens?, cover:{mime,data}?, metadata?}` + 三类 `X-Origin-*` 凭据头 + 可选 `Idempotency-Key`；`202 {job_id,state,...}`。origin 必须落在已同步同类源之下。`metadata == null` 不改文本元数据；非 null 按完整 5 字段（`title`/`artist`/`album`/`album_artist`/`year`）处理，空字符串表示删除该字段。`romaji`/`tokens` 写独立字段，不污染标准歌词 |
 | GET | `/embed/jobs/{id}` | 轮询：`queued/running/succeeded/failed/cancelled`、`phase(download/embed/upload/verify)`、`progress`、`wrote`、`file_size/duration_sec`、`error` |
 | DELETE | `/embed/jobs/{id}` | 尽力取消（写回开始前的阶段生效；上传开始后不中断） |
 
-作业流水线：回源整首下载到临时目录 → jaudiotagger 1.4.31 **原地**写歌词/封面（不重编码；WAV 走 `WavTag+ID3v23Tag`）→ 读回校验 → WebDAV PUT（临时名+MOVE，失败回落直接 PUT）/ SFTP 临时名+改名 / SMB 临时名+rename → 清理。job 全内存，重启即丢；客户端失败回落本机内嵌。
+作业流水线：回源整首下载到临时目录 → jaudiotagger 1.4.31 **原地**写歌词三轨/文本/封面（不重编码；WAV 走 `WavTag+ID3v23Tag`）→ 逐项精确读回校验（失败项名称点名：标准歌词/罗马音/逐字歌词/文本字段/封面/时长）→ WebDAV PUT（临时名+MOVE，失败回落直接 PUT）/ SFTP 临时名+改名 / SMB 临时名+rename → 清理。支持 `mp3/flac/wav/aiff/aif/aifc/m4a/mp4`；job 全内存，重启即丢；客户端失败回落本机内嵌。
 
 ### 服务端备用源备份（「备用源同步」= 由服务端）
 
@@ -807,9 +808,75 @@ abstract class MusicSource {
 - **缓存写入攒批**：WebDAV 缓存下载按 1MiB（`_cacheWriteBufBytes`）攒够再落临时文件，成功后 `cacheCommit` 换入正式路径并更新 `cache` 表——避免逐 chunk 小写入；`persistCover` 同样先写临时文件再改名，保证重复扫描幂等
 - 同步协议语义（LWW / 事件重算 / 歌曲身份 / 断点不牵连歌单快照 / 事件日志压缩）见「[播放算法与同步协议](#播放算法与同步协议)」
 
+### 元数据保存能力矩阵
+
+> 标准 LRC 保持纯净；罗马音与逐字歌词独立存储、独立写 sidecar 或音频内嵌字段；后端同步协议不做扩展，仍只通过现有 `song.state{file_rev}` 唤醒其他设备重读。
+
+**载体与字段**
+
+| 数据项 | 本地 DB | sidecar | 音频内嵌字段（独立字段，不污染标准歌词） |
+|---|---|---|---|
+| 标准歌词（含译文/纯文本） | `song_lyrics.content` | `<stem>.lrc`（读兼容 `.LRC`，UTF-8 无 BOM） | MP3/WAV/AIFF：ID3 `USLT`；FLAC：Vorbis `LYRICS`（读兼容 `UNSYNCEDLYRICS`/`UNSYNCED LYRICS`/`LYRIC`）；M4A/MP4：`©lyr` |
+| 罗马音 | `song_lyrics.romaji` | `<stem>.romaji.lrc` | MP3/WAV/AIFF：ID3 `TXXX` 描述 `SELFMUSIC_ROMAJI`；FLAC：Vorbis `SELFMUSIC_ROMAJI`；M4A/MP4：`----:com.apple.iTunes:CUSTOM1`（兼容读旧 `com.selfmusic:ROMAJI`） |
+| 逐字歌词（Enhanced LRC） | `song_lyrics.tokens` | `<stem>.tokens.lrc` | MP3/WAV/AIFF：ID3 `TXXX` 描述 `SELFMUSIC_TOKENS`；FLAC：Vorbis `SELFMUSIC_TOKENS`；M4A/MP4：`----:com.apple.iTunes:CUSTOM2`（兼容读旧 `com.selfmusic:TOKENS`） |
+| 文本元数据（标题/歌手/专辑/专辑歌手/年份） | `idx_songs` 等 | **无 sidecar 载体**：sidecar 模式只存本地并提示未写回源文件 | 各格式既有文本字段；逐字段写入与清空，空值删除对应字段 |
+| 封面 | `cover_path` | `cover.jpg` / `cover.png` / `cover.webp`（按真实字节格式；先写新文件再清旧扩展名；读取优先级：内嵌 > 同名图片 `<stem>.*` > `cover.*`） | ID3 `APIC` / FLAC `PICTURE` / M4A `covr`；沿用完整图片字节校验 |
+
+- 客户端与服务端支持内嵌的容器：`mp3/flac/wav/aiff/aif/aifc/m4a/mp4`；ogg/opus 仅支持读取 Vorbis 独立键。不支持内嵌的格式在入口预检直接拒绝，不进入写入阶段。
+- 仅改罗马音/逐字时不触碰标准歌词字段或 `<stem>.lrc`；清空附加轨删除对应独立字段/文件。
+- sidecar 读取顺序：本地源自定义歌词目录优先，其次歌曲同目录；远端源查同目录。存在 `<stem>.lrc` 时以 sidecar 集合为准（缺失的 `.romaji.lrc`/`.tokens.lrc` 视为该项已清空）；没有任何 sidecar 歌词文件时回退音频独立字段。单文件上限 512 KiB，超限报错不截断。
+- 内嵌成功后清理本曲三份 `.lrc`；`cover.*` 仅在字节与本次嵌入封面一致时删除，避免误删同目录共享封面。
+
+**保存方式**
+
+| `onlineMetaSaveMode` | DB/本地缓存 | 源文件/sidecar | 唤醒与清理 |
+|---|---|---|---|
+| `appCache` | 必写 | 不触碰 | 不写 sidecar、不内嵌、不发 `file_rev` |
+| `sidecar` | 必写 | 写对应独立文件；文本元数据记入跳过并提示“未写回源文件”；不触碰音频 | 非本地源成功后复用现有 `_notifyFileChanged` 发 `file_rev` |
+| `embed` | 必写 | 写音频标签（本地临时文件→全字段精确校验→原子替换；远端/服务端成功后复验再覆盖）；不写 sidecar | 成功后清理三份 `.lrc` + 匹配封面，再更新指纹/缓存并复用现有 `file_rev`；清理失败不撤销已完成的音频内嵌，逐项提示 |
+
+**保存入口行为矩阵**
+
+| 入口 | sidecar 模式 | embed 模式 |
+|---|---|---|
+| 歌曲信息窗「保存」 | 文本只存本地并提示；歌词改动写对应 `.lrc` 轨；封面改动写 `cover.*` | 写文本 + 歌词三轨 + 封面；逐项报告成功/未成功 |
+| 修改信息窗「保存」 | 文本只存本地并提示（无 sidecar 载体） | 内嵌文本 5 字段，并同步当前歌词/封面差异，仅写差异字段 |
+| 歌词编辑子窗「保存」 | 按改动写 `<stem>.lrc` / `.romaji.lrc` / `.tokens.lrc`，未改轨不触碰 | 立即内嵌歌词三轨 |
+| 封面子窗「保存」 | 写正确扩展名 `cover.*` | 立即内嵌封面 |
+| 在线获取→保存歌词 | 写对应独立 `.lrc` 轨 | 立即内嵌歌词三轨 |
+| 在线获取→保存封面 | 写 `cover.*` | 立即内嵌封面 |
+| 在线获取→标签回填 | 文本只存本地并提示 | 内嵌文本字段 |
+| 歌曲信息窗「嵌入文件」手动 | — | 对比当前 DB 全部可嵌内容生成差异 patch 并内嵌；不支持的格式在弹窗内直接拒绝 |
+| 切歌时间轴平移写回 | 三份 `.lrc` 分别独立平移写回 | 内嵌三轨 |
+
+**读取、同步与收敛**
+
+- `file_rev` 快照更新把 `meta_read=0`、`lyrics_stale=1`；后台补读/手动重读用 sidecar 集合或音频字段**整体替换三轨**（缺失即清空旧值）后清除 stale。
+- 任意歌词写入（含本地编辑/sidecar 写回/文件重读）由 DB trigger 自动清 `lyrics_stale`，避免后台强制重读覆盖本地编辑。
+- 播放懒加载：`content` 为 null/空（含旧“显式无歌词”标记）或 `lyrics_stale=1` 时，直连源读取 sidecar 三轨并写回 DB，不再被 `markLyricsMissing` 永久挡住。
+- 内嵌 no-op 判定比较全部目标字段（标准歌词、罗马音、逐字、文本 5 字段、封面字节）；全部一致时返回 `noOp`，不清 sidecar、不发 `file_rev`，提示“文件已包含当前内容，无需重复写入”。
+- 服务端内嵌请求携带 `lyrics/romaji/tokens/metadata/cover`；服务端按请求元数据精确回读校验，失败信息点名具体项；客户端先做本地格式/大小预检，服务端不支持或失败时按既有策略回落本机或报告未成功项。
+
+**结果与 Toast 规则**
+
+- 全部成功保持各入口既有成功 toast 文案；部分失败/跳过在原主文案后追加“未成功/未写入/未写回源文件：项（原因）”；完全失败沿用错误 toast 并列出失败项与原因。
+- 清理失败提示 `内嵌成功；sidecar 未清理：<文件名>（原因）`；封面 sidecar 被更高优先级封面遮蔽时提示“已写入 cover.*，但当前内嵌封面/同名图片优先”。
+- 内嵌确认页逐项展示文本元数据、标准歌词、罗马音、逐字歌词、封面；不存在项显示“不写入”；服务端确认文案不谎称清理 sidecar。
+
+**测试覆盖矩阵**
+
+| 能力 | 测试 |
+|---|---|
+| 客户端 5 类容器三轨/文本/封面写入、清空、标准歌词不变、未知标签保留 | `frontend/test/audio_tag_embed_test.dart`、`audio_metadata_test.dart` |
+| 服务端 7 种格式三轨/文本写入与清空、逐项校验失败点名、Controller metadata 空串清空 | `backend/src/test/java/com/selfmusic/backend/embed/JaudiotaggerTagEngineTest.java`、`EmbedControllerTest.java`、`EmbedServiceTest.java` |
+| 内嵌编排：本地/远端三轨、差异 patch、noOp、服务端请求字段、远端 sidecar 清理（字节匹配）、清理失败、格式预检 | `frontend/test/tag_embed_service_test.dart` |
+| sidecar 三独立 `.lrc`、自定义目录、远端上传/删除失败逐项返回、`file_rev` 入 outbox、封面扩展名/遮蔽提示 | `frontend/test/lyric_extra_track_test.dart` |
+| sidecar 集合优先、`file_rev` 强制替换与清空缺失轨、`lyrics_stale` 自动清除、播放懒加载恢复 | `frontend/test/meta_enrich_test.dart`、`embed_convergence_test.dart`、`lyrics_sidecar_load_test.dart` |
+| UI 保存入口（歌词/封面子窗、在线歌词/封面/标签、修改信息窗）、成功 toast 保持、部分失败列表、未写回提示、确认页逐项状态、不支持格式拒绝 | `frontend/test/metadata_save_ui_test.dart`、`song_info_dialog_test.dart`、`online_meta_dialog_test.dart`、`online_meta_sidecar_test.dart` |
+
 ### 歌词与后台播放
 
-- **歌词三通道**：内嵌标签（mp3 `USLT` / FLAC `LYRICS`·`UNSYNCEDLYRICS`）→ 同目录同名 `.lrc`（local/WebDAV 通用，UTF-8/UTF-16 BOM 兼容，后端不提供歌词）；解析为 LRC 文本入库 `song_lyrics`（`(source_key,ref)` 主键，三态：内容 / 显式标记缺失 / 未读取），缺失标记避免每次播放重复读文件。
+- **歌词三轨与载体**：标准歌词（含译文）进 `content`，内嵌标准标签（mp3 `USLT` / FLAC `LYRICS`·`UNSYNCEDLYRICS` / M4A `©lyr`）与同目录 `<stem>.lrc`；罗马音与逐字（Enhanced LRC）独立存 `song_lyrics.romaji` / `tokens`，sidecar 独立为 `<stem>.romaji.lrc` / `<stem>.tokens.lrc`，内嵌独立字段（ID3 TXXX `SELFMUSIC_ROMAJI`/`TOKENS`、FLAC Vorbis 同名键、M4A `----:com.apple.iTunes:CUSTOM1/CUSTOM2`）。读取时按 `<stem>.lrc` 存在即 sidecar 集合为准，否则回退音频独立字段；`file_rev`/本地 `lyrics_stale` 触发三轨整体重读（缺失即清空）。sidecar 写入与内嵌成功后均复用现有 `file_rev` 唤醒重读。
 - **歌词页**：竖屏整页歌词顶部显示专辑封面（`lyrics_show_cover`，默认开，设置 → 界面 → 显示；尺寸按宽/高/缩放口径取最小值，避免挤压歌词区）+ 与播放进度同步滚动 + 高亮当前行 + 点击任意行 seek；对齐位按布局区分（`LyricsView.align`）：竖屏三页布局的整页歌词页 `0.42`（略偏上，给下方未唱行留空间），横屏两页布局的内嵌歌词列 `0.5`（垂直居中）。手动拖动暂停跟随，空闲「追焦等待」超时后回中，切歌归位；`lrc_parser.dart` 支持多标签 / `offset` / 毫秒位数 / 纯文本退化 / 二分定位 / 译文行 ` / ` 换行。
 - **歌词跟焦为自愈式**（`lyrics_view.dart`）：每次位置事件都按真实布局复核当前行是否在位，不以「行号是否变化」为触发条件——`ListView.builder` 懒构建导致目标行尚未构建时，先临时加宽 `cacheExtent` 让目标行被构建（经典 `double` 写法以兼容 ohos 分支，最多补滚 3 次），再用 `RenderAbstractViewport.getOffsetToReveal` 只滚歌词列表（不用 `Scrollable.ensureVisible`，避免把外层 `PageView` 一起拖动）；首次归位 `jumpTo`、换行 `animateTo`；拖动 / 鼠标滚轮 / 触控板滚动均抑制跟焦（滚轮 `dragDetails` 为 null，需经指针信号单独识别），续期式空闲计时超时后恢复并回中。
   **复核 ≠ 重开动画**（2026-10-15 真机取证）：位置事件可以比帧频还快——just_audio 的 `positionStream` = 播放事件 + `Timer.periodic(duration/800)`，鸿蒙位置事件由 AVPlayer `timeUpdate` 驱动（默认 100ms；旧 fvp 后端在部分机型按帧率触发 68 次/秒，平板 10 次/秒，这也正是「平板不复现」的原因）。旧实现每次事件都 `animateTo`，把 320ms 的缓动拆成逐帧重开：**每段新动画的第一次 tick 位移恒为 0**（ticker 起始时间在首帧才记），滚动退化为爬行卡顿（现象：追焦一卡一卡、手指一碰即不卡、当前行高亮正常）。现规则：动画在飞期间只有「换行」或目标漂移超过 `_retargetTolerance`（4px）才重定目标，其余交给动画自己走完；动画完成回调带代次校验（`_animGen`），旧动画被取代后不得清空新动画的飞行状态；剩余距离 <24px 用 140ms 短动画。回归用例：`test/lyrics_follow_test.dart`「位置事件比帧频还快时不得反复打断跟焦动画」

@@ -97,5 +97,10 @@ void main() {
     final song = index.songByRef('webdav:t', 'a.mp3')!;
     expect(song.metaRead, isFalse);
     expect(index.songMtime('webdav:t', 'a.mp3'), 5);
+    expect(index.isLyricsStale('webdav:t', 'a.mp3'), isTrue);
+
+    // 本地写入歌词后触发自动清除，避免稍后的强制重读覆盖用户编辑。
+    await index.setLyrics('webdav:t', 'a.mp3', '[00:01.00]local');
+    expect(index.isLyricsStale('webdav:t', 'a.mp3'), isFalse);
   });
 }

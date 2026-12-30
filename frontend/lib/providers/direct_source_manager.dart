@@ -2831,7 +2831,15 @@ class DirectSourceManager extends ChangeNotifier {
             break;
           case OnlineMetaSaveMode.sidecar:
             await OnlineMetaService(index: index, settings: settings)
-                .applyLyrics(song, content, src: src);
+                .applyLyrics(
+              song,
+              content,
+              src: src,
+              romaji: index.romajiOf(sourceKey, ref),
+              replaceRomaji: true,
+              tokens: index.tokensOf(sourceKey, ref),
+              replaceTokens: true,
+            );
           case OnlineMetaSaveMode.embed:
             if (!song.isDirect ||
                 !src.supportsWrite ||

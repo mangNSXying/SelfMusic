@@ -23,6 +23,12 @@ class AudioMeta {
   /// 内嵌歌词原文（mp3 USLT / flac·ogg LYRICS|UNSYNCEDLYRICS；可能是带时间轴的 LRC）。
   String? lyrics;
 
+  /// 独立存储的罗马音 LRC（ID3 TXXX / Vorbis Comment / MP4 freeform）。
+  String? romaji;
+
+  /// 独立存储的逐字歌词 Enhanced LRC（ID3 TXXX / Vorbis Comment / MP4 freeform）。
+  String? tokens;
+
   /// 采样率（ogg/opus 尾部 granule 换算时长用；不落库）。
   int? sampleRate;
 
@@ -430,6 +436,7 @@ bool _applyId3Chunk(Uint8List b, int start, int end, AudioMeta meta) {
   meta.trackNo ??= _trackOf(frames['TRCK']);
   meta.lyrics ??= frames['USLT'];
   meta.cover ??= _apicOf(tag);
+  _applyId3ExtraTracks(frames, meta);
   return true;
 }
 
@@ -738,6 +745,8 @@ AudioMeta _mergeMeta(AudioMeta? base, AudioMeta extra) {
   base.duration ??= extra.duration;
   base.cover ??= extra.cover;
   base.lyrics ??= extra.lyrics;
+  base.romaji ??= extra.romaji;
+  base.tokens ??= extra.tokens;
   base.sampleRate ??= extra.sampleRate;
   return base;
 }
@@ -796,6 +805,7 @@ AudioMeta _parseMp3(Uint8List head, int fileSize) {
     meta.trackNo = _trackOf(frames['TRCK']);
     meta.cover = _apicOf(head);
     meta.lyrics = frames['USLT'];
+    _applyId3ExtraTracks(frames, meta);
     final sz = _syncsafe(head, 6);
     offset = 10 + sz;
   }
@@ -835,6 +845,12 @@ Map<String, String> _id3TagToFrames(Uint8List head, int tagStart) {
       if (!out.containsKey(id)) {
         final v = _decodeUslt(head.sublist(i + 10, i + 10 + size));
         if (v.isNotEmpty) out[id] = v;
+      }
+    } else if (id == 'TXXX') {
+      final pair = _decodeTxxx(head.sublist(i + 10, i + 10 + size));
+      if (pair != null && pair.$1.isNotEmpty) {
+        final k = 'TXXX:${pair.$1.toUpperCase()}';
+        if (!out.containsKey(k)) out[k] = pair.$2;
       }
     } else if (!out.containsKey(id)) {
       final v = _decodeText(head.sublist(i + 10, i + 10 + size));
@@ -1043,6 +1059,51 @@ bool isCompleteImageFile(File f) {
   } catch (_) {
     return false;
   }
+}
+
+/// ID3 TXXX 独立附加轨描述常量（与 audio_tag_writer / 服务端保持一致）。
+const String kId3TxxxRomaji = 'SELFMUSIC_ROMAJI';
+const String kId3TxxxTokens = 'SELFMUSIC_TOKENS';
+
+/// Vorbis Comment 独立附加轨键（与 audio_tag_writer / 服务端保持一致）。
+const String kVorbisRomajiKey = 'SELFMUSIC_ROMAJI';
+const String kVorbisTokensKey = 'SELFMUSIC_TOKENS';
+
+/// MP4 freeform 独立附加轨 mean/name（与 Jaudiotagger 已知 reverse-DNS 字段对齐）。
+const String kMp4ExtraMean = 'com.apple.iTunes';
+const String kMp4RomajiName = 'CUSTOM1';
+const String kMp4TokensName = 'CUSTOM2';
+
+/// 解码 ID3 TXXX：encoding(1) + description + 0 + value。
+(String, String)? _decodeTxxx(List<int> bytes) {
+  if (bytes.isEmpty) return null;
+  final enc = bytes[0];
+  final body = bytes.sublist(1);
+  int term;
+  int width;
+  if (enc == 1 || enc == 2) {
+    width = 2;
+    term = -1;
+    for (var i = 0; i + 1 < body.length; i += 2) {
+      if (body[i] == 0 && body[i + 1] == 0) {
+        term = i;
+        break;
+      }
+    }
+  } else {
+    width = 1;
+    term = body.indexOf(0);
+  }
+  if (term < 0) return null;
+  final descBytes = body.sublist(0, term);
+  final valStart = term + width;
+  final valBytes = valStart < body.length ? body.sublist(valStart) : <int>[];
+  String dec(List<int> raw) {
+    if (raw.isEmpty) return '';
+    return _decodeText([enc, ...raw]).trim();
+  }
+
+  return (dec(descBytes), dec(valBytes));
 }
 
 String _decodeText(List<int> bytes) {
@@ -1282,6 +1343,15 @@ void _applyFlacId3Fallback(Uint8List head, AudioMeta meta,
     final lyrics = frames['USLT'];
     if (lyrics != null && lyrics.trim().isNotEmpty) meta.lyrics = lyrics;
   }
+  _applyId3ExtraTracks(frames, meta);
+}
+
+/// 应用独立附加轨（ID3 TXXX 描述 `SELFMUSIC_ROMAJI` / `SELFMUSIC_TOKENS`）。
+void _applyId3ExtraTracks(Map<String, String> frames, AudioMeta meta) {
+  final romaji = frames['TXXX:$kId3TxxxRomaji']?.trim();
+  if (romaji != null && romaji.isNotEmpty) meta.romaji ??= romaji;
+  final tokens = frames['TXXX:$kId3TxxxTokens']?.trim();
+  if (tokens != null && tokens.isNotEmpty) meta.tokens ??= tokens;
 }
 
 void _parseVorbisComment(List<int> body, AudioMeta meta) {
@@ -1488,6 +1558,23 @@ void _parseMp4Ilst(Uint8List b, int start, int end, AudioMeta meta) {
   // 条目盒允许截断（便于继续找后续条目），但 `data` 必须是完整盒才解析：
   // 采样边界截断的文本/封面会得到半截内容，宁可丢弃也不写入错误标签。
   for (final item in _mp4Boxes(b, start, end, clampTruncated: true)) {
+    if (item.type == '----') {
+      final ff = _mp4Freeform(b, item);
+      if (ff != null) {
+        final isRomaji = (ff.$1 == kMp4ExtraMean && ff.$2 == kMp4RomajiName) ||
+            (ff.$1 == 'com.selfmusic' && ff.$2 == 'ROMAJI');
+        final isTokens = (ff.$1 == kMp4ExtraMean && ff.$2 == kMp4TokensName) ||
+            (ff.$1 == 'com.selfmusic' && ff.$2 == 'TOKENS');
+        if (isRomaji) {
+          final v = ff.$3.trim();
+          if (v.isNotEmpty) meta.romaji ??= v;
+        } else if (isTokens) {
+          final v = ff.$3.trim();
+          if (v.isNotEmpty) meta.tokens ??= v;
+        }
+      }
+      continue;
+    }
     for (final data in _mp4Boxes(b, item.bodyStart, item.end)) {
       if (data.type != 'data' || data.bodyStart + 8 > data.end) continue;
       final dataType = _be32(b, data.bodyStart);
@@ -1521,6 +1608,30 @@ void _parseMp4Ilst(Uint8List b, int start, int end, AudioMeta meta) {
       }
     }
   }
+}
+
+/// 解析 MP4 freeform 条目 `----`（mean/name/data）→ (mean, name, text)。
+(String, String, String)? _mp4Freeform(Uint8List b, _Mp4Box item) {
+  String? mean;
+  String? name;
+  String? text;
+  for (final c in _mp4Boxes(b, item.bodyStart, item.end)) {
+    if (c.bodyStart > c.end) continue;
+    final start = c.bodyStart + 4; // fullbox: version/flags
+    if (start > c.end) continue;
+    if (c.type == 'mean') {
+      mean = utf8.decode(b.sublist(start, c.end), allowMalformed: true).trim();
+    } else if (c.type == 'name') {
+      name = utf8.decode(b.sublist(start, c.end), allowMalformed: true).trim();
+    } else if (c.type == 'data') {
+      if (c.bodyStart + 8 > c.end) continue;
+      text = utf8
+          .decode(b.sublist(c.bodyStart + 8, c.end), allowMalformed: true)
+          .trim();
+    }
+  }
+  if (mean == null || name == null || text == null) return null;
+  return (mean, name, text);
 }
 
 String? _mp4Text(Uint8List b, int start, int end) {
@@ -1566,6 +1677,8 @@ AudioMeta _parseOggMinimal(Uint8List head) {
   final meta = _parseOgg(head);
   meta.cover = null;
   meta.lyrics = null;
+  meta.romaji = null;
+  meta.tokens = null;
   meta.pendingCoverB64 = null; // 最小解析不用封面：丢弃待定 base64（保持旧行为）
   return meta;
 }
@@ -1653,6 +1766,12 @@ void _parseVorbisComments(List<int> b, AudioMeta meta,
       case 'UNSYNCED LYRICS':
       case 'LYRIC':
         if (val.trim().isNotEmpty) meta.lyrics ??= val;
+        break;
+      case kVorbisRomajiKey:
+        if (val.trim().isNotEmpty) meta.romaji ??= val;
+        break;
+      case kVorbisTokensKey:
+        if (val.trim().isNotEmpty) meta.tokens ??= val;
         break;
       case 'METADATA_BLOCK_PICTURE':
         if (includePicture && meta.cover == null && meta.pendingCoverB64 == null) {
@@ -1866,6 +1985,7 @@ AudioMeta _parseAac(Uint8List head, int fileSize) {
     meta.trackNo = _trackOf(frames['TRCK']);
     meta.cover = _apicOf(head);
     meta.lyrics = frames['USLT'];
+    _applyId3ExtraTracks(frames, meta);
     offset = 10 + _syncsafe(head, 6);
   }
   // ADTS 时长估算：首帧帧长 / 采样率 → 码率 → 文件大小 / 码率。

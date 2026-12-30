@@ -11,6 +11,7 @@ import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
 import '../services/online_meta/online_meta_service.dart';
 import 'app_dialog_actions.dart';
+import 'embed_progress_dialog.dart';
 import 'app_icons.dart';
 import 'app_toast.dart';
 import 'lyrics_editor.dart';
@@ -22,7 +23,11 @@ import '../theme/app_spacing.dart';
 /// 由「歌曲信息」窗封面区点击进入；保存走 [OnlineMetaService.applyCover]。
 class CoverEditWindow extends StatefulWidget {
   final Song song;
-  const CoverEditWindow({super.key, required this.song});
+
+  /// 测试注入用：替换本地图片选择器；正式路径不传，走系统文件选择。
+  final Future<Uint8List?> Function()? pickCoverBytes;
+
+  const CoverEditWindow({super.key, required this.song, this.pickCoverBytes});
 
   @override
   State<CoverEditWindow> createState() => _CoverEditWindowState();
@@ -46,17 +51,24 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
     if (_busy || _saving) return;
     setState(() => _busy = true);
     try {
-      final f = await openFile(acceptedTypeGroups: const [
-        XTypeGroup(label: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp'])
-      ]);
-      if (f == null) return;
-      final bytes = await f.readAsBytes();
-      if (!isCompleteImageBytes(bytes)) {
+      Uint8List? bytes;
+      if (widget.pickCoverBytes != null) {
+        bytes = await widget.pickCoverBytes!();
+      } else {
+        final f = await openFile(acceptedTypeGroups: const [
+          XTypeGroup(label: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp'])
+        ]);
+        if (f == null) return;
+        bytes = await f.readAsBytes();
+      }
+      final picked = bytes;
+      if (picked == null) return;
+      if (!isCompleteImageBytes(picked)) {
         if (mounted) AppToast.show('所选文件不是完整图片', isError: true);
         return;
       }
       if (!mounted) return;
-      setState(() => _mem = Uint8List.fromList(bytes));
+      setState(() => _mem = Uint8List.fromList(picked));
       AppToast.show('已选择新封面，点击保存生效', isError: false);
     } catch (e) {
       if (mounted) AppToast.error(e, '选择封面失败');
@@ -89,10 +101,38 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
         player.refreshSongMeta(updated, forceMedia: true);
       }
       if (!mounted) return;
+      final embed = await embedAfterSaveIfEnabled(context, updated ?? widget.song);
+      if (!mounted) return;
       Navigator.of(context).pop(true);
-      AppToast.show(
-          r.sidecarPath != null ? '封面已保存并覆盖 ${r.sidecarPath}' : '封面已保存',
-          isError: false);
+      var base = r.sidecarPath != null ? '封面已保存并覆盖 ${r.sidecarPath}' : '封面已保存';
+      final problems = formatSidecarProblems(
+          skipped: r.skipped, failed: r.failed);
+      var error = problems.isNotEmpty;
+      String suffix = problems;
+      if (r.warning != null && r.warning!.isNotEmpty) {
+        suffix = '$suffix；${r.warning}';
+      }
+      if (embed != null) {
+        switch (embed.status) {
+          case EmbedOutcomeStatus.embedded:
+            if (embed.detail != null && embed.detail!.isNotEmpty) {
+              suffix = '$suffix；${embed.detail}';
+              error = true;
+            }
+          case EmbedOutcomeStatus.upToDate:
+            break;
+          case EmbedOutcomeStatus.cancelled:
+            suffix = '$suffix；未内嵌：已取消（源文件未动）';
+            error = true;
+          case EmbedOutcomeStatus.failed:
+            suffix = '$suffix；未内嵌：${embed.detail}';
+            error = true;
+          case EmbedOutcomeStatus.skipped:
+            suffix = '$suffix；未内嵌：${embed.detail}';
+            error = true;
+        }
+      }
+      AppToast.show('$base$suffix', isError: error);
     } catch (e) {
       if (mounted) AppToast.error(e, '保存封面失败');
     } finally {
@@ -287,19 +327,45 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
         replaceRomaji: plan.replaceRomaji,
         tokens: plan.tokens,
         replaceTokens: plan.replaceTokens,
+        contentChanged: plan.contentEdited,
       );
       // 先通知再判 mounted：保存后立刻关窗也不能丢掉全局刷新信号。
       direct.notifySongMetaChanged();
       player.reloadLyricsIfCurrent(widget.song);
+      final fresh = direct.index.songByRef(
+              widget.song.sourceKey, widget.song.sourceRef) ??
+          widget.song;
+      final embed = await embedAfterSaveIfEnabled(context, fresh);
       if (!mounted) return;
       Navigator.of(context).pop(true);
-      AppToast.show(
-          r.sidecarPath != null
-              ? '歌词已保存并覆盖 ${r.sidecarPath}'
-              : r.sidecarSkipped
-                  ? '歌词已保存（该源不支持写回，已跳过 sidecar）'
-                  : '歌词已保存',
-          isError: false);
+      var base = r.sidecarPath != null
+          ? '歌词已保存并覆盖 ${r.sidecarPath}'
+          : '歌词已保存';
+      final problems = formatSidecarProblems(
+          skipped: r.skipped, failed: r.failed);
+      var error = problems.isNotEmpty;
+      var suffix = problems;
+      if (embed != null) {
+        switch (embed.status) {
+          case EmbedOutcomeStatus.embedded:
+            if (embed.detail != null && embed.detail!.isNotEmpty) {
+              suffix = '$suffix；${embed.detail}';
+              error = true;
+            }
+          case EmbedOutcomeStatus.upToDate:
+            break;
+          case EmbedOutcomeStatus.cancelled:
+            suffix = '$suffix；未内嵌：已取消（源文件未动）';
+            error = true;
+          case EmbedOutcomeStatus.failed:
+            suffix = '$suffix；未内嵌：${embed.detail}';
+            error = true;
+          case EmbedOutcomeStatus.skipped:
+            suffix = '$suffix；未内嵌：${embed.detail}';
+            error = true;
+        }
+      }
+      AppToast.show('$base$suffix', isError: error);
     } catch (e) {
       if (mounted) AppToast.error(e, '保存歌词失败');
     } finally {
