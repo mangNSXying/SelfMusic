@@ -10,6 +10,7 @@ import 'package:selfmusic/data/local/artist_names.dart';
 import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/models/artist.dart';
 import 'package:selfmusic/services/artist_resolver.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:sqlite3/open.dart';
 
 DynamicLibrary _openOnLinux() {
@@ -339,6 +340,52 @@ void main() {
       expect(groups, hasLength(1));
       expect(groups.first.songCount, 2);
       expect(groups.first.mbid, 'mb-x');
+    } finally {
+      await _dispose(index, dir);
+    }
+  });
+
+  test('reconcile：mbid 合流时同曲重复映射先合并，不触发唯一键冲突', () async {
+    final (index, dir) = await _openIndex();
+    try {
+      await index.upsertSongs([_song('c', 'A.L.I.A.S')]);
+      await index.reconcileArtists();
+      final from = index.artistRowByCanonical('A.L.I.A.S')!;
+      // 目标身份（另一 canonical 解析到同一 mbid），并人为制造同曲重复映射。
+      await index.artistUpsert(
+        artistKey: 'target-ak',
+        canonicalKey: '目标身份',
+        displayName: 'A.L.I.A.S',
+        status: 'resolved',
+        errorCount: 0,
+        nextAt: 0,
+        mbid: 'mb-shared',
+        type: 'group',
+      );
+      final db = sqlite3.open(
+          '${dir.path}${Platform.pathSeparator}selfmusic${Platform.pathSeparator}selfmusic.db');
+      db.execute('PRAGMA busy_timeout=30000;');
+      try {
+        db.execute(
+            'INSERT INTO artist_song_map(source_key, ref, artist_key, role) '
+            'VALUES (?,?,?,?)',
+            ['local:test', 'c', 'target-ak', 'main']);
+      } finally {
+        db.dispose();
+      }
+
+      final merged = await index.artistMergeMbid(
+        canonicalKey: from.canonicalKey,
+        fromArtistKey: from.artistKey,
+        mbid: 'mb-shared',
+        displayName: 'A.L.I.A.S',
+        type: 'group',
+      );
+      expect(merged, isTrue);
+      final target = index.artistRowByKey('target-ak');
+      expect(target, isNotNull);
+      expect(index.artistStats()['mapped'], 1);
+      expect(index.identityArtistGroups().single.songCount, 1);
     } finally {
       await _dispose(index, dir);
     }

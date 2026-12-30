@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../control/control_context.dart';
+import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 import 'playback_device_sheet.dart';
 
@@ -27,12 +28,19 @@ class PlaybackStateCapsule extends StatelessWidget {
     final control = watchPlaybackControl(context);
     if (control == null || !control.showCapsule) return const SizedBox.shrink();
     final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
     final nonLocal = control.showNonLocalChrome;
     final label = control.stateLabel;
     final height = (compact ? 18.0 : 25.0) * (compact ? 1.0 : scale);
-    final fontSize = compact ? 10.5 : 11.5 * scale;
-    final hPad = compact ? 6.0 : 8.5 * scale;
+    final hPad = compact ? kSpace8 : kSpace8 * scale;
     final dot = compact ? 5.0 : 6.0 * scale;
+    final textStyle =
+        scaleTextStyle(tt.labelSmall, compact ? 1.0 : scale)?.copyWith(
+      fontWeight: nonLocal ? FontWeight.w700 : FontWeight.w600,
+      color: nonLocal
+          ? cs.onPrimaryContainer
+          : cs.onSurface.withValues(alpha: 0.7),
+    );
 
     final bg = nonLocal
         ? cs.primaryContainer.withValues(alpha: 0.88)
@@ -40,7 +48,6 @@ class PlaybackStateCapsule extends StatelessWidget {
     final border = nonLocal
         ? cs.primary.withValues(alpha: 0.28)
         : cs.outlineVariant.withValues(alpha: 0.55);
-    final fg = nonLocal ? cs.onPrimaryContainer : cs.onSurface.withValues(alpha: 0.7);
 
     final content = Container(
       height: height,
@@ -62,19 +69,13 @@ class PlaybackStateCapsule extends StatelessWidget {
                 shape: BoxShape.circle,
               ),
             ),
-            SizedBox(width: compact ? 4 : 5 * scale),
+            SizedBox(width: kSpace4 * (compact ? 1.0 : scale)),
           ],
           Text(
             label,
             maxLines: 1,
             softWrap: false,
-            style: TextStyle(
-              fontSize: fontSize,
-              height: 1.0,
-              fontWeight: nonLocal ? FontWeight.w700 : FontWeight.w600,
-              color: fg,
-              letterSpacing: 0.1,
-            ),
+            style: textStyle,
           ),
         ],
       ),

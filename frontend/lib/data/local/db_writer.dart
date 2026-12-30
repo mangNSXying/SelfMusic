@@ -2742,8 +2742,24 @@ bool _opArtistMergeMbid(Database db, Map<String, dynamic> a) {
   if (target.isEmpty) return false;
   final targetAk = target.first['artist_key'] as String;
   final fromAk = a['fromArtistKey'] as String;
-  db.execute('UPDATE artist_song_map SET artist_key=? WHERE artist_key=?',
-      [targetAk, fromAk]);
+  if (targetAk != fromAk) {
+    // 同一首歌（source_key, ref, role）可能因历史别名/重复解析同时挂在来源与目标
+    // 身份下；直接 UPDATE 会撞 artist_song_map 的联合主键（SQLite 1555）。
+    // 先删掉迁移后会重复的来源映射，再把剩余映射改挂到目标身份。
+    db.execute('''
+      DELETE FROM artist_song_map
+      WHERE artist_key=?
+        AND EXISTS (
+          SELECT 1 FROM artist_song_map t
+          WHERE t.artist_key=?
+            AND t.source_key=artist_song_map.source_key
+            AND t.ref=artist_song_map.ref
+            AND t.role=artist_song_map.role
+        )
+    ''', [fromAk, targetAk]);
+    db.execute('UPDATE artist_song_map SET artist_key=? WHERE artist_key=?',
+        [targetAk, fromAk]);
+  }
   final canon = a['canonicalKey'] as String;
   final now = DateTime.now().millisecondsSinceEpoch;
   db.execute(

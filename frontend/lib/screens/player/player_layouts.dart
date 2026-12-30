@@ -104,7 +104,10 @@ class _RemoteLyricsPlaceholder extends StatelessWidget {
     return Center(
       child: Text(
         '歌词仅在播放设备上显示',
-        style: TextStyle(fontSize: 13, color: cs.onSurface.withValues(alpha: 0.45)),
+        style: Theme.of(context)
+            .textTheme
+            .bodyMedium
+            ?.copyWith(color: cs.onSurface.withValues(alpha: 0.45)),
       ),
     );
   }

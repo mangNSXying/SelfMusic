@@ -10,6 +10,7 @@ import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
 import '../services/api_client.dart';
+import '../services/log_buffer.dart';
 import '../services/sse_parser.dart';
 import '../services/server_settings.dart';
 import '../utils/platform_info.dart';
@@ -72,6 +73,25 @@ class PlaybackControlProvider extends ChangeNotifier
   int _failCount = 0;
   Future<void> _eventChain = Future.value();
   Future<void> _refreshDevicesChain = Future.value();
+  final Map<String, int> _lastErrorLogMs = {};
+  String _lastPresenceSummary = '';
+
+  void _logInfo(String message) => debugPrint('[control] $message');
+
+  /// 播控失败统一写入日志缓冲区的 ERROR 级别，确保 log.txt 能看到原因，
+  /// 不再被空的 catch (_) {} 静默吞掉。
+  void _logError(String message) {
+    LogBuffer.instance.append('ERROR', '[control] $message');
+  }
+
+  void _logErrorThrottled(String key, String message,
+      {Duration interval = const Duration(seconds: 10)}) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = _lastErrorLogMs[key] ?? 0;
+    if (now - last < interval.inMilliseconds) return;
+    _lastErrorLogMs[key] = now;
+    _logError(message);
+  }
 
   // ---------- 设备 ----------
   List<ControlDevice> _devices = const [];
@@ -147,6 +167,8 @@ class PlaybackControlProvider extends ChangeNotifier
   void start() {
     if (_started || _disposed) return;
     _started = true;
+    _logInfo('start baseUrl=${serverSettings.baseUrl} '
+        'allowRemote=${direct.settings.allowRemoteControl} caps=$_capabilitiesCsv');
     WidgetsBinding.instance.addObserver(this);
     _tickTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       _onTick();
@@ -169,6 +191,7 @@ class PlaybackControlProvider extends ChangeNotifier
   }
 
   void _restartConnection() {
+    _logInfo('server baseUrl changed -> ${serverSettings.baseUrl}');
     _sseGen++;
     _sseSub?.cancel();
     _sseSub = null;
@@ -208,10 +231,22 @@ class PlaybackControlProvider extends ChangeNotifier
       final selfChanged = _selfId != self;
       _paired = paired;
       _selfId = self;
-      if (pairedChanged || selfChanged) notifyListeners();
+      if (pairedChanged || selfChanged) {
+        _logInfo('identity baseUrl=${base.isEmpty ? "(empty)" : base} '
+            'self=$self paired=$paired token=${token != null && token.isNotEmpty}');
+        notifyListeners();
+      }
       if (gen != _sseGen) return;
       if (!paired) {
         _sseConnecting = false;
+        final reason = base.isEmpty
+            ? 'server baseUrl is empty'
+            : self == null || self.isEmpty
+                ? 'clientId unavailable'
+                : 'missing access token (not logged in to server)';
+        _logErrorThrottled('not_paired',
+            'control stream disabled: $reason (baseUrl=$base)',
+            interval: const Duration(seconds: 30));
         _scheduleReconnect(gen, const Duration(seconds: 3));
         return;
       }
@@ -226,9 +261,10 @@ class PlaybackControlProvider extends ChangeNotifier
       final platform = Uri.encodeQueryComponent(PlatformInfo.platform);
       final path = '/api/v1/control/stream'
           '?allow_remote=$allow&capabilities=$caps&platform=$platform';
+      _logInfo('connecting control stream base=$base allowRemote=$allow '
+          'caps=$caps platform=$platform');
       final resp = await api.openEventStream(path);
       if (gen != _sseGen) {
-        // 连接已过期：直接丢弃响应流，不发事件（也不能改动新一代连接的状态）。
         unawaited(resp.data?.stream.drain<void>().catchError((_) {}));
         return;
       }
@@ -245,21 +281,32 @@ class PlaybackControlProvider extends ChangeNotifier
         onDone: () => _onSseDown(gen, 'done'),
         cancelOnError: true,
       );
-    } catch (e) {
+    } catch (e, st) {
       if (gen != _sseGen) return;
       _sseConnecting = false;
+      _logErrorThrottled('open_stream',
+          'open control stream failed: $e (base=${api.dio.options.baseUrl})');
+      _logInfo('open stream stack: ${st.toString().split('\n').take(3).join(' | ')}');
       _scheduleReconnect(gen, null);
     }
   }
 
   Future<bool> _refreshCapability() async {
-    if (api.dio.options.baseUrl.isEmpty) {
+    final base = api.dio.options.baseUrl;
+    if (base.isEmpty) {
       _serverCapable = false;
+      _logErrorThrottled('capability',
+          'playback control unavailable: server baseUrl is empty',
+          interval: const Duration(seconds: 30));
       return false;
     }
     try {
       final meta = await api.fetchServerMeta();
       if (meta == null) {
+        _logErrorThrottled('capability',
+            'playback control unavailable: GET /api/v1/meta/server returned '
+            'null/404 at $base (old server?)',
+            interval: const Duration(seconds: 30));
         if (_serverCapable) {
           _serverCapable = false;
           notifyListeners();
@@ -270,13 +317,22 @@ class PlaybackControlProvider extends ChangeNotifier
       final capable = pc is Map
           ? pc['remoteControl'] == true
           : meta['remoteControl'] == true;
+      if (!capable) {
+        _logErrorThrottled('capability',
+            'playback control unavailable: server at $base does not advertise '
+            'playbackControl.remoteControl (meta keys=${meta.keys.toList()})',
+            interval: const Duration(seconds: 30));
+      }
       if (_serverCapable != capable) {
         _serverCapable = capable;
+        _logInfo('server capability playbackControl=$capable base=$base');
         notifyListeners();
       }
       return capable;
-    } catch (_) {
-      // 网络抖动：若此前已确认服务端能力则继续尝试建流；否则等待重试。
+    } catch (e) {
+      _logErrorThrottled('capability',
+          'fetch server meta failed at $base: $e',
+          interval: const Duration(seconds: 10));
       return _serverCapable;
     }
   }
@@ -290,6 +346,7 @@ class PlaybackControlProvider extends ChangeNotifier
         Duration(
             milliseconds: math.min(10000, 800 * (1 << math.min(_failCount, 4))));
     _failCount++;
+    _logInfo('reconnect scheduled in ${wait.inMilliseconds}ms fail=$_failCount');
     _reconnectTimer = Timer(wait, () {
       _reconnectTimer = null;
       _kickConnection();
@@ -306,6 +363,8 @@ class PlaybackControlProvider extends ChangeNotifier
 
   void _onSseDown(int gen, String reason) {
     if (gen != _sseGen) return;
+    _logErrorThrottled('sse_down', 'control stream down: $reason (self=$_selfId)',
+        interval: const Duration(seconds: 15));
     _sseSub?.cancel();
     _sseSub = null;
     _sseConnecting = false;
@@ -335,6 +394,7 @@ class PlaybackControlProvider extends ChangeNotifier
       if (m == PlaybackControlMode.group) {
         _handleGroupConnectionLost();
       } else if (m == PlaybackControlMode.remoteTarget) {
+        _logError('control stream lost >6s while target: leaving target mode');
         _exitTargetModeLocally(notifyServer: false, toast: '控制连接已断开，已恢复本机控制');
       } else if (m == PlaybackControlMode.remoteController) {
         notifyListeners(); // 面板内显示「正在重连…」并禁用控件
@@ -346,6 +406,7 @@ class PlaybackControlProvider extends ChangeNotifier
         _controllerLostTimer = null;
         if (_connected) return;
         if (mode == PlaybackControlMode.remoteController) {
+          _logError('control stream lost >36s while controlling: dropping remote session');
           _clearSessionLocally();
           AppToast.show('遥控连接已超时，已回到本机播放', isError: false);
         }
@@ -375,6 +436,7 @@ class PlaybackControlProvider extends ChangeNotifier
 
   void _handleGroupConnectionLost() {
     if (mode != PlaybackControlMode.group) return;
+    _logError('group playback connection lost timeout (session=${_session?.sessionId})');
     final before = mode;
     _groupApplyToken++;
     _groupStartTimer?.cancel();
@@ -396,7 +458,7 @@ class PlaybackControlProvider extends ChangeNotifier
     _eventChain = _eventChain
         .then((_) => _handleSseEvent(ev, gen))
         .catchError((Object e, StackTrace st) {
-      debugPrint('[control] event ${ev.event} failed: $e');
+      _logError('event ${ev.event} handling failed: $e');
     });
   }
 
@@ -407,7 +469,8 @@ class PlaybackControlProvider extends ChangeNotifier
       final decoded = jsonDecode(ev.data);
       if (decoded is! Map) return;
       data = decoded.map((k, v) => MapEntry(k.toString(), v));
-    } catch (_) {
+    } catch (e) {
+      _logError('decode event ${ev.event} failed: $e');
       return;
     }
     _syncClock(_intOrNull(data['serverTime']));
@@ -417,6 +480,8 @@ class PlaybackControlProvider extends ChangeNotifier
         _failCount = 0;
         _cancelLossTimers();
         _syncClock(_intOrNull(data['serverTime']));
+        _logInfo('stream ready self=$_selfId deviceId=${data['deviceId']} '
+            'sessions=${data['sessionIds']}');
         notifyListeners();
         unawaited(_afterReady());
       case 'heartbeat':
@@ -424,10 +489,17 @@ class PlaybackControlProvider extends ChangeNotifier
       case 'device.presence':
         _applyPresence(data);
       case 'session.snapshot':
-        _applySnapshot(ControlSession.fromJson(data));
+        final snap = ControlSession.fromJson(data);
+        _logInfo('snapshot session=${snap.sessionId} kind=${snap.kind} '
+            'state=${snap.state} controller=${snap.controllerDeviceId} '
+            'outputs=${snap.outputs.map((o) => '${o.deviceId}:${o.role}').toList()} '
+            'transfer=${snap.transfer?.id}/${snap.transfer?.phase}');
+        _applySnapshot(snap);
       case 'session.state':
         _handleSessionState(data);
       case 'session.attach':
+        _logInfo('session.attach session=${data['sessionId']} '
+            'controller=${data['controller']} leaseEpoch=${data['leaseEpoch']}');
         _handleAttach(data);
       case 'controller.changed':
         _handleControllerChanged(data);
@@ -479,11 +551,19 @@ class PlaybackControlProvider extends ChangeNotifier
             e.code == '40405' ||
             e.code == '40413') {
           // 服务端重启或会话已过期：按断开语义回到本机，不自动重建。
+          _logError('session ${s.sessionId} lost on server after reconnect '
+              '(code=${e.code}): ${e.message}');
           if (_session?.sessionId == s.sessionId) {
             _handleSessionLostOnServer(s);
           }
+        } else {
+          _logErrorThrottled('after_ready_session',
+              'refresh session ${s.sessionId} failed: code=${e.code} ${e.message}');
         }
-      } catch (_) {}
+      } catch (e) {
+        _logErrorThrottled('after_ready_session',
+            'refresh session ${s.sessionId} failed: $e');
+      }
     }
     final setup = _groupSetup;
     if (setup != null && setup.controllerDeviceId == _selfId) {
@@ -498,6 +578,7 @@ class PlaybackControlProvider extends ChangeNotifier
   }
 
   void _handleSessionLostOnServer(ControlSession s) {
+    _logError('session ${s.sessionId} lost on server, returning to local mode');
     final before = mode;
     _cancelGroupRuntime(s.sessionId);
     _session = null;
@@ -868,6 +949,19 @@ class PlaybackControlProvider extends ChangeNotifier
       }
     }
     _devices = list;
+    final controllable = list
+        .where((d) =>
+            d.clientId != _selfId &&
+            d.online &&
+            d.allowRemote &&
+            d.supports('remoteControl'))
+        .length;
+    final summary = 'count=${list.length} controllable=$controllable '
+        'self=$_selfId';
+    if (summary != _lastPresenceSummary) {
+      _lastPresenceSummary = summary;
+      _logInfo('presence $summary devices=${list.map((d) => '${d.name}:${d.online ? 'on' : 'off'}:allow=${d.allowRemote}').join(',')}');
+    }
     // 同步当前控制者/目标显示名。
     final s = _session;
     if (s != null && s.controllerDeviceId != null) {
@@ -885,8 +979,12 @@ class PlaybackControlProvider extends ChangeNotifier
       try {
         final data = await _apiGet('/devices');
         _applyPresence(data);
-      } catch (_) {}
-    }).catchError((_) {});
+      } catch (e) {
+        _logErrorThrottled('refresh_devices', 'refresh devices failed: $e');
+      }
+    }).catchError((e) {
+      _logErrorThrottled('refresh_devices', 'refresh devices chain failed: $e');
+    });
     return _refreshDevicesChain;
   }
 
@@ -902,6 +1000,7 @@ class PlaybackControlProvider extends ChangeNotifier
         });
         await refreshDevices();
       } catch (e) {
+        _logError('setAllowRemote($value) failed: ${_messageOf(e)}');
         AppToast.show('同步授权状态失败：${_messageOf(e)}', isError: true);
       }
     }
@@ -1233,6 +1332,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final sid = (data['sessionId'] ?? '').toString();
     final reason = (data['reason'] ?? '').toString();
     final by = data['byDeviceId']?.toString();
+    _logInfo('session.ended session=$sid reason=$reason by=$by');
     if (_groupSetup?.sessionId == sid && _session?.sessionId != sid) {
       _groupSetup = null;
       _setupChromeMode = null;
@@ -1303,6 +1403,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final sid = (data['sessionId'] ?? '').toString();
     final reason = (data['reason'] ?? '').toString();
     final by = data['byDeviceId']?.toString();
+    _logInfo('control.released session=$sid reason=$reason by=$by');
     final s = _session;
     if (s == null || s.sessionId != sid) return;
     if (s.isGroup) return;
@@ -1344,9 +1445,12 @@ class PlaybackControlProvider extends ChangeNotifier
     final leaseEpoch = _intOrNull(data['leaseEpoch']) ?? 0;
     _syncClock(_intOrNull(data['serverTime']));
     if (commandId.isEmpty) return;
+    _logInfo('command received type=$type id=$commandId sid=$sid '
+        'expiresAt=$expiresAt leaseEpoch=$leaseEpoch');
 
     final s = _session;
     if (s == null || s.sessionId != sid) {
+      _logError('command $type id=$commandId rejected: session $sid not active locally');
       await _reportCommandResult(sid, commandId, 'rejected', 'no_session');
       return;
     }
@@ -1355,10 +1459,12 @@ class PlaybackControlProvider extends ChangeNotifier
       return;
     }
     if (leaseEpoch > 0 && s.leaseEpoch > 0 && leaseEpoch != s.leaseEpoch) {
+      _logInfo('command $type id=$commandId superseded: leaseEpoch $leaseEpoch != ${s.leaseEpoch}');
       await _reportCommandResult(sid, commandId, 'superseded', 'lease_epoch');
       return;
     }
     if (expiresAt > 0 && expiresAt < serverNowMs) {
+      _logInfo('command $type id=$commandId expired');
       await _reportCommandResult(sid, commandId, 'expired', 'expired');
       return;
     }
@@ -1399,11 +1505,14 @@ class PlaybackControlProvider extends ChangeNotifier
             'startIndex': startIndex,
           });
         } catch (e) {
+          _logError('command START_QUEUE id=$commandId plan resolve failed: '
+              '${_failureReason(e)}');
           await _reportCommandResult(
               sid, commandId, 'rejected', _failureReason(e));
           return;
         }
       default:
+        _logError('command id=$commandId rejected: unsupported type=$type');
         await _reportCommandResult(sid, commandId, 'rejected', 'unsupported');
         return;
     }
@@ -1443,9 +1552,11 @@ class PlaybackControlProvider extends ChangeNotifier
       }
       _completedCommands.add(commandId);
       if (_completedCommands.length > 256) _completedCommands.clear();
+      _logInfo('command applied type=$type id=$commandId sid=$sid');
       await _reportCommandResult(sid, commandId, 'applied', null);
       await _reportTargetState(force: true);
     } catch (e) {
+      _logError('command $type id=$commandId execution failed: ${_failureReason(e)}');
       await _reportCommandResult(sid, commandId, 'rejected', _failureReason(e));
     }
   }
@@ -1458,7 +1569,10 @@ class PlaybackControlProvider extends ChangeNotifier
         if (reason != null) 'reason': reason,
         'stateVersion': ++_localStateVersion,
       });
-    } catch (_) {}
+    } catch (e) {
+      _logError('command result report failed sid=$sid id=$commandId '
+          'status=$status: ${_failureDetail(e)}');
+    }
   }
 
   void _handleCommandResult(Map<String, dynamic> data) {
@@ -1476,6 +1590,8 @@ class PlaybackControlProvider extends ChangeNotifier
     }
     if (status == 'rejected' || status == 'expired' || status == 'superseded') {
       final reason = (data['reason'] ?? '').toString();
+      _logError('command result type=$type id=${data['commandId']} '
+          'status=$status reason=$reason');
       if (reason != 'local_takeover' && reason != 'lease_epoch') {
         const labels = {
           'PLAY': '播放',
@@ -1509,6 +1625,8 @@ class PlaybackControlProvider extends ChangeNotifier
     final plan = QueuePlan.fromJson(data['queuePlan'] is Map
         ? Map<String, dynamic>.from(data['queuePlan'] as Map)
         : const {});
+    _logInfo('handoff.prepare tid=$tid sid=$sid items=${plan.items.length} '
+        'index=${data['currentIndex']} pos=${data['positionMs']}');
     String? error;
     try {
       final songs = _resolver.resolveAll(plan);
@@ -1526,7 +1644,13 @@ class PlaybackControlProvider extends ChangeNotifier
       );
     } catch (e) {
       error = _failureReason(e);
+      final detailCode = e is ControlFailure ? e.detailCode : null;
+      final itemId = e is ControlFailure ? e.itemId : null;
+      _logError('handoff.prepare failed tid=$tid sid=$sid'
+          '${itemId == null ? '' : ' item=$itemId'}'
+          '${detailCode == null ? '' : ' code=$detailCode'}: $error');
     }
+    _logInfo('handoff.ready tid=$tid sid=$sid ok=${error == null} ${error ?? ''}');
     await _reportTransferResult(
       tid,
       'ready',
@@ -1539,6 +1663,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final tid = (data['transferId'] ?? '').toString();
     final sid = (data['sessionId'] ?? '').toString();
     if (tid.isEmpty) return;
+    _logInfo('handoff.pause tid=$tid sid=$sid');
     try {
       // HandoffIngress：暂停并进入待机保护，只有明确回滚或本机用户操作才恢复。
       await _executor.player.runWithoutIngress(() async {
@@ -1550,8 +1675,10 @@ class PlaybackControlProvider extends ChangeNotifier
       _standbySessionId = sid;
       final pos = player.position.inMilliseconds;
       notifyListeners();
+      _logInfo('handoff.source_paused tid=$tid sid=$sid pos=$pos');
       await _reportTransferResult(tid, 'source_paused', 'ok', positionMs: pos);
     } catch (e) {
+      _logError('handoff.pause failed tid=$tid sid=$sid: ${_failureReason(e)}');
       await _reportTransferResult(tid, 'source_paused', 'failed',
           message: _failureReason(e));
     }
@@ -1562,13 +1689,16 @@ class PlaybackControlProvider extends ChangeNotifier
     final sid = (data['sessionId'] ?? '').toString();
     final token = (data['commitToken'] ?? '').toString();
     if (tid.isEmpty) return;
+    _logInfo('handoff.commit tid=$tid sid=$sid token=$token');
     final prep = _pendingHandoffs.remove(tid);
     if (prep == null) {
+      _logError('handoff.commit failed tid=$tid sid=$sid: pending prepare not found');
       await _reportTransferResult(tid, 'started', 'failed',
           message: '目标端未准备完成', commitToken: token);
       return;
     }
     if (_handoffApplying) {
+      _logError('handoff.commit failed tid=$tid sid=$sid: another handoff applying');
       await _reportTransferResult(tid, 'started', 'failed',
           message: '正在处理另一个接续', commitToken: token);
       return;
@@ -1619,9 +1749,12 @@ class PlaybackControlProvider extends ChangeNotifier
         _onModeChanged(before);
         notifyListeners();
       }
+      _logInfo('handoff.started tid=$tid sid=$sid pos=$startPos play=$play '
+          'songs=${songs.length} index=$startIndex');
       await _reportTransferResult(tid, 'started', 'ok', commitToken: token);
       unawaited(_reportPresencePlayback(force: true));
     } catch (e) {
+      _logError('handoff.commit failed tid=$tid sid=$sid: ${_failureReason(e)}');
       await _reportTransferResult(tid, 'started', 'failed',
           message: _failureReason(e), commitToken: token);
     } finally {
@@ -1632,7 +1765,9 @@ class PlaybackControlProvider extends ChangeNotifier
   List<Song> _safeResolve(QueuePlan plan, List<Song> fallback) {
     try {
       return _resolver.resolveAll(plan);
-    } catch (_) {
+    } catch (e) {
+      _logError('handoff commit re-resolve failed, using prepared songs: '
+          '${_failureReason(e)}');
       return fallback;
     }
   }
@@ -1643,6 +1778,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final tl = ControlTimeline.fromJson(data['timeline'] is Map
         ? Map<String, dynamic>.from(data['timeline'] as Map)
         : const {});
+    _logInfo('handoff.rollback tid=$tid sid=$sid pos=${tl.positionMs} playing=${tl.playing}');
     try {
       // 只有明确的 rollback 指令才自动恢复源端。
       await _executor.player.runWithoutIngress(() async {
@@ -1658,8 +1794,10 @@ class PlaybackControlProvider extends ChangeNotifier
         _standbyTransferId = null;
       }
       notifyListeners();
+      _logInfo('handoff.rollback done tid=$tid sid=$sid');
       await _reportTransferResult(tid, 'rollback_done', 'ok');
     } catch (e) {
+      _logError('handoff.rollback failed tid=$tid sid=$sid: ${_failureReason(e)}');
       await _reportTransferResult(tid, 'rollback_done', 'failed',
           message: _failureReason(e));
     }
@@ -1667,6 +1805,7 @@ class PlaybackControlProvider extends ChangeNotifier
 
   void _handleHandoffCancel(Map<String, dynamic> data) {
     final tid = (data['transferId'] ?? '').toString();
+    _logInfo('handoff.cancel tid=$tid reason=${data['reason']}');
     _pendingHandoffs.remove(tid);
     final reason = (data['reason'] ?? '').toString();
     if (reason.isNotEmpty && _session?.transfer?.id == tid) {
@@ -1682,6 +1821,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final reason = data['reason']?.toString();
     final uncertain = data['uncertain'] == true;
     if (status == 'completed') {
+      _logInfo('handoff.finalize completed tid=$tid sid=$sid');
       _pendingHandoffs.remove(tid);
       if (_standbyTransferId == tid) {
         _standbyTransferId = null;
@@ -1691,6 +1831,8 @@ class PlaybackControlProvider extends ChangeNotifier
       return;
     }
     if (status == 'failed') {
+      _logError('handoff.finalize failed tid=$tid sid=$sid uncertain=$uncertain '
+          'reason=$reason');
       _pendingHandoffs.remove(tid);
       if (_standbySessionId == sid && (_standbyTransferId == tid)) {
         // 源端保持待机；不自动恢复，等待面板里的「继续在本机播放」。
@@ -1722,7 +1864,8 @@ class PlaybackControlProvider extends ChangeNotifier
         if (commitToken != null) 'commitToken': commitToken,
       });
     } catch (e) {
-      debugPrint('[control] transfer result failed: $e');
+      _logError('transfer result report failed tid=$transferId stage=$stage '
+          'status=$status: ${_failureDetail(e)}');
     }
   }
 
@@ -1736,19 +1879,37 @@ class PlaybackControlProvider extends ChangeNotifier
     final plan = QueuePlan.fromJson(data['queuePlan'] is Map
         ? Map<String, dynamic>.from(data['queuePlan'] as Map)
         : const {});
+    _logInfo('group.prepare session=$sid items=${plan.items.length} '
+        'index=${data['currentIndex']} pos=${data['positionMs']}');
     final unplayable = <String>[];
     var playableCount = 0;
     String? error;
+    String? firstProblemReason;
+    String? firstProblemCode;
+    String? firstProblemItemId;
     for (final item in plan.items) {
       final r = _resolver.resolve(item);
       if (r.ok) {
         playableCount++;
       } else {
         unplayable.add(item.id);
+        firstProblemReason ??= r.problem?.reason ?? '无法播放';
+        firstProblemCode ??= r.problem?.code;
+        firstProblemItemId ??= item.id;
       }
     }
     if (playableCount == 0) {
-      error = plan.items.isEmpty ? '队列为空' : '没有本机可播放的曲目';
+      error = plan.items.isEmpty
+          ? '队列为空'
+          : '没有本机可播放的曲目${firstProblemReason == null ? '' : '：$firstProblemReason'}';
+    }
+    if (error != null) {
+      _logError('group.prepare failed session=$sid: $error '
+          '(items=${plan.items.length} unplayable=${unplayable.length} '
+          'firstItem=${firstProblemItemId ?? ''} code=${firstProblemCode ?? ''})');
+    } else {
+      _logInfo('group.prepare ready session=$sid playable=$playableCount '
+          'unplayable=${unplayable.length}');
     }
     try {
       await _apiPost('/sessions/$sid/group/prepare-result', {
@@ -1757,7 +1918,7 @@ class PlaybackControlProvider extends ChangeNotifier
         if (error != null) 'error': error,
       });
     } catch (e) {
-      debugPrint('[control] group prepare result failed: $e');
+      _logError('group prepare result report failed session=$sid: $e');
     }
   }
 
@@ -1817,6 +1978,9 @@ class PlaybackControlProvider extends ChangeNotifier
       return;
     }
     _groupLastAcceptedVersion = tl.version;
+    _logInfo('group.timeline session=$sid v=${tl.version} '
+        'index=${tl.itemIndex} pos=${tl.positionMs} playing=${tl.playing} '
+        'anchor=${tl.anchorServerTimeMs}');
     _session = s.copyWith(
       kind: 'group',
       state: 'active',
@@ -1860,6 +2024,8 @@ class PlaybackControlProvider extends ChangeNotifier
       try {
         songs = _resolver.resolveAll(plan);
       } catch (e) {
+        _logError('group timeline resolve failed session=$sid v=${tl.version} '
+            'item=$targetId: ${_failureReason(e)}');
         _groupHealth = 'error';
         AppToast.show('齐播无法播放：${_failureReason(e)}', isError: true);
         return;
@@ -1868,7 +2034,8 @@ class PlaybackControlProvider extends ChangeNotifier
       songs = const [];
     }
 
-    await _dispatcher.submit(
+    try {
+      await _dispatcher.submit(
       PlaybackAction(tl.playing ? 'PLAY' : 'PAUSE'),
       ExecutionOrigin(
         kind: ExecutionKind.groupTimeline,
@@ -1930,6 +2097,8 @@ class PlaybackControlProvider extends ChangeNotifier
           _groupDriftMs = 0;
           _groupHealth = 'ok';
           _lastGroupAckTick = -100;
+          _logInfo('group timeline applied session=$sid v=${tl.version} '
+              'item=$targetId needLoad=$needLoad');
           final latest = _session;
           if (latest != null && latest.sessionId == sid) {
             await _sendTimelineAck(latest);
@@ -1938,6 +2107,13 @@ class PlaybackControlProvider extends ChangeNotifier
         }
       },
     );
+    } catch (e) {
+      _logError('group timeline apply failed session=$sid v=${tl.version} '
+          'item=$targetId: $e');
+      _groupHealth = 'error';
+      if (token == _groupApplyToken) notifyListeners();
+      return;
+    }
     if (needLoad && localSong.title.isEmpty) {
       // no-op: 仅确保本地解析线程安全
     }
@@ -1945,7 +2121,8 @@ class PlaybackControlProvider extends ChangeNotifier
 
   Future<void> _playGroupAtAnchor(
       String sid, ControlTimeline tl, int token, int durationMs) async {
-    await _dispatcher.submit(
+    try {
+      await _dispatcher.submit(
       PlaybackAction.play(),
       ExecutionOrigin(
         kind: ExecutionKind.groupTimeline,
@@ -1964,6 +2141,9 @@ class PlaybackControlProvider extends ChangeNotifier
         });
       },
     );
+    } catch (e) {
+      _logError('group anchor play failed session=$sid v=${tl.version}: $e');
+    }
   }
 
   Future<void> _checkGroupDrift(ControlSession s) async {
@@ -2012,6 +2192,9 @@ class PlaybackControlProvider extends ChangeNotifier
           });
         },
       );
+    } catch (e) {
+      _logErrorThrottled('group_drift',
+          'group drift correction failed session=${s.sessionId}: $e');
     } finally {
       _groupCorrectionInFlight = false;
     }
@@ -2028,7 +2211,10 @@ class PlaybackControlProvider extends ChangeNotifier
         'clockOffsetMs': 0,
         'health': _groupHealth,
       });
-    } catch (_) {}
+    } catch (e) {
+      _logErrorThrottled('timeline_ack',
+          'timeline ack failed session=${s.sessionId} v=$tlVersion: ${_failureDetail(e)}');
+    }
   }
 
   void _handleMemberSync(Map<String, dynamic> data) {
@@ -2063,6 +2249,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final sid = (data['sessionId'] ?? '').toString();
     final reason = (data['reason'] ?? '').toString();
     final keepLocal = data['keepLocal'] != false;
+    _logInfo('group.left session=$sid reason=$reason keepLocal=$keepLocal');
     if (_groupSetup?.sessionId == sid) {
       _groupSetup = null;
       _setupChromeMode = null;
@@ -2094,6 +2281,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final sid = (data['sessionId'] ?? '').toString();
     final keepLocal = data['keepLocal'] == true;
     final reason = (data['reason'] ?? '').toString();
+    _logInfo('group.ended session=$sid reason=$reason keepLocal=$keepLocal');
     final matched = _session?.sessionId == sid || _groupSetup?.sessionId == sid;
     if (_groupSetup?.sessionId == sid) {
       _groupSetup = null;
@@ -2140,6 +2328,9 @@ class PlaybackControlProvider extends ChangeNotifier
   void _onModeChanged(PlaybackControlMode before) {
     final after = mode;
     if (before != after) {
+      _logInfo('mode $before -> $after session=${_session?.sessionId} '
+          'controller=${_session?.controllerDeviceId} self=$_selfId '
+          'transfer=${_session?.transfer?.phase}');
       if (after == PlaybackControlMode.remoteController) {
         final s = _session;
         final isLocalHandoffSource =
@@ -2191,7 +2382,9 @@ class PlaybackControlProvider extends ChangeNotifier
       await _executor.player.runWithoutIngress(() async {
         if (player.playing) await player.pauseFromNotifier();
       });
-    } catch (_) {}
+    } catch (e) {
+      _logError('pause local for remote control failed: $e');
+    }
   }
 
   Future<void> _pauseLocalSilently() async {
@@ -2200,7 +2393,9 @@ class PlaybackControlProvider extends ChangeNotifier
       await _executor.player.runWithoutIngress(() async {
         if (player.playing) await player.pauseFromNotifier();
       });
-    } catch (_) {}
+    } catch (e) {
+      _logError('pause local silently failed: $e');
+    }
   }
 
   void _clearSessionLocally() {
@@ -2222,11 +2417,15 @@ class PlaybackControlProvider extends ChangeNotifier
 
   Future<void> startRemote(ControlDevice target) async {
     if (target.clientId == _selfId) return;
+    _logInfo('startRemote target=${target.name}(${target.clientId}) self=$_selfId');
     final data = await _apiPost('/sessions', {
       'intent': 'remote',
       'targetDeviceId': target.clientId,
     });
-    _applySnapshot(ControlSession.fromJson(data));
+    final parsed = ControlSession.fromJson(data);
+    _logInfo('startRemote ok session=${parsed.sessionId} state=${parsed.state} '
+        'outputs=${parsed.outputs.map((o) => '${o.deviceId}:${o.role}').toList()}');
+    _applySnapshot(parsed);
   }
 
   Future<void> startQueueOnDevice(
@@ -2236,6 +2435,8 @@ class PlaybackControlProvider extends ChangeNotifier
     int positionMs = 0,
     bool play = true,
   }) async {
+    _logInfo('startQueueOnDevice target=${target.name}(${target.clientId}) '
+        'items=${plan.items.length} startIndex=$startIndex play=$play self=$_selfId');
     final data = await _apiPost('/sessions', {
       'intent': 'start_queue',
       'targetDeviceId': target.clientId,
@@ -2244,7 +2445,9 @@ class PlaybackControlProvider extends ChangeNotifier
       'positionMs': positionMs,
       'play': play,
     });
-    _applySnapshot(ControlSession.fromJson(data));
+    final parsed = ControlSession.fromJson(data);
+    _logInfo('startQueueOnDevice ok session=${parsed.sessionId} state=${parsed.state}');
+    _applySnapshot(parsed);
   }
 
   /// 从内容菜单把歌曲/歌单直接开播到指定设备。
@@ -2256,8 +2459,11 @@ class PlaybackControlProvider extends ChangeNotifier
     bool play = true,
   }) async {
     if (songs.isEmpty) {
+      _logError('playSongsToDevice rejected: empty queue target=${target.name}');
       throw const ControlFailure('empty_queue', '没有可播放的歌曲');
     }
+    _logInfo('playSongsToDevice target=${target.name}(${target.clientId}) '
+        'songs=${songs.length} index=$index self=$_selfId');
     final plan = buildLocalQueuePlan(
       songs: songs,
       currentIndex: index,
@@ -2276,6 +2482,7 @@ class PlaybackControlProvider extends ChangeNotifier
       return;
     }
     final sid = s.sessionId;
+    _logInfo('exitRemote session=$sid');
     final before = mode;
     _session = null;
     _controlledSessionId = null;
@@ -2293,6 +2500,7 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> stopRemotePlayback() async {
     final s = _session;
     if (s == null) return;
+    _logInfo('stopRemotePlayback session=${s.sessionId} group=${s.isGroup}');
     if (s.isGroup) {
       await _sendGroupCommand(PlaybackAction.stop());
     } else {
@@ -2302,6 +2510,8 @@ class PlaybackControlProvider extends ChangeNotifier
 
   Future<void> handoffToDevice(ControlDevice target) async {
     final m = mode;
+    _logInfo('handoffToDevice request mode=$m target=${target.name}(${target.clientId}) '
+        'self=$_selfId session=${_session?.sessionId}');
     if (m == PlaybackControlMode.remoteController) {
       final s = _session;
       if (s == null) return;
@@ -2312,7 +2522,10 @@ class PlaybackControlProvider extends ChangeNotifier
         'targetDeviceId': target.clientId,
         'leaseEpoch': s.leaseEpoch,
       });
-      _applySnapshot(ControlSession.fromJson(data));
+      final parsed = ControlSession.fromJson(data);
+      _logInfo('handoffToDevice accepted session=${parsed.sessionId} '
+          'transfer=${parsed.transfer?.id}/${parsed.transfer?.phase}');
+      _applySnapshot(parsed);
       return;
     }
     if (m != PlaybackControlMode.local) {
@@ -2330,6 +2543,9 @@ class PlaybackControlProvider extends ChangeNotifier
     if (!plan.portable) {
       throw const ControlFailure('not_portable', '队列仅本机可播，无法续播');
     }
+    _logInfo('handoffToDevice local plan items=${plan.items.length} '
+        'index=${player.currentIndex} pos=${player.position.inMilliseconds} '
+        'playing=${player.playing}');
     final data = await _apiPost('/sessions', {
       'intent': 'handoff_local',
       'targetDeviceId': target.clientId,
@@ -2339,8 +2555,11 @@ class PlaybackControlProvider extends ChangeNotifier
       'playing': player.playing,
       'playMode': player.mode.name,
     });
+    final parsed = ControlSession.fromJson(data);
+    _logInfo('handoffToDevice local accepted session=${parsed.sessionId} '
+        'transfer=${parsed.transfer?.id}/${parsed.transfer?.phase}');
     final before = mode;
-    _session = ControlSession.fromJson(data);
+    _session = parsed;
     _onModeChanged(before);
     notifyListeners();
   }
@@ -2349,6 +2568,7 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> handoffBackToLocal() async {
     final s = _session;
     if (s == null || !isRemoteController || _selfId == null) return;
+    _logInfo('handoffBackToLocal request session=${s.sessionId} self=$_selfId');
     if (!_resolver.isPortablePlan(s.queuePlan)) {
       throw const ControlFailure('not_portable', '队列仅本机可播，无法续播');
     }
@@ -2356,13 +2576,17 @@ class PlaybackControlProvider extends ChangeNotifier
       'targetDeviceId': _selfId,
       'leaseEpoch': s.leaseEpoch,
     });
-    _applySnapshot(ControlSession.fromJson(data));
+    final parsed = ControlSession.fromJson(data);
+    _logInfo('handoffBackToLocal accepted session=${parsed.sessionId} '
+        'transfer=${parsed.transfer?.id}/${parsed.transfer?.phase}');
+    _applySnapshot(parsed);
   }
 
   /// 待机源端用户手动「继续在本机播放」：不等服务端，先恢复本机并撤销租约。
   Future<void> resumeStandbyLocally() async {
     final sid = _standbySessionId;
     if (sid == null) return;
+    _logInfo('resumeStandbyLocally session=$sid pos=${player.position.inMilliseconds}');
     _localBarrier++;
     _dispatcher.invalidatePendingRemote();
     final before = mode;
@@ -2384,6 +2608,7 @@ class PlaybackControlProvider extends ChangeNotifier
         if (!player.playing) await player.resumeFromNotifier();
       });
     } catch (e) {
+      _logError('resumeStandbyLocally failed session=$sid: ${_failureReason(e)}');
       AppToast.show('继续本机播放失败：${_failureReason(e)}', isError: true);
     }
   }
@@ -2391,6 +2616,7 @@ class PlaybackControlProvider extends ChangeNotifier
   /// 被控端「停止播放并拿回控制」：本机立刻暂停并夺回，不等服务器确认。
   Future<void> targetStopAndTakeBack() async {
     final sid = _controlledSessionId ?? _session?.sessionId;
+    _logInfo('targetStopAndTakeBack session=$sid self=$_selfId');
     _localBarrier++;
     _dispatcher.invalidatePendingRemote();
     final before = mode;
@@ -2404,7 +2630,9 @@ class PlaybackControlProvider extends ChangeNotifier
       await _executor.player.runWithoutIngress(() async {
         if (player.playing) await player.pauseFromNotifier();
       });
-    } catch (_) {}
+    } catch (e) {
+      _logError('targetStopAndTakeBack pause failed session=$sid: $e');
+    }
     if (sid != null) {
       try {
         await _apiPost('/sessions/$sid/local-takeover', {
@@ -2457,6 +2685,8 @@ class PlaybackControlProvider extends ChangeNotifier
     List<String>? exclude,
   }) async {
     final m = mode;
+    _logInfo('prepareGroup request mode=$m members=$memberDeviceIds '
+        'self=$_selfId session=${_session?.sessionId}');
     final priorChromeMode = _chromeMode;
     late QueuePlan plan;
     late int index;
@@ -2504,6 +2734,8 @@ class PlaybackControlProvider extends ChangeNotifier
     final oldSessionId = _session?.sessionId;
     final data = await _apiPost('/sessions', body);
     final parsed = ControlSession.fromJson(data);
+    _logInfo('prepareGroup accepted session=${parsed.sessionId} state=${parsed.state} '
+        'outputs=${parsed.outputs.map((o) => '${o.deviceId}:${o.role}').toList()}');
     // 服务端若结束了旧的单输出会话，后续 session.ended 不再清掉新的准备态。
     if (oldSessionId != null && oldSessionId != parsed.sessionId) {
       if (_session?.sessionId == oldSessionId) {
@@ -2534,6 +2766,8 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> startGroup({List<String>? memberDeviceIds}) async {
     final setup = _groupSetup;
     if (setup == null) return;
+    _logInfo('startGroup request session=${setup.sessionId} '
+        'members=${memberDeviceIds ?? setup.outputs.where((o) => o.isReady).map((o) => o.deviceId).toList()}');
     final body = <String, dynamic>{
       'memberDeviceIds': memberDeviceIds ??
           [
@@ -2543,9 +2777,11 @@ class PlaybackControlProvider extends ChangeNotifier
       'leaseEpoch': setup.leaseEpoch,
     };
     final data = await _apiPost('/sessions/${setup.sessionId}/group/start', body);
+    final parsed = ControlSession.fromJson(data);
+    _logInfo('startGroup ok session=${parsed.sessionId} state=${parsed.state} '
+        'outputs=${parsed.outputs.map((o) => '${o.deviceId}:${o.role}').toList()}');
     if (_groupSetup?.sessionId == setup.sessionId) _groupSetup = null;
     _setupChromeMode = null;
-    final parsed = ControlSession.fromJson(data);
     _applySnapshot(parsed);
   }
 
@@ -2576,6 +2812,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final s = _session;
     if (s == null || !s.isGroup) return;
     final sid = s.sessionId;
+    _logInfo('leaveGroup session=$sid self=$_selfId');
     final before = mode;
     _session = null;
     _controlledSessionId = null;
@@ -2592,6 +2829,7 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> removeGroupMember(String deviceId) async {
     final s = _session;
     if (s == null || !s.isGroup) return;
+    _logInfo('removeGroupMember session=${s.sessionId} device=$deviceId');
     final data = await _apiPost(
         '/sessions/${s.sessionId}/group/members/$deviceId/remove',
         {'leaseEpoch': s.leaseEpoch});
@@ -2603,6 +2841,7 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> endGroup() async {
     final s = _session ?? _groupSetup;
     if (s == null || !s.isGroup) return;
+    _logInfo('endGroup session=${s.sessionId} self=$_selfId');
     await _apiPost('/sessions/${s.sessionId}/group/end', {
       'leaseEpoch': s.leaseEpoch,
     });
@@ -2667,11 +2906,15 @@ class PlaybackControlProvider extends ChangeNotifier
 
     // 控制端（遥控 / 齐播）：全部播放动作路由到当前会话；退出/选歌另算成员操作。
     if (!_connected) {
+      _logErrorThrottled('action_disconnected',
+          'playback action "$method" ignored: control stream disconnected '
+          '(self=$_selfId session=${_session?.sessionId})');
       AppToast.show('控制连接已断开，正在重连…', isError: true);
       return true;
     }
     if (m == PlaybackControlMode.remoteController &&
         _session?.transfer?.isActive == true) {
+      _logInfo('playback action "$method" blocked: handoff transfer active');
       AppToast.show('正在接续，暂时不能操作', isError: false);
       return true;
     }
@@ -2743,6 +2986,7 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> _targetLocalTakeoverForAction() async {
     final sid = _controlledSessionId ??
         (_session?.outputOf(_selfId ?? '') != null ? _session?.sessionId : null);
+    _logInfo('local takeover on target device session=$sid self=$_selfId');
     _localBarrier++;
     _dispatcher.invalidatePendingRemote();
     final before = mode;
@@ -2764,6 +3008,7 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<Map<String, dynamic>> _sendRemoteCommand(PlaybackAction action) async {
     final s = _session;
     if (s == null) {
+      _logError('send remote command ${action.type} failed: no session');
       throw const ControlFailure('no_session', '没有可用的遥控会话');
     }
     final resp = await _apiPost('/sessions/${s.sessionId}/commands', {
@@ -2772,12 +3017,14 @@ class PlaybackControlProvider extends ChangeNotifier
       'type': action.type,
       'payload': action.payload,
     });
+    _logInfo('remote command ${action.type} accepted session=${s.sessionId}');
     return resp;
   }
 
   Future<Map<String, dynamic>> _sendGroupCommand(PlaybackAction action) async {
     final s = _session;
     if (s == null || !s.isGroup) {
+      _logError('send group command ${action.type} failed: no group session');
       throw const ControlFailure('no_session', '没有可用的齐播会话');
     }
     final resp = await _apiPost('/sessions/${s.sessionId}/commands', {
@@ -2785,6 +3032,7 @@ class PlaybackControlProvider extends ChangeNotifier
       'type': action.type,
       'payload': action.payload,
     });
+    _logInfo('group command ${action.type} accepted session=${s.sessionId}');
     return resp;
   }
 
@@ -2809,7 +3057,10 @@ class PlaybackControlProvider extends ChangeNotifier
       _syncClock(_intOrNull(map['serverTime']));
       return map;
     } on DioException catch (e) {
-      throw _dioFailure(e);
+      final f = _dioFailure(e);
+      _logErrorThrottled('api_get',
+          'GET $path failed: status=${e.response?.statusCode} code=${f.code} ${f.message}');
+      throw f;
     }
   }
 
@@ -2825,7 +3076,10 @@ class PlaybackControlProvider extends ChangeNotifier
       _syncClock(_intOrNull(map['serverTime']));
       return map;
     } on DioException catch (e) {
-      throw _dioFailure(e);
+      final f = _dioFailure(e);
+      _logErrorThrottled('api_post:$path',
+          'POST $path failed: status=${e.response?.statusCode} code=${f.code} ${f.message}');
+      throw f;
     }
   }
 
@@ -2841,7 +3095,10 @@ class PlaybackControlProvider extends ChangeNotifier
       _syncClock(_intOrNull(map['serverTime']));
       return map;
     } on DioException catch (e) {
-      throw _dioFailure(e);
+      final f = _dioFailure(e);
+      _logErrorThrottled('api_put',
+          'PUT $path failed: status=${e.response?.statusCode} code=${f.code} ${f.message}');
+      throw f;
     }
   }
 
@@ -2855,7 +3112,10 @@ class PlaybackControlProvider extends ChangeNotifier
       _syncClock(_intOrNull(map['serverTime']));
       return map;
     } on DioException catch (e) {
-      throw _dioFailure(e);
+      final f = _dioFailure(e);
+      _logErrorThrottled('api_delete:$path',
+          'DELETE $path failed: status=${e.response?.statusCode} code=${f.code} ${f.message}');
+      throw f;
     }
   }
 
@@ -2887,6 +3147,7 @@ class PlaybackControlProvider extends ChangeNotifier
 
   @override
   void dispose() {
+    _logInfo('dispose');
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _sseGen++;
@@ -2911,6 +3172,17 @@ class PlaybackControlProvider extends ChangeNotifier
 
   String _failureReason(Object e) {
     if (e is ControlFailure) return e.message;
+    return e.toString();
+  }
+
+  String _failureDetail(Object e) {
+    if (e is ControlFailure) {
+      final extra = <String>[
+        if (e.detailCode != null) 'code=${e.detailCode}',
+        if (e.itemId != null) 'item=${e.itemId}',
+      ];
+      return extra.isEmpty ? e.message : '${e.message} (${extra.join(' ')})';
+    }
     return e.toString();
   }
 

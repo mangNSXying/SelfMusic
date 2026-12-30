@@ -654,7 +654,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
               ),
             ),
             if (nonLocal) ...[
-              const SizedBox(width: 6),
+              const SizedBox(width: kSpace4),
               const PlaybackStateCapsule(compact: true, interactive: false),
             ],
           ],

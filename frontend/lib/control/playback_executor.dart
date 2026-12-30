@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../data/local/local_index.dart';
+import '../data/sources/music_source.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
@@ -9,6 +11,59 @@ PlayMode playModeFromName(String? raw) {
   final name = normalizePlayModeName(raw);
   return PlayMode.values.firstWhere((m) => m.name == name,
       orElse: () => PlayMode.sequence);
+}
+
+/// 解析单个计划条目。
+///
+/// 成功时必须返回 `problem == null`（[ItemResolution.ok] 以此判定）；
+/// 失败时 [QueuePlanItemResolution] 携带用户可读原因与原因码。
+ItemResolution resolvePlanItem(
+  QueuePlanItem item, {
+  required Song? Function(String sourceKey, String ref) songByRef,
+  required DirectSourceRow? Function(String key) getSource,
+  required bool Function(String key) sourceNeedsSecrets,
+  required bool Function(String key) sourceNeedsPassword,
+  required MusicSource? Function(String key) sourceByKey,
+}) {
+  final rawKey = (item.songMap['sourceKey'] ?? 'server').toString();
+  final rawRef = (item.songMap['sourceRef'] ?? '').toString();
+  final local = songByRef(rawKey, rawRef);
+  if (rawKey == 'server') {
+    if (local != null) {
+      // 历史/同步占位：本地若没有实际播放源仍视为不可解析。
+      final row = getSource(local.sourceKey);
+      if (row != null && row.kind != 'local') {
+        return ItemResolution(null, local);
+      }
+    }
+    return const ItemResolution(
+        QueuePlanItemResolution('缺少播放源', 'missing_source', null), null);
+  }
+  final row = getSource(rawKey);
+  if (row == null || !row.enabled) {
+    return const ItemResolution(
+        QueuePlanItemResolution('缺少播放源', 'missing_source', null), null);
+  }
+  if (sourceNeedsSecrets(rawKey) || sourceNeedsPassword(rawKey)) {
+    return ItemResolution(
+        QueuePlanItemResolution(
+            '缺少「${row.name}」凭据', 'missing_credentials', row.name),
+        null);
+  }
+  final src = sourceByKey(rawKey);
+  if (src == null || !src.supportsDirect) {
+    return ItemResolution(
+        QueuePlanItemResolution('无法直接播放', 'unsupported_source', row.name),
+        null);
+  }
+  final song = local ?? item.song(local: local);
+  // 本地文件夹源只在文件确实存在于本机索引时可用。
+  if (row.kind == 'local' && local == null) {
+    return ItemResolution(
+        QueuePlanItemResolution('音频文件仅在本机', 'local_only', row.name),
+        null);
+  }
+  return ItemResolution(null, song);
 }
 
 /// 将可移植队列解析到本机播放源；只做可播性判断与歌曲对象映射，不触碰音频。
@@ -37,48 +92,14 @@ class PlanResolver {
     return true;
   }
 
-  ItemResolution resolve(QueuePlanItem item) {
-    final rawKey = (item.songMap['sourceKey'] ?? 'server').toString();
-    final rawRef = (item.songMap['sourceRef'] ?? '').toString();
-    final local = direct.index.songByRef(rawKey, rawRef);
-    if (rawKey == 'server') {
-      if (local != null) {
-        // 历史/同步占位：本地若没有实际播放源仍视为不可解析。
-        final row = direct.index.getSource(local.sourceKey);
-        if (row != null && row.kind != 'local') {
-          return ItemResolution(const QueuePlanItemResolution(null, null, null), local);
-        }
-      }
-      return const ItemResolution(
-          QueuePlanItemResolution('缺少播放源', 'missing_source', null), null);
-    }
-    final row = direct.index.getSource(rawKey);
-    if (row == null || !row.enabled) {
-      return const ItemResolution(
-          QueuePlanItemResolution('缺少播放源', 'missing_source', null), null);
-    }
-    if (direct.sourceNeedsSecrets(rawKey) || direct.sourceNeedsPassword(rawKey)) {
-      return ItemResolution(
-          QueuePlanItemResolution(
-              '缺少「${row.name}」凭据', 'missing_credentials', row.name),
-          null);
-    }
-    final src = direct.sourceByKey(rawKey);
-    if (src == null || !src.supportsDirect) {
-      return ItemResolution(
-          QueuePlanItemResolution('无法直接播放', 'unsupported_source', row.name),
-          null);
-    }
-    final song = local ??
-        item.song(local: local);
-    // 本地文件夹源只在文件确实存在于本机索引时可用。
-    if (row.kind == 'local' && local == null) {
-      return ItemResolution(
-          QueuePlanItemResolution('音频文件仅在本机', 'local_only', row.name),
-          null);
-    }
-    return ItemResolution(QueuePlanItemResolution(null, null, row.name), song);
-  }
+  ItemResolution resolve(QueuePlanItem item) => resolvePlanItem(
+        item,
+        songByRef: direct.index.songByRef,
+        getSource: direct.index.getSource,
+        sourceNeedsSecrets: direct.sourceNeedsSecrets,
+        sourceNeedsPassword: direct.sourceNeedsPassword,
+        sourceByKey: direct.sourceByKey,
+      );
 
   /// 解析整份计划：返回本地可播放歌曲或抛出带原因码的控制异常。
   List<Song> resolveAll(QueuePlan plan) {

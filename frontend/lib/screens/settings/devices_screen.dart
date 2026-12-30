@@ -67,6 +67,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
         _error = null;
       });
     } catch (e) {
+      logControlUiError('load devices', e);
       if (!mounted) return;
       setState(() {
         _error = e.toString();
@@ -303,6 +304,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
       if (!mounted) return;
       AppToast.show('已开始接续到「${dev.name}」', isError: false);
     } catch (e) {
+      logControlUiError('handoff to ${dev.name}', e);
       if (!mounted) return;
       AppToast.show(e is ControlFailure ? e.message : '接续失败：$e',
           isError: true);
@@ -329,6 +331,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
       if (!mounted) return;
       AppToast.show('正在遥控「${dev.name}」', isError: false);
     } catch (e) {
+      logControlUiError('startRemote ${dev.name}', e);
       if (!mounted) return;
       AppToast.show(e is ControlFailure ? e.message : '遥控失败：$e',
           isError: true);
@@ -377,7 +380,10 @@ class _DevicesScreenState extends State<DevicesScreen> {
           children: [
             Text('加载失败：$_error',
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 13)),
+                style: Theme.of(context)
+                    .textTheme
+                    .bodyMedium
+                    ?.copyWith(color: Theme.of(context).colorScheme.error)),
             const SizedBox(height: kSpace12),
             OutlinedButton(onPressed: _load, child: const Text('重试')),
           ],
@@ -575,17 +581,20 @@ class _DevicesScreenState extends State<DevicesScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
+                            Text(
                               '允许其他设备控制本机播放',
-                              style: TextStyle(
-                                  fontSize: 13.5, fontWeight: FontWeight.w600),
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodyLarge
+                                  ?.copyWith(fontWeight: FontWeight.w600),
                             ),
-                            const SizedBox(height: 2),
+                            const SizedBox(height: kSpace4),
                             Text(
                               '仅应用运行时有效；本机播放操作随时可拿回',
-                              style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: scheme.onSurfaceVariant),
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: scheme.onSurfaceVariant),
                             ),
                           ],
                         ),
@@ -614,15 +623,17 @@ class _DevicesScreenState extends State<DevicesScreen> {
                       child: Row(
                         children: [
                           Icon(Icons.cast_connected_rounded,
-                              size: 18, color: scheme.primary),
+                              size: kRowActionIconSize, color: scheme.primary),
                           const SizedBox(width: kSpace8),
                           Expanded(
                             child: Text(
                               '$controllerName 正在遥控本机 · ${control!.displayPlaying ? '播放中' : '已暂停'}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 12.5, fontWeight: FontWeight.w600),
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.copyWith(fontWeight: FontWeight.w600),
                             ),
                           ),
                           RowActionTextButton(
@@ -637,6 +648,43 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     ),
                   ),
                 ],
+                if (control?.isRemoteController == true) ...[
+                  const SizedBox(height: kSpace8),
+                  Padding(
+                    padding: const EdgeInsets.only(right: kSpace12),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(
+                          kSpace12, kSpace8, kSpace8, kSpace8),
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.07),
+                        borderRadius: BorderRadius.circular(kRadius12),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.cast_connected_rounded,
+                              size: kRowActionIconSize, color: scheme.primary),
+                          const SizedBox(width: kSpace8),
+                          Expanded(
+                            child: Text(
+                              '正在遥控「${control!.activeTargetName}」 · ${control.displayPlaying ? '播放中' : '已暂停'}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          RowActionTextButton(
+                            label: '脱离控制',
+                            color: scheme.primary,
+                            onPressed: () => control.exitRemote(),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
                 if (control?.isGroup == true) ...[
                   const SizedBox(height: kSpace8),
                   Padding(
@@ -644,12 +692,14 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     child: Row(
                       children: [
                         Icon(Icons.groups_rounded,
-                            size: 18, color: scheme.primary),
+                            size: kRowActionIconSize, color: scheme.primary),
                         const SizedBox(width: kSpace8),
                         Expanded(
                           child: Text('正在齐播中 · ${control!.session?.outputs.length ?? 1} 台设备',
-                              style: const TextStyle(
-                                  fontSize: 12.5, fontWeight: FontWeight.w600)),
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.copyWith(fontWeight: FontWeight.w600)),
                         ),
                         RowActionTextButton(
                           label: '管理齐播',
@@ -699,25 +749,30 @@ class _DevicesScreenState extends State<DevicesScreen> {
         bottom = Text('离线不保存遥控命令',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant));
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant));
       } else if (!dev.allowRemote) {
         bottom = Text('需在该设备上开启允许遥控',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant));
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant));
       } else if (dev.playing && dev.supports('remoteControl')) {
         if (control?.isRemoteController == true &&
             control?.activeTargetId == dev.clientId) {
           bottom = Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.check_circle_rounded, size: 16, color: scheme.primary),
-              const SizedBox(width: 4),
+              Icon(Icons.check_circle_rounded,
+                  size: kSpace16, color: scheme.primary),
+              const SizedBox(width: kSpace4),
               Text('遥控中',
-                  style: TextStyle(
-                      fontSize: 12.5,
-                      color: scheme.primary,
-                      fontWeight: FontWeight.w600)),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.primary, fontWeight: FontWeight.w600)),
             ],
           );
         } else {
@@ -737,7 +792,10 @@ class _DevicesScreenState extends State<DevicesScreen> {
         bottom = Text('从歌单或歌曲菜单播放到这',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant));
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant));
       }
     }
 
@@ -875,19 +933,17 @@ class _Group extends StatelessWidget {
               ),
               const SizedBox(width: kSpace8),
               Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: kSpace8, vertical: 1),
+                padding: kChipInset,
                 decoration: BoxDecoration(
                   color: color.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(kRadius8),
                 ),
                 child: Text(
                   '${devices.length}',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: color,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: color,
+                        fontWeight: FontWeight.w600,
+                      ),
                 ),
               ),
               const Spacer(),
@@ -911,18 +967,17 @@ class _Badge extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       margin: const EdgeInsets.only(left: kSpace8),
-      padding: const EdgeInsets.symmetric(horizontal: kSpace8, vertical: 1),
+      padding: kChipInset,
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(kRadius8),
       ),
       child: Text(
         text,
-        style: TextStyle(
-          fontSize: 10,
-          color: color,
-          fontWeight: FontWeight.w600,
-        ),
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: color,
+              fontWeight: FontWeight.w600,
+            ),
       ),
     );
   }

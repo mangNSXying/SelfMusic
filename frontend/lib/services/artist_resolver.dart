@@ -8,6 +8,7 @@ import '../data/local/app_settings.dart';
 import '../data/local/local_index.dart';
 import '../utils/backoff.dart';
 import '../utils/chunked_scheduler.dart' show yieldToEventLoop;
+import '../utils/backoff.dart';
 import '../utils/main_thread_probe.dart';
 import 'musicbrainz_gate.dart';
 import 'traffic_stats.dart';
@@ -357,8 +358,12 @@ class ArtistResolver extends ChangeNotifier {
         // 静默退避是「鸿蒙根证书缺失数日定位不出去」的直接教训：每个失败
         // 都要留下类型与原因（hilog 可见），再进退避。摘要压成一行，
         // 带状态码与 Retry-After，避免 Dio 的多行说明刷屏。
+        // 429/503 是 MusicBrainz 公开接口的正常限流，按限流退避单独标注，
+        // 不再按不可解释的失败刷错误日志。
+        final status = e.response?.statusCode;
+        final throttled = status == 429 || status == 503;
         debugPrint(MusicBrainzGate.oneLine(
-            '[artist-resolve] ${item.displayName} 失败: '
+            '[artist-resolve] ${item.displayName} ${throttled ? '限流退避' : '失败'}: '
             '${MusicBrainzGate.formatDioError(e)}'));
         networkDown = MusicBrainzGate.isNetworkError(e);
         await _markBackoff(item, _retryAfterMs(e));
@@ -703,8 +708,28 @@ class ArtistResolver extends ChangeNotifier {
     return e;
   }
 
-  Future<Response<dynamic>> _get(String path, Map<String, dynamic> q) {
-    return _gate.run(() => _dio.get(path, queryParameters: q));
+  /// 429/503 且带短 Retry-After 时在闸门冷却后自动重试一次：MusicBrainz 公开
+  /// 接口偶发的 1 秒级 503 很常见，透明重试可避免把可恢复限流记录成错误日志。
+  static const Duration _maxAutoRetryThrottleWait = Duration(seconds: 5);
+
+  Future<Response<dynamic>> _get(String path, Map<String, dynamic> q) async {
+    for (var attempt = 0;; attempt++) {
+      try {
+        return await _gate.run(() => _dio.get(path, queryParameters: q));
+      } on DioException catch (e) {
+        final code = e.response?.statusCode;
+        final retryAfter =
+            parseRetryAfter(e.response?.headers.value('retry-after'));
+        if (attempt == 0 &&
+            (code == 429 || code == 503) &&
+            retryAfter != null &&
+            retryAfter <= _maxAutoRetryThrottleWait) {
+          // _gate.run 已记录 429/503 冷却；下一轮 acquire 会等待 Retry-After。
+          continue;
+        }
+        rethrow;
+      }
+    }
   }
 
   /// 折成 groups JSON（信息页展示用的「所属团体/角色」）。

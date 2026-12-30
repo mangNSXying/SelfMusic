@@ -10,15 +10,19 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:provider/provider.dart';
+import 'package:selfmusic/control/control_models.dart';
 import 'package:selfmusic/control/playback_control_provider.dart';
+import 'package:selfmusic/control/playback_executor.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/screens/player/player_now_playing.dart';
 import 'package:selfmusic/services/api_client.dart';
+import 'package:selfmusic/services/log_buffer.dart';
 import 'package:selfmusic/services/server_settings.dart';
 import 'package:selfmusic/widgets/playback_state_capsule.dart';
+import 'package:selfmusic/widgets/row_action_button.dart';
 import 'package:sqlite3/open.dart';
 
 DynamicLibrary _openOnLinux() {
@@ -85,10 +89,13 @@ class _MemStorage extends FlutterSecureStorage {
 class _FakeAdapter implements HttpClientAdapter {
   final requests = <String>[];
   List<Map<String, dynamic>> devices = [];
+  String? failContains;
+  int failStatus = 500;
 
-  static ResponseBody _json(Object body) => ResponseBody.fromString(
+  static ResponseBody _json(Object body, {int status = 200}) =>
+      ResponseBody.fromString(
         jsonEncode(body),
-        200,
+        status,
         headers: {
           Headers.contentTypeHeader: [Headers.jsonContentType],
         },
@@ -103,6 +110,9 @@ class _FakeAdapter implements HttpClientAdapter {
     final path = options.uri.path;
     final method = options.method;
     requests.add('$method $path ${options.data ?? ''}');
+    if (failContains != null && path.contains(failContains!)) {
+      return _json({'code': 50001, 'message': 'fake failure'}, status: failStatus);
+    }
     if (method == 'GET' && path.endsWith('/control/devices')) {
       return _json({'data': {'devices': devices, 'serverTime': 1000}});
     }
@@ -393,11 +403,49 @@ void main() {
       isTrue,
     );
 
+    // 控制操作失败必须进入日志缓冲区的 ERROR 级别，不能静默吞掉。
+    LogBuffer.instance.clear();
+    adapter.failContains = '/control/sessions';
+    await tester.runAsync(() async {
+      await expectLater(
+        control.startRemote(ControlDevice.fromJson(_device('b', '客厅音箱'))),
+        throwsA(isA<ControlFailure>()),
+      );
+    });
+    final failureLogs = LogBuffer.instance.recentLogs();
+    expect(failureLogs, contains('[ERROR] [control]'));
+    expect(failureLogs, contains('POST /sessions failed'));
+    expect(failureLogs, contains('fake failure'));
+
     // 清掉控制流/心跳/状态摘要定时器，避免测试结束仍有挂起 Timer。
     control.dispose();
     player.dispose();
     direct.dispose();
     unawaited(api.sse.close());
     await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('「接续到这里」行内文字按钮的字体与字号跟随主题', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(useMaterial3: true, fontFamily: 'SelfMusicTestFont'),
+      home: Scaffold(
+        body: RowActionTextButton(
+          label: '接续到这里',
+          onPressed: () {},
+        ),
+      ),
+    ));
+    final button = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, '接续到这里'),
+    );
+    final resolved = button.style?.textStyle?.resolve({});
+    final expected = Theme.of(tester.element(find.text('接续到这里')))
+        .textTheme
+        .labelLarge
+        ?.copyWith(fontWeight: FontWeight.w500);
+    expect(expected?.fontFamily, 'SelfMusicTestFont');
+    expect(resolved?.fontFamily, expected?.fontFamily);
+    expect(resolved?.fontSize, expected?.fontSize);
+    expect(resolved?.fontWeight, FontWeight.w500);
   });
 }

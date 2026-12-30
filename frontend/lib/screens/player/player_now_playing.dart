@@ -119,10 +119,12 @@ class LyricsPage extends StatelessWidget {
                               ? Center(
                                   child: Text(
                                     '歌词仅在播放设备上显示',
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        color: cs.onSurface
-                                            .withValues(alpha: 0.45)),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.copyWith(
+                                            color: cs.onSurface
+                                                .withValues(alpha: 0.45)),
                                   ),
                                 )
                               : LyricsView(
@@ -290,7 +292,7 @@ class TitleBlock extends StatelessWidget {
               ),
             ),
             if (showCapsule) ...[
-              SizedBox(width: (dense ? 6 : 8) * scale),
+              SizedBox(width: kSpace8 * scale),
               PlaybackStateCapsule(
                 compact: dense,
                 scale: dense ? 0.9 : scale,

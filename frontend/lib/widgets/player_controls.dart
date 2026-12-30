@@ -8,6 +8,7 @@ import '../utils/duration_format.dart';
 import 'app_icons.dart';
 import 'app_toast.dart';
 import 'pressable.dart';
+import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 
 /// 播放模式：单击循环切换，非「顺序播放」时高亮。
@@ -243,10 +244,13 @@ class _PlayerSeekState extends State<PlayerSeek> {
     );
 
     if (widget.inlineTime) {
-      final timeStyle = TextStyle(
-        fontFamily: 'monospace',
-        fontSize: 14 * widget.scale,
-        color: widget.cs.onSurface.withValues(alpha: 0.62),
+      final timeStyle = scaleTextStyle(
+        Theme.of(context).textTheme.bodyMedium?.copyWith(
+              fontFamily: 'monospace',
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: widget.cs.onSurface.withValues(alpha: 0.62),
+            ),
+        widget.scale,
       );
       return SizedBox(
         height: widget.inlineHeight,
@@ -293,9 +297,11 @@ class _PlayerSeekState extends State<PlayerSeek> {
             child: Text(
               '网络已断开，恢复后自动继续播放…',
               textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 12 * widget.scale,
-                color: widget.cs.onSurface.withValues(alpha: 0.6),
+              style: scaleTextStyle(
+                Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: widget.cs.onSurface.withValues(alpha: 0.6),
+                    ),
+                widget.scale,
               ),
             ),
           ),
@@ -306,14 +312,27 @@ class _PlayerSeekState extends State<PlayerSeek> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(formatClock(Duration(milliseconds: shown.toInt())),
-                    style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 14 * widget.scale)),
+                Text(
+                    formatClock(Duration(milliseconds: shown.toInt())),
+                    style: scaleTextStyle(
+                      Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            fontFamily: 'monospace',
+                            fontFeatures: const [
+                              FontFeature.tabularFigures()
+                            ],
+                          ),
+                      widget.scale,
+                    )),
                 Text(formatClock(dur),
-                    style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 14 * widget.scale)),
+                    style: scaleTextStyle(
+                      Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            fontFamily: 'monospace',
+                            fontFeatures: const [
+                              FontFeature.tabularFigures()
+                            ],
+                          ),
+                      widget.scale,
+                    )),
               ],
             ),
           ),

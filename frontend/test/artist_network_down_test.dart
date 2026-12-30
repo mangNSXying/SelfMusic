@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -66,6 +67,47 @@ class _ResponseAdapter implements HttpClientAdapter {
     final err = error;
     if (err != null) throw err;
     return ResponseBody.fromString('{}', status ?? 200, headers: headers);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+/// 第一次请求返回 503 + Retry-After:1，之后正常返回搜索与实体 JSON。
+class _RetryOnceAdapter implements HttpClientAdapter {
+  int calls = 0;
+
+  static ResponseBody _json(Object body) => ResponseBody.fromString(
+        jsonEncode(body),
+        200,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    calls++;
+    if (calls == 1) {
+      return ResponseBody.fromString('{}', 503, headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+        'retry-after': ['1'],
+      });
+    }
+    if (options.uri.path.endsWith('/artist/')) {
+      return _json({
+        'artists': [
+          {'id': 'mb-1', 'name': '测试歌手', 'score': 100, 'type': 'Group'},
+        ],
+      });
+    }
+    return _json({
+      'id': 'mb-1',
+      'name': '测试歌手',
+      'type': 'Group',
+      'relations': <Object>[],
+    });
   }
 
   @override
@@ -146,6 +188,37 @@ void main() {
       } finally {
         capture.restore();
       }
+    }
+  });
+
+  test('短 Retry-After 的 503 自动重试一次，不打印错误日志', () async {
+    var now = DateTime.fromMillisecondsSinceEpoch(1700000000000);
+    final gate = MusicBrainzGate(
+      minGap: Duration.zero,
+      clock: () => now,
+      sleep: (d) async {
+        now = now.add(d);
+      },
+    );
+    final adapter = _RetryOnceAdapter();
+    final capture = _captureDebugPrint();
+    try {
+      await _runResolverWithAdapter(
+        adapter,
+        gate: gate,
+        verify: (resolver) {
+          expect(resolver.resolvedCount, 1);
+          expect(resolver.networkDown, isFalse);
+        },
+      );
+      expect(adapter.calls, 3);
+      expect(gate.consecutiveThrottles, 0);
+      final artistLogs = capture.lines
+          .where((l) => l.contains('[artist-resolve]'))
+          .toList();
+      expect(artistLogs, isEmpty);
+    } finally {
+      capture.restore();
     }
   });
 

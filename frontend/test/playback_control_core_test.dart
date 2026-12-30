@@ -3,7 +3,50 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:selfmusic/control/control_models.dart';
 import 'package:selfmusic/control/playback_executor.dart';
+import 'package:selfmusic/data/local/local_index.dart';
+import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/models/song.dart';
+
+class _PlanFakeSource extends MusicSource {
+  _PlanFakeSource(this.key, {this.supportsDirect = true});
+
+  @override
+  final String key;
+  @override
+  String get name => '家庭 NAS';
+  @override
+  SourceKind get kind => SourceKind.webdav;
+  @override
+  final bool supportsDirect;
+}
+
+DirectSourceRow _sourceRow(String key,
+        {String kind = 'webdav', bool enabled = true}) =>
+    DirectSourceRow(
+      key: key,
+      kind: kind,
+      name: '家庭 NAS',
+      config: '{}',
+      enabled: enabled,
+      status: 'ok',
+    );
+
+ItemResolution _resolveWithFakes(
+  QueuePlanItem item, {
+  Song? Function(String sourceKey, String ref)? songByRef,
+  DirectSourceRow? Function(String key)? getSource,
+  bool needsSecrets = false,
+  bool needsPassword = false,
+  MusicSource? Function(String key)? sourceByKey,
+}) =>
+    resolvePlanItem(
+      item,
+      songByRef: songByRef ?? (_, __) => null,
+      getSource: getSource ?? (k) => _sourceRow(k),
+      sourceNeedsSecrets: (_) => needsSecrets,
+      sourceNeedsPassword: (_) => needsPassword,
+      sourceByKey: sourceByKey ?? (k) => _PlanFakeSource(k),
+    );
 
 Song _song({
   int id = 1,
@@ -144,6 +187,72 @@ void main() {
     blocker.complete();
     await Future.wait([first, stale, local]);
     expect(order, ['running-remote', 'done-remote', 'local']);
+  });
+
+  test('计划解析：可解析曲目返回 ok 且 problem 为空（不可播放误判回归）', () {
+    final plan = QueuePlan(
+      portable: true,
+      items: [QueuePlanItem.fromSong(_song())],
+    );
+    final item = QueuePlan.fromJson(plan.toJson()).items.single;
+    final r = _resolveWithFakes(
+      item,
+      songByRef: (k, ref) =>
+          k == 'webdav:home' && ref == '/music/a.flac' ? _song() : null,
+    );
+    expect(r.ok, isTrue);
+    expect(r.problem, isNull);
+    expect(r.song?.title, '光年之外');
+  });
+
+  test('计划解析：server 占位映射到本机非本地源时返回 ok', () {
+    const item = QueuePlanItem(
+      id: 'server|track0',
+      songMap: {
+        'sourceKey': 'server',
+        'sourceRef': 'track0',
+        'title': '占位曲目',
+      },
+      durationMs: 1000,
+    );
+    final local = _song(id: 9, sourceKey: 'webdav:home');
+    final r = _resolveWithFakes(
+      item,
+      songByRef: (k, ref) =>
+          k == 'server' && ref == 'track0' ? local : null,
+    );
+    expect(r.ok, isTrue);
+    expect(r.problem, isNull);
+    expect(r.song?.sourceKey, 'webdav:home');
+  });
+
+  test('计划解析：失败时保留可读原因与原因码', () {
+    final item = QueuePlanItem.fromSong(_song());
+    final missing = _resolveWithFakes(item, getSource: (_) => null);
+    expect(missing.ok, isFalse);
+    expect(missing.problem?.reason, '缺少播放源');
+    expect(missing.problem?.code, 'missing_source');
+
+    final noCreds = _resolveWithFakes(item, needsSecrets: true);
+    expect(noCreds.ok, isFalse);
+    expect(noCreds.problem?.reason, contains('凭据'));
+    expect(noCreds.problem?.code, 'missing_credentials');
+
+    final unsupported = _resolveWithFakes(
+      item,
+      sourceByKey: (k) => _PlanFakeSource(k, supportsDirect: false),
+    );
+    expect(unsupported.ok, isFalse);
+    expect(unsupported.problem?.reason, '无法直接播放');
+    expect(unsupported.problem?.code, 'unsupported_source');
+
+    final localOnly = _resolveWithFakes(
+      item,
+      getSource: (k) => _sourceRow(k, kind: 'local'),
+    );
+    expect(localOnly.ok, isFalse);
+    expect(localOnly.problem?.reason, '音频文件仅在本机');
+    expect(localOnly.problem?.code, 'local_only');
   });
 
   test('执行器白名单拒绝未知动作', () async {

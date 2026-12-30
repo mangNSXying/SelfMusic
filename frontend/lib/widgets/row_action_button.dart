@@ -66,10 +66,11 @@ class RowActionIconButton extends StatelessWidget {
   }
 }
 
-/// 列表行、设置行右侧的紧凑文字按钮（如「设置」「选择」）。
+/// 列表行、设置行右侧的紧凑文字按钮（如「设置」「选择」「接续到这里」）。
 ///
 /// 标准按钮高度 40 会把副标题行撑高；这里压到
-/// [kRowActionTextButtonHeight]，字号 13，保持与行内文字同一密度。
+/// [kRowActionTextButtonHeight]，文字沿用主题 [TextTheme.labelLarge]，
+/// 跟随全局字体与字号缩放，不再写死字号。
 class RowActionTextButton extends StatelessWidget {
   final String label;
   final VoidCallback? onPressed;
@@ -84,6 +85,10 @@ class RowActionTextButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final textStyle = Theme.of(context)
+        .textTheme
+        .labelLarge
+        ?.copyWith(fontWeight: FontWeight.w500);
     return TextButton(
       onPressed: onPressed == null
           ? null
@@ -96,7 +101,7 @@ class RowActionTextButton extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: kSpace8),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         foregroundColor: color,
-        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+        textStyle: textStyle,
       ),
       child: Text(label),
     );

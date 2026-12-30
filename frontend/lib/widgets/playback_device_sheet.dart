@@ -8,12 +8,14 @@ import '../control/playback_control_provider.dart';
 import '../control/playback_executor.dart';
 import '../layout/screen_metrics.dart';
 import '../models/song.dart';
+import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 import '../utils/duration_format.dart';
 import 'app_icons.dart';
 import 'app_panel.dart';
 import 'app_toast.dart';
 import 'confirm_dialog.dart';
+import 'row_action_button.dart';
 
 /// 打开当前上下文对应的精简控制面板：
 /// - 被控端：「播放控制」单按钮面板
@@ -79,6 +81,7 @@ Future<void> showPlayToDeviceSheet(
         AppToast.show('正在「${chosen.name}」播放', isError: false);
       }
     } catch (e) {
+      logControlUiError('play-to-device', e);
       if (context.mounted) {
         AppToast.show(
             e is ControlFailure ? e.message : '播放到设备失败：$e',
@@ -163,7 +166,7 @@ class _PlayToDevicePanel extends StatelessWidget {
               '${current.title}${songs.length > 1 ? ' 等 ${songs.length} 首' : ''}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+              style: _rowSubStyle(context),
             ),
           ),
         ),
@@ -179,17 +182,16 @@ class _PlayToDevicePanel extends StatelessWidget {
                     child: Align(
                       alignment: Alignment.centerLeft,
                       child: Text('没有在线且允许遥控的设备',
-                          style: TextStyle(
-                              fontSize: 12.5, color: cs.onSurfaceVariant)),
+                          style: _rowSubStyle(context)),
                     ),
                   ),
                 for (final d in targets)
                   Padding(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: kSpace12, vertical: 2),
+                        horizontal: kSpace16, vertical: kSpace4),
                     child: Row(
                       children: [
-                        _deviceIcon(d.platform, size: 32),
+                        _deviceIcon(d.platform),
                         const SizedBox(width: kSpace12),
                         Expanded(
                           child: Column(
@@ -199,23 +201,19 @@ class _PlayToDevicePanel extends StatelessWidget {
                               Text(d.name,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600)),
+                                  style: _rowTitleStyle(context)),
                               if (d.playing)
                                 Text('正在播放 ${d.playingTitle}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                        fontSize: 11.5,
-                                        color: cs.onSurfaceVariant)),
+                                    style: _rowSubStyle(context)),
                             ],
                           ),
                         ),
-                        TextButton(
-                          style: _actionTextStyle(cs),
+                        RowActionTextButton(
+                          label: '播放到这',
+                          color: cs.primary,
                           onPressed: () => Navigator.of(context).pop(d),
-                          child: const Text('播放到这'),
                         ),
                       ],
                     ),
@@ -281,10 +279,10 @@ Widget _sheetHeader(BuildContext context, String title) {
                 ?.copyWith(fontWeight: FontWeight.w700),
           ),
         ),
-        IconButton(
+        RowActionIconButton(
           tooltip: '关闭',
-          iconSize: 20,
-          icon: Icon(Icons.close_rounded, size: 18, color: cs.onSurfaceVariant),
+          icon: Icons.close_rounded,
+          color: cs.onSurfaceVariant,
           onPressed: () => Navigator.of(context).maybePop(),
         ),
       ],
@@ -307,7 +305,7 @@ Widget _sectionTitle(BuildContext context, String text) {
   );
 }
 
-Widget _deviceIcon(String platform, {double size = 34}) {
+Widget _deviceIcon(String platform, {double size = kRowActionButtonSize}) {
   IconData icon;
   final p = platform.toLowerCase();
   if (p.contains('android') || p.contains('harmony') || p.contains('ohos')) {
@@ -335,13 +333,17 @@ Widget _deviceIcon(String platform, {double size = 34}) {
   });
 }
 
-ButtonStyle _actionTextStyle(ColorScheme cs) => TextButton.styleFrom(
-      minimumSize: const Size(0, 32),
-      padding: const EdgeInsets.symmetric(horizontal: kSpace8, vertical: kSpace4),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      foregroundColor: cs.primary,
-      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-    );
+TextStyle? _rowTitleStyle(BuildContext context,
+        {FontWeight weight = FontWeight.w600}) =>
+    Theme.of(context).textTheme.bodyLarge?.copyWith(fontWeight: weight);
+
+TextStyle? _rowSubStyle(BuildContext context, {Color? color}) =>
+    Theme.of(context).textTheme.bodySmall?.copyWith(
+        color: color ?? Theme.of(context).colorScheme.onSurfaceVariant);
+
+TextStyle? _badgeTextStyle(BuildContext context, Color color) =>
+    Theme.of(context).textTheme.labelSmall?.copyWith(
+        color: color, fontWeight: FontWeight.w700);
 
 String _rowReason(BuildContext context, String text) => text;
 
@@ -406,8 +408,7 @@ class _PlaybackDevicePanel extends StatelessWidget {
                     child: Text(
                       control.transientStatusLine!,
                       key: const ValueKey('control-transient-line'),
-                      style: TextStyle(
-                          fontSize: 12, color: cs.onSurfaceVariant),
+                      style: _rowSubStyle(context),
                     ),
                   ),
                 _sectionTitle(context, '续播'),
@@ -498,7 +499,6 @@ class _PlaybackDevicePanel extends StatelessWidget {
             child: Row(
               children: [
                 TextButton(
-                  style: _actionTextStyle(cs),
                   onPressed: control.reconnecting
                       ? null
                       : () {
@@ -509,7 +509,6 @@ class _PlaybackDevicePanel extends StatelessWidget {
                 ),
                 const SizedBox(width: kSpace4),
                 TextButton(
-                  style: _actionTextStyle(cs),
                   onPressed: control.reconnecting || control.isBusySwitching
                       ? null
                       : () => _runPanelAction(
@@ -526,16 +525,15 @@ class _PlaybackDevicePanel extends StatelessWidget {
               const Spacer(),
               if (uncontrollable.isNotEmpty)
                 TextButton(
-                  style: _actionTextStyle(cs).copyWith(
-                      foregroundColor:
-                          WidgetStatePropertyAll(cs.onSurfaceVariant)),
+                  style: TextButton.styleFrom(
+                      foregroundColor: cs.onSurfaceVariant),
                   onPressed: () =>
                       _showUncontrollableDialog(context, uncontrollable),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text('${uncontrollable.length} 台不可控'),
-                      const SizedBox(width: 2),
+                      const SizedBox(width: kSpace4),
                       const Icon(Icons.chevron_right_rounded, size: 16),
                     ],
                   ),
@@ -559,11 +557,9 @@ class _PlaybackDevicePanel extends StatelessWidget {
   }
 
   Widget _mutedRow(BuildContext context, String text) {
-    final cs = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace4),
-      child: Text(text,
-          style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+      child: Text(text, style: _rowSubStyle(context)),
     );
   }
 
@@ -579,10 +575,10 @@ class _PlaybackDevicePanel extends StatelessWidget {
   }) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: kSpace12, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: kSpace16, vertical: kSpace4),
       child: Row(
         children: [
-          _deviceIcon(iconPlatform, size: 32),
+          _deviceIcon(iconPlatform),
           const SizedBox(width: kSpace12),
           Expanded(
             child: Column(
@@ -593,33 +589,30 @@ class _PlaybackDevicePanel extends StatelessWidget {
                   name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 14, fontWeight: FontWeight.w600),
+                  style: _rowTitleStyle(context),
                 ),
                 if (reason != null && !enabled && onAction != null)
                   Text(
                     _rowReason(context, reason),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 11.5, color: cs.onSurfaceVariant),
+                    style: _rowSubStyle(context),
                   )
                 else if (detail != null)
                   Text(
                     detail,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 11.5, color: cs.onSurfaceVariant),
+                    style: _rowSubStyle(context),
                   ),
               ],
             ),
           ),
           const SizedBox(width: kSpace8),
-          TextButton(
-            style: _actionTextStyle(cs),
+          RowActionTextButton(
+            label: actionLabel,
+            color: enabled && onAction != null ? cs.primary : null,
             onPressed: enabled && onAction != null ? onAction : null,
-            child: Text(actionLabel),
           ),
         ],
       ),
@@ -634,7 +627,7 @@ class _PlaybackDevicePanel extends StatelessWidget {
   }) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: kSpace12, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: kSpace16, vertical: kSpace4),
       child: Container(
         decoration: isCurrent
             ? BoxDecoration(
@@ -642,10 +635,9 @@ class _PlaybackDevicePanel extends StatelessWidget {
                 borderRadius: BorderRadius.circular(kRadius12),
               )
             : null,
-        padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 0),
         child: Row(
           children: [
-            _deviceIcon(d.platform, size: 32),
+            _deviceIcon(d.platform),
             const SizedBox(width: kSpace12),
             Expanded(
               child: Column(
@@ -656,15 +648,13 @@ class _PlaybackDevicePanel extends StatelessWidget {
                     d.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 14, fontWeight: FontWeight.w600),
+                    style: _rowTitleStyle(context),
                   ),
                   Text(
                     d.playingTitle.isEmpty ? '正在播放' : d.playingTitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 11.5, color: cs.onSurfaceVariant),
+                    style: _rowSubStyle(context),
                   ),
                 ],
               ),
@@ -674,15 +664,15 @@ class _PlaybackDevicePanel extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: kSpace12),
                 child: Icon(Icons.check_rounded,
-                    size: 20, color: cs.primary),
+                    size: kRowActionIconSize, color: cs.primary),
               )
             else
-              TextButton(
-                style: _actionTextStyle(cs),
+              RowActionTextButton(
+                label: '遥控',
+                color: control.reconnecting ? null : cs.primary,
                 onPressed: control.reconnecting
                     ? null
                     : () => _switchRemoteTarget(context, control, d),
-                child: const Text('遥控'),
               ),
           ],
         ),
@@ -721,7 +711,7 @@ class _PlaybackDevicePanel extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(vertical: kSpace4),
                   child: Row(
                     children: [
-                      _deviceIcon(d.platform, size: 28),
+                      _deviceIcon(d.platform),
                       const SizedBox(width: kSpace12),
                       Expanded(
                         child: Text(d.name,
@@ -729,9 +719,7 @@ class _PlaybackDevicePanel extends StatelessWidget {
                       ),
                       Text(
                         !d.online ? '离线' : '未允许遥控',
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: Theme.of(c).colorScheme.onSurfaceVariant),
+                        style: _rowSubStyle(c),
                       ),
                     ],
                   ),
@@ -756,6 +744,7 @@ Future<void> _runPanelAction(
     await action();
     if (context.mounted) Navigator.of(context).maybePop();
   } catch (e) {
+    logControlUiError('panel action', e);
     if (context.mounted) {
       AppToast.show(e is ControlFailure ? e.message : '操作失败：$e', isError: true);
     }
@@ -773,7 +762,6 @@ class _TargetControlPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final control = watchPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
-    final cs = Theme.of(context).colorScheme;
     final controllerId = control.session?.controllerDeviceId;
     final name = control.controllerName;
     final platform = control.deviceById(controllerId)?.platform ?? '';
@@ -785,7 +773,7 @@ class _TargetControlPanel extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, kSpace8),
           child: Row(
             children: [
-              _deviceIcon(platform, size: 36),
+              _deviceIcon(platform, size: kButtonHeight),
               const SizedBox(width: kSpace12),
               Expanded(
                 child: Column(
@@ -795,13 +783,10 @@ class _TargetControlPanel extends StatelessWidget {
                       name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 14.5, fontWeight: FontWeight.w700),
+                      style: _rowTitleStyle(context, weight: FontWeight.w700),
                     ),
-                    const SizedBox(height: 2),
-                    Text('正在遥控本机',
-                        style: TextStyle(
-                            fontSize: 12, color: cs.onSurfaceVariant)),
+                    const SizedBox(height: kSpace4),
+                    Text('正在遥控本机', style: _rowSubStyle(context)),
                   ],
                 ),
               ),
@@ -812,17 +797,13 @@ class _TargetControlPanel extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, kSpace16),
           child: SizedBox(
             width: double.infinity,
-            height: 44,
+            height: kButtonHeight,
             child: FilledButton.icon(
-              style: FilledButton.styleFrom(
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(kRadius12)),
-              ),
               onPressed: () {
                 Navigator.of(context).pop();
                 unawaited(control.targetStopAndTakeBack());
               },
-              icon: const Icon(Icons.stop_rounded, size: 18),
+              icon: const Icon(Icons.stop_rounded, size: kRowActionIconSize),
               label: const Text('停止播放并拿回控制'),
             ),
           ),
@@ -843,7 +824,6 @@ class _StandbyPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final control = watchPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
-    final cs = Theme.of(context).colorScheme;
     final targetId = control.transfer?.targetDeviceId;
     final status = control.transfer?.phase == 'uncertain'
         ? '接续未完成'
@@ -858,14 +838,10 @@ class _StandbyPanel extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace8),
           child: Row(
             children: [
-              _deviceIcon(control.deviceById(targetId)?.platform ?? '', size: 32),
+              _deviceIcon(control.deviceById(targetId)?.platform ?? ''),
               const SizedBox(width: kSpace12),
               Expanded(
-                child: Text(
-                  status,
-                  style: const TextStyle(
-                      fontSize: 14, fontWeight: FontWeight.w600),
-                ),
+                child: Text(status, style: _rowTitleStyle(context)),
               ),
             ],
           ),
@@ -874,13 +850,8 @@ class _StandbyPanel extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace16),
           child: SizedBox(
             width: double.infinity,
-            height: 42,
+            height: kButtonHeight,
             child: OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: cs.primary,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(kRadius12)),
-              ),
               onPressed: () {
                 Navigator.of(context).pop();
                 unawaited(control.resumeStandbyLocally());
@@ -951,6 +922,7 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
           ]);
       }
     } catch (e) {
+      logControlUiError('prepareGroup', e);
       if (mounted) {
         setState(() =>
             _error = e is ControlFailure ? e.message : '准备齐播失败：$e');
@@ -976,6 +948,7 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
       await control.startGroup(memberDeviceIds: ready);
       if (mounted) Navigator.of(context).maybePop();
     } catch (e) {
+      logControlUiError('startGroup', e);
       if (mounted) {
         setState(() =>
             _error = e is ControlFailure ? e.message : '开始齐播失败：$e');
@@ -1097,15 +1070,15 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
                   child: Row(
                     children: [
                       Container(
-                        width: 40,
-                        height: 40,
+                        width: kButtonHeight,
+                        height: kButtonHeight,
                         decoration: BoxDecoration(
                           color: cs.primary.withValues(alpha: 0.10),
                           borderRadius: BorderRadius.circular(kRadius8),
                         ),
                         child: AppIcon(
                           icon: AppIconData.musicNoteFilled,
-                          size: 20,
+                          size: kRowActionIconSize,
                           color: cs.primary,
                         ),
                       ),
@@ -1120,13 +1093,11 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
                                   : '${song.title}${song.artist == null ? '' : ' · ${song.artist}'}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 14, fontWeight: FontWeight.w600),
+                              style: _rowTitleStyle(context),
                             ),
-                            const SizedBox(height: 2),
+                            const SizedBox(height: kSpace4),
                             Text('从 ${formatClock(startPos)} 开始',
-                                style: TextStyle(
-                                    fontSize: 12, color: cs.onSurfaceVariant)),
+                                style: _rowSubStyle(context)),
                           ],
                         ),
                       ),
@@ -1140,12 +1111,11 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
                     child: Row(
                       children: [
                         Icon(Icons.info_outline_rounded,
-                            size: 15, color: cs.onSurfaceVariant),
-                        const SizedBox(width: 6),
+                            size: 16, color: cs.onSurfaceVariant),
+                        const SizedBox(width: kSpace8),
                         Expanded(
                           child: Text('$excludedCount 首仅本机可播，不加入齐播',
-                              style: TextStyle(
-                                  fontSize: 12, color: cs.onSurfaceVariant)),
+                              style: _rowSubStyle(context)),
                         ),
                       ],
                     ),
@@ -1154,7 +1124,7 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, 0),
                     child: Text(_error!,
-                        style: TextStyle(fontSize: 12, color: cs.error)),
+                        style: _rowSubStyle(context, color: cs.error)),
                   ),
               ],
             ),
@@ -1164,12 +1134,8 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
           padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace16),
           child: SizedBox(
             width: double.infinity,
-            height: 44,
+            height: kButtonHeight,
             child: FilledButton(
-              style: FilledButton.styleFrom(
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(kRadius12)),
-              ),
               onPressed: !canPrimary || _busy
                   ? null
                   : () {
@@ -1181,8 +1147,8 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
                     },
               child: _busy
                   ? const SizedBox(
-                      width: 18,
-                      height: 18,
+                      width: kRowActionIconSize,
+                      height: kRowActionIconSize,
                       child: CircularProgressIndicator(strokeWidth: 2))
                   : Text(primaryLabel),
             ),
@@ -1197,6 +1163,7 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
     try {
       await control.retryGroupDevice(deviceId);
     } catch (e) {
+      logControlUiError('retryGroupDevice', e);
       if (mounted) {
         setState(() =>
             _error = e is ControlFailure ? e.message : '重试失败：$e');
@@ -1241,29 +1208,30 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
     }
 
     final trailing = onRetry != null
-        ? TextButton(
-            style: _actionTextStyle(cs),
+        ? RowActionTextButton(
+            label: '重试',
+            color: cs.primary,
             onPressed: onRetry,
-            child: const Text('重试'),
           )
         : output?.isReady == true
-            ? Icon(Icons.check_rounded, size: 20, color: cs.primary)
+            ? Icon(Icons.check_rounded, size: kRowActionIconSize, color: cs.primary)
             : output?.role == 'preparing' || output?.role == 'active'
-                ? SizedBox(
-                    width: 16,
-                    height: 16,
+                ? const SizedBox(
+                    width: kSpace16,
+                    height: kSpace16,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : output?.isFailed == true
                     ? Icon(Icons.error_outline_rounded,
-                        size: 19, color: cs.error)
-                    : const Icon(Icons.radio_button_unchecked,
-                        size: 18, color: Colors.grey);
+                        size: kRowActionIconSize, color: cs.error)
+                    : Icon(Icons.radio_button_unchecked,
+                        size: kRowActionIconSize,
+                        color: cs.onSurfaceVariant.withValues(alpha: 0.5));
 
     return InkWell(
       onTap: onToggle,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: kSpace16, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: kSpace16, vertical: kSpace8),
         child: Row(
           children: [
             if (onToggle != null)
@@ -1273,13 +1241,13 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
                   selected
                       ? Icons.check_box_rounded
                       : Icons.check_box_outline_blank_rounded,
-                  size: 19,
+                  size: kRowActionIconSize,
                   color: selected ? cs.primary : cs.onSurfaceVariant,
                 ),
               )
             else
-              const SizedBox(width: 4),
-            _deviceIcon(platform, size: 32),
+              const SizedBox(width: kSpace4),
+            _deviceIcon(platform),
             const SizedBox(width: kSpace12),
             Expanded(
               child: Column(
@@ -1293,24 +1261,19 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
                           name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 14, fontWeight: FontWeight.w600),
+                          style: _rowTitleStyle(context),
                         ),
                       ),
                       if (isSelf) ...[
-                        const SizedBox(width: 8),
+                        const SizedBox(width: kSpace8),
                         Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 1),
+                          padding: kChipInset,
                           decoration: BoxDecoration(
                             color: cs.primary.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(kRadius8),
                           ),
                           child: Text('发起',
-                              style: TextStyle(
-                                  fontSize: 10.5,
-                                  color: cs.primary,
-                                  fontWeight: FontWeight.w700)),
+                              style: _badgeTextStyle(context, cs.primary)),
                         ),
                       ],
                     ],
@@ -1320,9 +1283,7 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
                       status,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 11.5,
-                          color: statusColor ?? cs.onSurfaceVariant),
+                      style: _rowSubStyle(context, color: statusColor),
                     ),
                 ],
               ),
@@ -1365,15 +1326,15 @@ class _GroupManagePanel extends StatelessWidget {
                   child: Row(
                     children: [
                       Container(
-                        width: 40,
-                        height: 40,
+                        width: kButtonHeight,
+                        height: kButtonHeight,
                         decoration: BoxDecoration(
                           color: cs.primary.withValues(alpha: 0.10),
                           borderRadius: BorderRadius.circular(kRadius8),
                         ),
                         child: AppIcon(
                           icon: AppIconData.musicNoteFilled,
-                          size: 20,
+                          size: kRowActionIconSize,
                           color: cs.primary,
                         ),
                       ),
@@ -1388,13 +1349,11 @@ class _GroupManagePanel extends StatelessWidget {
                                   : '${song.title}${song.artist == null ? '' : ' · ${song.artist}'}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 14, fontWeight: FontWeight.w600),
+                              style: _rowTitleStyle(context),
                             ),
-                            const SizedBox(height: 2),
+                            const SizedBox(height: kSpace4),
                             Text('${members.length} 台设备',
-                                style: TextStyle(
-                                    fontSize: 12, color: cs.onSurfaceVariant)),
+                                style: _rowSubStyle(context)),
                           ],
                         ),
                       ),
@@ -1423,8 +1382,6 @@ class _GroupManagePanel extends StatelessWidget {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: cs.error,
                       side: BorderSide(color: cs.error.withValues(alpha: 0.35)),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(kRadius12)),
                     ),
                     onPressed: () async {
                       final ok = await showConfirmDialog(
@@ -1439,6 +1396,7 @@ class _GroupManagePanel extends StatelessWidget {
                       try {
                         await control.endGroup();
                       } catch (e) {
+                        logControlUiError('endGroup', e);
                         AppToast.show('结束齐播失败：$e', isError: true);
                       }
                     },
@@ -1450,10 +1408,6 @@ class _GroupManagePanel extends StatelessWidget {
               if (isController) const SizedBox(width: kSpace8),
               Expanded(
                 child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(kRadius12)),
-                  ),
                   onPressed: () {
                     Navigator.of(context).maybePop();
                     unawaited(control.leaveGroup());
@@ -1495,10 +1449,10 @@ class _GroupManagePanel extends StatelessWidget {
       status = o.error ?? o.role;
     }
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: kSpace16, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: kSpace16, vertical: kSpace8),
       child: Row(
         children: [
-          _deviceIcon(d?.platform ?? '', size: 32),
+          _deviceIcon(d?.platform ?? ''),
           const SizedBox(width: kSpace12),
           Expanded(
             child: Column(
@@ -1508,29 +1462,28 @@ class _GroupManagePanel extends StatelessWidget {
                 Text(name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 14, fontWeight: FontWeight.w600)),
-                Text(status,
-                    style: TextStyle(
-                        fontSize: 11.5, color: color ?? cs.onSurfaceVariant)),
+                    style: _rowTitleStyle(context)),
+                Text(status, style: _rowSubStyle(context, color: color)),
               ],
             ),
           ),
           if (canRemove)
-            TextButton(
-              style: _actionTextStyle(cs),
+            RowActionTextButton(
+              label: '移出',
+              color: cs.primary,
               onPressed: () {
                 Navigator.of(context).maybePop();
                 unawaited(control.removeGroupMember(o.deviceId).catchError((e) {
+                  logControlUiError('removeGroupMember', e);
                   AppToast.show('移出失败：$e', isError: true);
                 }));
               },
-              child: const Text('移出'),
             )
           else if (isSelf)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: kSpace8),
-              child: Icon(Icons.check_rounded, size: 20, color: cs.primary),
+              child: Icon(Icons.check_rounded,
+                  size: kRowActionIconSize, color: cs.primary),
             ),
         ],
       ),
