@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
@@ -28,15 +29,22 @@ public class TranscodeService {
     private final int maxConcurrency;
     private final Semaphore permits;
     private final boolean ffmpegAvailable;
+    private final boolean fdkAacAvailable;
 
     public TranscodeService() {
-        this(resolveMaxConcurrency(), probeFfmpeg());
+        this(resolveMaxConcurrency(), probeFfmpeg(), probeFdkAac());
     }
 
     TranscodeService(int maxConcurrency, boolean ffmpegAvailable) {
+        this(maxConcurrency, ffmpegAvailable, ffmpegAvailable);
+    }
+
+    TranscodeService(int maxConcurrency, boolean ffmpegAvailable,
+                     boolean fdkAacAvailable) {
         this.maxConcurrency = maxConcurrency;
         this.permits = new Semaphore(maxConcurrency);
         this.ffmpegAvailable = ffmpegAvailable;
+        this.fdkAacAvailable = fdkAacAvailable;
     }
 
     /** env 解析口（测试可直接调）：非法/缺省回退默认 2。 */
@@ -52,6 +60,29 @@ public class TranscodeService {
         } catch (NumberFormatException ignored) {
         }
         return DEFAULT_MAX_CONCURRENCY;
+    }
+
+    /** m4a 384/512 档需要真正达标的 AAC 编码器，检测镜像内 ffmpeg 是否带 libfdk_aac。 */
+    private static boolean probeFdkAac() {
+        try {
+            Process p = new ProcessBuilder("ffmpeg", "-hide_banner", "-encoders")
+                    .redirectErrorStream(true).start();
+            boolean done = p.waitFor(5, TimeUnit.SECONDS);
+            if (!done) {
+                p.destroyForcibly();
+                return false;
+            }
+            String out = new String(p.getInputStream().readAllBytes(),
+                    StandardCharsets.UTF_8);
+            boolean ok = p.exitValue() == 0 && out.contains("libfdk_aac");
+            if (!ok) {
+                log.warn("ffmpeg 缺少 libfdk_aac 编码器，m4a 384/512 档不可用");
+            }
+            return ok;
+        } catch (Exception e) {
+            log.warn("ffmpeg libfdk_aac 探测失败: {}", e.toString());
+            return false;
+        }
     }
 
     private static boolean probeFfmpeg() {
@@ -76,6 +107,10 @@ public class TranscodeService {
 
     public boolean isFfmpegAvailable() {
         return ffmpegAvailable;
+    }
+
+    public boolean isFdkAacAvailable() {
+        return fdkAacAvailable;
     }
 
     /** 当前占用数（max - 可用许可）。 */

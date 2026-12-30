@@ -235,14 +235,15 @@ enum FallbackBackupMode {
 
 /// 转码音质档位（设置→网络→转码代理）。
 ///
-/// 192–320k 为 MP3；384/512k 为 Opus（ogg，约束 VBR）；无损为 FLAC。
+/// 192–320k 为 MP3；384/512k 为 AAC-LC（m4a / fragmented MP4，兼容鸿蒙
+/// AVPlayer 等系统播放器，替代旧 Opus/Ogg 档）；无损为 FLAC。
 /// 高码率档用于 1000+kbps 音源与 320k MP3 之间缩小落差。
 enum TranscodeQuality {
   mp3_192('192k', 'mp3', 192),
   mp3_256('256k', 'mp3', 256),
   mp3_320('320k', 'mp3', 320),
-  opus_384('384k', 'opus', 384),
-  opus_512('512k', 'opus', 512),
+  m4a_384('384k', 'm4a', 384),
+  m4a_512('512k', 'm4a', 512),
   flacLossless('无损', 'flac', 0);
 
   const TranscodeQuality(this.label, this.codec, this.bitrate);
@@ -251,8 +252,13 @@ enum TranscodeQuality {
   final String codec;
   final int bitrate;
 
-  static TranscodeQuality parse(String? v) =>
-      enumByNameOr(TranscodeQuality.values, v, TranscodeQuality.mp3_192);
+  /// 解析持久化档位：旧版本存的 `opus_384/opus_512` 迁移到对应 m4a 档，
+  /// 避免升级后静默退回默认 MP3 192。
+  static TranscodeQuality parse(String? v) {
+    if (v == 'opus_384') return TranscodeQuality.m4a_384;
+    if (v == 'opus_512') return TranscodeQuality.m4a_512;
+    return enumByNameOr(TranscodeQuality.values, v, TranscodeQuality.mp3_192);
+  }
 
   /// 旧键 `transcode_bitrate` 迁移：仅 MP3 三档；其它/非法值回退 192。
   static TranscodeQuality fromBitrate(int v) => switch (v) {
@@ -1329,7 +1335,7 @@ class AppSettings {
   /// 转码音质档位（[TranscodeQuality] 名称，默认 mp3_192）。
   static const String kTranscodeQuality = 'transcode_quality';
 
-  /// 旧码率键（兼容旧版本与旧备份）：仅表示 MP3 三档，无损/Opus 档不再写。
+  /// 旧码率键（兼容旧版本与旧备份）：仅表示 MP3 三档，无损/M4A 档不再写。
   static const String kTranscodeBitrate = 'transcode_bitrate';
 
   /// 转码时机。旧数据只有 `transcode_enabled`：读到 `1` 视为「开」。

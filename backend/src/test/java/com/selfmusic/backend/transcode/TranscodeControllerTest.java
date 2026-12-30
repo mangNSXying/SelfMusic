@@ -5,6 +5,9 @@ import com.selfmusic.backend.domain.entity.SyncSource;
 import com.selfmusic.backend.domain.repository.SyncSourceRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.net.URI;
 import java.util.List;
@@ -170,13 +173,33 @@ class TranscodeControllerTest {
         assertThrows(BizException.class, () -> c.stream(
                 "https://nas:5006/music/a.flac", "512", "off", "0", "mp3", null, null, null,
                 new MockHttpServletResponse()));
-        // Opus 仅开放 384/512；FLAC 不接收 bitrate；未知 format 拒绝。
+        // M4A（AAC）与旧 Opus 仅开放 384/512；FLAC 不接收 bitrate；未知 format 拒绝。
+        assertThrows(BizException.class, () -> c.stream(
+                "https://nas:5006/music/a.flac", "320", "off", "0", "m4a", null, null, null,
+                new MockHttpServletResponse()));
         assertThrows(BizException.class, () -> c.stream(
                 "https://nas:5006/music/a.flac", "320", "off", "0", "opus", null, null, null,
                 new MockHttpServletResponse()));
         assertThrows(BizException.class, () -> c.stream(
                 "https://nas:5006/music/a.flac", "512", "off", "0", "aac", null, null, null,
                 new MockHttpServletResponse()));
+    }
+
+    @Test
+    void rejectsM4aWhenFdkAacUnavailable() {
+        SyncSourceRepository repo = mock(SyncSourceRepository.class);
+        when(repo.findAll()).thenReturn(List.of(src("https://nas:5006/music")));
+        var c = new TranscodeController(
+                new TranscodeService(2, true, false), repo);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("device-test", null));
+        try {
+            assertThrows(ResponseStatusException.class, () -> c.stream(
+                    "https://nas:5006/music/a.flac", "512", "off", "0", "m4a",
+                    null, null, null, new MockHttpServletResponse()));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     @Test
@@ -266,7 +289,20 @@ class TranscodeControllerTest {
 
     @Test
     void ffmpegArgsFormatsAndContentTypes() {
-        // Opus：libopus 约束 VBR 到 ogg。
+        // M4A：libfdk_aac + fragmented MP4；固定 44.1kHz；500ms 分片流式输出。
+        var m4a = TranscodeController.ffmpegArgs("512", "off", 0, "m4a");
+        assertTrue(m4a.containsAll(List.of(
+                "libfdk_aac", "512k", "-vbr", "0", "-ar", "44100",
+                "frag_keyframe+empty_moov+default_base_moof", "mp4")));
+        assertFalse(m4a.contains("aac_coder"));
+        assertEquals("500000", m4a.get(m4a.indexOf("-frag_duration") + 1));
+        assertTrue(TranscodeController.ffmpegArgs("384", "16", 0, "m4a")
+                .contains("loudnorm=I=-16:TP=-1.5:LRA=11"));
+        assertEquals("audio/mp4", TranscodeController.contentTypeOf("m4a"));
+        assertEquals("fragmented-mp4(aac/libfdk_aac, frag=500ms)",
+                TranscodeController.describeStreamMode("m4a"));
+
+        // 旧 Opus 保留兼容：libopus 约束 VBR 到 ogg。
         var opus = TranscodeController.ffmpegArgs("512", "off", 0, "opus");
         assertTrue(opus.containsAll(List.of("libopus", "512k", "ogg")));
         assertEquals("constrained", opus.get(opus.indexOf("-vbr") + 1));

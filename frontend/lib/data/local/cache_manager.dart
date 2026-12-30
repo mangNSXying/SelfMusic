@@ -47,9 +47,16 @@ class CacheManager {
   /// 某首歌的全部转码变体 key（全档位 × 当前及历史允许过的响度值），
   /// 确保删歌/清变体能删干净。
   Iterable<String> _variantKeysOf(String base) sync* {
+    const louds = ['off', '8', '10', '14', '16', '18', '20', '23'];
     for (final q in TranscodeQuality.values) {
-      for (final n in const ['off', '8', '10', '14', '16', '18', '20', '23']) {
+      for (final n in louds) {
         yield transcodeVariantKey(base, q.bitrate, n, format: q.codec);
+      }
+    }
+    // 历史版本曾预载 Opus 384/512 变体；档位改为 m4a 后仍需能在删歌/清变体时删掉。
+    for (final bitrate in const [384, 512]) {
+      for (final n in louds) {
+        yield transcodeVariantKey(base, bitrate, n, format: 'opus');
       }
     }
   }

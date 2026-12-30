@@ -45,7 +45,10 @@ import java.util.concurrent.atomic.AtomicLong;
  *       随请求转发、不落地不记日志。</li>
  *   <li>输出格式由 {@code format} 指定（默认 mp3）：{@code mp3}（192/256/320，
  *       libmp3lame CBR；MP3 无 512 档，libmp3lame 会静默钳到 320 故不开放）、
- *       {@code opus}（384/512，libopus 约束 VBR，ogg 容器）、
+ *       {@code m4a}（AAC-LC，384/512，libfdk_aac 编码，fragmented MP4/audio/mp4；
+ *       空 moov + 500ms 分片流式输出，兼容鸿蒙 AVPlayer 等系统播放器；固定 44.1kHz
+ *       避免 loudnorm 的 192kHz 分析率与 AAC 编码器协商失败）、{@code opus}（384/512，仅保留旧
+ *       客户端兼容；ogg 容器，鸿蒙 AVPlayer 无法 prepare 该 Ogg/Opus 流）、
  *       {@code flac}（无损，压缩级别默认；不接收 bitrate，输出保留源采样率/位深，
  *       开 loudnorm 时固定 44.1kHz/16bit 避免 192kHz 分析率导致体积暴涨）。
  *       整曲转码，不支持 Range（转码后字节≠源字节；seek 走 {@code start_sec}
@@ -67,8 +70,9 @@ public class TranscodeController {
 
     private static final Logger log = LoggerFactory.getLogger(TranscodeController.class);
 
-    private static final Set<String> ALLOWED_FORMATS = Set.of("mp3", "opus", "flac");
+    private static final Set<String> ALLOWED_FORMATS = Set.of("mp3", "m4a", "opus", "flac");
     private static final Set<String> ALLOWED_MP3_BITRATES = Set.of("192", "256", "320");
+    private static final Set<String> ALLOWED_M4A_BITRATES = Set.of("384", "512");
     private static final Set<String> ALLOWED_OPUS_BITRATES = Set.of("384", "512");
 
     /** 响度均衡目标（LUFS）：off=关；其余统一到该集成响度（单遍动态）。 */
@@ -123,11 +127,14 @@ public class TranscodeController {
             HttpServletResponse response) {
         String fmt = format == null ? "mp3" : format.trim().toLowerCase();
         if (!ALLOWED_FORMATS.contains(fmt)) {
-            throw new BizException(40001, "format 仅支持 mp3/opus/flac");
+            throw new BizException(40001, "format 仅支持 mp3/m4a/opus/flac");
         }
         String rate = bitrate == null ? "192" : bitrate.trim();
         if ("mp3".equals(fmt) && !ALLOWED_MP3_BITRATES.contains(rate)) {
             throw new BizException(40001, "MP3 bitrate 仅支持 192/256/320");
+        }
+        if ("m4a".equals(fmt) && !ALLOWED_M4A_BITRATES.contains(rate)) {
+            throw new BizException(40001, "M4A bitrate 仅支持 384/512");
         }
         if ("opus".equals(fmt) && !ALLOWED_OPUS_BITRATES.contains(rate)) {
             throw new BizException(40001, "Opus bitrate 仅支持 384/512");
@@ -150,18 +157,25 @@ public class TranscodeController {
         if (!transcodeService.isFfmpegAvailable()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "ffmpeg 不可用");
         }
+        if ("m4a".equals(fmt) && !transcodeService.isFdkAacAvailable()) {
+            log.warn("transcode m4a unavailable: ffmpeg 缺少 libfdk_aac 编码器");
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "ffmpeg 缺少 libfdk_aac 编码器");
+        }
         if (!transcodeService.tryAcquire()) {
             response.setHeader("Retry-After", "5");
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "转码并发已满，已回落直连");
         }
         Process ffmpeg = null;
         try {
+            final long streamStartMs = System.currentTimeMillis();
             // 注意：绝不记录任何回源凭据的值（X-Origin-Auth / X-Origin-Ssh /
             // X-Origin-Smb 信封内容）。
             boolean isSftp = "sftp".equalsIgnoreCase(uri.getScheme());
             boolean isSmb = "smb".equalsIgnoreCase(uri.getScheme());
-            log.info("transcode start scheme={} host={} format={} bitrate={}k loudnorm={} start_sec={}",
-                    uri.getScheme(), uri.getHost(), fmt, rate, loud, formatStartSec(start));
+            log.info("transcode start scheme={} host={} format={} bitrate={}k loudnorm={} start_sec={} stream={}",
+                    uri.getScheme(), uri.getHost(), fmt, rate, loud, formatStartSec(start),
+                    describeStreamMode(fmt));
             InputStream originStream;
             if (isSftp) {
                 SshEnvelope.Credentials creds = SshEnvelope.parse(originSsh);
@@ -223,6 +237,11 @@ public class TranscodeController {
                     byte[] buf = new byte[64 * 1024];
                     int n;
                     while ((n = mp3.read(buf)) != -1) {
+                        if (outBytes == 0 && n > 0) {
+                            log.info("transcode firstByte host={} format={} bitrate={}k loudnorm={} start_sec={} ms={} bytes={}",
+                                    uri.getHost(), fmt, rate, loud, formatStartSec(start),
+                                    System.currentTimeMillis() - streamStartMs, n);
+                        }
                         out.write(buf, 0, n);
                         outBytes += n;
                     }
@@ -231,8 +250,9 @@ public class TranscodeController {
             } catch (IOException e) {
                 // 客户端中途断开（切歌/退播）：正常，掐掉 ffmpeg 静默收尾。
                 proc.destroyForcibly();
-                log.info("transcode abort host={} format={} bitrate={}k out_bytes={} in_bytes={}",
-                        uri.getHost(), fmt, rate, outBytes, inBytes.get());
+                log.info("transcode abort host={} format={} bitrate={}k out_bytes={} in_bytes={} ms={}",
+                        uri.getHost(), fmt, rate, outBytes, inBytes.get(),
+                        System.currentTimeMillis() - streamStartMs);
                 recordOrigin(inBytes.get(), clientId);
                 log.debug("transcode client disconnected host={}", uri.getHost());
                 return;
@@ -247,8 +267,9 @@ public class TranscodeController {
                 Thread.currentThread().interrupt();
                 code = -1;
             }
-            log.info("transcode done host={} format={} bitrate={}k exit={} out_bytes={} in_bytes={}",
-                    uri.getHost(), fmt, rate, code, outBytes, inBytes.get());
+            log.info("transcode done host={} format={} bitrate={}k exit={} out_bytes={} in_bytes={} ms={}",
+                    uri.getHost(), fmt, rate, code, outBytes, inBytes.get(),
+                    System.currentTimeMillis() - streamStartMs);
             recordOrigin(inBytes.get(), clientId);
             if (code != 0) {
                 if (!response.isCommitted()) {
@@ -375,6 +396,21 @@ public class TranscodeController {
             cmd.add(filter);
         }
         switch (fmt) {
+            case "m4a" -> {
+                // 流式 m4a：AAC-LC + fragmented MP4（空 moov，不等待文件尾写索引）。
+                // 使用 libfdk_aac（非 ffmpeg 原生 aac）：原生 aac 帧大小上限导致
+                // 立体声实际码率饱和在 ~230kbps，无法满足 384/512 档位。
+                // -vbr 0：关闭 VBR，按 -b:a 目标码率编码。
+                // -frag_duration 500ms：音频帧都是关键帧，必须按时间切分片才能
+                // 持续吐字节（否则 ffmpeg 会攒到流结束才写单个 moof，首播无限等）。
+                // loudnorm 内部输出 192kHz，AAC 编码器不支持，统一重采样 44.1kHz。
+                cmd.addAll(List.of(
+                        "-c:a", "libfdk_aac", "-b:a", rate + "k", "-vbr", "0",
+                        "-ar", "44100",
+                        "-frag_duration", "500000",
+                        "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                        "-f", "mp4", "pipe:1"));
+            }
             case "opus" -> cmd.addAll(List.of(
                     "-c:a", "libopus", "-b:a", rate + "k",
                     "-vbr", "constrained", "-f", "ogg", "pipe:1"));
@@ -394,9 +430,20 @@ public class TranscodeController {
     /** 输出 MIME：无扩展名 URL 下播放器依赖 Content-Type 选分离器。 */
     static String contentTypeOf(String format) {
         return switch (format == null ? "mp3" : format.trim().toLowerCase()) {
+            case "m4a" -> "audio/mp4";
             case "opus" -> "audio/ogg";
             case "flac" -> "audio/flac";
             default -> "audio/mpeg";
+        };
+    }
+
+    /** 日志可读的流式封装说明（排查播放器 prepare 卡住时区分容器/分片模式）。 */
+    static String describeStreamMode(String format) {
+        return switch (format == null ? "mp3" : format.trim().toLowerCase()) {
+            case "m4a" -> "fragmented-mp4(aac/libfdk_aac, frag=500ms)";
+            case "opus" -> "ogg-opus";
+            case "flac" -> "flac";
+            default -> "mp3";
         };
     }
 

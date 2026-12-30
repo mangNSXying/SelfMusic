@@ -36,5 +36,7 @@ class TranscodeServiceTest {
         assertFalse(s.tryAcquire());
         s.release();
         assertEquals(1, s.activeCount());
+        assertTrue(s.isFdkAacAvailable());
+        assertFalse(new TranscodeService(2, true, false).isFdkAacAvailable());
     }
 }

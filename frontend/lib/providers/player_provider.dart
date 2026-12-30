@@ -5255,6 +5255,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 解决了快速 next/prev 时旧 setUrl 的 connection abort / source error  toast 刷屏。
     final token = ++_playToken;
     bool alive() => token == _playToken;
+    final loadWatch = Stopwatch()..start();
     _cancelBufferHandover(reason: 'loadTrack');
     // 任何一次装载都会换音源/归零位置：播中若再次出现本行即为「重播」嫌疑点。
     debugPrint('[play] 装载《${s.title}》'
@@ -5354,6 +5355,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (!fromRecovery) _clearRestorePosition();
       }
       if (play) {
+        final routeNow = _activeSession?.route;
+        debugPrint('[play] 起播《${cur.title}》'
+            'route=${routeNow == null ? '-' : _describePlaybackRoute(routeNow)} '
+            'pos=${(targetPos ?? Duration.zero).inMilliseconds}ms '
+            '装载总耗时=${loadWatch.elapsedMilliseconds}ms '
+            '预载=$preloadOnly 恢复=$fromRecovery');
         // just_audio 的 play() 在内部 playing==true 时空转。上一首自然播完
         // 时 playing 不会自动复位，直接 play() 会静默跳过：平台层（ohos 的
         // mdk 停在 prepare 后的 paused、Android 的 ExoPlayer 也不发 play）
@@ -6100,6 +6107,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     dynamic tag, {
     required bool Function() alive,
   }) async {
+    final sw = Stopwatch()..start();
+    final routeDesc = _describePlaybackRoute(route);
     try {
       await _applyPlaybackRoute(
         player,
@@ -6116,16 +6125,22 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         active.song = song;
         active.source = src;
       }
+      debugPrint('[play] 转码流已就绪 $routeDesc '
+          '耗时=${sw.elapsedMilliseconds}ms《${song.title}》');
       return true;
     } catch (e) {
       if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
         throw PlayerInterruptedException('装载已被更新的切歌接管');
       }
       if (e is TimeoutException) {
-        debugPrint('[play] 转码装载超时，回落直连');
+        debugPrint('[play] 转码流装载超时 $routeDesc '
+            '耗时=${sw.elapsedMilliseconds}ms：'
+            '原生播放器未在超时内进入 prepared/ready（或服务端未吐流），'
+            '回落后续路由《${song.title}》');
       } else {
         // 429 并发满 / 503 无 ffmpeg / 502 源失败：一律静默回落直连原文件。
-        debugPrint('[play] 转码失败回落直连: $e');
+        debugPrint('[play] 转码流装载失败 $routeDesc '
+            '耗时=${sw.elapsedMilliseconds}ms，回落后续路由: $e《${song.title}》');
       }
       return false;
     }
@@ -6144,6 +6159,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         await probeTask.timeout(_probeTimeout);
       } on TimeoutException {
         probeTask.ignore(); // 看门狗放弃后，迟到的失败静默丢弃防 unhandled
+        debugPrint('[play] 直连探针超时（${_probeTimeout.inSeconds}s）'
+            '《${song.title}》：后续同线路重试跳过探针');
         throw const _DirectProbeTimeoutException(_probeTimeout);
       }
     } on SourceAuthException {
@@ -6267,8 +6284,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       startAt: startAt,
       skipTranscode: skipTranscode,
     );
-    for (final candidate in plan.candidates) {
+    final planText = plan.candidates
+        .map((c) => _describePlaybackRoute(c.route, debugLabel: c.debugLabel))
+        .join(' → ');
+    debugPrint('[play] 路由候选《${s.title}》'
+        '(${plan.candidates.length}): ${planText.isEmpty ? '（空）' : planText}');
+    for (var i = 0; i < plan.candidates.length; i++) {
       _ensureLoadAlive(alive);
+      final candidate = plan.candidates[i];
+      final desc = _describePlaybackRoute(candidate.route,
+          debugLabel: candidate.debugLabel);
+      final sw = Stopwatch()..start();
+      debugPrint('[play] 尝试路由 ${i + 1}/${plan.candidates.length}: $desc'
+          '《${s.title}》');
       final loaded = await _executePlaybackRouteCandidate(
         candidate,
         s,
@@ -6279,7 +6307,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         startAt: startAt,
         preloadOnly: preloadOnly,
       );
-      if (loaded) return;
+      if (loaded) {
+        debugPrint('[play] 路由已装载 ${i + 1}/${plan.candidates.length}: '
+            '$desc 耗时=${sw.elapsedMilliseconds}ms《${s.title}》');
+        return;
+      }
+      debugPrint('[play] 路由未就绪，回落下一候选 ${i + 1}/${plan.candidates.length}: '
+          '$desc 耗时=${sw.elapsedMilliseconds}ms《${s.title}》');
     }
     throw StateError('无可用播放路由');
   }
@@ -6311,16 +6345,25 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       case _PlaybackRouteKind.transcode:
         return _loadTranscodeRoute(s, src, route, tag, alive: alive);
       case _PlaybackRouteKind.direct:
-        await _probeDirectSourceBeforeLoad(s, src, probe: probe, alive: alive);
-        await _applyPlaybackRoute(
-          player,
-          route,
-          song: s,
-          src: src,
-          tag: tag,
-          alive: alive,
-          recordTraffic: true,
-        );
+        final sw = Stopwatch()..start();
+        try {
+          await _probeDirectSourceBeforeLoad(s, src,
+              probe: probe, alive: alive);
+          await _applyPlaybackRoute(
+            player,
+            route,
+            song: s,
+            src: src,
+            tag: tag,
+            alive: alive,
+            recordTraffic: true,
+          );
+        } on TimeoutException {
+          debugPrint('[play] 直连流装载超时 url=${route.url} '
+              '耗时=${sw.elapsedMilliseconds}ms：原生播放器未在超时内 ready'
+              '《${s.title}》');
+          rethrow;
+        }
         _recordActiveSessionRoute(route);
         return true;
       case _PlaybackRouteKind.mediaProxy:
@@ -10576,6 +10619,25 @@ Duration absolutePositionForStream(
 }) {
   if (!liveTranscode || transcodeStartSec <= 0) return streamPosition;
   return streamPosition + transcodeOffsetForStartSec(transcodeStartSec);
+}
+
+/// 路由的日志可读描述（排查首播卡在哪个候选/哪种格式）。
+String _describePlaybackRoute(_PlaybackRoute route, {String? debugLabel}) {
+  switch (route.kind) {
+    case _PlaybackRouteKind.cached:
+      return debugLabel ?? '缓存';
+    case _PlaybackRouteKind.transcode:
+      final rate = route.bitrate > 0 ? '${route.bitrate}k' : 'lossless';
+      return '转码(${route.format}/$rate loudnorm=${route.loudnorm} start_sec=${route.startSec})';
+    case _PlaybackRouteKind.direct:
+      return '直连';
+    case _PlaybackRouteKind.mediaProxy:
+      return 'MediaProxy';
+    case _PlaybackRouteKind.byteStream:
+      return '字节流';
+    case _PlaybackRouteKind.unknown:
+      return '未知';
+  }
 }
 
 /// 一次装载实际/期望走的路由描述。比较路由时忽略转码的 startSec（边界

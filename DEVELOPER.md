@@ -334,7 +334,7 @@ selfmusic/
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/transcode/stream?origin=&bitrate=&format=&loudnorm=` | 回源拉流 → ffmpeg 管道流式回客户端。`format=mp3`（默认，192/256/320，libmp3lame CBR）/ `opus`（384/512，libopus 约束 VBR，ogg，`audio/ogg`）/ `flac`（无损，忽略 bitrate，保留源采样率/位深，`audio/flac`；开 loudnorm 时固定 44.1kHz/16bit）。`loudnorm=off\|14\|16\|18\|20\|23`。鉴权透传：http(s) 源 `X-Origin-Auth: Basic`、SFTP 源 `X-Origin-Ssh`、SMB 源 `X-Origin-Smb`（v1 为 base64url(JSON)，服务端声明 v2 后为 `v2.` AES-GCM 信封）。强校验 origin 落在未删除**同类**源地址之下 + 黑名单主机拒绝。并发只 `TRANSCODE_MAX_CONCURRENCY`（默认 2），超限 429 + `Retry-After`（客户端回落直连）；无 ffmpeg 503；整曲转码不支持 Range |
+| GET | `/transcode/stream?origin=&bitrate=&format=&loudnorm=` | 回源拉流 → ffmpeg 管道流式回客户端。`format=mp3`（默认，192/256/320，libmp3lame CBR）/ `m4a`（AAC-LC，384/512，libfdk_aac 编码，fragmented MP4 + 500ms 分片流式，`audio/mp4`；固定 44.1kHz，兼容鸿蒙 AVPlayer；后端 Docker 镜像源码编译带 `--enable-libfdk-aac --enable-nonfree` 的 ffmpeg）/ `opus`（384/512，仅保留旧客户端兼容；libopus 约束 VBR，ogg，`audio/ogg`；鸿蒙 AVPlayer 不支持）/ `flac`（无损，忽略 bitrate，保留源采样率/位深，`audio/flac`；开 loudnorm 时固定 44.1kHz/16bit）。`loudnorm=off\|14\|16\|18\|20\|23`。鉴权透传：http(s) 源 `X-Origin-Auth: Basic`、SFTP 源 `X-Origin-Ssh`、SMB 源 `X-Origin-Smb`（v1 为 base64url(JSON)，服务端声明 v2 后为 `v2.` AES-GCM 信封）。强校验 origin 落在未删除**同类**源地址之下 + 黑名单主机拒绝。并发只 `TRANSCODE_MAX_CONCURRENCY`（默认 2），超限 429 + `Retry-After`（客户端回落直连）；无 ffmpeg 503；整曲转码不支持 Range |
 
 ### 服务端内嵌（默认关，客户端设置开启）
 
@@ -1519,7 +1519,7 @@ final groups = await index.trafficQuery(const TrafficQuery(
 **服务端**（`TrafficStatsFilter` + 各汇总日志）：
 
 - 每个请求一行 `http.traffic method= path= status= req_bytes= resp_bytes= ms=`（请求体按 `Content-Length`，响应按实际写出字节；SSE 长连接在连接结束时输出；同步流量按 `path=/api/v1/sync/*`、`/api/v1/playstates/*` 汇总）。
-- 转码：`transcode done host= format= bitrate= exit= out_bytes= in_bytes=`（`out_bytes` 下行到客户端，`in_bytes` 实际回源喂给 ffmpeg 的源字节；客户端断开时对应 `transcode abort ...`）。
+- 转码：`transcode start scheme= host= format= bitrate= loudnorm= start_sec= stream=` / `transcode firstByte ... ms= bytes=`（首个下行块耗时，判断 ffmpeg/回源是否已开始吐流）/ `transcode done host= format= bitrate= exit= out_bytes= in_bytes= ms=`（`out_bytes` 下行到客户端，`in_bytes` 实际回源喂给 ffmpeg 的源字节；客户端断开时对应 `transcode abort ...`）。缺 `libfdk_aac` 时 `m4a` 返回 503 并记录 `transcode m4a unavailable`。客户端侧对应 `[play] 路由候选` → `[play] 尝试路由` → `[play] 转码流已就绪/装载超时` → `[play] 路由未就绪，回落下一候选` → `[play] 起播...装载总耗时`，用于定位首播等待落在探针、转码 prepare 还是直连。
 - 内嵌：`embed done ... download_bytes= upload_bytes=`（WebDAV 回落直接 PUT 时 `upload_bytes` 计两次）、失败还原 `embed restored ... bytes=`。
 - 口径提醒：nginx 对 JSON 开了 gzip，服务端 `resp_bytes` 是压缩前字节；转码音频不压缩。
 

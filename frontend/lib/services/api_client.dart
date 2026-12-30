@@ -334,7 +334,8 @@ class ApiClient {
 
   /// 构造转码流 URL（不发请求，供 just_audio setUrl）。
   /// 调用方须把 WebDAV 鉴权经 headers 透传 X-Origin-Auth（见 player）。
-  /// [format] 为 mp3/opus/flac（默认 mp3，兼容旧服务端）；flac 忽略 bitrate。
+  /// [format] 为 mp3/m4a/opus/flac（默认 mp3，兼容旧服务端）；flac 忽略 bitrate。
+  /// m4a = AAC-LC in fragmented MP4（兼容鸿蒙 AVPlayer）；opus 仅用于旧客户端。
   /// [startSec] > 0 时带偏移重开流（seek 用；服务端输出端 -ss，见 S1）。
   /// 预载/首播一律 0（不拼参数）。
   String? transcodeStreamUrl(String originUrl, int bitrate,

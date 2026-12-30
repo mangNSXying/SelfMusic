@@ -1,4 +1,36 @@
+FROM maven:3.9-eclipse-temurin-21 AS ffmpeg-builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential curl xz-utils pkg-config \
+        libfdk-aac-dev libmp3lame-dev libopus-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get update \
+    && cd /tmp \
+    && apt-get source ffmpeg \
+    && cd ffmpeg-* \
+    && ./configure \
+        --prefix=/usr/local \
+        --disable-autodetect \
+        --disable-doc \
+        --disable-debug \
+        --disable-x86asm \
+        --disable-ffplay \
+        --disable-ffprobe \
+        --disable-network \
+        --disable-shared \
+        --enable-gpl \
+        --enable-nonfree \
+        --enable-libfdk-aac \
+        --enable-libmp3lame \
+        --enable-libopus \
+    && make -j"$(nproc)" \
+    && make install \
+    && rm -rf /tmp/ffmpeg-*
+
 FROM maven:3.9-eclipse-temurin-21
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libfdk-aac2 libmp3lame0 libopus0 libmpg123-0t64 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=ffmpeg-builder /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
 USER ubuntu
 WORKDIR /home/ubuntu/app
