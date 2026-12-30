@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:provider/provider.dart';
 
+import '../../control/control_context.dart';
 import '../../data/local/app_settings.dart';
 import '../../platform/harmonyos/ohos_bootstrap.dart';
 import '../../providers/direct_source_manager.dart';
@@ -592,7 +593,19 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
     );
     if (picked == null || picked == current || !context.mounted) return;
     setState(() => _settings.playModeDefault = picked.name);
-    context.read<PlayerProvider>().setMode(picked);
+    final control = readPlaybackControl(context);
+    if (control == null) {
+      context.read<PlayerProvider>().setMode(picked);
+      return;
+    }
+    try {
+      await control.requestPlayMode(picked.name);
+    } catch (e) {
+      logControlUiError('request-play-mode', e);
+      if (context.mounted) {
+        AppToast.show('切换播放模式失败：$e', isError: true);
+      }
+    }
   }
 
   static String _modeLabel(PlayMode m) => switch (m) {

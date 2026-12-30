@@ -377,10 +377,14 @@ class _AppShortcutsState extends State<AppShortcuts> {
           nav.openPlayer();
         }
       case ShortcutAction.cyclePlayMode:
-        if (control?.isControllerView == true) {
-          final cur = playModeFromName(control!.displayPlayModeName);
+        if (control != null) {
+          final cur = control.isControllerView
+              ? playModeFromName(control.displayPlayModeName)
+              : player.mode;
           final next = PlayMode.values[(cur.index + 1) % PlayMode.values.length];
-          unawaited(control.requestPlayMode(next.name));
+          unawaited(control.requestPlayMode(next.name).catchError((Object e) {
+            logControlUiError('cycle-play-mode', e);
+          }));
           AppToast.show('播放模式：${_playModeLabel(next)}', isError: false);
         } else {
           player.cycleMode();

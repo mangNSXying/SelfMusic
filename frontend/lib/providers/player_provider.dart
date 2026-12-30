@@ -571,8 +571,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _audioHandler?.setSuppressedForControl(suppressed);
     _systemMediaSuppressionSink?.call(suppressed);
     if (!suppressed) {
+      // _syncSystemMedia 内部已同时调用 audioHandler.sync 与 systemMediaSync；
+      // 不能再次显式调用，否则鸿蒙桥/通知栏会收到重复的 force 推送。
       _syncSystemMedia(force: true);
-      _systemMediaSync?.call(force: true);
     }
   }
 
@@ -4723,6 +4724,26 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     setMode(next);
   }
 
+  /// 系统播控卡/设置等入口的播放模式变更：经过统一入口门；遥控/齐播时
+  /// 作为会话命令，被控端先本机夺回，本机模式保持原有 setMode 语义。
+  Future<void> requestSetMode(PlayMode m) async {
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed) {
+      final handled = await gate.interceptPlaybackCall(
+        LocalIngressRequest('setMode', {'mode': m.name}),
+        () async => setMode(m),
+      );
+      if (handled) return;
+    }
+    setMode(m);
+  }
+
+  Future<void> requestCycleMode() async {
+    final m = _mode;
+    final next = PlayMode.values[(m.index + 1) % PlayMode.values.length];
+    await requestSetMode(next);
+  }
+
   /// 设置页切换「加权随机」开关后调用：作废旧算法预取的下一首，
   /// 关闭加权时丢弃未落账的拒绝采样计数。深层列表保持不变——它本身就是
   /// 普通随机的轮次状态（池 = 基座 - 深层列表）。
@@ -4820,13 +4841,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 起播下标同步映射到过滤后的列表（被点曲不可用时落到其后第一首可播曲）。
     // 远端/续播/齐播计划已由 PlanResolver 校验，trustQueue 时保留计划原样
     // （长度与下标必须与共享时间线一致）。
-    if (playlistUuid != null) {
-      // 歌单锚定：队列长度必须严格等于歌单条目数，不因 missing/不可播过滤缩短。
-      // 起播下标仍尽量落到可播曲，但保留完整歌单作为基座。
+    if (trustQueue) {
+      // 远端/续播/齐播计划已由 PlanResolver 校验：保留计划原始下标与长度，
+      // 不能被歌单锚定过滤改变下标（否则会与共享时间线错位）。
+      songs = List<Song>.of(songs);
+      index = index.clamp(0, songs.length - 1);
+    } else if (playlistUuid != null) {
       songs = List<Song>.of(songs);
       index = _playableStartIndex(songs, index);
-    } else if (trustQueue) {
-      index = index.clamp(0, songs.length - 1);
     } else {
       final filtered = _playableQueue(songs, index);
       if (filtered.songs.isEmpty) return;
@@ -8267,6 +8289,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 停掉，与丢弃队列一致），划掉任务路径传 `clearResume: false` 保留断点/队列。
   /// 处理器的 `super.stop()` 随后把状态置 idle，前台服务/通知随之结束。
   Future<void> stopFromNotifier({bool clearResume = true}) async {
+    final gate = _ingressGate;
+    if (gate != null && !_isIngressBypassed) {
+      final handled = await gate.interceptPlaybackCall(
+        LocalIngressRequest('stop', {'clearResume': clearResume}),
+        () => _stopFromNotifierLocal(clearResume: clearResume),
+      );
+      if (handled) return;
+    }
+    await _stopFromNotifierLocal(clearResume: clearResume);
+  }
+
+  Future<void> _stopFromNotifierLocal({bool clearResume = true}) async {
     ++_playToken;
     _cancelBufferHandover(reason: 'stopNotifier');
     _stopNetworkFingerprintWatch();
@@ -9238,6 +9272,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         final sync = _mirrorApplyViaSync;
         _mirrorApplyQueued = false;
         _mirrorApplyViaSync = false;
+        final ingress = _ingressGate;
+        if (ingress != null &&
+            !_isIngressBypassed &&
+            ingress.breakpointMirrorSuspended) {
+          _mirrorApplyQueued = false;
+          _mirrorApplyViaSync = false;
+          perfLog('mirror.apply skip', '控制会话活跃，暂停套用断点镜像');
+          return;
+        }
         // 播放中绝不打断领播端（缓冲中的瞬态 false 由基准比较再兜一层）。
         if (_hasPlayScene && playing) {
           perfLog('mirror.apply skip', '正在播放不打断');
@@ -9340,6 +9383,54 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// 本机旧断点缺失归属歌单 uuid 时，从已同步歌单中按队列匹配恢复绑定：
+  /// 优先「队列全部歌曲都在该歌单中」（允许歌单含 missing/不可播多出的项），
+  /// 取多出项最少者；兜底允许 >=80% 覆盖且包含当前曲。返回歌单 client_uuid。
+  String? _inferPlaylistUuidForRestoredQueue(
+      LocalIndex idx, List<Song> queue, Song current) {
+    if (queue.isEmpty) return null;
+    String keyOf(String sourceKey, String ref) => '$sourceKey\u0000$ref';
+    String songKey(Song s) => keyOf(s.sourceKey, s.sourceRef);
+    final queueKeys = <String>{
+      for (final s in queue)
+        if (s.sourceRef.isNotEmpty) songKey(s),
+    };
+    if (queueKeys.isEmpty) return null;
+    final currentKey = songKey(current);
+    String? bestUuid;
+    var bestCoverage = -1;
+    var bestExtra = 1 << 30;
+    var bestAll = false;
+    for (final pl in idx.listPlaylists()) {
+      final uuid = pl.clientUuid;
+      if (uuid == null || uuid.isEmpty) continue;
+      final items = idx.playlistItems(pl.id);
+      if (items.isEmpty) continue;
+      final keys = <String>{
+        for (final it in items)
+          if (it.songRef.isNotEmpty) keyOf(it.sourceKey, it.songRef),
+      };
+      if (!keys.contains(currentKey)) continue;
+      final coverage = queueKeys.where(keys.contains).length;
+      if (coverage <= 0) continue;
+      final extra = keys.length - coverage;
+      final all = coverage == queueKeys.length;
+      final accept = all || coverage * 10 >= queueKeys.length * 8;
+      if (!accept) continue;
+      final better = (all && !bestAll) ||
+          (all == bestAll &&
+              (coverage > bestCoverage ||
+                  (coverage == bestCoverage && extra < bestExtra)));
+      if (better) {
+        bestUuid = uuid;
+        bestCoverage = coverage;
+        bestExtra = extra;
+        bestAll = all;
+      }
+    }
+    return bestUuid;
+  }
+
   Future<void> _restoreLocal(LocalIndex idx, PlayStateRow? st) async {
     final swAll = Stopwatch()..start();
     // 基准取「本机断点自身时间」：后续 `_play` 的 `_saveState` 会刷新
@@ -9370,10 +9461,35 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _idx = filtered.index.clamp(0, _queue.length - 1);
       final storedCurrent = _queue[_idx];
       // 归属歌单仍在则保留（断点继续上报），否则清除。
-      _syncPlaylistUuid = (st.playlistUuid != null &&
-              idx.playlistIdOfUuid(st.playlistUuid!) != null)
-          ? st.playlistUuid
-          : null;
+      var restoredPlaylistUuid = st.playlistUuid;
+      if (restoredPlaylistUuid != null &&
+          idx.playlistIdOfUuid(restoredPlaylistUuid) == null) {
+        restoredPlaylistUuid = null;
+      }
+      // anchor_key 明确是 playlist:<uuid> 但 playlist_uuid 丢失时优先采用锚定键。
+      final rawAnchor = st.anchorKey ?? '';
+      if (restoredPlaylistUuid == null &&
+          rawAnchor.startsWith('playlist:')) {
+        final fromAnchor = rawAnchor.substring('playlist:'.length);
+        if (fromAnchor.isNotEmpty && idx.playlistIdOfUuid(fromAnchor) != null) {
+          restoredPlaylistUuid = fromAnchor;
+        }
+      }
+      // 仅在完全无锚定键（历史版本播控 resetAnchor 把 playlist_uuid 与
+      // anchor_key 一起写成 NULL 的毒化库）时，按恢复队列匹配已同步歌单恢复
+      // 归属；liked/album/artist 等非歌单锚定不得误绑到歌单。
+      if (restoredPlaylistUuid == null && rawAnchor.isEmpty) {
+        // 兼容历史版本播控装载 resetAnchor 时把 play_state.playlist_uuid 写成
+        // NULL 的本机库：按恢复队列与当前曲匹配已同步歌单，重新绑定断点归属，
+        // 否则后续会一直 bp.skip 无归属歌单，点同步也永远推不上新断点。
+        restoredPlaylistUuid =
+            _inferPlaylistUuidForRestoredQueue(idx, _queue, storedCurrent);
+        if (restoredPlaylistUuid != null) {
+          perfLog('restoreLocal playlistRebind',
+              'uuid=$restoredPlaylistUuid was=${st.playlistUuid ?? '-'}');
+        }
+      }
+      _syncPlaylistUuid = restoredPlaylistUuid;
       // v2 本地状态：会话/已应用版本/pending head。旧库没有这些行，保持
       // 内存默认值，不误判为已应用。
       if (_syncPlaylistUuid != null) {
@@ -9402,10 +9518,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _dropStalePendingSync(idx, _syncPlaylistUuid);
       }
       // 锚定键：新版断点携带 anchorKey；旧行按 playlistUuid 推导。
-      final anchorKey = st.anchorKey ??
-          (st.playlistUuid != null
-              ? PlayerProvider.anchorForPlaylist(st.playlistUuid!)
-              : null);
+      final anchorKey = _syncPlaylistUuid != null
+          ? PlayerProvider.anchorForPlaylist(_syncPlaylistUuid!)
+          : st.anchorKey;
       _bindDeepList(anchorKey, listSize: _queue.length);
       // 深层历史允许重复（复播旧歌会在前面留下旧副本）：恢复必须先保证
       // 当前曲位于深层尾，否则重建融合队列后 indexWhere 会命中旧副本。

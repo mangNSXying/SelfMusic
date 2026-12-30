@@ -94,6 +94,39 @@ void main() {
     expect(back.items[0].song().coverPath, isNull);
   });
 
+  test('队列计划携带 playlistUuid，供远端/续播/齐播沿用断点歌单绑定', () {
+    final plan = buildLocalQueuePlan(
+      songs: [_song()],
+      currentIndex: 0,
+      playMode: 'sequence',
+      isPortable: (_) => true,
+      playlistUuid: 'pl-uuid-1',
+    );
+    final json = plan.toJson();
+    expect(json['playlistUuid'], 'pl-uuid-1');
+    final back = QueuePlan.fromJson(json);
+    expect(back.playlistUuid, 'pl-uuid-1');
+    expect(back.items.length, 1);
+
+    // 兼容服务端/历史字段名，以及缺省为空
+    expect(
+      QueuePlan.fromJson({
+        'portable': true,
+        'playlist_uuid': 'pl-uuid-2',
+        'items': [],
+      }).playlistUuid,
+      'pl-uuid-2',
+    );
+    expect(
+      QueuePlan.fromJson({'portable': true, 'items': []}).playlistUuid,
+      isNull,
+    );
+    expect(
+      back.copyWith(clearPlaylistUuid: true).playlistUuid,
+      isNull,
+    );
+  });
+
   test('控制会话快照解析：控制器/输出/续播/齐播字段', () {
     final session = ControlSession.fromJson({
       'sessionId': 's1',

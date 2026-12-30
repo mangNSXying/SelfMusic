@@ -792,4 +792,23 @@ class PlaybackControlServiceTest {
         assertEquals("preparing", snap.get("state"));
         assertEquals(true, deviceView("b", "a").get("online"));
     }
+
+    @Test
+    void queuePlanPreservesPlaylistUuidThroughHandoff() {
+        connect("a", true, "remoteControl,handoff");
+        connect("b", true, "remoteControl,handoff");
+        Map<String, Object> plan = plan(1);
+        plan.put("playlistUuid", "pl-uuid-1");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "handoff_local");
+        body.put("targetDeviceId", "b");
+        body.put("queuePlan", plan);
+        body.put("currentIndex", 0);
+        body.put("positionMs", 1000);
+        body.put("playing", true);
+        service.createSession("a", body);
+        Map<String, Object> prepare = last("b", "handoff.prepare").payload();
+        Map<String, Object> sentPlan = map(prepare.get("queuePlan"));
+        assertEquals("pl-uuid-1", sentPlan.get("playlistUuid"));
+    }
 }

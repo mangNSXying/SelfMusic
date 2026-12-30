@@ -21,6 +21,7 @@ List<SelectionAction> collectionPlayAddActions(
   VoidCallback clear, {
   required Future<void> Function() play,
   bool addToPlaylist = true,
+  String? playlistUuid,
 }) {
   final control = watchPlaybackControl(context);
   final canPlayToDevice = control != null &&
@@ -58,7 +59,8 @@ List<SelectionAction> collectionPlayAddActions(
               : () {
                   final songs = List<Song>.of(selected);
                   clear();
-                  showPlayToDeviceSheet(context, songs: songs);
+                  showPlayToDeviceSheet(context,
+                      songs: songs, playlistUuid: playlistUuid);
                 },
         ),
     ];

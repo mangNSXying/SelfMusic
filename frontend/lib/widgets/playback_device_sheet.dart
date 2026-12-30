@@ -61,6 +61,7 @@ Future<void> showPlayToDeviceSheet(
   required List<Song> songs,
   int index = 0,
   int positionMs = 0,
+  String? playlistUuid,
 }) async {
   if (songs.isEmpty) return;
   final control = readPlaybackControl(context);
@@ -76,7 +77,10 @@ Future<void> showPlayToDeviceSheet(
   if (chosen != null && context.mounted) {
     try {
       await control.playSongsToDevice(chosen,
-          songs: songs, index: index, positionMs: positionMs);
+          songs: songs,
+          index: index,
+          positionMs: positionMs,
+          playlistUuid: playlistUuid);
       if (context.mounted) {
         AppToast.show('正在「${chosen.name}」播放', isError: false);
       }

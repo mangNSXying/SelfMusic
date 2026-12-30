@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:selfmusic/control/playback_ingress_gate.dart';
 import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/data/local/song_weight_store.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
@@ -43,6 +44,22 @@ class _FakePathProvider extends PathProviderPlatform {
   Future<String> getApplicationSupportPath() async => dir;
   @override
   Future<String> getApplicationCachePath() async => dir;
+}
+
+class _MirrorGate implements PlaybackIngressGate {
+  @override
+  bool breakpointMirrorSuspended = false;
+  @override
+  bool groupTimelineOwnsQueue = false;
+
+  @override
+  Future<bool> interceptPlaybackCall(
+          LocalIngressRequest request, Future<void> Function() runLocal) async =>
+      false;
+  @override
+  void onGroupTimelineTrackCompleted() {}
+  @override
+  void onGroupTimelineTrackFailed(Object error) {}
 }
 
 class _FakeSource extends MusicSource {
@@ -359,6 +376,84 @@ void main() {
     expect(pending.single.type, 'breakpoint.set');
     expect(pending.single.payload['source_ref'], '/x/a.flac');
     expect((pending.single.payload['position_ms'] as num).toInt(), 20000);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+  });
+
+  test('旧断点丢失 playlist_uuid：恢复时按队列重新绑定歌单并恢复断点入队', () async {
+    final (index, player, uuid) = await setup(['/x/a.flac', '/x/b.flac']);
+    // 另一个只含 /x/a.flac 的歌单不应被选中（当前曲 /x/b.flac 不在其中）
+    final otherId = await index.createPlaylist('other');
+    await index.addPlaylistItem(otherId,
+        sourceKey: 'webdav:test',
+        songRef: '/x/a.flac',
+        title: 'a',
+        source: 'webdav');
+
+    // 模拟历史版本播控 resetAnchor 把 playlist_uuid / anchor_key 写成 NULL 的本机库
+    await index.savePlayState(
+      jsonEncode([_song('/x/a.flac').toJson(), _song('/x/b.flac').toJson()]),
+      1,
+      10000,
+    );
+
+    await player.restorePreferRemote();
+    await settle();
+    expect(player.current?.sourceRef, '/x/b.flac');
+    expect(player.syncPlaylistUuid, uuid,
+        reason: '恢复时必须按队列匹配重新绑定已同步歌单，避免 bp.skip 无归属歌单');
+
+    // 首个镜像判定开闸后，强制断点应能正常入队并携带恢复的 playlist_uuid
+    await player.applyNewerMirrorIfAny();
+    await settle();
+    await player.pauseFromNotifier();
+    await settle();
+    final pending = await index.pendingOutbox();
+    final bp = pending.where((e) => e.type == 'breakpoint.set').toList();
+    expect(bp, isNotEmpty, reason: '重新绑定歌单后暂停断点必须重新入队');
+    expect(bp.last.payload['playlist_uuid'], uuid);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+  });
+
+  test('控制会话活跃时暂停套用远端断点镜像，退出或恢复本机后再套用', () async {
+    final (index, player, uuid) = await setup(['/x/a.flac', '/x/b.flac']);
+    await index.savePlayState(
+      jsonEncode([_song('/x/a.flac').toJson(), _song('/x/b.flac').toJson()]),
+      0,
+      10000,
+      playlistUuid: uuid,
+      anchorKey: 'playlist:$uuid',
+    );
+    await player.restorePreferRemote();
+    await settle();
+    await player.applyNewerMirrorIfAny();
+    await settle();
+    expect(player.current?.sourceRef, '/x/a.flac');
+
+    final gate = _MirrorGate()..breakpointMirrorSuspended = true;
+    player.attachIngressGate(gate);
+    final now = DateTime.now();
+    await index.upsertBreakpointMirror(
+      playlistUuid: uuid,
+      sourceRef: '/x/b.flac',
+      source: 'webdav',
+      positionMs: 30000,
+      deepListJson: _deepListJson(['/x/a.flac', '/x/b.flac']),
+      updatedAt: now.subtract(const Duration(seconds: 30)).toIso8601String(),
+      lastEventAt: now.add(const Duration(seconds: 1)).toIso8601String(),
+    );
+
+    await player.applyNewerMirrorIfAny(viaSync: true);
+    await settle();
+    expect(player.current?.sourceRef, '/x/a.flac',
+        reason: '遥控/齐播/续播活跃时不能套用远端断点镜像切走受控队列');
+    expect(player.syncPlaylistUuid, uuid);
+
+    // 退出控制会话后，显式同步恢复原有套用语义
+    gate.breakpointMirrorSuspended = false;
+    await player.applyNewerMirrorIfAny(viaSync: true);
+    await settle();
+    expect(player.current?.sourceRef, '/x/b.flac',
+        reason: '控制会话结束后远端断点镜像应正常套用');
     await Future<void>.delayed(const Duration(milliseconds: 100));
   });
 }

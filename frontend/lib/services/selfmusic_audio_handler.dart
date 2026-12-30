@@ -41,9 +41,9 @@ class SelfMusicAudioHandler extends BaseAudioHandler {
         processingState: AudioProcessingState.idle,
         playing: false,
       ));
-    } else {
-      sync(force: true);
     }
+    // 恢复时的同步由 PlayerProvider.resyncSystemMediaAfterControlModeChange
+    // 统一触发一次（_syncSystemMedia -> sync），这里不要再重复推。
   }
 
   void attach(PlayerProvider player) {
@@ -187,8 +187,8 @@ class SelfMusicAudioHandler extends BaseAudioHandler {
   Future<void> customAction(String name, [Map<String, dynamic>? extras]) async {
     switch (name) {
       case 'play_mode':
-        // 播放模式：与播放页模式按钮一致的循环切换。
-        _player?.cycleMode();
+        // 播放模式：与播放页模式按钮一致的循环切换（经过播控入口门）。
+        await _player?.requestCycleMode();
         break;
       case 'exit_app':
         // 退出软件：落盘断点/队列并补推同步事件后结束进程（与「退出软件」

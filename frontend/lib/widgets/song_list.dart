@@ -395,7 +395,9 @@ class _SongListState extends State<SongList> {
                     icon: const AppIcon(icon: AppIconData.moreVert, size: 20),
                     onSelected: (v) {
                       if (v == 'play_to_device') {
-                        showPlayToDeviceSheet(context, songs: List<Song>.of(_songs));
+                        showPlayToDeviceSheet(context,
+                            songs: List<Song>.of(_songs),
+                            playlistUuid: _playlistUuid);
                       }
                     },
                     itemBuilder: (_) => const [
@@ -505,6 +507,7 @@ class _SongListState extends State<SongList> {
                 selected,
                 clear,
                 play: () => _playGroup(context, selected),
+                playlistUuid: _playlistUuid,
               ),
               SelectionAction(
                 appIcon: AppIconData.playlistRemove,

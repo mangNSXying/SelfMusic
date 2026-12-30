@@ -72,9 +72,9 @@ class OhosMediaSessionBridge {
       _metaTimer?.cancel();
       _metaTimer = null;
       _destroy('control_suppress');
-    } else {
-      sync(force: true);
     }
+    // 恢复时的同步由 PlayerProvider.resyncSystemMediaAfterControlModeChange
+    // 统一触发一次（_syncSystemMedia -> sync），这里不要再重复推。
   }
 
   /// 会话是否已启动（首次播放 start，停止 destroy 后复位）。
@@ -389,7 +389,8 @@ class OhosMediaSessionBridge {
         await p.seek(Duration(milliseconds: (call.arguments as num?)?.toInt() ?? 0));
         break;
       case 'setLoopMode':
-        p.setMode(_playModeOf((call.arguments as num?)?.toInt() ?? 0));
+        await p.requestSetMode(
+            _playModeOf((call.arguments as num?)?.toInt() ?? 0));
         break;
       case 'toggleFavorite':
         final s = p.current;

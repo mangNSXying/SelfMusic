@@ -180,12 +180,17 @@ class QueuePlan {
   final List<QueuePlanItem> items;
   final int excludedCount;
 
+  /// 队列所属的已同步歌单 uuid（若有）：远端/续播/齐播装载同一份队列时
+  /// 必须沿用该绑定，否则目标的断点会因“未绑定已同步歌单”而无法入队上报。
+  final String? playlistUuid;
+
   const QueuePlan({
     required this.portable,
     this.readable = true,
     this.playMode = 'sequence',
     this.items = const [],
     this.excludedCount = 0,
+    this.playlistUuid,
   });
 
   static const empty = QueuePlan(portable: false, readable: true, items: []);
@@ -200,6 +205,8 @@ class QueuePlan {
     String? playMode,
     List<QueuePlanItem>? items,
     int? excludedCount,
+    String? playlistUuid,
+    bool clearPlaylistUuid = false,
   }) =>
       QueuePlan(
         portable: portable ?? this.portable,
@@ -207,6 +214,9 @@ class QueuePlan {
         playMode: playMode ?? this.playMode,
         items: items ?? this.items,
         excludedCount: excludedCount ?? this.excludedCount,
+        playlistUuid: clearPlaylistUuid
+            ? null
+            : (playlistUuid ?? this.playlistUuid),
       );
 
   factory QueuePlan.fromJson(Map<String, dynamic>? j) {
@@ -221,12 +231,14 @@ class QueuePlan {
         }
       }
     }
+    final rawUuid = (j['playlistUuid'] ?? j['playlist_uuid'])?.toString();
     return QueuePlan(
       portable: j['portable'] == true,
       readable: j['readable'] != false,
       playMode: normalizePlayModeName(j['playMode']?.toString()),
       items: items,
       excludedCount: _asInt(j['excludedCount']),
+      playlistUuid: rawUuid == null || rawUuid.isEmpty ? null : rawUuid,
     );
   }
 
@@ -236,6 +248,8 @@ class QueuePlan {
         'playMode': playMode,
         'items': [for (final i in items) i.toJson()],
         if (excludedCount > 0) 'excludedCount': excludedCount,
+        if (playlistUuid != null && playlistUuid!.isNotEmpty)
+          'playlistUuid': playlistUuid,
       };
 }
 
@@ -588,6 +602,7 @@ QueuePlan buildLocalQueuePlan({
   required int currentIndex,
   required String playMode,
   required bool Function(Song song) isPortable,
+  String? playlistUuid,
 }) {
   var portable = true;
   final items = <QueuePlanItem>[];
@@ -601,5 +616,6 @@ QueuePlan buildLocalQueuePlan({
     readable: true,
     playMode: normalizePlayModeName(playMode),
     items: items,
+    playlistUuid: playlistUuid,
   );
 }

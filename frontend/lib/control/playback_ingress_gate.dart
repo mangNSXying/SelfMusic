@@ -28,4 +28,8 @@ abstract class PlaybackIngressGate {
 
   /// 齐播成员装载失败时同样不自行跳过，交给协调器时间线推进。
   void onGroupTimelineTrackFailed(Object error);
+
+  /// 遥控/齐播/续播活跃时暂停套用远端断点镜像：目标端仍可正常写本地断点并
+  /// 同步，但绝不能被别的设备断点把当前受控队列切走。
+  bool get breakpointMirrorSuspended;
 }

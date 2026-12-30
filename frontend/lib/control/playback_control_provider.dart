@@ -705,6 +705,9 @@ class PlaybackControlProvider extends ChangeNotifier
     return PlaybackControlMode.local;
   }
 
+  @override
+  bool get breakpointMirrorSuspended => mode != PlaybackControlMode.local;
+
   bool get isLocal => mode == PlaybackControlMode.local;
   bool get isRemoteController => mode == PlaybackControlMode.remoteController;
   bool get isRemoteTarget => mode == PlaybackControlMode.remoteTarget;
@@ -1063,6 +1066,7 @@ class PlaybackControlProvider extends ChangeNotifier
       currentIndex: player.currentIndex,
       playMode: player.mode.name,
       isPortable: _resolver.isPortable,
+      playlistUuid: player.syncPlaylistUuid,
     );
     return {
       'stateVersion': ++_localStateVersion,
@@ -2090,7 +2094,8 @@ class PlaybackControlProvider extends ChangeNotifier
                 index: index,
                 resetAnchor: true,
                 play: false,
-                trustQueue: true);
+                trustQueue: true,
+                playlistUuid: plan.playlistUuid);
             player.setMode(playModeFromName(plan.playMode));
             if (player.playing) await player.toggle();
             _groupLoadedItemId = targetId;
@@ -2493,6 +2498,7 @@ class PlaybackControlProvider extends ChangeNotifier
     int index = 0,
     int positionMs = 0,
     bool play = true,
+    String? playlistUuid,
   }) async {
     if (songs.isEmpty) {
       _logError('playSongsToDevice rejected: empty queue target=${target.name}');
@@ -2505,6 +2511,7 @@ class PlaybackControlProvider extends ChangeNotifier
       currentIndex: index,
       playMode: player.mode.name,
       isPortable: _resolver.isPortable,
+      playlistUuid: playlistUuid,
     );
     await startQueueOnDevice(target,
         plan: plan, startIndex: index, positionMs: positionMs, play: play);
@@ -2575,6 +2582,7 @@ class PlaybackControlProvider extends ChangeNotifier
       currentIndex: player.currentIndex,
       playMode: player.mode.name,
       isPortable: _resolver.isPortable,
+      playlistUuid: player.syncPlaylistUuid,
     );
     if (!plan.portable) {
       throw const ControlFailure('not_portable', '队列仅本机可播，无法续播');
@@ -2689,6 +2697,7 @@ class PlaybackControlProvider extends ChangeNotifier
       currentIndex: player.currentIndex,
       playMode: player.mode.name,
       isPortable: _resolver.isPortable,
+      playlistUuid: player.syncPlaylistUuid,
     );
   }
 
@@ -2982,6 +2991,16 @@ class PlaybackControlProvider extends ChangeNotifier
         final id = await _wrapSeek(request.args['positionMs'] as int? ?? 0);
         if (id == null) return true;
         await _sendTargetCommand(PlaybackAction.seek(id));
+        return true;
+      case 'setMode':
+        final modeName =
+            normalizePlayModeName(request.args['mode']?.toString());
+        await _sendTargetCommand(PlaybackAction.setPlayMode(modeName));
+        return true;
+      case 'stop':
+        // 任务划掉/退出清理（clearResume=false）只静默停本机，不应结束远端会话。
+        if (request.args['clearResume'] == false) return false;
+        await _sendTargetCommand(PlaybackAction.stop());
         return true;
       case 'playQueue':
       case 'playAt':

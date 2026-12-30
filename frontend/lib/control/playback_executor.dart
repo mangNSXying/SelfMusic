@@ -202,13 +202,23 @@ class PlaybackExecutor {
     final play = payload['play'] != false;
     final positionMs = (payload['positionMs'] as num?)?.toInt() ?? 0;
     final mode = playModeFromName(payload['playMode'] as String?);
+    String? playlistUuid;
+    final rawPlan = payload['queuePlan'];
+    if (rawPlan is Map) {
+      playlistUuid =
+          QueuePlan.fromJson(Map<String, dynamic>.from(rawPlan)).playlistUuid;
+    }
     await player.runWithoutIngress(() async {
       // 远端开播/续播接管本机队列：显式重锚，避免沿用控制端旧的歌单锚点
       // 只替换“外点”单曲而保留旧队列。计划已经由 PlanResolver 校验，
       // trustQueue 防止本机索引过滤条目导致下标与共享时间线错位；play=false
       // 直接装载为暂停态，避免暂停接续时先出声再暂停。
       await player.playQueue(list,
-          index: index, resetAnchor: true, play: play, trustQueue: true);
+          index: index,
+          resetAnchor: true,
+          play: play,
+          trustQueue: true,
+          playlistUuid: playlistUuid);
       player.setMode(mode);
       if (positionMs > 0) {
         await player.seek(Duration(milliseconds: positionMs));

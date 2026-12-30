@@ -1,0 +1,331 @@
+import 'dart:async';
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:selfmusic/control/control_models.dart';
+import 'package:selfmusic/control/playback_executor.dart';
+import 'package:selfmusic/data/local/local_index.dart';
+import 'package:selfmusic/data/local/song_weight_store.dart';
+import 'package:selfmusic/data/sources/music_source.dart';
+import 'package:selfmusic/models/song.dart';
+import 'package:selfmusic/providers/player_provider.dart';
+import 'package:sqlite3/open.dart';
+
+/// 统一执行器回归：遥控/续播/齐播的最终动作必须只调用 PlayerProvider
+/// 同一套公开功能，尤其 START_QUEUE 必须保留计划 playlistUuid 与原始下标/长度。
+
+DynamicLibrary _openOnLinux() {
+  try {
+    return DynamicLibrary.open('libsqlite3.so');
+  } on ArgumentError {
+    return DynamicLibrary.open('libsqlite3.so.0');
+  }
+}
+
+class _FakePathProvider extends PathProviderPlatform {
+  final String dir;
+  _FakePathProvider(this.dir);
+  @override
+  Future<String> getApplicationSupportPath() async => dir;
+  @override
+  Future<String> getApplicationCachePath() async => dir;
+}
+
+class _FakeSource extends MusicSource {
+  @override
+  String get key => 'webdav:exec';
+  @override
+  String get name => 'exec';
+  @override
+  SourceKind get kind => SourceKind.webdav;
+  @override
+  bool get supportsDirect => true;
+  @override
+  DirectStream? directStream(Song song) =>
+      const DirectStream('https://example.com/a.mp3');
+}
+
+class _FakePlatformPlayer extends AudioPlayerPlatform {
+  _FakePlatformPlayer(super.id);
+
+  final _events = StreamController<PlaybackEventMessage>.broadcast();
+
+  @override
+  Stream<PlaybackEventMessage> get playbackEventMessageStream => _events.stream;
+
+  void _emit(Duration position, {ProcessingStateMessage state = ProcessingStateMessage.ready}) {
+    _events.add(PlaybackEventMessage(
+      processingState: state,
+      updateTime: DateTime.now(),
+      updatePosition: position,
+      bufferedPosition: position,
+      duration: const Duration(minutes: 3),
+      icyMetadata: null,
+      currentIndex: 0,
+      androidAudioSessionId: null,
+    ));
+  }
+
+  @override
+  Future<LoadResponse> load(LoadRequest request) async {
+    _emit(request.initialPosition ?? Duration.zero);
+    return LoadResponse(duration: const Duration(minutes: 3));
+  }
+
+  @override
+  Future<PlayResponse> play(PlayRequest request) async => PlayResponse();
+
+  @override
+  Future<PauseResponse> pause(PauseRequest request) async => PauseResponse();
+
+  @override
+  Future<SeekResponse> seek(SeekRequest request) async {
+    _emit(request.position ?? Duration.zero);
+    return SeekResponse();
+  }
+
+  @override
+  Future<SetVolumeResponse> setVolume(SetVolumeRequest request) async =>
+      SetVolumeResponse();
+  @override
+  Future<SetSpeedResponse> setSpeed(SetSpeedRequest request) async =>
+      SetSpeedResponse();
+  @override
+  Future<SetPitchResponse> setPitch(SetPitchRequest request) async =>
+      SetPitchResponse();
+  @override
+  Future<SetSkipSilenceResponse> setSkipSilence(
+          SetSkipSilenceRequest request) async =>
+      SetSkipSilenceResponse();
+  @override
+  Future<SetLoopModeResponse> setLoopMode(SetLoopModeRequest request) async =>
+      SetLoopModeResponse();
+  @override
+  Future<SetShuffleModeResponse> setShuffleMode(
+          SetShuffleModeRequest request) async =>
+      SetShuffleModeResponse();
+  @override
+  Future<SetShuffleOrderResponse> setShuffleOrder(
+          SetShuffleOrderRequest request) async =>
+      SetShuffleOrderResponse();
+
+  Future<void> close() => _events.close();
+}
+
+class _FakeJustAudio extends JustAudioPlatform {
+  final players = <String, _FakePlatformPlayer>{};
+
+  @override
+  Future<AudioPlayerPlatform> init(InitRequest request) async =>
+      players[request.id] = _FakePlatformPlayer(request.id);
+
+  @override
+  Future<DisposePlayerResponse> disposePlayer(
+      DisposePlayerRequest request) async {
+    await players.remove(request.id)?.close();
+    return DisposePlayerResponse();
+  }
+
+  @override
+  Future<DisposeAllPlayersResponse> disposeAllPlayers(
+      DisposeAllPlayersRequest request) async {
+    for (final p in players.values) {
+      await p.close();
+    }
+    players.clear();
+    return DisposeAllPlayersResponse();
+  }
+}
+
+Song _song(String ref) => Song(
+      id: ref.hashCode,
+      sourceKey: 'webdav:exec',
+      title: ref,
+      source: 'webdav',
+      sourceRef: ref,
+      fileSize: 100,
+      duration: 180,
+    );
+
+QueuePlan _plan(String playlistUuid) => QueuePlan(
+      portable: true,
+      playMode: 'loopList',
+      playlistUuid: playlistUuid,
+      items: [
+        QueuePlanItem.fromSong(_song('/x/a.flac')),
+        QueuePlanItem.fromSong(_song('/x/b.flac')),
+      ],
+    );
+
+Future<void> _settle() =>
+    Future<void>.delayed(const Duration(milliseconds: 80));
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late JustAudioPlatform saved;
+
+  setUp(() {
+    saved = JustAudioPlatform.instance;
+    JustAudioPlatform.instance = _FakeJustAudio();
+  });
+
+  tearDown(() {
+    JustAudioPlatform.instance = saved;
+  });
+
+  Future<(LocalIndex, PlayerProvider, String, PlaybackExecutor)> setup() async {
+    open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
+    final dir = await Directory.systemTemp.createTemp('selfmusic_exec_');
+    PathProviderPlatform.instance = _FakePathProvider(dir.path);
+    final index = LocalIndex();
+    await index.open();
+    final pid = await index.createPlaylist('p');
+    final uuid = index.playlistUuidOf(pid)!;
+    await index.addPlaylistItem(pid,
+        sourceKey: 'webdav:exec',
+        songRef: '/x/a.flac',
+        title: 'a',
+        source: 'webdav');
+    await index.addPlaylistItem(pid,
+        sourceKey: 'webdav:exec',
+        songRef: '/x/b.flac',
+        title: 'b',
+        source: 'webdav');
+    await index.upsertSongs([
+      DirectSongRow(
+          sourceKey: 'webdav:exec',
+          ref: '/x/a.flac',
+          title: 'a',
+          duration: 180,
+          size: 100,
+          mtime: 0),
+      DirectSongRow(
+          sourceKey: 'webdav:exec',
+          ref: '/x/b.flac',
+          title: 'b',
+          duration: 180,
+          size: 100,
+          mtime: 0),
+    ]);
+    final player = PlayerProvider()
+      ..attachSourceResolver((key) =>
+          key == 'webdav:exec' ? _FakeSource() : null)
+      ..attachPersistence(
+        index: index,
+        weight: SongWeightStore(index),
+        submitCurrentMeta: (_, __) {},
+      )
+      ..attachSyncHooks(onSyncPoke: () {})
+      ..attachServerAvailable(() => true);
+    addTearDown(index.close);
+    addTearDown(player.dispose);
+    return (index, player, uuid, PlaybackExecutor(player));
+  }
+
+  const origin = ExecutionOrigin(kind: ExecutionKind.remoteCommand);
+
+  test('START_QUEUE 精确装载共享队列并保留 playlistUuid/下标/暂停位置/模式', () async {
+    final (_, player, uuid, executor) = await setup();
+    final plan = _plan(uuid);
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 1,
+        'positionMs': 12345,
+        'play': false,
+        'playMode': 'loopList',
+      }),
+      origin,
+    );
+    await _settle();
+    expect(player.queue.length, 2);
+    expect(player.current?.sourceRef, '/x/b.flac');
+    expect(player.playing, isFalse);
+    expect(player.mode, PlayMode.loopList);
+    expect(player.position.inMilliseconds, 12345);
+    expect(player.syncPlaylistUuid, uuid,
+        reason: '远端/续播装载不能清空 playlist_uuid，否则断点会停更');
+  });
+
+  test('PLAY/PAUSE/SEEK/PLAY_ITEM/SET_PLAY_MODE/NEXT/PREVIOUS/STOP 全部生效', () async {
+    final (_, player, uuid, executor) = await setup();
+    final plan = _plan(uuid);
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 0,
+        'positionMs': 0,
+        'play': true,
+        'playMode': 'sequence',
+      }),
+      origin,
+    );
+    await _settle();
+    expect(player.current?.sourceRef, '/x/a.flac');
+    expect(player.playing, isTrue);
+
+    await executor.execute(const PlaybackAction('PAUSE'), origin);
+    await _settle();
+    expect(player.playing, isFalse);
+
+    await executor.execute(const PlaybackAction('PLAY'), origin);
+    await _settle();
+    expect(player.playing, isTrue);
+
+    await executor.execute(
+        const PlaybackAction('SEEK', {'positionMs': 5000}), origin);
+    await _settle();
+    expect(player.position.inMilliseconds, inInclusiveRange(5000, 6000));
+
+    await executor.execute(
+        const PlaybackAction('SET_PLAY_MODE', {'playMode': 'weighted'}),
+        origin);
+    await _settle();
+    expect(player.mode, PlayMode.weighted);
+
+    await executor.execute(const PlaybackAction('NEXT'), origin);
+    await _settle();
+    expect(player.current?.sourceRef, '/x/b.flac');
+
+    await executor.execute(const PlaybackAction('PREVIOUS'), origin);
+    await _settle();
+    expect(player.current?.sourceRef, '/x/a.flac');
+
+    await executor.execute(const PlaybackAction('PLAY_ITEM', {'index': 1}), origin);
+    await _settle();
+    expect(player.current?.sourceRef, '/x/b.flac');
+
+    await executor.execute(const PlaybackAction('STOP'), origin);
+    await _settle();
+    expect(player.playing, isFalse);
+    expect(player.position.inMilliseconds, 0);
+  });
+
+  test('执行器拒绝未知动作与空队列 START_QUEUE', () async {
+    final (_, __, uuid, executor) = await setup();
+    await expectLater(
+      executor.execute(const PlaybackAction('UNKNOWN'), origin),
+      throwsA(isA<ControlFailure>()
+          .having((e) => e.code, 'code', 'unsupported_action')),
+    );
+    await expectLater(
+      executor.execute(
+        PlaybackAction.startQueue({
+          'queuePlan': _plan(uuid).toJson(),
+          '_songs': const <Song>[],
+          'startIndex': 0,
+          'play': true,
+        }),
+        origin,
+      ),
+      throwsA(isA<ControlFailure>()
+          .having((e) => e.code, 'code', 'empty_queue')),
+    );
+  });
+}

@@ -10,13 +10,17 @@ import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:selfmusic/control/control_models.dart';
+import 'package:selfmusic/control/playback_ingress_gate.dart';
 import 'package:selfmusic/control/playback_control_provider.dart';
+import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/services/api_client.dart';
 import 'package:selfmusic/services/log_buffer.dart';
+import 'package:selfmusic/services/secret_store.dart';
 import 'package:selfmusic/services/server_settings.dart';
 import 'package:sqlite3/open.dart';
 
@@ -201,10 +205,37 @@ Future<_Harness> _createHarness(WidgetTester tester) async {
     final dir = await Directory.systemTemp.createTemp('selfmusic_bg_ctrl_');
     PathProviderPlatform.instance = _FakePathProvider(dir.path);
     h.direct = DirectSourceManager();
+    h.direct.secrets = SecretStore(storage: _MemStorage());
     await h.direct.init();
+    await h.direct.addWebdav(
+      name: 'bg',
+      baseUrl: 'https://example.com/dav',
+      username: 'u',
+      password: 'p',
+    );
+    final sourceKey = h.direct.index.listSources().single.key;
+    await h.direct.index.upsertSongs([
+      DirectSongRow(
+        sourceKey: sourceKey,
+        ref: '/music/a.flac',
+        title: '光年之外',
+        duration: 236,
+        size: 10,
+        mtime: 0,
+      ),
+      DirectSongRow(
+        sourceKey: sourceKey,
+        ref: '/music/b.flac',
+        title: '晴天',
+        duration: 236,
+        size: 10,
+        mtime: 0,
+      ),
+    ]);
     h.player = PlayerProvider();
     h.player.loadOverride = (s, src) async {};
-    await h.player.playQueue([_localSong()], source: _FakeSource());
+    await h.player.playQueue([_localSong()],
+      source: _FakeSource(), playlistUuid: 'pl-bg');
   });
   h.adapter = _BgAdapter();
   final dio = Dio(BaseOptions(baseUrl: 'https://example.test'));
@@ -236,10 +267,60 @@ Future<void> _startAndReady(WidgetTester tester, _Harness h) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 30));
   expect(h.api.openCount, 1);
+  // 本机队列绑定歌单后，生成的队列计划必须携带 playlistUuid，
+  // 否则远端/续播装载后会因丢失歌单绑定而停止上报断点。
+  expect(h.control.buildPlanForCurrentLocal().playlistUuid, 'pl-bg');
   h.api.emit('ready', {'serverTime': 1000});
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 30));
   expect(h.control.connected, isTrue);
+}
+
+QueuePlan _planWithPlaylist(String uuid, {bool withSecond = false}) =>
+    QueuePlan(
+      portable: true,
+      readable: true,
+      playMode: 'sequence',
+      playlistUuid: uuid,
+      items: [
+        QueuePlanItem.fromSong(_localSong()),
+        if (withSecond)
+          QueuePlanItem.fromSong(Song(
+            id: 8,
+            sourceKey: 'webdav:bg',
+            title: '晴天',
+            source: 'webdav',
+            sourceRef: '/music/b.flac',
+            fileSize: 10,
+            duration: 236,
+          )),
+      ],
+    );
+
+QueuePlan _unplayablePlan() => QueuePlan(
+      portable: true,
+      items: [
+        QueuePlanItem(
+          id: 'webdav:missing|/music/missing.flac',
+          durationMs: 1000,
+          songMap: {
+            'sourceKey': 'webdav:missing',
+            'sourceRef': '/music/missing.flac',
+            'source': 'webdav',
+            'title': '不可播',
+          },
+        ),
+      ],
+    );
+
+Future<void> _flushEvents(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 40));
+  // 事件处理里 await 的 Dio 假适配器与 unawaited 上报需要真实事件循环推进
+  await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 40));
 }
 
 void _testControlWidgets(
@@ -266,6 +347,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 30));
     expect(h.api.openCount, 1);
+    // 本机队列绑定歌单后，生成的队列计划必须携带 playlistUuid，
+    // 否则远端/续播装载后会因丢失歌单绑定而停止上报断点。
+    expect(h.control.buildPlanForCurrentLocal().playlistUuid, 'pl-bg');
     LogBuffer.instance.clear();
     h.api.emit('ready', {'serverTime': 1000});
     await tester.pump();
@@ -394,6 +478,423 @@ void main() {
     final logs = LogBuffer.instance.recentLogs();
     expect(logs, contains('control stream down: idle_timeout'));
     expect(logs, contains('lastEventAgoMs='));
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('本机模式入口放行；遥控/齐播走会话命令；被控目标本机操作立即夺回', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+    expect(h.control.breakpointMirrorSuspended, isFalse);
+
+    // 本机模式：入口门放行（返回 false，由 PlayerProvider 继续执行本地动作），
+    // 不向任何控制会话发命令
+    h.adapter.requests.clear();
+    var localRan = false;
+    final localHandled = await h.control.interceptPlaybackCall(
+      const LocalIngressRequest('toggle'),
+      () async {
+        localRan = true;
+      },
+    );
+    expect(localHandled, isFalse);
+    expect(localRan, isFalse, reason: '入口门放行时不代跑本地动作，由 PlayerProvider 执行');
+    expect(
+      h.adapter.requests.any((r) => r.contains('/control/sessions/s1/commands')),
+      isFalse,
+    );
+
+    // 遥控控制端：本机播放操作转为对目标设备的会话命令，本机不再本地切换
+    h.api.emit('session.snapshot', {
+      'sessionId': 's1',
+      'kind': 'remote',
+      'state': 'active',
+      'revision': 2,
+      'stateVersion': 5,
+      'queuePlan': {'portable': false, 'readable': true, 'items': []},
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': true,
+        'rate': 1.0,
+        'version': 0,
+        'authority': 'output',
+        'itemIndex': 0,
+        'itemId': '',
+        'itemCount': 0,
+      },
+      'playback': {'playing': true, 'positionMs': 0},
+      'outputs': [
+        {'deviceId': 'b', 'role': 'active', 'online': true},
+      ],
+      'controller': {'deviceId': 'self', 'name': '我的电脑', 'leaseEpoch': 3},
+      'transfer': null,
+      'group': {},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.remoteController);
+    expect(h.control.breakpointMirrorSuspended, isTrue);
+    h.adapter.requests.clear();
+    localRan = false;
+    final ctrlHandled = await tester.runAsync(() =>
+        h.control.interceptPlaybackCall(
+          const LocalIngressRequest('toggle'),
+          () async {
+            localRan = true;
+          },
+        ));
+    await _flushEvents(tester);
+    expect(ctrlHandled, isTrue);
+    expect(localRan, isFalse, reason: '控制端播放键不得再操作本机 PlayerProvider');
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/s1/commands') &&
+          r.contains('PAUSE')),
+      isTrue,
+      reason: '遥控端播放键必须向会话发 PAUSE 命令',
+    );
+
+    // 控制端播放模式/系统停止也必须走会话命令，不改本机状态
+    h.adapter.requests.clear();
+    await tester.runAsync(() => h.player.requestSetMode(PlayMode.loopList));
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/s1/commands') &&
+          r.contains('SET_PLAY_MODE') &&
+          r.contains('loopList')),
+      isTrue,
+    );
+    expect(h.player.mode, isNot(PlayMode.loopList),
+        reason: '控制端改模式不能直接改本机 PlayerProvider 的播放模式');
+    h.adapter.requests.clear();
+    await tester.runAsync(() => h.player.stopFromNotifier());
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/s1/commands') &&
+          r.contains('STOP')),
+      isTrue,
+    );
+
+    // 被控目标：本机操作立即退出被控并上报 local-takeover
+    h.api.emit('session.attach', {
+      'sessionId': 's1',
+      'kind': 'remote',
+      'state': 'active',
+      'leaseEpoch': 4,
+      'controller': {'deviceId': 'b', 'name': '客厅音箱', 'leaseEpoch': 4},
+      'outputs': [
+        {'deviceId': 'self', 'role': 'active', 'online': true},
+      ],
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.remoteTarget);
+    expect(h.control.breakpointMirrorSuspended, isTrue);
+    h.adapter.requests.clear();
+    localRan = false;
+    final targetHandled = await tester.runAsync(() =>
+        h.control.interceptPlaybackCall(
+          const LocalIngressRequest('toggle'),
+          () async {
+            localRan = true;
+          },
+        ));
+    await _flushEvents(tester);
+    expect(targetHandled, isTrue);
+    expect(localRan, isTrue, reason: '被控端本机操作夺回后必须执行本地动作');
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/s1/local-takeover') &&
+          r.contains('local_user')),
+      isTrue,
+    );
+    expect(h.control.mode, PlaybackControlMode.local);
+    expect(h.control.breakpointMirrorSuspended, isFalse);
+
+    // 被控目标：系统媒体「停止」也属于本机操作，必须立即夺回
+    h.api.emit('session.attach', {
+      'sessionId': 's1',
+      'kind': 'remote',
+      'state': 'active',
+      'leaseEpoch': 5,
+      'controller': {'deviceId': 'b', 'name': '客厅音箱', 'leaseEpoch': 5},
+      'outputs': [
+        {'deviceId': 'self', 'role': 'active', 'online': true},
+      ],
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.remoteTarget);
+    h.adapter.requests.clear();
+    await tester.runAsync(() => h.player.stopFromNotifier());
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.local);
+    expect(h.player.playing, isFalse);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/s1/local-takeover') &&
+          r.contains('local_user')),
+      isTrue,
+    );
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('续播事件：prepare 校验 ready、commit 装载共享队列保留 playlistUuid', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+
+    final plan = _planWithPlaylist('pl-handoff');
+    h.adapter.requests.clear();
+    h.api.emit('handoff.prepare', {
+      'transferId': 't1',
+      'sessionId': 's1',
+      'queuePlan': plan.toJson(),
+      'currentIndex': 0,
+      'positionMs': 1000,
+      'playing': true,
+      'playMode': 'sequence',
+      'expiresAt': 0,
+    });
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/transfers/t1/result') &&
+          r.contains('ready') &&
+          r.contains('ok')),
+      isTrue,
+    );
+
+    // 不可播计划：ready 必须上报 failed
+    h.adapter.requests.clear();
+    h.api.emit('handoff.prepare', {
+      'transferId': 't2',
+      'sessionId': 's1',
+      'queuePlan': _unplayablePlan().toJson(),
+      'currentIndex': 0,
+      'positionMs': 0,
+      'playing': true,
+      'playMode': 'sequence',
+      'expiresAt': 0,
+    });
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/transfers/t2/result') &&
+          r.contains('ready') &&
+          r.contains('failed')),
+      isTrue,
+    );
+
+    // commit：目标端装载共享队列（playQueue 必须收到 playlistUuid，不能清空断点归属）
+    h.adapter.requests.clear();
+    h.api.emit('handoff.commit', {
+      'transferId': 't1',
+      'sessionId': 's1',
+      'commitToken': 'tok-1',
+      'queuePlan': plan.toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': false,
+        'rate': 1.0,
+        'version': 1,
+        'authority': 'coordinator',
+        'itemIndex': 0,
+        'itemId': plan.items.first.id,
+        'itemCount': 1,
+      },
+      'currentIndex': 0,
+      'positionMs': 0,
+      'startPlaying': false,
+      'playMode': 'sequence',
+    });
+    await _flushEvents(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(h.player.current?.sourceRef, '/music/a.flac');
+    expect(h.player.syncPlaylistUuid, 'pl-handoff');
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/transfers/t1/result') &&
+          r.contains('started') &&
+          r.contains('ok')),
+      isTrue,
+    );
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('续播暂停进入待机保护，本机手动继续且不自动恢复', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+    expect(h.player.playing, isTrue);
+
+    h.adapter.requests.clear();
+    h.api.emit('handoff.pause', {
+      'transferId': 't9',
+      'sessionId': 's1',
+      'queuePlan': _planWithPlaylist('pl-handoff').toJson(),
+      'currentIndex': 0,
+      'positionMs': 0,
+      'playing': true,
+      'playMode': 'sequence',
+    });
+    await _flushEvents(tester);
+    expect(h.player.playing, isFalse);
+    expect(h.control.isStandby, isTrue);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/transfers/t9/result') &&
+          r.contains('source_paused') &&
+          r.contains('ok')),
+      isTrue,
+    );
+
+    // 待机保护不会因时间流逝自动恢复本机出声（D2）
+    await tester.pump(const Duration(seconds: 2));
+    expect(h.player.playing, isFalse);
+    expect(h.control.isStandby, isTrue);
+
+    // 本机用户明确“继续在本机播放”才恢复，并撤销待机会话
+    h.adapter.requests.clear();
+    await tester.runAsync(() => h.control.resumeStandbyLocally());
+    await _flushEvents(tester);
+    expect(h.player.playing, isTrue);
+    expect(h.control.isStandby, isFalse);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/s1/local-takeover') &&
+          r.contains('standby_resume')),
+      isTrue,
+    );
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('播放到设备：队列计划保留所属歌单 playlistUuid', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+    const target = ControlDevice(
+      clientId: 'b',
+      name: '客厅音箱',
+      online: true,
+      allowRemote: true,
+      capabilities: {'remoteControl'},
+    );
+    h.adapter.requests.clear();
+    await tester.runAsync(() => h.control.playSongsToDevice(
+          target,
+          songs: [_localSong()],
+          index: 0,
+          playlistUuid: 'pl-from-list',
+        ));
+    await _flushEvents(tester);
+    final posts = h.adapter.requests
+        .where((r) => r.startsWith('POST /api/v1/control/sessions '))
+        .toList();
+    expect(posts, isNotEmpty);
+    expect(
+      posts.any((r) =>
+          r.contains('playlistUuid') &&
+          r.contains('pl-from-list') &&
+          r.contains('start_queue')),
+      isTrue,
+      reason: '播放到设备必须沿用歌单绑定，目标端断点才能继续同步',
+    );
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('齐播事件：prepare-result 可播性校验；timeline 装载保留 playlistUuid', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+
+    final plan = _planWithPlaylist('pl-group', withSecond: true);
+    h.adapter.requests.clear();
+    h.api.emit('group.prepare', {
+      'sessionId': 'g1',
+      'queuePlan': plan.toJson(),
+      'currentIndex': 0,
+      'positionMs': 0,
+    });
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/g1/group/prepare-result') &&
+          r.contains('ready: true')),
+      isTrue,
+    );
+
+    h.adapter.requests.clear();
+    h.api.emit('group.prepare', {
+      'sessionId': 'g2',
+      'queuePlan': _unplayablePlan().toJson(),
+      'currentIndex': 0,
+      'positionMs': 0,
+    });
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/g2/group/prepare-result') &&
+          r.contains('ready: false') &&
+          r.contains('没有本机可播放的曲目')),
+      isTrue,
+    );
+
+    // 齐播成员收到快照与共享时间线：装载计划队列并保留 playlistUuid
+    h.api.emit('session.snapshot', {
+      'sessionId': 'g3',
+      'kind': 'group',
+      'state': 'active',
+      'revision': 1,
+      'stateVersion': 1,
+      'queuePlan': plan.toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': false,
+        'rate': 1.0,
+        'version': 1,
+        'authority': 'coordinator',
+        'itemIndex': 0,
+        'itemId': plan.items.first.id,
+        'itemCount': 2,
+      },
+      'playback': {'playing': false, 'positionMs': 0},
+      'outputs': [
+        {'deviceId': 'self', 'role': 'active', 'online': true},
+        {'deviceId': 'other', 'role': 'active', 'online': true},
+      ],
+      'controller': {'deviceId': 'other', 'name': '客厅电脑', 'leaseEpoch': 1},
+      'transfer': null,
+      'group': {'active': true, 'playMode': 'sequence'},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.group);
+    h.api.emit('group.timeline', {
+      'sessionId': 'g3',
+      'queuePlan': plan.toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': false,
+        'rate': 1.0,
+        'version': 2,
+        'authority': 'coordinator',
+        'itemIndex': 0,
+        'itemId': plan.items.first.id,
+        'itemCount': 2,
+      },
+    });
+    await _flushEvents(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(h.player.queue.length, 2);
+    expect(h.player.current?.sourceRef, '/music/a.flac');
+    expect(h.player.syncPlaylistUuid, 'pl-group');
 
     await _disposeHarness(tester, h);
   });
