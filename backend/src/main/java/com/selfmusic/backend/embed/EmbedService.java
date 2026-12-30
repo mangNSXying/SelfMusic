@@ -31,6 +31,8 @@ public class EmbedService {
             String format,
             Long expectedSize,
             String lyrics,
+            String romaji,
+            String tokens,
             byte[] cover,
             String coverExt,
             java.util.Map<String, String> metadata,
@@ -71,7 +73,8 @@ public class EmbedService {
     }
 
     public Request request(URI origin, String format, Long expectedSize,
-                           String lyrics, String coverBase64, String coverMime,
+                           String lyrics, String romaji, String tokens,
+                           String coverBase64, String coverMime,
                            java.util.Map<String, String> metadata,
                            String authHeader, String sshHeader, String smbHeader) {
         String fmt = format == null ? "" : format.trim().toLowerCase();
@@ -95,18 +98,26 @@ public class EmbedService {
             }
         }
         java.util.Map<String, String> meta = metadata == null
-                ? java.util.Map.of() : new java.util.LinkedHashMap<>(metadata);
-        meta.values().removeIf(v -> v == null || v.isBlank());
-        if ((lyrics == null || lyrics.isBlank()) && cover == null
-                && meta.isEmpty()) {
+                ? null : new java.util.LinkedHashMap<>(metadata);
+        if ((lyrics == null || lyrics.isBlank())
+                && (romaji == null) && (tokens == null)
+                && cover == null && (meta == null || meta.isEmpty())) {
             throw new BizException(40001, "歌词、封面与文本元数据不能同时为空");
+        }
+        final int maxLyricBytes = 2 * 1024 * 1024;
+        for (String s : new String[]{lyrics, romaji, tokens}) {
+            if (s != null && s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > maxLyricBytes) {
+                throw new BizException(41301, "歌词文本超过上限");
+            }
         }
         if (expectedSize != null && expectedSize > config.maxBytes()) {
             throw new BizException(41301, "文件超过上限");
         }
         return new Request(origin, fmt, expectedSize,
                 lyrics == null || lyrics.isBlank() ? null : lyrics,
-                cover, ext, java.util.Map.copyOf(meta), authHeader, sshHeader, smbHeader);
+                romaji, tokens,
+                cover, ext, meta == null ? null : java.util.Collections.unmodifiableMap(meta),
+                authHeader, sshHeader, smbHeader);
     }
 
     public void submit(EmbedJob job, Request req) {
@@ -157,14 +168,16 @@ public class EmbedService {
                     Files.write(cover, req.cover());
                 }
                 TagEngine.Result tags = tagEngine.embed(
-                        in, req.format(), req.lyrics(), cover, req.metadata());
+                        in, req.format(), req.lyrics(), req.romaji(), req.tokens(),
+                        cover, req.metadata());
                 if (job.cancelRequested()) {
                     job.cancelled();
                     return;
                 }
                 job.phase(EmbedJob.Phase.VERIFY, 0.55);
                 JaudiotaggerVerifier.Verification v = verifier.verify(
-                        in, tags.lyricsEmbedded(), tags.coverEmbedded());
+                        in, cover, req.lyrics(), req.romaji(), req.tokens(),
+                        req.metadata(), req.coverExt(), false);
 
                 if (job.cancelRequested()) {
                     job.cancelled();

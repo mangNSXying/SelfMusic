@@ -23,9 +23,12 @@ import java.util.Map;
 public class JaudiotaggerTagEngine implements TagEngine {
 
     @Override
-    public Result embed(Path file, String format, String lyrics, Path cover,
-                        Map<String, String> metadata) throws Exception {
+    public Result embed(Path file, String format, String lyrics, String romaji,
+                        String tokens, Path cover, Map<String, String> metadata)
+            throws Exception {
         boolean wantLyrics = lyrics != null && !lyrics.isBlank();
+        boolean replaceRomaji = romaji != null;
+        boolean replaceTokens = tokens != null;
         AudioFile audio = AudioFileIO.read(file.toFile());
         Tag tag = audio.getTagOrCreateAndSetDefault();
         if (tag instanceof WavTag wav) {
@@ -34,14 +37,16 @@ public class JaudiotaggerTagEngine implements TagEngine {
                 id3 = new ID3v23Tag();
                 wav.setID3Tag(id3);
             }
-            if (wantLyrics) id3.setField(FieldKey.LYRICS, lyrics);
+            if (wantLyrics) id3.setField(FieldKey.LYRICS, lyrics.trim());
+            ExtraLyricFields.write(id3, romaji, tokens);
             applyMetadata(id3, metadata);
             if (cover != null) {
                 id3.setField(ArtworkFactory.createArtworkFromFile(cover.toFile()));
             }
             audio.setTag(wav);
         } else {
-            if (wantLyrics) tag.setField(FieldKey.LYRICS, lyrics);
+            if (wantLyrics) tag.setField(FieldKey.LYRICS, lyrics.trim());
+            ExtraLyricFields.write(tag, romaji, tokens);
             applyMetadata(tag, metadata);
             if (cover != null) {
                 tag.setField(ArtworkFactory.createArtworkFromFile(cover.toFile()));
@@ -49,20 +54,26 @@ public class JaudiotaggerTagEngine implements TagEngine {
             audio.setTag(tag);
         }
         audio.commit();
-        return new Result(wantLyrics, cover != null);
+        return new Result(wantLyrics, replaceRomaji, replaceTokens,
+                cover != null, metadata != null);
     }
 
     private static void applyMetadata(Tag tag, Map<String, String> metadata)
             throws Exception {
         if (metadata == null) return;
-        put(tag, FieldKey.TITLE, metadata.get("title"));
-        put(tag, FieldKey.ARTIST, metadata.get("artist"));
-        put(tag, FieldKey.ALBUM, metadata.get("album"));
-        put(tag, FieldKey.ALBUM_ARTIST, metadata.get("album_artist"));
-        put(tag, FieldKey.YEAR, metadata.get("year"));
+        replace(tag, FieldKey.TITLE, metadata.get("title"));
+        replace(tag, FieldKey.ARTIST, metadata.get("artist"));
+        replace(tag, FieldKey.ALBUM, metadata.get("album"));
+        replace(tag, FieldKey.ALBUM_ARTIST, metadata.get("album_artist"));
+        replace(tag, FieldKey.YEAR, metadata.get("year"));
     }
 
-    private static void put(Tag tag, FieldKey key, String value) throws Exception {
+    private static void replace(Tag tag, FieldKey key, String value) throws Exception {
+        try {
+            tag.deleteField(key);
+        } catch (Exception ignored) {
+            // 字段本来不存在
+        }
         if (value != null && !value.isBlank()) {
             tag.setField(key, value.trim());
         }

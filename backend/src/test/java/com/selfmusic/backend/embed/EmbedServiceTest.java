@@ -73,7 +73,7 @@ class EmbedServiceTest {
         EmbedJob job = registry.create("dev");
         EmbedService.Request req = service.request(
                 URI.create("http://127.0.0.1:" + port + "/music/a.mp3"),
-                "mp3", (long) original.length, LYRICS,
+                "mp3", (long) original.length, LYRICS, null, null,
                 Base64.getEncoder().encodeToString(Files.readAllBytes(cover)),
                 "image/jpeg",
                 java.util.Map.of("title", "服务端标题", "artist", "服务端歌手"),
@@ -143,7 +143,7 @@ class EmbedServiceTest {
 
         EmbedJob first = registry.create("dev");
         service.submit(first, service.request(uri, "mp3", (long) original.length,
-                LYRICS, coverB64, "image/jpeg",
+                LYRICS, null, null, coverB64, "image/jpeg",
                 Map.of("title", "服务端标题"), "Basic x", null, null));
         awaitTerminal(first);
         assertEquals(EmbedJob.State.SUCCEEDED, first.state(),
@@ -157,7 +157,7 @@ class EmbedServiceTest {
         // 客户端拿返回的 file_size 作第二次 expected_size，应能继续走服务端。
         EmbedJob second = registry.create("dev");
         service.submit(second, service.request(uri, "mp3", first.fileSize(),
-                LYRICS, coverB64, "image/jpeg",
+                LYRICS, null, null, coverB64, "image/jpeg",
                 Map.of("title", "服务端标题"), "Basic x", null, null));
         awaitTerminal(second);
         assertEquals(EmbedJob.State.SUCCEEDED, second.state(),
