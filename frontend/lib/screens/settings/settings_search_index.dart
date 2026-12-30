@@ -631,7 +631,7 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.network,
     group: '转码代理',
     label: '音质',
-    aliases: ['码率', '192', '256', '320', '384', '512', '无损', 'AAC', 'm4a', 'Opus', 'FLAC', '比特率'],
+    aliases: ['码率', '192', '256', '320', '384', '512', '无损', 'AAC', 'ADTS', 'm4a', 'Opus', 'FLAC', '比特率'],
   ),
   SettingsSearchEntry(
     section: SettingsItem.network,

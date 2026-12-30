@@ -104,7 +104,7 @@ void main() {
       index.close();
     });
 
-    test('转码档位默认 MP3 192；支持 M4A(AAC)/FLAC 与旧键迁移', () async {
+    test('转码档位默认 MP3 192；支持 AAC/FLAC 与旧键迁移', () async {
       open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
       final dir = await Directory.systemTemp.createTemp('selfmusic_stage6_tc_');
       addTearDown(() {
@@ -126,16 +126,20 @@ void main() {
       expect(s.transcodeMode, TranscodeMode.always);
       expect(s.transcodeQuality, TranscodeQuality.mp3_320);
       expect(s.transcodeBitrate, 320);
-      // 高音质档：AAC（m4a）384/512 与 FLAC 无损；旧 opus 档位迁移到 m4a。
-      s.transcodeQuality = TranscodeQuality.m4a_512;
-      expect(s.transcodeQuality, TranscodeQuality.m4a_512);
-      expect(s.transcodeQuality.codec, 'm4a');
+      // 高音质档：AAC（ADTS）384/512 与 FLAC 无损；旧 opus/m4a 档位迁移到 aac。
+      s.transcodeQuality = TranscodeQuality.aac_512;
+      expect(s.transcodeQuality, TranscodeQuality.aac_512);
+      expect(s.transcodeQuality.codec, 'aac');
       expect(s.transcodeQuality.bitrate, 512);
-      expect(AppSettings(index).transcodeQuality, TranscodeQuality.m4a_512);
-      index.settingsSet(AppSettings.kTranscodeQuality, 'opus_512');
-      expect(AppSettings(index).transcodeQuality, TranscodeQuality.m4a_512);
-      index.settingsSet(AppSettings.kTranscodeQuality, 'opus_384');
-      expect(AppSettings(index).transcodeQuality, TranscodeQuality.m4a_384);
+      expect(AppSettings(index).transcodeQuality, TranscodeQuality.aac_512);
+      for (final legacy in ['opus_512', 'm4a_512']) {
+        index.settingsSet(AppSettings.kTranscodeQuality, legacy);
+        expect(AppSettings(index).transcodeQuality, TranscodeQuality.aac_512);
+      }
+      for (final legacy in ['opus_384', 'm4a_384']) {
+        index.settingsSet(AppSettings.kTranscodeQuality, legacy);
+        expect(AppSettings(index).transcodeQuality, TranscodeQuality.aac_384);
+      }
       s.transcodeQuality = TranscodeQuality.flacLossless;
       expect(AppSettings(index).transcodeQuality, TranscodeQuality.flacLossless);
       expect(s.transcodeQuality.codec, 'flac');
@@ -276,11 +280,11 @@ void main() {
       expect(u, contains('format=mp3'));
       expect(u, contains('loudnorm=off'));
       expect(u, startsWith('https://h:18443'));
-      // 高音质档：M4A（AAC）与 FLAC（无损档 bitrate 为 0，服务端忽略）。
+      // 高音质档：AAC（ADTS）与 FLAC（无损档 bitrate 为 0，服务端忽略）。
       expect(
           api.transcodeStreamUrl('https://nas/music/a.flac', 512,
-              format: 'm4a'),
-          contains('format=m4a'));
+              format: 'aac'),
+          contains('format=aac'));
       expect(
           api.transcodeStreamUrl('https://nas/music/a.flac', 0,
               format: 'flac'),
@@ -407,7 +411,7 @@ void main() {
       // 区分度：格式/码率/响度任一不同即不同 key（与原 key 也不同）。
       expect(transcodeVariantKey(base, 256, 'off'), isNot(a));
       expect(transcodeVariantKey(base, 192, '16'), isNot(a));
-      expect(transcodeVariantKey(base, 512, 'off', format: 'm4a'), isNot(a));
+      expect(transcodeVariantKey(base, 512, 'off', format: 'aac'), isNot(a));
       expect(transcodeVariantKey(base, 0, 'off', format: 'flac'), isNot(a));
       expect(transcodeVariantKey(base, 192, 'OFF'), a);
       expect(a, isNot(base));

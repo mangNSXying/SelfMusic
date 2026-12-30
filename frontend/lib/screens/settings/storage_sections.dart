@@ -203,7 +203,7 @@ class _TranscodeSectionState extends State<TranscodeSection> {
           ),
         ),
         const SettingsSubgroupHeader('音质'),
-        const SettingsGroupNote('384k 起为 AAC（m4a）/ 无损 FLAC'),
+        const SettingsGroupNote('384k 起为 AAC / 无损 FLAC'),
         _anchor(
           '音质',
           SettingsControlBlock(

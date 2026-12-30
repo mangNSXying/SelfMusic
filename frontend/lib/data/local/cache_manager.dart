@@ -53,10 +53,13 @@ class CacheManager {
         yield transcodeVariantKey(base, q.bitrate, n, format: q.codec);
       }
     }
-    // 历史版本曾预载 Opus 384/512 变体；档位改为 m4a 后仍需能在删歌/清变体时删掉。
-    for (final bitrate in const [384, 512]) {
-      for (final n in louds) {
-        yield transcodeVariantKey(base, bitrate, n, format: 'opus');
+    // 历史版本曾预载 Opus 384/512（以及中间版 m4a/fMP4）变体；档位改为 aac 后
+    // 仍需能在删歌/清变体时删掉。
+    for (final legacyFormat in const ['opus', 'm4a']) {
+      for (final bitrate in const [384, 512]) {
+        for (final n in louds) {
+          yield transcodeVariantKey(base, bitrate, n, format: legacyFormat);
+        }
       }
     }
   }
