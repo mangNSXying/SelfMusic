@@ -7,7 +7,6 @@ import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 import '../utils/player_info_fields.dart';
 import 'app_toast.dart';
-import 'status_chip.dart';
 
 /// 播放页信息栏统一渲染组件：按配置顺序渲染字段令牌、分隔符、徽标与高亮。
 ///
@@ -68,20 +67,7 @@ class PlayerInfoBar extends StatelessWidget {
     final children = <Widget>[];
     for (var i = 0; i < tokens.length; i++) {
       if (i > 0) children.add(Text(' · ', style: baseStyle));
-      final token = tokens[i];
-      if (token.id == PlayerInfoFields.idLine) {
-        children.add(_lineBadge(context, token));
-      } else if (token.id == PlayerInfoFields.idWeight) {
-        children.add(_weightBadge(context, token));
-      } else {
-        final style = token.highlight
-            ? baseStyle?.copyWith(
-                color: cs.primary,
-                fontWeight: FontWeight.w600,
-              )
-            : baseStyle;
-        children.add(Text(token.text, style: style));
-      }
+      children.add(_tokenText(tokens[i], baseStyle));
     }
     return Wrap(
       alignment: WrapAlignment.center,
@@ -91,41 +77,18 @@ class PlayerInfoBar extends StatelessWidget {
     );
   }
 
-  Widget _lineBadge(BuildContext context, PlayerInfoToken token) {
-    final isPrimary = data.lineIndex == 0;
-    final foreground =
-        isPrimary ? cs.onSurface.withValues(alpha: 0.6) : cs.tertiary;
-    return Tooltip(
-      key: const ValueKey<String>('player-info-line'),
-      message: '当前播放线路（主源失败会自动切到备用）',
-      child: StatusChip(
-        text: token.text,
-        foreground: foreground,
-        background: (isPrimary ? cs.surfaceContainerHighest : cs.tertiary)
-            .withValues(alpha: isPrimary ? 0.7 : 0.16),
-        icon: isPrimary ? Icons.check_circle_outline : Icons.swap_horiz,
-        scale: scale,
-        borderRadius: kRadius8 * scale,
-        fontWeight: Theme.of(context).textTheme.labelSmall?.fontWeight,
-      ),
-    );
-  }
-
-  Widget _weightBadge(BuildContext context, PlayerInfoToken token) {
-    final foreground = cs.onSurface.withValues(alpha: 0.6);
+  Widget _tokenText(PlayerInfoToken token, TextStyle? baseStyle) {
+    final style = token.highlight
+        ? baseStyle?.copyWith(
+            color: cs.primary,
+            fontWeight: FontWeight.w600,
+          )
+        : baseStyle;
     return InkWell(
-      key: const ValueKey<String>('player-info-weight'),
-      borderRadius: BorderRadius.circular(kRadius8 * scale),
-      onTap: () => AppToast.show('当前曲目的播放权重', isError: false),
-      child: StatusChip(
-        text: token.text,
-        foreground: foreground,
-        background: cs.surfaceContainerHighest.withValues(alpha: 0.7),
-        icon: Icons.speed,
-        scale: scale,
-        borderRadius: kRadius8 * scale,
-        fontWeight: Theme.of(context).textTheme.labelSmall?.fontWeight,
-      ),
+      key: ValueKey<String>('player-info-token-${token.id}'),
+      borderRadius: BorderRadius.circular(kRadius4),
+      onTap: () => AppToast.show(token.toastMessage, isError: false),
+      child: Text(token.text, style: style),
     );
   }
 }

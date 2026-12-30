@@ -143,11 +143,15 @@ class PlayerInfoToken {
   const PlayerInfoToken({
     required this.id,
     required this.text,
+    required this.toastMessage,
     this.highlight = false,
   });
 
   final String id;
   final String text;
+
+  /// 点击该字段时展示的 toast 文案。
+  final String toastMessage;
   final bool highlight;
 }
 
@@ -365,6 +369,21 @@ abstract final class PlayerInfoFields {
   /// 信息栏统计文案取紧凑形式：去掉中文单位间的空格（如 `5.2次`、`1小时20分`）。
   static String _compactLabel(String text) => text.replaceAll(' ', '');
 
+  /// 构造带统一点击提示文案的字段令牌。
+  static PlayerInfoToken _valueToken(
+    String id,
+    String value,
+    String label, {
+    bool highlight = false,
+    String suffix = '',
+  }) =>
+      PlayerInfoToken(
+        id: id,
+        text: value,
+        toastMessage: '当前歌曲的$label为 $value$suffix',
+        highlight: highlight,
+      );
+
   /// 按字段 ID 计算展示令牌；字段无数据/条件不满足时返回 null（隐藏）。
   static PlayerInfoToken? tokenFor(String id, PlayerInfoBarContext ctx) {
     final song = ctx.song;
@@ -372,80 +391,84 @@ abstract final class PlayerInfoFields {
       case idSourceName:
         final name = _trimmed(ctx.sourceName) ?? sourceTypeLabel(song);
         if (name == null) return null;
-        return PlayerInfoToken(id: id, text: name);
+        return _valueToken(id, name, '播放源');
       case idSourceType:
         final type = sourceTypeLabel(song);
         if (type == null) return null;
-        return PlayerInfoToken(id: id, text: type);
+        return _valueToken(id, type, '源类型');
       case idFormat:
         final fmt = SongRowView.formatTextOf(song);
         if (fmt == null) return null;
-        return PlayerInfoToken(id: id, text: fmt);
+        return _valueToken(id, fmt, '格式');
       case idQuality:
         final text = ctx.transcode.qualityLabel;
         if (text == null) return null;
-        return PlayerInfoToken(
-          id: id,
-          text: text,
-          highlight: ctx.transcode.qualityHighlighted,
+        final highlighted = ctx.transcode.qualityHighlighted;
+        return _valueToken(
+          id,
+          text,
+          '音质',
+          highlight: highlighted,
+          suffix: highlighted ? '（已开启响度均衡）' : '',
         );
       case idLine:
         if (!ctx.hasFallbackLine) return null;
-        return PlayerInfoToken(
-          id: id,
-          text: ctx.lineIndex == 0 ? '主源' : '备用${ctx.lineIndex}',
-        );
+        final text = ctx.lineIndex == 0 ? '主源' : '备用${ctx.lineIndex}';
+        return _valueToken(id, text, '线路');
       case idWeight:
         final factor = ctx.weightFactor;
         if (factor == null) return null;
+        final text = factor.toStringAsFixed(1);
         return PlayerInfoToken(
           id: id,
-          text: '权重 ${factor.toStringAsFixed(1)}',
+          text: '权重 $text',
+          toastMessage: '当前歌曲的权重为 $text',
         );
       case idDuration:
         final text = formatDuration(song.duration);
         if (text.isEmpty) return null;
-        return PlayerInfoToken(id: id, text: text);
+        return _valueToken(id, text, '时长');
       case idBitrate:
         final text = SongRowView.bitrateTextOf(song);
         if (text == null) return null;
-        return PlayerInfoToken(id: id, text: text);
+        return _valueToken(id, text, '码率');
       case idSize:
         final text = SongRowView.sizeTextOf(song);
         if (text == null) return null;
-        return PlayerInfoToken(id: id, text: text);
+        return _valueToken(id, text, '大小');
       case idYear:
         final year = song.year;
         if (year == null || year <= 0) return null;
-        return PlayerInfoToken(id: id, text: '$year');
+        return _valueToken(id, '$year', '年份');
       case idGenre:
         final genre = _trimmed(song.genre);
         if (genre == null) return null;
-        return PlayerInfoToken(id: id, text: zhDisplay(genre));
+        return _valueToken(id, zhDisplay(genre), '流派');
       case idTrackNo:
         final no = song.trackNo;
         if (no == null || no <= 0) return null;
-        return PlayerInfoToken(id: id, text: no.toString().padLeft(2, '0'));
+        return _valueToken(id, no.toString().padLeft(2, '0'), '曲目号');
       case idAlbum:
         final album = _trimmed(song.albumName);
         if (album == null) return null;
-        return PlayerInfoToken(id: id, text: zhDisplay(album));
+        return _valueToken(id, zhDisplay(album), '专辑');
       case idPlayCount:
         final sec = ctx.playSec;
         if (sec == null) return null;
-        return PlayerInfoToken(
-          id: id,
-          text: _compactLabel(playCountLabel(sec, song.duration)),
+        return _valueToken(
+          id,
+          _compactLabel(playCountLabel(sec, song.duration)),
+          '播放次数',
         );
       case idPlayTime:
         final sec = ctx.playSec;
         if (sec == null) return null;
-        return PlayerInfoToken(id: id, text: _compactLabel(playSecLabel(sec)));
+        return _valueToken(id, _compactLabel(playSecLabel(sec)), '累计播放时长');
       case idQueuePosition:
         final len = ctx.queueLength;
         final idx = ctx.queueIndex;
         if (idx == null || len == null || len <= 0) return null;
-        return PlayerInfoToken(id: id, text: queuePositionShort(idx, len));
+        return _valueToken(id, queuePositionShort(idx, len), '队列位置');
       default:
         return null;
     }

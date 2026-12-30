@@ -18,6 +18,7 @@ import 'package:selfmusic/screens/settings/appearance_section.dart';
 import 'package:selfmusic/theme/app_theme.dart' show SettingsItem;
 import 'package:selfmusic/theme/theme_provider.dart';
 import 'package:selfmusic/utils/player_info_fields.dart';
+import 'package:selfmusic/widgets/app_toast.dart';
 import 'package:selfmusic/widgets/player_info_bar.dart';
 import 'package:sqlite3/open.dart';
 
@@ -99,6 +100,7 @@ Future<ColorScheme> _pumpBar(
   late ColorScheme cs;
   await tester.pumpWidget(
     MaterialApp(
+      navigatorKey: appNavigatorKey,
       theme:
           ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal)),
       home: Scaffold(
@@ -154,6 +156,18 @@ void main() {
       expect(source.style?.fontFamily, 'monospace');
       expect(source.style?.color, cs.onSurface.withValues(alpha: 0.6));
 
+      // 线路、权重与其他字段使用同一文本样式，不再使用独立徽标。
+      for (final text in ['备用1', '权重 1.2']) {
+        final field = tester.widget<Text>(find.text(text));
+        expect(field.style?.fontFamily, 'monospace', reason: text);
+        expect(
+          field.style?.color,
+          cs.onSurface.withValues(alpha: 0.6),
+          reason: text,
+        );
+        expect(field.style?.fontSize, source.style?.fontSize, reason: text);
+      }
+
       // 顺序与配置一致。
       final xs = [
         for (final text in ['我的 NAS', 'FLAC', '192k', '备用1', '权重 1.2'])
@@ -162,10 +176,6 @@ void main() {
       for (var i = 1; i < xs.length; i++) {
         expect(xs[i], greaterThan(xs[i - 1]));
       }
-
-      final lineTooltip = tester
-          .widget<Tooltip>(find.byKey(const ValueKey('player-info-line')));
-      expect(lineTooltip.message, '当前播放线路（主源失败会自动切到备用）');
     });
 
     testWidgets('条件隐藏项不产生悬空分隔符，也不占用可见位置', (tester) async {
@@ -228,7 +238,7 @@ void main() {
       expect(lossless.style?.fontWeight, FontWeight.w600);
     });
 
-    testWidgets('普通字段随 scale 缩放；权重徽标可点击', (tester) async {
+    testWidgets('普通字段随 scale 缩放；各字段点击弹出对应 toast', (tester) async {
       await _pumpBar(
         tester,
         items: const ['sourceName'],
@@ -248,12 +258,31 @@ void main() {
 
       await _pumpBar(
         tester,
-        items: const ['weight'],
-        data: _ctx(_song(), weightFactor: 1.0),
+        items: const ['format', 'quality', 'line', 'weight'],
+        data: _ctx(
+          _song(),
+          hasFallbackLine: true,
+          lineIndex: 1,
+          weightFactor: 1.2,
+          transcode: PlaybackTranscodeSnapshot.transcoding(
+              bitrate: 192, loudnorm: '18'),
+        ),
       );
-      await tester.tap(find.byKey(const ValueKey('player-info-weight')));
-      await tester.pump();
-      expect(tester.takeException(), isNull);
+      const toasts = {
+        'format': '当前歌曲的格式为 FLAC',
+        'quality': '当前歌曲的音质为 192k（已开启响度均衡）',
+        'line': '当前歌曲的线路为 备用1',
+        'weight': '当前歌曲的权重为 1.2',
+      };
+      for (final entry in toasts.entries) {
+        await tester
+            .tap(find.byKey(ValueKey('player-info-token-${entry.key}')));
+        await tester.pump();
+        expect(find.text(entry.value), findsOneWidget, reason: entry.key);
+      }
+      // 让最后一个 toast 自然过期，避免遗留计时器。
+      await tester.pump(const Duration(milliseconds: 3000));
+      expect(find.text('当前歌曲的权重为 1.2'), findsNothing);
     });
   });
 

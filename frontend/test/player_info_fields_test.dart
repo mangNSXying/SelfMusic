@@ -252,6 +252,42 @@ void main() {
         expect(token!.text, isNot(contains('—')));
         expect(token.text, isNot(contains('待读取')));
       }
+      const expectedToasts = {
+        'sourceName': '当前歌曲的播放源为 我的 NAS',
+        'sourceType': '当前歌曲的源类型为 WebDAV',
+        'format': '当前歌曲的格式为 FLAC',
+        'quality': '当前歌曲的音质为 192k（已开启响度均衡）',
+        'line': '当前歌曲的线路为 备用1',
+        'weight': '当前歌曲的权重为 1.2',
+        'duration': '当前歌曲的时长为 03:42',
+        'bitrate': '当前歌曲的码率为 369 kbps',
+        'size': '当前歌曲的大小为 10.0 MB',
+        'year': '当前歌曲的年份为 2021',
+        'genre': '当前歌曲的流派为 流行',
+        'trackNo': '当前歌曲的曲目号为 03',
+        'album': '当前歌曲的专辑为 某专辑',
+        'playCount': '当前歌曲的播放次数为 5.4次',
+        'playTime': '当前歌曲的累计播放时长为 20分',
+        'queuePosition': '当前歌曲的队列位置为 3/25',
+      };
+      for (final def in PlayerInfoFields.all) {
+        expect(
+          PlayerInfoFields.tokenFor(def.id, c)?.toastMessage,
+          expectedToasts[def.id],
+          reason: def.id,
+        );
+      }
+    });
+
+    test('音质未开启响度均衡时 toast 不追加提示', () {
+      final c = _ctx(
+        _song(),
+        transcode: PlaybackTranscodeSnapshot.transcoding(
+            bitrate: 384, loudnorm: 'off'),
+      );
+      final token = PlayerInfoFields.tokenFor('quality', c)!;
+      expect(token.text, '384k');
+      expect(token.toastMessage, '当前歌曲的音质为 384k');
     });
 
     test('播放源回退与源类型映射', () {

@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 
 /// 状态芯片：浅色底 + 胶囊圆角 + 小号加粗文案。
@@ -23,9 +22,6 @@ class StatusChip extends StatelessWidget {
     this.background,
     this.icon,
     this.maxWidth,
-    this.scale = 1.0,
-    this.borderRadius,
-    this.fontWeight,
   });
 
   final String text;
@@ -43,33 +39,21 @@ class StatusChip extends StatelessWidget {
   /// 宽度上限；仅非空时施加约束并单行省略。
   final double? maxWidth;
 
-  /// 播放页缩放倍率（默认 1.0，不改变普通页面尺寸）。
-  final double scale;
-
-  /// 圆角；为空时使用胶囊圆角 [kRadiusPill]。
-  final double? borderRadius;
-
-  /// 文字字重；为空时使用 w600。
-  final FontWeight? fontWeight;
-
   @override
   Widget build(BuildContext context) {
     final bg = background ?? foreground.withValues(alpha: 0.10);
-    final style = scaleTextStyle(
-      Theme.of(context).textTheme.labelSmall?.copyWith(
-            color: foreground,
-            fontWeight: fontWeight ?? FontWeight.w600,
-          ),
-      scale,
-    );
+    final style = Theme.of(context).textTheme.labelSmall?.copyWith(
+          color: foreground,
+          fontWeight: FontWeight.w600,
+        );
 
     final child = icon == null
         ? Text(text, style: style)
         : Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: kSpace12 * scale, color: foreground),
-              SizedBox(width: kSpace4 * scale),
+              Icon(icon, size: 12, color: foreground),
+              const SizedBox(width: kSpace4),
               Flexible(
                 child: Text(
                   text,
@@ -81,20 +65,13 @@ class StatusChip extends StatelessWidget {
             ],
           );
 
-    final padding = scale == 1.0
-        ? kChipInset
-        : EdgeInsets.symmetric(
-            horizontal: kSpace8 * scale,
-            vertical: kSpace4 * scale,
-          );
-
     return Container(
       constraints:
           maxWidth == null ? null : BoxConstraints(maxWidth: maxWidth!),
-      padding: padding,
+      padding: kChipInset,
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(borderRadius ?? kRadiusPill),
+        borderRadius: BorderRadius.circular(kRadiusPill),
       ),
       child: child,
     );
