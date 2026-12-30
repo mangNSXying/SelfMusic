@@ -493,31 +493,6 @@ class _PlaybackDevicePanel extends StatelessWidget {
             ),
           ),
         ),
-        if (remote)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace8, 0),
-            child: Row(
-              children: [
-                TextButton(
-                  onPressed: control.reconnecting
-                      ? null
-                      : () {
-                          Navigator.of(context).pop();
-                          unawaited(control.exitRemote());
-                        },
-                  child: const Text('退出遥控'),
-                ),
-                const SizedBox(width: kSpace4),
-                TextButton(
-                  onPressed: control.reconnecting || control.isBusySwitching
-                      ? null
-                      : () => _runPanelAction(
-                          context, () => control.stopRemotePlayback()),
-                  child: const Text('停止播放'),
-                ),
-              ],
-            ),
-          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace12, kSpace12),
           child: Row(
@@ -661,10 +636,13 @@ class _PlaybackDevicePanel extends StatelessWidget {
             ),
             const SizedBox(width: kSpace8),
             if (isCurrent)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: kSpace12),
-                child: Icon(Icons.check_rounded,
-                    size: kRowActionIconSize, color: cs.primary),
+              RowActionTextButton(
+                label: '退出',
+                color: control.reconnecting ? null : cs.error,
+                onPressed: control.reconnecting
+                    ? null
+                    : () => _runPanelAction(
+                        context, () => control.exitRemote()),
               )
             else
               RowActionTextButton(

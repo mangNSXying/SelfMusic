@@ -358,19 +358,35 @@ void main() {
     // 胶囊内无倒三角/箭头图标。
     expect(find.descendant(of: capsule, matching: find.byType(Icon)), findsNothing);
 
-    // 点击胶囊打开精简控制面板：三组小标题 + 底部退出/停止。
+    // 点击胶囊打开精简控制面板：三组小标题；当前遥控目标行的「退出」在播控列表内，
+    // 勾选与底部「退出遥控」「停止播放」按钮都已移除。
     await tester.tap(capsule);
     await tester.pumpAndSettle();
     expect(find.text('播放设备'), findsOneWidget);
     expect(find.text('续播'), findsOneWidget);
     expect(find.text('播控'), findsOneWidget);
     expect(find.text('齐播'), findsOneWidget);
-    expect(find.text('退出遥控'), findsOneWidget);
-    expect(find.text('停止播放'), findsOneWidget);
+    expect(find.text('退出'), findsOneWidget);
+    expect(find.text('退出遥控'), findsNothing);
+    expect(find.text('停止播放'), findsNothing);
+    expect(find.byIcon(Icons.check_rounded), findsNothing);
     expect(find.text('在这里继续'), findsOneWidget);
-    // 关闭面板。
-    await tester.tap(find.byTooltip('关闭'));
+
+    // 当前目标行的红色「退出」直接结束遥控关系并回到本机播放。
+    final exitButton = find.widgetWithText(RowActionTextButton, '退出');
+    expect(exitButton, findsOneWidget);
+    expect(
+      tester.widget<RowActionTextButton>(exitButton).color,
+      Theme.of(tester.element(exitButton)).colorScheme.error,
+    );
+    await tester.tap(exitButton);
     await tester.pumpAndSettle();
+    expect(find.text('本机播放'), findsOneWidget);
+    expect(
+      adapter.requests.any((r) =>
+          r.startsWith('DELETE /api/v1/control/sessions/s1/lease')),
+      isTrue,
+    );
 
     // 目标端：同一会话变为其他设备遥控本机。
     api.emit('session.attach', {
