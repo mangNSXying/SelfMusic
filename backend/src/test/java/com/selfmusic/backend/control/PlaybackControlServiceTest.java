@@ -772,4 +772,24 @@ class PlaybackControlServiceTest {
         assertEquals("active", session.get("state"));
         assertEquals("offline", last("b", "group.left").payload().get("reason"));
     }
+
+    @Test
+    void idleTimedOutDeviceRecoversOnlineOnApiActivity() throws Exception {
+        connect("a", true, "groupPlayback");
+        connect("b", true, "groupPlayback");
+        agePresence("a", PlaybackControlService.PRESENCE_IDLE_TIMEOUT_MS + 1000L);
+        service.tick();
+        assertEquals(false, deviceView("b", "a").get("online"));
+
+        // 进程实际仍存活且 SSE 仍在：短时间后立即发起 REST 操作（尚未等到下一次
+        // PUT /device 心跳），该请求本身就是活跃证据，应恢复在线而不是报 controller offline。
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "group_prepare");
+        body.put("memberDeviceIds", List.of("b"));
+        body.put("queuePlan", plan(1));
+        body.put("currentIndex", 0);
+        Map<String, Object> snap = service.createSession("a", body);
+        assertEquals("preparing", snap.get("state"));
+        assertEquals(true, deviceView("b", "a").get("online"));
+    }
 }

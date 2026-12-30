@@ -146,7 +146,7 @@ public class PlaybackControlService {
     }
 
     public synchronized Map<String, Object> listDevices(String requesterId) {
-        ensurePresence(requesterId);
+        touchDeviceActivityLocked(requesterId);
         List<Map<String, Object>> list = new ArrayList<>();
         for (Presence p : presences.values()) {
             list.add(presenceViewLocked(p));
@@ -193,6 +193,21 @@ public class PlaybackControlService {
         log.info("control.online device={} reason={} activeSessions={}",
                 clientId, reason, sessions.size());
         return true;
+    }
+
+    /**
+     * 设备主动发起的控制 REST 调用是存活证据：刷新最后活跃时间；
+     * 若此前因半开冻结被心跳超时判离线、但控制流仍在，则恢复在线并广播。
+     */
+    private void touchDeviceActivityLocked(String clientId) {
+        if (clientId == null || clientId.isEmpty()) return;
+        Presence p = ensurePresence(clientId);
+        p.lastSeenAtMs = now();
+        if (!p.online && hub.isConnected(clientId)) {
+            if (restoreOnlineLocked(clientId, p, "api_activity")) {
+                broadcastPresenceLocked();
+            }
+        }
     }
 
     /** 吊销/解绑/关闭授权统一入口：清理会话、断开控制流并广播在线状态。 */
@@ -309,8 +324,7 @@ public class PlaybackControlService {
     // ======================================================================
 
     public synchronized Map<String, Object> createSession(String controllerId, Map<String, Object> body) {
-        Presence ctrl = ensurePresence(controllerId);
-        ctrl.lastSeenAtMs = now();
+        touchDeviceActivityLocked(controllerId);
         String intent = str(body, "intent", "remote");
         switch (intent) {
             case "remote":
@@ -476,6 +490,7 @@ public class PlaybackControlService {
     }
 
     public synchronized Map<String, Object> handoff(String sessionId, String controllerId, Map<String, Object> body) {
+        touchDeviceActivityLocked(controllerId);
         Session s = requireSession(sessionId);
         if (s.kind.equals("group")) throw new BizException(40901, "group session uses group endpoints");
         requireController(s, controllerId, body);
@@ -559,6 +574,7 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> transferResult(String transferId, String clientId,
                                                            Map<String, Object> body) {
+        touchDeviceActivityLocked(clientId);
         Transfer t = transfers.get(transferId);
         if (t == null) throw new BizException(40404, "transfer not found");
         Session s = sessions.get(t.sessionId);
@@ -798,6 +814,7 @@ public class PlaybackControlService {
     }
 
     public synchronized Map<String, Object> getSession(String sessionId, String clientId) {
+        touchDeviceActivityLocked(clientId);
         Session s = requireSession(sessionId);
         if (!involves(s, clientId)) throw new BizException(40301, "not a session participant");
         return sessionSnapshotLocked(s);
@@ -809,6 +826,7 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> submitCommand(String requesterId, String sessionId,
                                                           Map<String, Object> body) {
+        touchDeviceActivityLocked(requesterId);
         Session s = requireSession(sessionId);
         String commandId = str(body, "commandId", UUID.randomUUID().toString());
         String type = requireString(body, "type");
@@ -897,6 +915,7 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> commandResult(String sessionId, String commandId,
                                                           String clientId, Map<String, Object> body) {
+        touchDeviceActivityLocked(clientId);
         Session s = requireSession(sessionId);
         PendingCommand cmd = commands.get(commandId);
         if (cmd == null) throw new BizException(40406, "command not found");
@@ -936,12 +955,12 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> reportState(String sessionId, String clientId,
                                                         Map<String, Object> body) {
+        touchDeviceActivityLocked(clientId);
         Session s = requireSession(sessionId);
         Output out = s.outputs.stream().filter(o -> o.deviceId.equals(clientId)).findFirst().orElse(null);
         if (out == null) throw new BizException(40301, "not a session output");
         out.offlineAtMs = 0;
         Presence p = ensurePresence(clientId);
-        p.lastSeenAtMs = now();
         if (body.get("song") instanceof Map<?, ?> || body.containsKey("playing")) {
             Map<String, Object> sum = new LinkedHashMap<>();
             if (body.get("playing") != null) sum.put("playing", body.get("playing"));
@@ -1009,15 +1028,10 @@ public class PlaybackControlService {
     // ======================================================================
 
     public synchronized Map<String, Object> lease(String sessionId, String deviceId, Map<String, Object> body) {
+        touchDeviceActivityLocked(deviceId);
         Session s = requireSession(sessionId);
         Presence p = ensurePresence(deviceId);
-        boolean restoredOnline = false;
-        if (!p.online && hub.isConnected(deviceId)) {
-            restoredOnline = restoreOnlineLocked(deviceId, p, "lease");
-        }
         if (!p.online) throw new BizException(40901, "device offline");
-        p.lastSeenAtMs = now();
-        if (restoredOnline) broadcastPresenceLocked();
         String action = str(body, "action", "renew");
         if (s.kind.equals("group") && !s.outputs.stream().anyMatch(o -> o.deviceId.equals(deviceId))) {
             throw new BizException(40301, "not a group member");
@@ -1045,6 +1059,7 @@ public class PlaybackControlService {
     }
 
     public synchronized Map<String, Object> releaseLease(String sessionId, String deviceId) {
+        touchDeviceActivityLocked(deviceId);
         Session s = requireSession(sessionId);
         if (s.kind.equals("group")) {
             throw new BizException(40901, "group requires leave/end");
@@ -1059,6 +1074,7 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> localTakeover(String sessionId, String deviceId,
                                                           Map<String, Object> body) {
+        touchDeviceActivityLocked(deviceId);
         Session s = requireSession(sessionId);
         if (s.kind.equals("group")) {
             removeGroupMemberLocked(s, deviceId, "left", true, true);
@@ -1179,6 +1195,7 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> groupPrepareResult(String sessionId, String clientId,
                                                                Map<String, Object> body) {
+        touchDeviceActivityLocked(clientId);
         Session s = requireSession(sessionId);
         if (!s.kind.equals("group") || !s.state.equals("preparing")) {
             throw new BizException(40901, "group not preparing");
@@ -1226,6 +1243,7 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> retryGroupDevice(String sessionId, String controllerId,
                                                              Map<String, Object> body) {
+        touchDeviceActivityLocked(controllerId);
         Session s = requireSession(sessionId);
         requireController(s, controllerId, body);
         if (!s.kind.equals("group") || !s.state.equals("preparing")) {
@@ -1248,6 +1266,7 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> groupStart(String sessionId, String controllerId,
                                                        Map<String, Object> body) {
+        touchDeviceActivityLocked(controllerId);
         Session s = requireSession(sessionId);
         requireController(s, controllerId, body);
         if (!s.kind.equals("group") || !s.state.equals("preparing")) {
@@ -1478,6 +1497,7 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> groupLeave(String sessionId, String deviceId,
                                                        boolean keepLocal) {
+        touchDeviceActivityLocked(deviceId);
         Session s = requireSession(sessionId);
         removeGroupMemberLocked(s, deviceId, "left", keepLocal, false);
         return ok(sessionId);
@@ -1485,6 +1505,7 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> groupRemoveMember(String sessionId, String controllerId,
                                                               String deviceId, Map<String, Object> body) {
+        touchDeviceActivityLocked(controllerId);
         Session s = requireSession(sessionId);
         requireController(s, controllerId, body);
         if (controllerId.equals(deviceId)) throw new BizException(40002, "use leave to exit self");
@@ -1494,6 +1515,7 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> groupEnd(String sessionId, String controllerId,
                                                      Map<String, Object> body) {
+        touchDeviceActivityLocked(controllerId);
         Session s = requireSession(sessionId);
         requireController(s, controllerId, body);
         endGroupLocked(s, "ended", false);
@@ -1502,6 +1524,7 @@ public class PlaybackControlService {
 
     public synchronized Map<String, Object> timelineAck(String sessionId, String deviceId,
                                                         Map<String, Object> body) {
+        touchDeviceActivityLocked(deviceId);
         Session s = requireSession(sessionId);
         if (!s.kind.equals("group")) throw new BizException(40901, "not a group session");
         Output o = s.outputs.stream().filter(x -> x.deviceId.equals(deviceId)).findFirst()
