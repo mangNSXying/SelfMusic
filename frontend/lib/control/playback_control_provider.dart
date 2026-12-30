@@ -75,6 +75,12 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> _refreshDevicesChain = Future.value();
   final Map<String, int> _lastErrorLogMs = {};
   String _lastPresenceSummary = '';
+  int _lastSseEventAtMs = 0;
+  int _lastHeartbeatAtMs = 0;
+  int _heartbeatCount = 0;
+  int _connectedAtMs = 0;
+  int _downSinceMs = 0;
+  int _reconnectScheduled = 0;
 
   void _logInfo(String message) => debugPrint('[control] $message');
 
@@ -178,6 +184,11 @@ class PlaybackControlProvider extends ChangeNotifier
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    _logInfo('lifecycle ${state.name} connected=$_connected mode=${mode.name} '
+        'lastEventAgoMs=${_lastSseEventAtMs == 0 ? -1 : nowMs - _lastSseEventAtMs} '
+        'lastHeartbeatAgoMs=${_lastHeartbeatAtMs == 0 ? -1 : nowMs - _lastHeartbeatAtMs} '
+        'heartbeats=$_heartbeatCount session=${_session?.sessionId}');
     if (state == AppLifecycleState.resumed && _started && !_connected) {
       _kickConnection();
     }
@@ -346,7 +357,9 @@ class PlaybackControlProvider extends ChangeNotifier
         Duration(
             milliseconds: math.min(10000, 800 * (1 << math.min(_failCount, 4))));
     _failCount++;
-    _logInfo('reconnect scheduled in ${wait.inMilliseconds}ms fail=$_failCount');
+    _reconnectScheduled++;
+    _logInfo('reconnect scheduled in ${wait.inMilliseconds}ms fail=$_failCount '
+        'total=$_reconnectScheduled');
     _reconnectTimer = Timer(wait, () {
       _reconnectTimer = null;
       _kickConnection();
@@ -363,7 +376,16 @@ class PlaybackControlProvider extends ChangeNotifier
 
   void _onSseDown(int gen, String reason) {
     if (gen != _sseGen) return;
-    _logErrorThrottled('sse_down', 'control stream down: $reason (self=$_selfId)',
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final lastEventAgoMs =
+        _lastSseEventAtMs == 0 ? -1 : nowMs - _lastSseEventAtMs;
+    final connectedForMs = _connectedAtMs == 0 ? -1 : nowMs - _connectedAtMs;
+    if (_downSinceMs == 0 && _connectedAtMs != 0) _downSinceMs = nowMs;
+    _logErrorThrottled(
+        'sse_down',
+        'control stream down: $reason (self=$_selfId '
+        'lastEventAgoMs=$lastEventAgoMs connectedForMs=$connectedForMs '
+        'heartbeats=$_heartbeatCount)',
         interval: const Duration(seconds: 15));
     _sseSub?.cancel();
     _sseSub = null;
@@ -453,6 +475,7 @@ class PlaybackControlProvider extends ChangeNotifier
 
   void _onSseEvent(SseEvent ev, int gen) {
     if (gen != _sseGen) return;
+    _lastSseEventAtMs = DateTime.now().millisecondsSinceEpoch;
     _resetIdle(gen);
     if (ev.event == 'comment') return;
     _eventChain = _eventChain
@@ -480,11 +503,24 @@ class PlaybackControlProvider extends ChangeNotifier
         _failCount = 0;
         _cancelLossTimers();
         _syncClock(_intOrNull(data['serverTime']));
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final downForMs = _downSinceMs == 0 ? 0 : nowMs - _downSinceMs;
+        final reconnects = _reconnectScheduled;
+        _connectedAtMs = nowMs;
+        _lastSseEventAtMs = nowMs;
+        _lastHeartbeatAtMs = 0;
+        _heartbeatCount = 0;
+        _downSinceMs = 0;
+        _reconnectScheduled = 0;
         _logInfo('stream ready self=$_selfId deviceId=${data['deviceId']} '
-            'sessions=${data['sessionIds']}');
+            'sessions=${data['sessionIds']} reconnects=$reconnects'
+            '${downForMs > 0 ? ' reconnectedAfterMs=$downForMs' : ''}');
         notifyListeners();
         unawaited(_afterReady());
       case 'heartbeat':
+        _lastHeartbeatAtMs = DateTime.now().millisecondsSinceEpoch;
+        _heartbeatCount++;
+        _logInfo('heartbeat n=$_heartbeatCount serverTime=${data['serverTime']}');
         break;
       case 'device.presence':
         _applyPresence(data);

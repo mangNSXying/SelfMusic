@@ -197,12 +197,14 @@ Song _localSong() => Song(
     );
 
 Map<String, dynamic> _device(String id, String name,
-        {String platform = 'windows', bool playing = false}) =>
+        {String platform = 'windows',
+        bool playing = false,
+        bool online = true}) =>
     {
       'clientId': id,
       'name': name,
       'platform': platform,
-      'online': true,
+      'online': online,
       'allowRemote': true,
       'capabilities': ['remoteControl', 'handoff', 'groupPlayback'],
       'playback': {
@@ -294,7 +296,12 @@ void main() {
       await player.playQueue([_localSong()], source: _FakeSource());
     });
 
-    adapter = _FakeAdapter()..devices = [_device('self', '我的电脑'), _device('b', '客厅音箱', playing: true)];
+    adapter = _FakeAdapter()
+      ..devices = [
+        _device('self', '我的电脑'),
+        _device('b', '客厅音箱', playing: true),
+        _device('off', '离线音箱', online: false),
+      ];
     final dio = Dio(BaseOptions(baseUrl: 'https://example.test'));
     dio.httpClientAdapter = adapter;
     final storage = _MemStorage();
@@ -371,6 +378,16 @@ void main() {
     expect(find.text('停止播放'), findsNothing);
     expect(find.byIcon(Icons.check_rounded), findsNothing);
     expect(find.text('在这里继续'), findsOneWidget);
+    // 离线设备不进入可操作列表，只在「N 台不可控」里折叠说明原因。
+    expect(find.text('1 台不可控'), findsOneWidget);
+    expect(find.text('离线音箱'), findsNothing);
+    await tester.tap(find.text('1 台不可控'));
+    await tester.pumpAndSettle();
+    expect(find.text('不可控设备'), findsOneWidget);
+    expect(find.text('离线音箱'), findsOneWidget);
+    expect(find.text('离线'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
 
     // 当前目标行的红色「退出」直接结束遥控关系并回到本机播放。
     final exitButton = find.widgetWithText(RowActionTextButton, '退出');

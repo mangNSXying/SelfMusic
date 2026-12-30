@@ -13,6 +13,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.Optional;
 import java.util.Set;
@@ -623,5 +624,152 @@ class PlaybackControlServiceTest {
         Map<String, Object> replayed = map(last("b", "group.timeline").payload().get("timeline"));
         assertEquals(true, replayed.get("playing"));
         assertEquals(0L, ((Number) replayed.get("positionMs")).longValue());
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> presenceMap() throws Exception {
+        Field f = PlaybackControlService.class.getDeclaredField("presences");
+        f.setAccessible(true);
+        return (Map<String, Object>) f.get(service);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> sessionMap() throws Exception {
+        Field f = PlaybackControlService.class.getDeclaredField("sessions");
+        f.setAccessible(true);
+        return (Map<String, Object>) f.get(service);
+    }
+
+    private static Object fieldValue(Object target, String name) {
+        try {
+            Field f = target.getClass().getDeclaredField(name);
+            f.setAccessible(true);
+            return f.get(target);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void setLongField(Object target, String name, long value) throws Exception {
+        Field f = target.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        f.setLong(target, value);
+    }
+
+    private void agePresence(String clientId, long ageMs) throws Exception {
+        Object p = presenceMap().get(clientId);
+        assertNotNull(p, "presence missing for " + clientId);
+        setLongField(p, "lastSeenAtMs", System.currentTimeMillis() - ageMs);
+    }
+
+    private void expireTransfer(String sessionId) throws Exception {
+        Object session = sessionMap().get(sessionId);
+        assertNotNull(session, "session missing for " + sessionId);
+        Field tf = session.getClass().getDeclaredField("transfer");
+        tf.setAccessible(true);
+        Object transfer = tf.get(session);
+        assertNotNull(transfer, "transfer missing for " + sessionId);
+        setLongField(transfer, "expiresAtMs", System.currentTimeMillis() - 1000L);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void ageOutputOffline(String sessionId, String deviceId, long ageMs) throws Exception {
+        Object session = sessionMap().get(sessionId);
+        Field of = session.getClass().getDeclaredField("outputs");
+        of.setAccessible(true);
+        List<Object> outputs = (List<Object>) of.get(session);
+        Object target = outputs.stream()
+                .filter(o -> deviceId.equals(fieldValue(o, "deviceId")))
+                .findFirst().orElseThrow();
+        setLongField(target, "offlineAtMs", System.currentTimeMillis() - ageMs);
+    }
+
+    private Map<String, Object> deviceView(String requesterId, String clientId) {
+        for (Map<String, Object> d : list(service.listDevices(requesterId).get("devices"))) {
+            if (clientId.equals(d.get("clientId"))) return d;
+        }
+        throw new AssertionError("device not found: " + clientId);
+    }
+
+    @Test
+    void frozenHalfOpenStreamIsMarkedOfflineByIdleTimeoutAndRecovers() throws Exception {
+        connect("a", false, "remoteControl");
+        connect("b", true, "remoteControl");
+        String sid = service.createSession("a",
+                Map.of("intent", "remote", "targetDeviceId", "b")).get("sessionId").toString();
+
+        // SSE 在服务端仍是已连接状态（没有 close 回调），但客户端最后活跃心跳超时：
+        // 必须按半开冻结处理为离线，而不是长期伪造在线。
+        agePresence("b", PlaybackControlService.PRESENCE_IDLE_TIMEOUT_MS + 1000L);
+        service.tick();
+        assertEquals(false, deviceView("a", "b").get("online"));
+        BizException rejected = assertThrows(BizException.class, () -> service.submitCommand("a", sid,
+                Map.of("commandId", "cmd-frozen", "type", "PLAY", "payload", Map.of())));
+        assertTrue(rejected.getMessage().contains("target_offline"), rejected.getMessage());
+        assertTrue(events("b", "command").isEmpty());
+
+        // 进程恢复后在下一次 PUT /device 心跳时重新在线，无需重连控制流。
+        service.updateDevice("b", Map.of("playback", Map.of("playing", false)));
+        assertEquals(true, deviceView("a", "b").get("online"));
+        Map<String, Object> accepted = service.submitCommand("a", sid,
+                Map.of("commandId", "cmd-recovered", "type", "PAUSE", "payload", Map.of()));
+        assertEquals("cmd-recovered", accepted.get("commandId"));
+    }
+
+    @Test
+    void handoffPrepareTimeoutKeepsSourcePlayingAndFailsTransfer() throws Exception {
+        connect("a", true, "remoteControl,handoff");
+        connect("b", true, "remoteControl,handoff");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "handoff_local");
+        body.put("targetDeviceId", "b");
+        body.put("queuePlan", plan(1));
+        body.put("currentIndex", 0);
+        body.put("positionMs", 1000);
+        body.put("playing", true);
+        String sid = service.createSession("a", body).get("sessionId").toString();
+        String tid = last("b", "handoff.prepare").payload().get("transferId").toString();
+
+        expireTransfer(sid);
+        service.tick();
+
+        assertTrue(events("a", "handoff.pause").isEmpty());
+        Event fin = last("a", "handoff.finalize");
+        assertEquals("failed", fin.payload().get("status"));
+        assertTrue(String.valueOf(fin.payload().get("reason")).contains("超时"));
+        assertEquals("handoff_failed", last("a", "session.ended").payload().get("reason"));
+        assertEquals(tid, last("b", "handoff.cancel").payload().get("transferId"));
+        assertThrows(BizException.class, () -> service.getSession(sid, "a"));
+    }
+
+    @Test
+    void frozenGroupMemberIsRemovedAfterIdleTimeoutAndGrace() throws Exception {
+        connect("a", true, "groupPlayback");
+        connect("b", true, "groupPlayback");
+        connect("c", true, "groupPlayback");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "group_prepare");
+        body.put("memberDeviceIds", List.of("a", "b", "c"));
+        body.put("queuePlan", plan(2));
+        body.put("currentIndex", 0);
+        String sid = service.createSession("a", body).get("sessionId").toString();
+        service.groupPrepareResult(sid, "a", Map.of("ready", true));
+        service.groupPrepareResult(sid, "b", Map.of("ready", true));
+        service.groupPrepareResult(sid, "c", Map.of("ready", true));
+        service.groupStart(sid, "a", Map.of("memberDeviceIds", List.of("a", "b", "c")));
+
+        agePresence("b", PlaybackControlService.PRESENCE_IDLE_TIMEOUT_MS + 1000L);
+        service.tick();
+        assertEquals(false, deviceView("a", "b").get("online"));
+
+        ageOutputOffline(sid, "b", PlaybackControlService.GROUP_MEMBER_GRACE_MS + 1000L);
+        service.tick();
+
+        Map<String, Object> session = service.getSession(sid, "a");
+        List<Map<String, Object>> outputs = list(session.get("outputs"));
+        assertEquals(2, outputs.size());
+        assertTrue(outputs.stream().noneMatch(o -> "b".equals(o.get("deviceId"))));
+        assertEquals("active", session.get("state"));
+        assertEquals("offline", last("b", "group.left").payload().get("reason"));
     }
 }

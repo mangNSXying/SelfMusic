@@ -66,10 +66,12 @@ class OhosMediaSessionBridge {
   void setSuppressedForControl(bool suppressed) {
     if (_suppressedForControl == suppressed) return;
     _suppressedForControl = suppressed;
+    debugPrint('[ohos_media_session] suppressForControl=$suppressed '
+        'started=$_started current=${_player?.current?.title ?? ''}');
     if (suppressed) {
       _metaTimer?.cancel();
       _metaTimer = null;
-      _destroy();
+      _destroy('control_suppress');
     } else {
       sync(force: true);
     }
@@ -148,7 +150,7 @@ class OhosMediaSessionBridge {
     if (p == null) return;
     final s = p.current;
     if (s == null) {
-      _destroy();
+      _destroy('no_current');
       return;
     }
     final item = PlayerProvider.mediaItemOf(s,
@@ -158,6 +160,8 @@ class OhosMediaSessionBridge {
       _lastPushedAssetId = item.id;
       _lastPushedMetaKey = _metaKeyOf(s, item);
       _lastMetaPush = DateTime.now();
+      debugPrint('[ohos_media_session] start current=${s.title} '
+          'showControls=$showControls');
       _invoke('start', {..._metadataMap(p, s, item), ..._stateMap(p, s), 'showControls': showControls});
       return;
     }
@@ -367,7 +371,7 @@ class OhosMediaSessionBridge {
       case 'stop':
         await p.stopFromNotifier();
         // stopFromNotifier 不清当前曲，桥侧显式收卡（销毁会话+停长时任务）。
-        _destroy();
+        _destroy('system_stop');
         break;
       case 'insightPlay':
         // 播控中心 PlayMusicList 意图调用（冷启动续播/历史歌单）：
@@ -449,29 +453,33 @@ class OhosMediaSessionBridge {
 
   /// 收卡：通知 ArkTS 销毁会话并复位本地状态（下次播放重新 start）。
   /// fire-and-forget（播控卡 stop 按钮/队列清空路径，不阻塞播放流程）。
-  void _destroy() {
-    unawaited(_destroyAwaitable());
+  void _destroy([String reason = 'unknown']) {
+    unawaited(_destroyAwaitable(reason));
   }
 
   /// 退出收口入口（awaitable，app_background.exitAppGracefully 调用）：
   /// 等待 destroy 往返（[_destroyTimeout] 超时封顶）——exit(0) 前必须确认
   /// 收卡消息已被 ArkTS 处理，否则进程即死、播控卡与长时任务悬挂
   /// （播控中心幽灵卡根因）。
-  Future<void> destroy() => _destroyAwaitable();
+  Future<void> destroy() => _destroyAwaitable('app_exit');
 
-  Future<void> _destroyAwaitable() async {
+  Future<void> _destroyAwaitable(String reason) async {
     _metaTimer?.cancel();
     _metaTimer = null;
     if (!_started) return;
     _started = false;
     _lastPushedAssetId = null;
     _lastPushedMetaKey = null;
+    debugPrint('[ohos_media_session] destroy reason=$reason '
+        'current=${_player?.current?.title ?? ''}');
     try {
       await _channel
           .invokeMethod<void>('destroy', null)
           .timeout(_destroyTimeout);
-    } catch (_) {
+      debugPrint('[ohos_media_session] destroy ok reason=$reason');
+    } catch (e) {
       // 通道异常/超时：收卡失败不阻塞调用方（播放器主流程/退出流程）。
+      debugPrint('[ohos_media_session] destroy failed reason=$reason: $e');
     }
   }
 

@@ -44,6 +44,12 @@ public class PlaybackControlService {
     static final long GROUP_START_LEAD_MS = 1_000L;
     static final long GROUP_RESUME_LEAD_MS = 500L;
     static final long HEARTBEAT_INTERVAL_MS = 10_000L;
+    /**
+     * 客户端在线心跳（PUT /device，约 4 秒一次）超时阈值。
+     * 移动端息屏被系统冻结时 SSE 可能保持半开、没有 close 回调，必须靠最后活跃时间
+     * 判离线，避免把已冻结设备长期显示为在线。
+     */
+    static final long PRESENCE_IDLE_TIMEOUT_MS = 15_000L;
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -93,6 +99,8 @@ public class PlaybackControlService {
         if (readyExtra != null) ready.putAll(readyExtra);
 
         SseEmitter emitter = hub.connect(clientId, ready, this::onStreamClosed);
+        log.info("control.online device={} reason=stream_connect activeSessions={}",
+                clientId, sessions.size());
         // 重连后视为重新上线：清除离线标记并补齐会话快照。
         for (Session s : sessions.values()) {
             for (Output o : s.outputs) {
@@ -114,6 +122,7 @@ public class PlaybackControlService {
         }
         Presence p = presences.computeIfAbsent(clientId, id -> new Presence(id, id));
         p.lastSeenAtMs = now();
+        restoreOnlineLocked(clientId, p, "heartbeat");
         if (body != null && body.containsKey("allowRemote")) {
             boolean allow = Boolean.TRUE.equals(body.get("allowRemote"));
             boolean was = p.allowRemote;
@@ -150,19 +159,40 @@ public class PlaybackControlService {
     }
 
     public synchronized void onStreamClosed(String clientId) {
+        markOfflineLocked(clientId, "stream_closed", 0L);
+    }
+
+    private boolean markOfflineLocked(String clientId, String reason, long idleMs) {
         Presence p = presences.get(clientId);
-        if (p == null || !p.online) return;
+        if (p == null || !p.online) return false;
+        long now = now();
         p.online = false;
-        p.lastSeenAtMs = now();
+        p.lastSeenAtMs = now;
         for (Session s : sessions.values()) {
             for (Output o : s.outputs) {
                 if (o.deviceId.equals(clientId) && o.offlineAtMs == 0) {
-                    o.offlineAtMs = now();
+                    o.offlineAtMs = now;
                 }
             }
         }
         broadcastPresenceLocked();
-        log.info("control.offline device={} activeSessions={}", clientId, sessions.size());
+        log.info("control.offline device={} reason={} idleMs={} activeSessions={}",
+                clientId, reason, idleMs, sessions.size());
+        return true;
+    }
+
+    /** 仍持有 SSE 连接且重新有活跃上报时恢复在线（半开连接冻结后恢复）。 */
+    private boolean restoreOnlineLocked(String clientId, Presence p, String reason) {
+        if (p.online) return false;
+        p.online = true;
+        for (Session s : sessions.values()) {
+            for (Output o : s.outputs) {
+                if (o.deviceId.equals(clientId)) o.offlineAtMs = 0;
+            }
+        }
+        log.info("control.online device={} reason={} activeSessions={}",
+                clientId, reason, sessions.size());
+        return true;
     }
 
     /** 吊销/解绑/关闭授权统一入口：清理会话、断开控制流并广播在线状态。 */
@@ -461,7 +491,7 @@ public class PlaybackControlService {
         if (targetId.equals(controllerId)) {
             // 「在这里继续」：控制端把会话接回本机。控制器自身无需开启“允许被遥控”，
             // 只需在线以接收续播事件；不再要求本机 allowRemote/capabilities。
-            if (!hub.isConnected(targetId)) throw new BizException(40901, "target_offline");
+            requireOnline(targetId, "target_offline");
         } else {
             requireControllable(targetId, "handoff");
         }
@@ -981,7 +1011,13 @@ public class PlaybackControlService {
     public synchronized Map<String, Object> lease(String sessionId, String deviceId, Map<String, Object> body) {
         Session s = requireSession(sessionId);
         Presence p = ensurePresence(deviceId);
+        boolean restoredOnline = false;
+        if (!p.online && hub.isConnected(deviceId)) {
+            restoredOnline = restoreOnlineLocked(deviceId, p, "lease");
+        }
         if (!p.online) throw new BizException(40901, "device offline");
+        p.lastSeenAtMs = now();
+        if (restoredOnline) broadcastPresenceLocked();
         String action = str(body, "action", "renew");
         if (s.kind.equals("group") && !s.outputs.stream().anyMatch(o -> o.deviceId.equals(deviceId))) {
             throw new BizException(40301, "not a group member");
@@ -1621,6 +1657,15 @@ public class PlaybackControlService {
     @Scheduled(fixedDelay = 200)
     public synchronized void tick() {
         long now = now();
+        // 0) 半开连接/息屏冻结：SSE 未关闭但长时间没有客户端心跳上报，按超时判离线。
+        for (Map.Entry<String, Presence> entry : new ArrayList<>(presences.entrySet())) {
+            Presence p = entry.getValue();
+            if (!p.online || p.lastSeenAtMs <= 0) continue;
+            long idleMs = now - p.lastSeenAtMs;
+            if (idleMs > PRESENCE_IDLE_TIMEOUT_MS) {
+                markOfflineLocked(entry.getKey(), "idle_timeout", idleMs);
+            }
+        }
         List<Session> copy = new ArrayList<>(sessions.values());
         for (Session s : copy) {
             if (!sessions.containsKey(s.sessionId)) continue;
