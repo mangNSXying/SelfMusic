@@ -748,19 +748,13 @@ public class PlaybackControlService {
     }
 
     private void completeTransferLocked(Session s, Transfer t, long actualPosMs) {
-        boolean sameDeviceAsController = s.controller != null
-                && t.targetDeviceId.equals(s.controller.deviceId);
         Output target = s.outputs.stream().filter(o -> o.deviceId.equals(t.targetDeviceId)).findFirst().orElse(null);
         if (target == null) {
             target = new Output(t.targetDeviceId, "active");
             s.outputs.add(target);
         }
-        // 只保留目标输出；源端退出活跃集合并保持待机后的本机状态。
-        List<Output> kept = new ArrayList<>();
         target.role = "active";
         target.offlineAtMs = 0;
-        kept.add(target);
-        s.outputs = kept;
         s.queuePlan = t.plan;
         s.timeline = new LinkedHashMap<>(outputTimeline(
                 timelineVersion(s) + 1, now(), actualPosMs, t.playing, t.index, t.plan));
@@ -773,41 +767,40 @@ public class PlaybackControlService {
         s.transfer = null;
         t.phase = "completed";
         t.expiresAtMs = 0;
-        s.kind = "remote";
-        s.state = "active";
         touch(s);
 
         Map<String, Object> fin = new LinkedHashMap<>();
         fin.put("transferId", t.transferId);
         fin.put("sessionId", s.sessionId);
         fin.put("status", "completed");
+        fin.put("positionMs", actualPosMs);
+        fin.put("playing", t.playing);
         fin.put("serverTime", now());
 
-        if (sameDeviceAsController) {
-            // 接续回控制端本机：控制关系结束，本机成为唯一活跃输出。
-            hub.send(t.sourceDeviceId, "handoff.finalize", fin);
-            hub.send(t.sourceDeviceId, "control.released", releasedPayload(s.sessionId, "handoff_completed", t.targetDeviceId));
-            if (!t.sourceDeviceId.equals(t.targetDeviceId)) {
-                hub.send(t.sourceDeviceId, "session.ended", endedPayload(s.sessionId, "handoff_completed", t.targetDeviceId));
-            }
-            hub.send(t.targetDeviceId, "handoff.finalize", fin);
-            hub.send(t.targetDeviceId, "session.ended", endedPayload(s.sessionId, "handoff_completed", t.targetDeviceId));
-            sessions.remove(s.sessionId);
-            transfers.remove(t.transferId);
-            return;
+        // 续播与播控解耦：迁移完成即结束会话，目标端以本机独立播放继续，
+        // 不把目标变成被控端，也不把控制端保留为遥控端；之后需要播控由用户
+        // 在“播放设备”里手动重新选择设备建立新会话。
+        sendTransferFinalizeLocked(s, t, fin);
+        String controllerId = s.controller == null ? null : s.controller.deviceId;
+        if (controllerId != null) {
+            hub.send(controllerId, "session.ended",
+                    endedPayload(s.sessionId, "handoff_completed", t.targetDeviceId));
         }
-
-        s.controller = new Controller(s.controller == null ? t.targetDeviceId : s.controller.deviceId,
-                s.controller == null ? 1 : s.controller.leaseEpoch,
-                now() + LEASE_TTL_MS);
-        hub.send(t.sourceDeviceId, "handoff.finalize", fin);
-        if (!t.sourceDeviceId.equals(s.controller.deviceId)) {
-            hub.send(t.sourceDeviceId, "control.released",
+        for (Output o : s.outputs) {
+            if (o.deviceId.equals(controllerId)) continue;
+            if (o.deviceId.equals(t.targetDeviceId)) continue;
+            hub.send(o.deviceId, "control.released",
                     releasedPayload(s.sessionId, "handoff_completed", t.targetDeviceId));
         }
-        hub.send(t.targetDeviceId, "handoff.finalize", fin);
-        hub.send(t.targetDeviceId, "session.attach", attachPayloadLocked(s));
-        sendSnapshotToControllerLocked(s);
+        // 历史兼容：handoff_local 的源端同时是 controller 时上面已收到 session.ended；
+        // 非 controller 的源输出端也可能持有旧会话，补一次会话结束保证本地清态。
+        if (!t.sourceDeviceId.equals(t.targetDeviceId)
+                && (controllerId == null || !t.sourceDeviceId.equals(controllerId))) {
+            hub.send(t.sourceDeviceId, "session.ended",
+                    endedPayload(s.sessionId, "handoff_completed", t.targetDeviceId));
+        }
+        sessions.remove(s.sessionId);
+        transfers.remove(t.transferId);
     }
 
     private void finishRollbackLocked(Session s, Transfer t, boolean ok, String message) {
@@ -971,6 +964,25 @@ public class PlaybackControlService {
         if (cmd.reason != null) out.put("reason", cmd.reason);
         out.put("serverTime", now());
         return out;
+    }
+
+    public synchronized Map<String, Object> reportEvent(String sessionId, String clientId,
+                                                         Map<String, Object> body) {
+        touchDeviceActivityLocked(clientId);
+        Session s = requireSession(sessionId);
+        boolean isOutput = s.outputs.stream().anyMatch(o -> o.deviceId.equals(clientId));
+        if (!isOutput) throw new BizException(40301, "not a session output");
+        if (s.kind.equals("group")) return ok(sessionId);
+        if (s.controller == null || s.controller.deviceId.equals(clientId)) return ok(sessionId);
+        Map<String, Object> ev = new LinkedHashMap<>();
+        ev.put("sessionId", sessionId);
+        ev.put("deviceId", clientId);
+        ev.put("type", str(body, "type", ""));
+        if (body.get("itemId") != null) ev.put("itemId", String.valueOf(body.get("itemId")));
+        if (body.get("reason") != null) ev.put("reason", String.valueOf(body.get("reason")));
+        ev.put("serverTime", now());
+        hub.send(s.controller.deviceId, "session.event", ev);
+        return ok(sessionId);
     }
 
     public synchronized Map<String, Object> reportState(String sessionId, String clientId,
@@ -1820,6 +1832,20 @@ public class PlaybackControlService {
         for (Session s : copy) {
             if (!sessions.containsKey(s.sessionId)) continue;
 
+            // 0.5) 遥控控制端已离线（presence 心跳/断流超时）：单输出目标端默认停播；
+            // 服务端主动以 controller_lost 释放会话，目标端按本机设置停播或切回本机。
+            if (!s.kind.equals("group") && !s.kind.equals("handoff") && s.transfer == null
+                    && s.controller != null
+                    && (s.state.equals("active") || s.state.equals("attached")
+                        || s.state.equals("starting"))) {
+                Presence cp = presences.get(s.controller.deviceId);
+                boolean controllerOnline = cp != null && cp.online;
+                if (!controllerOnline) {
+                    endSessionLocked(s, "controller_lost", s.controller.deviceId, true);
+                    continue;
+                }
+            }
+
             // 1) 控制租约过期
             if (s.controller != null && s.controller.leaseExpiresAtMs < now) {
                 if (s.kind.equals("group")) {
@@ -2169,7 +2195,7 @@ public class PlaybackControlService {
                     throw new BizException(40006, "invalid seek position");
                 }
             }
-            case "PLAY_ITEM" -> {
+            case "PLAY_ITEM", "PREPARE_ITEM" -> {
                 if (longVal(payload.get("index"), -1L) < 0) {
                     throw new BizException(40006, "invalid queue index");
                 }

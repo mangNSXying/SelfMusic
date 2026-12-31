@@ -60,8 +60,13 @@ class PlaybackAction {
       PlaybackAction('SEEK', {'positionMs': math.max(0, positionMs)});
   factory PlaybackAction.setPlayMode(String mode) =>
       PlaybackAction('SET_PLAY_MODE', {'playMode': mode});
-  factory PlaybackAction.playItem(int index) =>
-      PlaybackAction('PLAY_ITEM', {'index': index});
+  factory PlaybackAction.playItem(int index, {bool pushHistory = false}) =>
+      PlaybackAction('PLAY_ITEM', {
+        'index': index,
+        if (pushHistory) 'pushHistory': true,
+      });
+  factory PlaybackAction.prepareItem(int index) =>
+      PlaybackAction('PREPARE_ITEM', {'index': index});
   factory PlaybackAction.startQueue(Map<String, dynamic> payload) =>
       PlaybackAction('START_QUEUE', payload);
 

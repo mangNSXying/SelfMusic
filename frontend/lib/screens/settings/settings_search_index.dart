@@ -405,6 +405,12 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     label: '断连暂停',
     aliases: ['蓝牙断开', '断开', '设备断开'],
   ),
+  SettingsSearchEntry(
+    section: SettingsItem.playback,
+    group: '播放保护',
+    label: '被控断线停播',
+    aliases: ['遥控断线', '被控断线', '控制断开', '停播'],
+  ),
 
   // ── 歌曲 ──────────────────────────────────────────────────────────────
   SettingsSearchEntry(

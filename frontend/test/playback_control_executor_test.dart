@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -7,6 +8,7 @@ import 'package:just_audio_platform_interface/just_audio_platform_interface.dart
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:selfmusic/control/control_models.dart';
 import 'package:selfmusic/control/playback_executor.dart';
+import 'package:selfmusic/data/deep_list.dart';
 import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/data/local/song_weight_store.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
@@ -380,6 +382,147 @@ void main() {
     await _settle();
     expect(player.playing, isFalse);
     expect(player.position.inMilliseconds, 0);
+  });
+
+  test('控制会话使用独立深层列表：会话中不写 canonical，退出时与并发独立历史三向合并', () async {
+    final (index, player, uuid, executor) = await setup();
+    final anchor = PlayerProvider.anchorForPlaylist(uuid);
+    await player.playQueue(
+        [_song('/x/a.flac'), _song('/x/b.flac')],
+        index: 0,
+        source: _FakeSource(),
+        playlistUuid: uuid);
+    await _settle();
+    expect(
+      DeepListController.parseEntries(jsonDecode(index.loadDeepList(anchor)!))
+          .map((s) => s.sourceRef)
+          .toList(),
+      ['/x/a.flac'],
+    );
+
+    player.beginControlSessionContext(sessionId: 'ctrl-1', playlistUuid: uuid);
+    final plan = _plan(uuid);
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 1,
+        'positionMs': 0,
+        'play': false,
+        'playMode': 'loopList',
+      }),
+      origin,
+    );
+    await _settle();
+    // 会话队列严格等于计划顺序/下标，不受本地深层列表融合影响。
+    expect(player.queue.map((s) => s.sourceRef).toList(),
+        ['/x/a.flac', '/x/b.flac']);
+    expect(player.current?.sourceRef, '/x/b.flac');
+    // 会话进行中 canonical 仍保持进入前的历史，未被控制装载清空。
+    expect(
+      DeepListController.parseEntries(jsonDecode(index.loadDeepList(anchor)!))
+          .map((s) => s.sourceRef)
+          .toList(),
+      ['/x/a.flac'],
+    );
+
+    // 模拟独立端/另一设备在会话期间推进了该歌单 canonical 深层列表。
+    await index.saveDeepList(
+      anchor,
+      jsonEncode([
+        _song('/x/a.flac').toJson(),
+        _song('/x/b.flac').toJson(),
+      ]),
+    );
+
+    await player.endControlSessionContext(mergeHistory: true);
+    await _settle();
+    expect(
+      DeepListController.parseEntries(jsonDecode(index.loadDeepList(anchor)!))
+          .map((s) => s.sourceRef)
+          .toList(),
+      ['/x/a.flac', '/x/b.flac'],
+      reason: '退出时应基于 base=进入前历史，把并发独立历史与会话历史按现有三向合并收敛',
+    );
+    expect(player.current?.sourceRef, '/x/b.flac');
+    expect(player.syncPlaylistUuid, uuid);
+    expect(player.hasControlSessionContext, isFalse);
+  });
+
+  test('控制会话退出可选择丢弃会话历史并恢复 canonical 上下文', () async {
+    final (index, player, uuid, executor) = await setup();
+    final anchor = PlayerProvider.anchorForPlaylist(uuid);
+    await player.playQueue(
+        [_song('/x/a.flac'), _song('/x/b.flac')],
+        index: 0,
+        source: _FakeSource(),
+        playlistUuid: uuid);
+    await _settle();
+    await index.saveDeepList(anchor, jsonEncode([_song('/x/a.flac').toJson()]));
+
+    player.beginControlSessionContext(sessionId: 'ctrl-2', playlistUuid: uuid);
+    final plan = _plan(uuid);
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 1,
+        'positionMs': 0,
+        'play': false,
+        'playMode': 'sequence',
+      }),
+      origin,
+    );
+    await _settle();
+    await player.endControlSessionContext(mergeHistory: false);
+    await _settle();
+    expect(
+      DeepListController.parseEntries(jsonDecode(index.loadDeepList(anchor)!))
+          .map((s) => s.sourceRef)
+          .toList(),
+      ['/x/a.flac'],
+    );
+    expect(player.syncPlaylistUuid, uuid);
+    expect(player.hasControlSessionContext, isFalse);
+  });
+
+  test('控制会话丢弃时恢复进入前的歌单上下文与当前播放', () async {
+    final (_, player, uuid, executor) = await setup();
+    await player.playQueue(
+        [_song('/x/a.flac'), _song('/x/b.flac')],
+        index: 0,
+        source: _FakeSource(),
+        playlistUuid: uuid);
+    await _settle();
+    expect(player.current?.sourceRef, '/x/a.flac');
+    expect(player.playing, isTrue);
+
+    player.beginControlSessionContext(
+        sessionId: 'ctrl-fail', playlistUuid: 'pl-other');
+    final otherPlan = _plan('pl-other');
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': otherPlan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 1,
+        'positionMs': 0,
+        'play': false,
+        'playMode': 'sequence',
+      }),
+      origin,
+    );
+    await _settle();
+    expect(player.current?.sourceRef, '/x/b.flac');
+
+    await player.endControlSessionContext(mergeHistory: false);
+    await _settle();
+    expect(player.syncPlaylistUuid, uuid,
+        reason: '丢弃会话必须回到进入前的歌单上下文');
+    expect(player.current?.sourceRef, '/x/a.flac',
+        reason: '失败/丢弃会话应恢复进入前的本地曲目');
+    expect(player.playing, isTrue);
+    expect(player.queue.map((s) => s.sourceRef).toList(),
+        ['/x/a.flac', '/x/b.flac']);
   });
 
   test('执行器拒绝未知动作与空队列 START_QUEUE', () async {

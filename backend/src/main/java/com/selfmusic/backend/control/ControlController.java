@@ -84,6 +84,12 @@ public class ControlController {
         return ApiResponse.ok(service.commandResult(sid, cid, clientId(), body == null ? Map.of() : body));
     }
 
+    @PostMapping("/sessions/{sid}/events")
+    public ApiResponse<Map<String, Object>> reportEvent(@PathVariable String sid,
+                                                        @RequestBody(required = false) Map<String, Object> body) {
+        return ApiResponse.ok(service.reportEvent(sid, clientId(), body == null ? Map.of() : body));
+    }
+
     @PostMapping("/sessions/{sid}/state")
     public ApiResponse<Map<String, Object>> state(@PathVariable String sid,
                                                   @RequestBody(required = false) Map<String, Object> body) {

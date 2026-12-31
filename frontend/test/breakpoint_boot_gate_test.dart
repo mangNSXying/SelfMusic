@@ -51,6 +51,8 @@ class _MirrorGate implements PlaybackIngressGate {
   bool breakpointMirrorSuspended = false;
   @override
   bool groupTimelineOwnsQueue = false;
+  @override
+  bool remoteControlOwnsQueue = false;
 
   @override
   Future<bool> interceptPlaybackCall(
@@ -60,6 +62,10 @@ class _MirrorGate implements PlaybackIngressGate {
   void onGroupTimelineTrackCompleted() {}
   @override
   void onGroupTimelineTrackFailed(Object error) {}
+  @override
+  void onRemoteControlTrackCompleted() {}
+  @override
+  void onRemoteControlTrackFailed(Object error) {}
 }
 
 class _FakeSource extends MusicSource {

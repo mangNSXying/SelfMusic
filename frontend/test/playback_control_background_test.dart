@@ -418,7 +418,12 @@ void main() {
         contains('control stream down: idle_timeout'));
 
     await tester.pump(const Duration(seconds: 7));
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
+    await tester.pump(const Duration(milliseconds: 80));
     expect(h.control.mode, PlaybackControlMode.local);
+    expect(h.player.playing, isFalse,
+        reason: '被控端自身控制流断开超过 6s 默认停播');
     expect(LogBuffer.instance.recentLogs(),
         contains('control stream lost >6s while target'));
 
@@ -728,6 +733,11 @@ void main() {
           r.contains('ok')),
       isTrue,
     );
+    // 续播与播控解耦：目标端起播后保持本机模式，不进入被控/遥控。
+    expect(h.control.mode, PlaybackControlMode.local);
+    expect(h.control.isControllerView, isFalse);
+    expect(h.player.hasControlSessionContext, isFalse,
+        reason: '续播目标端应在起播后合并会话上下文并回到本机上下文');
 
     await _disposeHarness(tester, h);
   });
@@ -981,6 +991,261 @@ void main() {
     expect(h.control.session?.timeline.playing, isTrue);
     expect(h.player.playing, isTrue);
     expect(h.control.displayPlaying, isTrue);
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('被控端断线默认停播；关闭设置后断线保持本机继续播放', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+    expect(h.player.playing, isTrue);
+    expect(h.direct.settings.controlDisconnectStopTarget, isTrue);
+
+    h.api.emit('session.attach', {
+      'sessionId': 's1',
+      'kind': 'remote',
+      'state': 'active',
+      'leaseEpoch': 1,
+      'controller': {'deviceId': 'b', 'name': '客厅音箱', 'leaseEpoch': 1},
+      'outputs': [
+        {'deviceId': 'self', 'role': 'active', 'online': true},
+      ],
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.remoteTarget);
+    expect(h.player.hasControlSessionContext, isTrue);
+    h.adapter.requests.clear();
+    h.control.onRemoteControlTrackCompleted();
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/s1/events') &&
+          r.contains('track_completed')),
+      isTrue,
+      reason: '被控端曲末只上报控制端，不自行决定下一首',
+    );
+
+    h.api.emit('control.released', {
+      'sessionId': 's1',
+      'reason': 'controller_lost',
+      'byDeviceId': 'b',
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(h.control.mode, PlaybackControlMode.local);
+    expect(h.player.playing, isFalse,
+        reason: '默认设置：控制端断线时被控端停播');
+    expect(h.player.hasControlSessionContext, isFalse);
+
+    // 关闭设置后：断线退出被控但继续本机播放
+    h.direct.settings.controlDisconnectStopTarget = false;
+    Object? evaluate() {
+      final p = h.player;
+      return p.playing;
+    }
+    await tester.runAsync(() async {
+      await h.player.runWithoutIngress(() async {
+        if (!h.player.playing) await h.player.resumeFromNotifier();
+      });
+    });
+    await _flushEvents(tester);
+    expect(evaluate(), isTrue);
+
+    h.api.emit('session.attach', {
+      'sessionId': 's2',
+      'kind': 'remote',
+      'state': 'active',
+      'leaseEpoch': 1,
+      'controller': {'deviceId': 'b', 'name': '客厅音箱', 'leaseEpoch': 1},
+      'outputs': [
+        {'deviceId': 'self', 'role': 'active', 'online': true},
+      ],
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.remoteTarget);
+    h.api.emit('control.released', {
+      'sessionId': 's2',
+      'reason': 'lease_expired',
+      'byDeviceId': 'b',
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(h.control.mode, PlaybackControlMode.local);
+    expect(h.player.playing, isTrue,
+        reason: '关闭设置：断线退出被控后保持本机播放');
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('遥控控制端计算预载与下一首并通过显式指令下发给被控端', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+    final plan = _planWithPlaylist('pl-remote', withSecond: true);
+
+    h.api.emit('session.snapshot', {
+      'sessionId': 'r1',
+      'kind': 'remote',
+      'state': 'active',
+      'revision': 1,
+      'stateVersion': 1,
+      'queuePlan': plan.toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': true,
+        'rate': 1.0,
+        'version': 1,
+        'authority': 'output',
+        'itemIndex': 0,
+        'itemId': plan.items.first.id,
+        'itemCount': 2,
+      },
+      'playback': {'playing': true, 'positionMs': 0, 'currentIndex': 0},
+      'outputs': [
+        {'deviceId': 'b', 'role': 'active', 'online': true},
+      ],
+      'controller': {'deviceId': 'self', 'name': '我的电脑', 'leaseEpoch': 1},
+      'transfer': null,
+      'group': {},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.remoteController);
+    h.adapter.requests.clear();
+    h.api.emit('session.state', {
+      'sessionId': 'r1',
+      'state': 'active',
+      'stateVersion': 2,
+      'playback': {'playing': true, 'positionMs': 1000, 'currentIndex': 0},
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': true,
+        'rate': 1.0,
+        'version': 1,
+        'authority': 'output',
+        'itemIndex': 0,
+        'itemId': plan.items.first.id,
+        'itemCount': 2,
+      },
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/r1/commands') &&
+          r.contains('PREPARE_ITEM') &&
+          r.contains('index: 1')),
+      isTrue,
+      reason: '控制端按普通播放逻辑提前计算并指令预载下一首',
+    );
+
+    h.adapter.requests.clear();
+    h.api.emit('session.event', {
+      'sessionId': 'r1',
+      'deviceId': 'b',
+      'type': 'track_completed',
+      'itemId': plan.items.first.id,
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/r1/commands') &&
+          r.contains('PLAY_ITEM') &&
+          r.contains('index: 1') &&
+          r.contains('pushHistory: true')),
+      isTrue,
+      reason: '被控端曲末上报后，由控制端显式下发下一首指令并记录会话历史',
+    );
+    expect(
+      h.player.current?.sourceRef,
+      '/music/a.flac',
+      reason: '控制端本身不切歌，只下发指令',
+    );
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('续播源端不进入遥控模式：本端停播待机，完成后保持本机且不自动恢复', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+    expect(h.player.playing, isTrue);
+
+    h.api.emit('session.snapshot', {
+      'sessionId': 'h-local',
+      'kind': 'handoff',
+      'state': 'handoff',
+      'revision': 1,
+      'stateVersion': 1,
+      'queuePlan': _planWithPlaylist('pl-handoff').toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': true,
+        'rate': 1.0,
+        'version': 0,
+        'authority': 'coordinator',
+        'itemIndex': 0,
+        'itemId': 'webdav:bg|/music/a.flac',
+        'itemCount': 1,
+      },
+      'playback': {'playing': true, 'positionMs': 0},
+      'outputs': [
+        {'deviceId': 'self', 'role': 'active', 'online': true},
+        {'deviceId': 'b', 'role': 'preparing', 'online': true},
+      ],
+      'controller': {'deviceId': 'self', 'name': '我的电脑', 'leaseEpoch': 1},
+      'transfer': {
+        'transferId': 't-local',
+        'sessionId': 'h-local',
+        'sourceDeviceId': 'self',
+        'targetDeviceId': 'b',
+        'phase': 'preparing',
+        'expiresAt': 999999,
+        'uncertain': false,
+      },
+      'group': {},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.local,
+        reason: '本地发起的续播不应进入遥控模式/显示遥控中');
+    expect(h.control.isControllerView, isFalse);
+    expect(h.player.playing, isTrue, reason: '目标准备阶段源端照常播放');
+
+    h.api.emit('handoff.pause', {
+      'transferId': 't-local',
+      'sessionId': 'h-local',
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.player.playing, isFalse);
+    expect(h.control.mode, PlaybackControlMode.local);
+    expect(h.control.isStandby, isTrue);
+
+    h.api.emit('handoff.finalize', {
+      'transferId': 't-local',
+      'sessionId': 'h-local',
+      'status': 'completed',
+      'serverTime': 1000,
+    });
+    h.api.emit('session.ended', {
+      'sessionId': 'h-local',
+      'reason': 'handoff_completed',
+      'byDeviceId': 'b',
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.local);
+    expect(h.control.isStandby, isFalse);
+    expect(h.control.session, isNull);
+    expect(h.player.playing, isFalse, reason: '续播完成后源端停播且不自动恢复');
+    expect(h.adapter.requests.any((r) => r.contains('/session.attach')), isFalse);
 
     await _disposeHarness(tester, h);
   });

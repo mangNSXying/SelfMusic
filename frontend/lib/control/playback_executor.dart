@@ -173,7 +173,16 @@ class PlaybackExecutor {
         if (idx < 0) {
           throw const ControlFailure('invalid_index', '队列条目不存在');
         }
-        await player.runWithoutIngress(() => player.playAt(idx));
+        final pushHistory = action.payload['pushHistory'] == true;
+        await player.runWithoutIngress(
+            () => player.playAt(idx, fromPlaylist: pushHistory));
+      case 'PREPARE_ITEM':
+        final idx = (action.payload['index'] as num?)?.toInt() ?? -1;
+        await player.runWithoutIngress(() async {
+          if (!player.isQueueIndexPlayable(idx)) {
+            throw const ControlFailure('unplayable', '预载曲目不可播');
+          }
+        });
       case 'SET_PLAY_MODE':
         final mode = playModeFromName(action.payload['playMode'] as String?);
         await player.runWithoutIngress(() async {

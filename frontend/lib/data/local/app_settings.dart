@@ -1038,6 +1038,15 @@ class AppSettings {
   set allowRemoteControl(bool v) =>
       index.settingsSet(kAllowRemoteControl, v ? '1' : '0');
 
+  /// 多设备播控：被控端与控制端/控制流断线时默认停播（暂停并退出被控）。
+  /// 设备本地项，不参与设置同步；关闭后断线时退出被控但继续本机播放。
+  static const String kControlDisconnectStopTarget =
+      'control_disconnect_stop_target';
+  bool get controlDisconnectStopTarget =>
+      (index.settingsGet(kControlDisconnectStopTarget) ?? '1') == '1';
+  set controlDisconnectStopTarget(bool v) =>
+      index.settingsSet(kControlDisconnectStopTarget, v ? '1' : '0');
+
   // ---------- 多设备状态同步（阶段5，DEVELOPER.md「播放算法与同步协议」） ----------
 
   /// 服务端 cursor：pull 增量基准，SyncEngine 每次成功后推进。

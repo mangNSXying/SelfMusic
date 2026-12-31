@@ -219,6 +219,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   String? _anchorKey;
   DeepListController? _deepList;
 
+  /// 控制会话独立播放上下文：遥控被控端/齐播成员在会话期间使用独立深层列表，
+  /// 不读写歌单 canonical 的 `deep_lists` / 断点；退出时按三向合并写回。
+  _ControlPlaybackSession? _controlSession;
+  bool get hasControlSessionContext => _controlSession != null;
+  String? get controlSessionPlaylistUuid => _controlSession?.playlistUuid;
+
   /// 每个歌单锚定的本机播放现场（当前曲/进度/「下一首播放」槽）。
   /// 深层历史本身已按锚定键持久化在 `deep_lists`，这里不重复保存；只有歌单
   /// 锚定有切换入口（歌单页「播放」），所以只缓存 `playlist:*`。
@@ -256,6 +262,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// [_nextUp] 为空时与旧的「深层 ‖ 基座」完全等价，总长=歌单长 M；
   /// 非空时「替换」掉基座第 N+1 首，总长仍是 M（预载语义：换人、不加位）。
   List<Song> _fusedQueue(List<Song> base) {
+    // 控制会话必须严格使用共享队列/歌单子集本身，不把本地深层历史拼进队列。
+    if (_controlSession != null) return List.of(base);
     final dl = _deepList;
     if (_fusedBase == null || dl == null) return List.of(base);
     _normalizePendingNewRound();
@@ -309,6 +317,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 歌单行 [start] 在融合队列中的位置：深层头部被播放历史占据，
   /// 尾区位置即自身；历史中已有同曲则取同曲（可两处）；否则退回历史末尾。
   int _fusedIndexOf(int start, List<Song> base) {
+    if (_controlSession != null) return start.clamp(0, _queue.length - 1);
     final dl = _deepList;
     final n = dl?.length ?? 0;
     if (_fusedBase == null || n == 0) return start.clamp(0, _queue.length - 1);
@@ -1371,6 +1380,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       gate.onGroupTimelineTrackCompleted();
       return;
     }
+    if (gate != null && !_isIngressBypassed && gate.remoteControlOwnsQueue) {
+      // 被控目标：切歌由控制端按普通逻辑计算后下发，本地只上报完成。
+      gate.onRemoteControlTrackCompleted();
+      return;
+    }
     if (_handleTrackCompletedSleep()) return;
     _advance(autoAdvanceOnFailure: true);
   }
@@ -2109,6 +2123,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (gate != null && !_isIngressBypassed && gate.groupTimelineOwnsQueue) {
       // 齐播成员失败也不得本地跳歌或触发 _finishQueue，统一交给协调器。
       gate.onGroupTimelineTrackFailed(reason ?? 'load_failed');
+      return;
+    }
+    if (gate != null && !_isIngressBypassed && gate.remoteControlOwnsQueue) {
+      // 被控目标失败不本地跳歌，上报控制端重新规划。
+      gate.onRemoteControlTrackFailed(reason ?? 'load_failed');
       return;
     }
     _loadFailStreak++;
@@ -4836,6 +4855,265 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _onNextChanged?.call(nextUpSong);
   }
 
+  // ---------- 控制会话独立播放上下文 ----------
+
+  List<Song> _loadCanonicalDeepSongs(String playlistUuid) {
+    final idx = _index;
+    if (idx == null) return const <Song>[];
+    final raw = idx.loadDeepList(PlayerProvider.anchorForPlaylist(playlistUuid));
+    if (raw == null || raw.isEmpty) return const <Song>[];
+    try {
+      return DeepListController.parseEntries(jsonDecode(raw));
+    } catch (_) {
+      return const <Song>[];
+    }
+  }
+
+  List<Song>? _playlistSongsForUuid(String playlistUuid) {
+    final idx = _index;
+    if (idx == null) return null;
+    final pid = idx.playlistIdOfUuid(playlistUuid);
+    if (pid == null) return null;
+    try {
+      final songs = idx.playlistSongs(pid);
+      if (songs.isEmpty) return null;
+      return _resolveLiveAll(songs);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<Song>> _latestCanonicalDeepSongs(String playlistUuid,
+      {required List<Song> fallbackBase}) async {
+    // 本地 canonical 优先：会话期间 canonical 未写入，若本地已有历史则它至少
+    // 等于进入会话时的 base（可能含尚未同步的本机历史）。镜像可能比 base 旧，
+    // 优先套镜像会把 base 回退；并发独立端的更新交给退出后的正常同步三向合并。
+    final local = _loadCanonicalDeepSongs(playlistUuid);
+    if (local.isNotEmpty) return local;
+    final playlistSongs = _playlistSongsForUuid(playlistUuid);
+    final idx = _index;
+    final mirror = idx?.breakpointMirrorOf(playlistUuid);
+    if (mirror != null &&
+        mirror.deepListJson != null &&
+        mirror.deepListJson!.isNotEmpty) {
+      final songs = playlistSongs ?? _fusedBase ?? _queue;
+      final refIndex = _refIndexMap(songs);
+      final fromMirror =
+          _deepListFromMirror(mirror.deepListJson, songs, refIndex);
+      if (fromMirror.isNotEmpty) return fromMirror;
+    }
+    return fallbackBase;
+  }
+
+  /// 开始控制会话独立播放上下文（被控端/齐播成员）。
+  ///
+  /// 会话期间的深层列表只保存在内存 [_controlSession]，不会写 canonical
+  /// `deep_lists` 或断点；退出时由 [endControlSessionContext] 三向合并写回。
+  void beginControlSessionContext(
+      {required String sessionId, String? playlistUuid}) {
+    if (_controlSession != null) {
+      if (_controlSession!.sessionId == sessionId) return;
+      // 上一个会话未清理：丢开旧会话上下文（由调用方保证正常路径先 end）。
+      _controlSession = null;
+    }
+    final uuid = playlistUuid ?? _syncPlaylistUuid;
+    String? key;
+    final List<Song> base;
+    int capacity;
+    if (uuid != null) {
+      key = PlayerProvider.anchorForPlaylist(uuid);
+      var loaded = _loadCanonicalDeepSongs(uuid);
+      // 当前内存中的 canonical 历史可能比未落盘的 DB 更新，优先用它作 base。
+      if (_anchorKey == key && _deepList != null) {
+        final mem = List<Song>.of(_deepList!.entries);
+        if (mem.isNotEmpty) loaded = mem;
+      }
+      base = loaded;
+      capacity = _playlistSongsForUuid(uuid)?.length ??
+          (_anchorKey == key && _deepList != null
+              ? _deepList!.capacity
+              : (_queue.isNotEmpty ? _queue.length : base.length));
+    } else {
+      key = _anchorKey;
+      base = List<Song>.of(_deepList?.entries ?? const <Song>[]);
+      capacity = _deepList?.capacity ?? _queue.length;
+    }
+    if (capacity <= 0) capacity = base.isNotEmpty ? base.length : 1;
+    final entries = DeepListController(capacity: capacity, entries: base);
+    _controlSession = _ControlPlaybackSession(
+      sessionId: sessionId,
+      playlistUuid: uuid,
+      anchorKey: key,
+      baseEntries: base,
+      baseCapacity: capacity,
+      entries: entries,
+      previousAnchorKey: _anchorKey,
+      previousSyncPlaylistUuid: _syncPlaylistUuid,
+      previousDeepEntries: List<Song>.of(_deepList?.entries ?? const <Song>[]),
+      previousDeepCapacity: _deepList?.capacity ?? capacity,
+      previousFusedBase:
+          _fusedBase == null ? null : List<Song>.of(_fusedBase!),
+      previousQueue: List<Song>.of(_queue),
+      previousIndex: _idx,
+      previousCurrent: _current,
+      previousPositionMs: player.position.inMilliseconds,
+      previousPlaying: player.playing,
+    );
+    _deepList = entries;
+    if (uuid != null) _anchorKey = key;
+    perfLog('session.begin',
+        'sid=$sessionId playlist=${uuid ?? '-'} base=${base.length} cap=$capacity');
+  }
+
+  Future<void> _mergeControlSessionIntoCanonical(
+      _ControlPlaybackSession session,
+      {required bool adoptCurrentAsLocal}) async {
+    final uuid = session.playlistUuid;
+    final idx = _index;
+    if (uuid == null || idx == null) {
+      _deepList = DeepListController(
+          capacity: session.baseCapacity, entries: session.baseEntries);
+      _anchorKey = session.anchorKey;
+      return;
+    }
+    final key = PlayerProvider.anchorForPlaylist(uuid);
+    final playlistSongs =
+        _playlistSongsForUuid(uuid) ?? _fusedBase ?? List<Song>.of(_queue);
+    final capacity = playlistSongs.isNotEmpty
+        ? playlistSongs.length
+        : (session.baseCapacity > 0 ? session.baseCapacity : 1);
+    final localDevice = await _currentClientId();
+    List<DeepEntry> toEntries(List<Song> songs) => [
+          for (final s in songs)
+            if (s.source.isNotEmpty && s.sourceRef.isNotEmpty)
+              _deepEntryOfSong(s, localDevice: localDevice),
+        ];
+    final baseEntries = toEntries(session.baseEntries);
+    final latestSongs = await _latestCanonicalDeepSongs(uuid,
+        fallbackBase: session.baseEntries);
+    final serverEntries = toEntries(latestSongs);
+    final sessionEntries = toEntries(session.entries.entries);
+    final mergedEntries = mergeDeepLists(
+      base: baseEntries,
+      server: serverEntries,
+      device: sessionEntries,
+      capacity: capacity,
+    );
+    final refIndex = _refIndexMap(playlistSongs);
+    var mergedSongs =
+        _deepListFromMirror(jsonEncode(mergedEntries), playlistSongs, refIndex);
+    if (mergedEntries.isNotEmpty && mergedSongs.isEmpty) {
+      // 极端情况下本地索引暂无法表示合并结果：宁可保留会话历史，不能丢。
+      mergedSongs = List<Song>.of(session.entries.entries);
+    }
+    if (mergedSongs.length > capacity) {
+      mergedSongs = mergedSongs.sublist(mergedSongs.length - capacity);
+    }
+    final mergedController =
+        DeepListController(capacity: capacity, entries: mergedSongs);
+    try {
+      await idx.saveDeepList(key, jsonEncode(mergedController.toJson()));
+    } catch (e) {
+      perfLog('session.merge.persistFail',
+          'sid=${session.sessionId} playlist=$uuid err=$e');
+    }
+    _syncPlaylistUuid = uuid;
+    _bindV2State(uuid);
+    _anchorKey = key;
+    _deepList = mergedController;
+    _anchorContexts.remove(key);
+    if (playlistSongs.isNotEmpty && adoptCurrentAsLocal) {
+      _fusedBase = playlistSongs;
+      _queue = _fusedQueue(playlistSongs);
+      if (_current != null) _rebuildFusedQueue(target: _current);
+    }
+    perfLog('session.merge',
+        'sid=${session.sessionId} playlist=$uuid base=${baseEntries.length} '
+        'server=${serverEntries.length} device=${sessionEntries.length} '
+        'merged=${mergedEntries.length}');
+    try {
+      final pos = position;
+      await _saveState(pos,
+          forceBreakpoint: true, intent: 'play_track', src: 'sessionExit');
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> endControlSessionContext(
+      {bool mergeHistory = true, bool adoptCurrentAsLocal = true}) async {
+    final session = _controlSession;
+    if (session == null) return;
+    _controlSession = null;
+    if (session.playlistUuid != null) {
+      if (mergeHistory) {
+        await _mergeControlSessionIntoCanonical(session,
+            adoptCurrentAsLocal: adoptCurrentAsLocal);
+      } else {
+        final uuid = session.playlistUuid!;
+        final key = PlayerProvider.anchorForPlaylist(uuid);
+        final restorePrevious = session.previousAnchorKey != key;
+        if (restorePrevious) {
+          // 例如目标端原本在播本地歌单 Q，续播到歌单 P 的 commit 失败：丢弃
+          // 会话上下文并恢复进入前的 Q 现场，不能把 Q 的队列改建成 P。
+          _syncPlaylistUuid = session.previousSyncPlaylistUuid;
+          _anchorKey = session.previousAnchorKey;
+          _deepList = DeepListController(
+            capacity: session.previousDeepCapacity,
+            entries: session.previousDeepEntries,
+          );
+          _fusedBase = session.previousFusedBase;
+          _queue = List<Song>.of(session.previousQueue);
+          _idx = _queue.isEmpty
+              ? 0
+              : session.previousIndex.clamp(0, _queue.length - 1);
+          final prev = session.previousCurrent;
+          if (prev != null &&
+              (_current == null || !_same(_current!, prev))) {
+            try {
+              await _play(
+                prev,
+                play: session.previousPlaying,
+                fromPlaylist: false,
+                manual: false,
+                preserveManual: true,
+                emitBreakpoint: false,
+                startAt: Duration(milliseconds: session.previousPositionMs),
+              );
+            } catch (_) {}
+          }
+        } else {
+          final playlistSongs = _playlistSongsForUuid(uuid) ??
+              session.previousFusedBase ??
+              _fusedBase ??
+              List<Song>.of(_queue);
+          final canonical = await _latestCanonicalDeepSongs(uuid,
+              fallbackBase: session.baseEntries);
+          final capacity = playlistSongs.isNotEmpty
+              ? playlistSongs.length
+              : (session.baseCapacity > 0 ? session.baseCapacity : 1);
+          _syncPlaylistUuid = uuid;
+          _bindV2State(uuid);
+          _anchorKey = key;
+          _deepList = DeepListController(capacity: capacity, entries: canonical);
+          _anchorContexts.remove(key);
+          if (playlistSongs.isNotEmpty && adoptCurrentAsLocal) {
+            _fusedBase = playlistSongs;
+            _queue = _fusedQueue(playlistSongs);
+            if (_current != null) _rebuildFusedQueue(target: _current);
+          }
+        }
+      }
+    } else {
+      _deepList = DeepListController(
+          capacity: session.baseCapacity, entries: session.baseEntries);
+      _anchorKey = session.anchorKey;
+    }
+    perfLog('session.end',
+        'sid=${session.sessionId} playlist=${session.playlistUuid ?? '-'} '
+        'merge=$mergeHistory adopt=$adoptCurrentAsLocal');
+    notifyListeners();
+  }
+
   // ---------- 队列装载 ----------
 
   /// 载入一个播放队列并从 [index] 开始播放。
@@ -4944,6 +5222,54 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             : null);
 
     if (resetAnchor) {
+      if (_controlSession != null) {
+        // 控制会话独立上下文：共享队列严格等于 resolved，不读写 canonical 深层列表。
+        final old = _controlSession!;
+        if (playlistUuid != null && old.playlistUuid != playlistUuid) {
+          _controlSession = null;
+          await _mergeControlSessionIntoCanonical(old,
+              adoptCurrentAsLocal: false);
+          final base = _loadCanonicalDeepSongs(playlistUuid);
+          var cap = _playlistSongsForUuid(playlistUuid)?.length ?? 0;
+          if (cap <= 0) cap = base.isNotEmpty ? base.length : resolved.length;
+          _controlSession = _ControlPlaybackSession(
+            sessionId: old.sessionId,
+            playlistUuid: playlistUuid,
+            anchorKey: PlayerProvider.anchorForPlaylist(playlistUuid),
+            baseEntries: base,
+            baseCapacity: cap,
+            entries: DeepListController(capacity: cap, entries: base),
+            previousAnchorKey: _anchorKey,
+            previousSyncPlaylistUuid: _syncPlaylistUuid,
+            previousDeepEntries:
+                List<Song>.of(_deepList?.entries ?? const <Song>[]),
+            previousDeepCapacity: _deepList?.capacity ?? cap,
+            previousFusedBase:
+                _fusedBase == null ? null : List<Song>.of(_fusedBase!),
+            previousQueue: List<Song>.of(_queue),
+            previousIndex: _idx,
+            previousCurrent: _current,
+            previousPositionMs: player.position.inMilliseconds,
+            previousPlaying: player.playing,
+          );
+        }
+        final session = _controlSession!;
+        if (playlistUuid != null) {
+          _syncPlaylistUuid = playlistUuid;
+          _anchorKey = PlayerProvider.anchorForPlaylist(playlistUuid);
+        }
+        _fusedBase = resolved;
+        _queue = List<Song>.of(resolved);
+        _deepList = session.entries;
+        final start = index.clamp(0, resolved.length - 1);
+        _idx = start;
+        final target = resolved[start];
+        _leaveFor(target);
+        notifyListeners();
+        await _play(target,
+            source: source, play: play, fromPlaylist: false, manual: true);
+        return;
+      }
       // 「重播」：目标歌单的旧现场作废；切到别的歌单时先把当前现场存起来。
       if (key != _anchorKey) _snapshotAnchorContext();
       if (key != null) _anchorContexts.remove(key);
@@ -5036,19 +5362,32 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _play(target, source: source, fromPlaylist: false, manual: true);
   }
 
-  Future<void> playAt(int index, {MusicSource? source}) async {
+  Future<void> playAt(int index,
+      {MusicSource? source, bool fromPlaylist = false}) async {
     final gate = _ingressGate;
     if (gate != null && !_isIngressBypassed) {
       final handled = await gate.interceptPlaybackCall(
-        LocalIngressRequest('playAt', {'index': index, 'source': source}),
-        () => _playAtLocal(index, source: source),
+        LocalIngressRequest('playAt',
+            {'index': index, 'source': source, 'fromPlaylist': fromPlaylist}),
+        () => _playAtLocal(index,
+            source: source, fromPlaylist: fromPlaylist),
       );
       if (handled) return;
     }
-    await _playAtLocal(index, source: source);
+    await _playAtLocal(index, source: source, fromPlaylist: fromPlaylist);
   }
 
-  Future<void> _playAtLocal(int index, {MusicSource? source}) async {
+  /// 该队列下标当前在本机是否可解析播放（控制端 PREPARE_ITEM 预载校验）。
+  bool isQueueIndexPlayable(int index) {
+    if (index < 0 || index >= _queue.length) return false;
+    final target = _queue[index];
+    if (isForeignLocalSong(target)) return false;
+    final src = _resolver?.call(target.sourceKey) ?? _curSource;
+    return src != null && src.supportsDirect;
+  }
+
+  Future<void> _playAtLocal(int index,
+      {MusicSource? source, bool fromPlaylist = false}) async {
     if (index < 0 || index >= _queue.length) return;
     final target = _queue[index];
     if (isForeignLocalSong(target)) {
@@ -5057,7 +5396,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     _leaveFor(target);
     _idx = index;
-    await _play(target, source: source, fromPlaylist: false, manual: true);
+    await _play(target,
+        source: source,
+        fromPlaylist: fromPlaylist,
+        manual: !fromPlaylist);
   }
 
   /// 「下一首播放」：把 [s] 排到当前曲之后（尚未播放任何内容时直接起播）。
@@ -7339,6 +7681,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 齐播成员共享队列由服务端时间线推进；睡眠定时/恢复重载等旁路不得本地切歌。
       return;
     }
+    if (gate != null && !_isIngressBypassed && gate.remoteControlOwnsQueue) {
+      // 被控目标由控制端决定下一首，本地旁路不得推进。
+      return;
+    }
     // 单曲循环是显式的「不要推进」：连 [_nextUp] 也压住，等用户切模式或手动下一首。
     if (_mode == PlayMode.loopOne) {
       await _replay(play: play);
@@ -8653,6 +8999,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       String src = '-'}) async {
     final idx = _index;
     if (idx == null || _queue.isEmpty || _current == null) return;
+    if (_controlSession != null) {
+      perfLog('bp.saveState skip',
+          'controlSession=${_controlSession!.sessionId} src=$src');
+      return;
+    }
     // 诊断：谁发起的这一次落盘（play 即时 / 位置流 / 强制），以及显式 intent。
     // 本轮秒数随断点一起落盘：冷启动恢复同一首时接着累计。
     _settlePlaySecWindow();
@@ -8682,6 +9033,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// [intent] 是 v2 语义：pause/resume/seek 都是真实播放操作，会参与 head
   /// 仲裁；旧协议忽略该参数。
   void _saveForcedAndPoke({String intent = 'pause'}) {
+    if (_controlSession != null) {
+      perfLog('bp.skip',
+          '控制会话中不写 canonical 断点 sid=${_controlSession!.sessionId} intent=$intent');
+      return;
+    }
     if (_onSyncPoke == null || !_hasPlayScene) return;
     Duration pos;
     try {
@@ -8723,6 +9079,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 跳过/入队均有日志（[bp.skip]/[bp.enqueue]）：排查「断点没推上去」用。
   Future<void> _maybeEnqueueBreakpoint(LocalIndex idx, Duration pos,
       {bool force = false, String? intent}) async {
+    if (_controlSession != null) {
+      _logBpSkip('控制会话独立上下文（等待退出合并后同步）');
+      return;
+    }
     if (!_breakpointV2 && !_bootConverged) {
       // F1（仅旧协议）：启动恢复出的本机断点可能已被远端更新——等首个镜像
       // 判定给出结论再入队。v2 的 head 由 HLC/版本仲裁，不需要这个闸门。
@@ -9112,6 +9472,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       {int? historyRev}) async {
     final uuid = snapshot['client_uuid'] as String?;
     if (uuid == null || uuid.isEmpty) return;
+    // 控制会话使用独立深层列表上下文：同步回执不能把 canonical 合并结果写进
+    // 会话深层列表（否则退出合并的 base/device 分支会被污染）。退出后由普通
+    // 同步重新收敛。
+    if (_controlSession != null) {
+      perfLog('bp.mergedHistory skip',
+          'controlSession=${_controlSession!.sessionId} uuid=$uuid');
+      return;
+    }
     // 非当前歌单：merged 已由 SyncEngine 强制落 mirror；base 保持本机旧值，
     // 下次恢复/绑定时由镜像采用流程推进。
     if (uuid != _syncPlaylistUuid) {
@@ -10321,6 +10689,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final key = _anchorKey;
     final dl = _deepList;
     if (idx == null || key == null || dl == null) return;
+    if (_controlSession != null) {
+      perfLog('deep.session.persist.skip',
+          'sid=${_controlSession!.sessionId} entries=${dl.length}');
+      return;
+    }
     idx.saveDeepList(key, jsonEncode(dl.toJson()));
   }
 
@@ -10434,6 +10807,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 播放成功后的深层列表维护：自动推进推入末尾，手动点播替换末尾。
   void _trackDeepList(Song s, {required bool push}) {
+    final session = _controlSession;
+    if (session != null) {
+      final dl = session.entries;
+      if (push) {
+        dl.pushPlayed(s, same: _same);
+      } else {
+        dl.replaceTail(s, same: _same);
+      }
+      _logDeepState(push ? 'session.track.push' : 'session.track.replace',
+          detail: 'sid=${session.sessionId} song=${_refTail(s.sourceRef)} '
+              'playlist=${session.playlistUuid ?? '-'}');
+      return;
+    }
     final dl = _deepList;
     if (dl == null || _anchorKey == null) return;
     if (push) {
@@ -10452,6 +10838,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 不按内容去重。锚定上下文（[_fusedBase] 非空）时启用；外部队列原样。
   /// 定位到 [target]（按身份）；找不到则退到深层末尾。返回是否命中目标。
   bool _rebuildFusedQueue({Song? target}) {
+    if (_controlSession != null) return false;
     final base = _fusedBase;
     final dl = _deepList;
     if (base == null || dl == null) return false;
@@ -11485,6 +11872,44 @@ class _PlaybackSession {
 
 /// 一个歌单锚定的本机现场：切走时快照，切回时恢复。
 /// 深层历史不在此列（见 [PlayerProvider._snapshotAnchorContext]）。
+class _ControlPlaybackSession {
+  final String sessionId;
+  final String? playlistUuid;
+  final String? anchorKey;
+  final List<Song> baseEntries;
+  final int baseCapacity;
+  final DeepListController entries;
+  final String? previousAnchorKey;
+  final String? previousSyncPlaylistUuid;
+  final List<Song> previousDeepEntries;
+  final int previousDeepCapacity;
+  final List<Song>? previousFusedBase;
+  final List<Song> previousQueue;
+  final int previousIndex;
+  final Song? previousCurrent;
+  final int previousPositionMs;
+  final bool previousPlaying;
+
+  _ControlPlaybackSession({
+    required this.sessionId,
+    required this.playlistUuid,
+    required this.anchorKey,
+    required this.baseEntries,
+    required this.baseCapacity,
+    required this.entries,
+    required this.previousAnchorKey,
+    required this.previousSyncPlaylistUuid,
+    required this.previousDeepEntries,
+    required this.previousDeepCapacity,
+    required this.previousFusedBase,
+    required this.previousQueue,
+    required this.previousIndex,
+    required this.previousCurrent,
+    required this.previousPositionMs,
+    required this.previousPlaying,
+  });
+}
+
 class _AnchorContext {
   final Song current;
   final Duration position;

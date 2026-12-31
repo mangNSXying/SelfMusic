@@ -311,16 +311,28 @@ class PlaybackControlServiceTest {
         service.transferResult(tid, "b", Map.of("stage", "started", "status", "ok", "positionMs", 43500));
         Event completed = last("b", "handoff.finalize");
         assertEquals("completed", completed.payload().get("status"));
-        Event attach = last("b", "session.attach");
-        assertEquals("a", map(attach.payload().get("controller")).get("deviceId"));
-        Map<String, Object> updated = service.getSession(sid, "a");
-        assertEquals("remote", updated.get("kind"));
-        assertEquals(1, list(updated.get("outputs")).size());
-        assertEquals("b", list(updated.get("outputs")).get(0).get("deviceId"));
-        assertEquals("active", list(updated.get("outputs")).get(0).get("role"));
-        // 新时间线以目标端回报的实际起播落点为准，不回到旧暂停点。
-        assertEquals(43500L, ((Number) map(updated.get("timeline")).get("positionMs")).longValue());
-        assertEquals(true, map(updated.get("timeline")).get("playing"));
+        // 续播与播控解耦：完成后不把目标端转成被控输出，也不保留遥控会话。
+        assertTrue(events("b", "session.attach").isEmpty());
+        assertThrows(BizException.class, () -> service.getSession(sid, "a"));
+        assertEquals("handoff_completed",
+                last("a", "session.ended").payload().get("reason"));
+        assertEquals(43500L,
+                ((Number) completed.payload().get("positionMs")).longValue());
+    }
+
+    @Test
+    void controllerOfflineReleasesTargetWithControllerLost() throws Exception {
+        connect("a", false, "remoteControl");
+        connect("b", true, "remoteControl");
+        String sid = service.createSession("a",
+                Map.of("intent", "remote", "targetDeviceId", "b")).get("sessionId").toString();
+        agePresence("a", PlaybackControlService.PRESENCE_IDLE_TIMEOUT_MS + 1000L);
+        service.tick();
+        assertFalse(deviceView("b", "a").get("online").equals(true));
+        Event released = last("b", "control.released");
+        assertEquals("controller_lost", released.payload().get("reason"));
+        assertEquals(sid, released.payload().get("sessionId"));
+        assertThrows(BizException.class, () -> service.getSession(sid, "a"));
     }
 
     @Test
@@ -991,5 +1003,18 @@ class PlaybackControlServiceTest {
         assertEquals(0, tl.get("itemIndex"));
         assertEquals("server|track1", tl.get("itemId"));
         assertEquals(0L, ((Number) tl.get("positionMs")).longValue());
+    }
+
+    @Test
+    void targetTrackEventForwardsToController() {
+        connect("a", false, "remoteControl");
+        connect("b", true, "remoteControl");
+        String sid = service.createSession("a",
+                Map.of("intent", "remote", "targetDeviceId", "b")).get("sessionId").toString();
+        service.reportEvent(sid, "b", Map.of("type", "track_completed", "itemId", "server|track0"));
+        Event ev = last("a", "session.event");
+        assertEquals("track_completed", ev.payload().get("type"));
+        assertEquals("server|track0", ev.payload().get("itemId"));
+        assertEquals("b", ev.payload().get("deviceId"));
     }
 }

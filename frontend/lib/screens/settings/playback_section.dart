@@ -350,6 +350,16 @@ class _PlaybackSettingsState extends State<PlaybackSection> {
                 },
               ),
             ),
+            _anchor(
+              '被控断线停播',
+              SettingsTile.toggle(
+                title: '被控断线停播',
+                description: '遥控/播控连接断开时被控端自动暂停并退出被控',
+                value: _settings.controlDisconnectStopTarget,
+                onChanged: (v) => setState(
+                    () => _settings.controlDisconnectStopTarget = v),
+              ),
+            ),
           ],
         ),
       ],

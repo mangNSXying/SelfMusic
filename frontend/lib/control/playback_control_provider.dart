@@ -437,7 +437,7 @@ class PlaybackControlProvider extends ChangeNotifier
         _handleGroupConnectionLost();
       } else if (m == PlaybackControlMode.remoteTarget) {
         _logError('control stream lost >6s while target: leaving target mode');
-        _exitTargetModeLocally(notifyServer: false, toast: '控制连接已断开，已恢复本机控制');
+        _exitTargetModeLocally(notifyServer: false);
       } else if (m == PlaybackControlMode.remoteController) {
         notifyListeners(); // 面板内显示「正在重连…」并禁用控件
       }
@@ -473,7 +473,67 @@ class PlaybackControlProvider extends ChangeNotifier
         'reason': 'local_user',
       }).catchError((_) => <String, dynamic>{}));
     }
-    if (toast != null) AppToast.show(toast, isError: false);
+    if (before == PlaybackControlMode.remoteTarget) {
+      unawaited(_applyTargetDisconnectPolicy('stream_lost', toastOverride: toast));
+    } else if (toast != null) {
+      AppToast.show(toast, isError: false);
+    }
+  }
+
+  bool get _stopTargetOnControlLost =>
+      direct.settings.controlDisconnectStopTarget;
+
+  bool _isControlLinkLostReason(String reason) => const {
+        'controller_lost',
+        'lease_expired',
+        'target_offline_disconnected',
+        'device_revoked',
+        'remote_control_disabled',
+        'stream_lost',
+      }.contains(reason);
+
+  Future<void> _applyTargetDisconnectPolicy(String reason,
+      {String? toastOverride}) async {
+    final pending = _contextExitFuture;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    if (_stopTargetOnControlLost) {
+      _logInfo('control link lost -> stop target playback reason=$reason');
+      await _pauseLocalSilently();
+      AppToast.show(toastOverride ?? '控制连接已断开，已暂停播放', isError: false);
+    } else {
+      _logInfo('control link lost -> keep local playback reason=$reason '
+          '(controlDisconnectStopTarget=false)');
+      AppToast.show(toastOverride ?? '控制连接已断开，已切换本机播放',
+          isError: false);
+    }
+  }
+
+  Future<void>? _contextExitFuture;
+
+  Future<void> _pauseAfterContextExit() async {
+    final pending = _contextExitFuture;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    await _pauseLocalSilently();
+  }
+
+  void _scheduleContextExit() {
+    if (!player.hasControlSessionContext) return;
+    final f = player.endControlSessionContext(
+        mergeHistory: true, adoptCurrentAsLocal: true);
+    _contextExitFuture = f;
+    unawaited(f.then<void>((_) {}, onError: (Object e, StackTrace st) {
+      _logError('control session context exit failed: $e');
+    }).whenComplete(() {
+      if (identical(_contextExitFuture, f)) _contextExitFuture = null;
+    }));
   }
 
   void _handleGroupConnectionLost() {
@@ -490,7 +550,7 @@ class PlaybackControlProvider extends ChangeNotifier
     _setupChromeMode = null;
     _onModeChanged(before);
     notifyListeners();
-    unawaited(_pauseLocalSilently());
+    unawaited(_pauseAfterContextExit());
     AppToast.show('与齐播服务端的连接已断开', isError: true);
   }
 
@@ -558,6 +618,8 @@ class PlaybackControlProvider extends ChangeNotifier
         _applySnapshot(snap);
       case 'session.state':
         _handleSessionState(data);
+      case 'session.event':
+        _handleSessionEvent(data);
       case 'session.attach':
         _logInfo('session.attach session=${data['sessionId']} '
             'controller=${data['controller']} leaseEpoch=${data['leaseEpoch']}');
@@ -652,12 +714,13 @@ class PlaybackControlProvider extends ChangeNotifier
     _onModeChanged(before);
     notifyListeners();
     if (before == PlaybackControlMode.group) {
-      unawaited(_pauseLocalSilently());
+      unawaited(_pauseAfterContextExit());
       AppToast.show('齐播会话已结束', isError: false);
     } else if (before == PlaybackControlMode.remoteController) {
       AppToast.show('遥控会话已结束，已回到本机播放', isError: false);
     } else if (before == PlaybackControlMode.remoteTarget) {
-      AppToast.show('控制连接已结束，已恢复本机控制', isError: false);
+      unawaited(_applyTargetDisconnectPolicy('stream_lost',
+          toastOverride: '控制连接已结束，已恢复本机控制'));
     }
   }
 
@@ -713,6 +776,11 @@ class PlaybackControlProvider extends ChangeNotifier
         return PlaybackControlMode.group;
       }
       return PlaybackControlMode.local;
+    }
+    // 本地发起的续播是“本端停播 + 远端开播”，不进入遥控/被控模式。
+    if (s.kind == 'handoff' && s.controllerDeviceId == _selfId) {
+      final out = s.outputOf(_selfId ?? '');
+      if (out != null && out.isActive) return PlaybackControlMode.local;
     }
     if (s.controllerDeviceId == _selfId)
       return PlaybackControlMode.remoteController;
@@ -1327,6 +1395,10 @@ class PlaybackControlProvider extends ChangeNotifier
     );
     _syncClock(_intOrNull(data['serverTime']));
     notifyListeners();
+    final latest = _session;
+    if (latest != null && latest.sessionId == sid) {
+      unawaited(_scheduleRemotePreload(latest));
+    }
   }
 
   void _handleAttach(Map<String, dynamic> data) {
@@ -1449,6 +1521,11 @@ class PlaybackControlProvider extends ChangeNotifier
     _cancelGroupRuntime(sid);
     _onModeChanged(before);
     notifyListeners();
+    if (before == PlaybackControlMode.remoteTarget &&
+        _isControlLinkLostReason(reason)) {
+      unawaited(_applyTargetDisconnectPolicy(reason));
+      return;
+    }
     _toastSessionEnded(s, reason, by);
   }
 
@@ -1500,6 +1577,11 @@ class PlaybackControlProvider extends ChangeNotifier
     _clearPendingHandoffsFor(sid);
     _onModeChanged(before);
     notifyListeners();
+    if (before == PlaybackControlMode.remoteTarget &&
+        _isControlLinkLostReason(reason)) {
+      unawaited(_applyTargetDisconnectPolicy(reason));
+      return;
+    }
     if (by == _selfId) return;
     if (reason == 'released' || reason == 'handoff_completed') return;
     if (reason == 'remote_control_disabled') {
@@ -1700,6 +1782,173 @@ class PlaybackControlProvider extends ChangeNotifier
     }
   }
 
+  // ---------- 远端播放器规划（控制端计算预载/下一首） ----------
+  bool _remotePlanning = false;
+  String? _remotePreparedKey;
+  final Map<String, int> _remotePreparedIndex = {};
+  int _remoteFailStreak = 0;
+  String? _remotePlannerSessionId;
+
+  void _ensureRemotePlannerSession(String sid) {
+    if (_remotePlannerSessionId == sid) return;
+    _remotePlannerSessionId = sid;
+    _remotePreparedKey = null;
+    _remotePreparedIndex.removeWhere((k, _) => k != sid);
+    _remoteFailStreak = 0;
+  }
+
+  @override
+  bool get remoteControlOwnsQueue => mode == PlaybackControlMode.remoteTarget;
+
+  @override
+  void onRemoteControlTrackCompleted() {
+    _sendTargetEvent('track_completed');
+  }
+
+  @override
+  void onRemoteControlTrackFailed(Object error) {
+    _sendTargetEvent('track_failed', error: error);
+  }
+
+  void _sendTargetEvent(String type, {Object? error}) {
+    final sid = _controlledSessionId;
+    if (sid == null) return;
+    final itemId =
+        player.current == null ? '' : planItemIdOfSong(player.current!);
+    _logInfo('target event sid=$sid type=$type item=$itemId'
+        '${error == null ? '' : ' reason=$error'}');
+    unawaited(_apiPost('/sessions/$sid/events', {
+      'type': type,
+      'itemId': itemId,
+      if (error != null) 'reason': error.toString(),
+    }).catchError((Object e) {
+      _logError('target event report failed sid=$sid type=$type: $e');
+      return <String, dynamic>{};
+    }));
+    unawaited(_reportTargetState(force: true));
+  }
+
+  int _remoteCurrentIndex(ControlSession s) {
+    final len = s.queuePlan.items.length;
+    if (len == 0) return 0;
+    final fromPlayback = _intOrNull(s.playback['currentIndex']);
+    final idx = fromPlayback ?? s.timeline.itemIndex;
+    return idx.clamp(0, len - 1);
+  }
+
+  int? _computeRemoteNextIndex(
+      ControlSession s, int cur, String mode, bool failed) {
+    final len = s.queuePlan.items.length;
+    if (len <= 1) return null;
+    if (failed) return (cur + 1) % len;
+    switch (mode) {
+      case 'loopOne':
+        return cur;
+      case 'sequence':
+        if (cur >= len - 1) return null;
+        return cur + 1;
+      case 'weighted':
+        final prepared = _remotePreparedIndex[s.sessionId];
+        if (prepared != null && prepared >= 0 && prepared < len) {
+          return prepared;
+        }
+        var pick = math.Random().nextInt(len);
+        if (pick == cur) pick = (pick + 1) % len;
+        return pick;
+      case 'loopList':
+      default:
+        return (cur + 1) % len;
+    }
+  }
+
+  Future<void> _scheduleRemotePreload(ControlSession s) async {
+    if (s.kind != 'remote' || s.isGroup || s.transfer != null) return;
+    if (s.controllerDeviceId != _selfId) return;
+    _ensureRemotePlannerSession(s.sessionId);
+    if (s.playback['playing'] != true) return;
+    final plan = s.queuePlan;
+    if (plan.items.isEmpty) return;
+    final cur = _remoteCurrentIndex(s);
+    final mode = normalizePlayModeName(plan.playMode);
+    if (mode == 'loopOne') return;
+    final itemKey = plan.items[cur].id;
+    final key = '${s.sessionId}|$itemKey|${plan.items.length}|$mode';
+    if (_remotePreparedKey == key) return;
+    final next = _computeRemoteNextIndex(s, cur, mode, false);
+    if (next == null) return;
+    _remotePreparedKey = key;
+    _remotePreparedIndex[s.sessionId] = next;
+    _logInfo('remote preload planned sid=${s.sessionId} cur=$cur next=$next');
+    try {
+      await _sendRemoteCommand(PlaybackAction.prepareItem(next));
+    } catch (e) {
+      _logErrorThrottled('remote_preload',
+          'remote prepare item $next failed sid=${s.sessionId}: ${_failureReason(e)}');
+    }
+  }
+
+  void _handleSessionEvent(Map<String, dynamic> data) {
+    final sid = (data['sessionId'] ?? '').toString();
+    final type = (data['type'] ?? '').toString();
+    final reason = data['reason']?.toString();
+    final s = _session;
+    if (s == null || s.sessionId != sid || s.isGroup || s.kind != 'remote') {
+      return;
+    }
+    if (s.controllerDeviceId != _selfId || s.transfer != null) return;
+    if (type != 'track_completed' && type != 'track_failed') return;
+    _ensureRemotePlannerSession(sid);
+    _logInfo('session event sid=$sid type=$type reason=${reason ?? '-'}');
+    unawaited(_planRemoteAfterTrackEvent(s, type == 'track_failed', reason));
+  }
+
+  Future<void> _planRemoteAfterTrackEvent(
+      ControlSession s, bool failed, String? reason) async {
+    if (_remotePlanning) return;
+    _remotePlanning = true;
+    try {
+      final curSession = _session;
+      if (curSession == null ||
+          curSession.sessionId != s.sessionId ||
+          curSession.controllerDeviceId != _selfId ||
+          curSession.transfer != null) {
+        return;
+      }
+      final plan = curSession.queuePlan;
+      if (plan.items.isEmpty) return;
+      if (failed) {
+        _remoteFailStreak++;
+        _logError('remote track failed sid=${s.sessionId} '
+            'streak=$_remoteFailStreak reason=${reason ?? '-'}');
+        if (_remoteFailStreak >= 3) {
+          _logError('remote track failed 3 times, pause session=${s.sessionId}');
+          await _sendRemoteCommand(PlaybackAction.pause());
+          return;
+        }
+      } else {
+        _remoteFailStreak = 0;
+      }
+      final cur = _remoteCurrentIndex(curSession);
+      final mode = normalizePlayModeName(plan.playMode);
+      final next = _computeRemoteNextIndex(curSession, cur, mode, failed);
+      if (next == null) {
+        _logInfo('remote sequence finished sid=${s.sessionId}, pause target');
+        await _sendRemoteCommand(PlaybackAction.pause());
+        return;
+      }
+      _logInfo('remote planner next sid=${s.sessionId} cur=$cur next=$next '
+          'mode=$mode failed=$failed');
+      _remotePreparedKey = null;
+      _remotePreparedIndex.remove(s.sessionId);
+      await _sendRemoteCommand(
+          PlaybackAction.playItem(next, pushHistory: !failed));
+    } catch (e) {
+      _logError('remote planner failed sid=${s.sessionId}: ${_failureReason(e)}');
+    } finally {
+      _remotePlanning = false;
+    }
+  }
+
   // ======================================================================
   // 续播事件与动作
   // ======================================================================
@@ -1799,6 +2048,7 @@ class PlaybackControlProvider extends ChangeNotifier
     }
     _handoffApplying = true;
     final wasController = _session?.controllerDeviceId == _selfId;
+    final hadOldSession = _session?.sessionId == sid;
     final plan = QueuePlan.fromJson(data['queuePlan'] is Map
         ? Map<String, dynamic>.from(data['queuePlan'] as Map)
         : prep.plan.toJson());
@@ -1821,6 +2071,14 @@ class PlaybackControlProvider extends ChangeNotifier
       receivedAtMs: serverNowMs,
     );
     try {
+      if (player.hasControlSessionContext) {
+        await player.endControlSessionContext(
+            mergeHistory: true, adoptCurrentAsLocal: true);
+      }
+      // 续播目标端用独立会话上下文承接，不覆盖目标歌单 canonical 深层列表；
+      // 起播成功后立即合并回 canonical，并以本机独立播放继续（不进入被控模式）。
+      player.beginControlSessionContext(
+          sessionId: 'handoff:$tid', playlistUuid: plan.playlistUuid);
       final action = PlaybackAction.startQueue({
         'queuePlan': plan.toJson(),
         'startIndex': startIndex,
@@ -1834,9 +2092,10 @@ class PlaybackControlProvider extends ChangeNotifier
       }, localPriority: true);
       _standbySessionId = null;
       _standbyTransferId = null;
-      if (wasController) {
-        // 接续回控制端自己：本机成为唯一输出，远程控制关系结束。
-        const before = PlaybackControlMode.remoteController;
+      if (wasController || hadOldSession) {
+        final before = _session?.controllerDeviceId == _selfId
+            ? PlaybackControlMode.remoteController
+            : this.mode;
         _session = null;
         _controlledSessionId = null;
         _groupSetup = null;
@@ -1849,10 +2108,23 @@ class PlaybackControlProvider extends ChangeNotifier
           'actualPos=$startedPos songs=${songs.length} index=$startIndex');
       await _reportTransferResult(tid, 'started', 'ok',
           commitToken: token, positionMs: startedPos);
+      try {
+        await player.endControlSessionContext(
+            mergeHistory: true, adoptCurrentAsLocal: true);
+      } catch (e) {
+        _logError(
+            'handoff.commit merge local context failed tid=$tid sid=$sid: ${_failureReason(e)}');
+      }
       unawaited(_reportPresencePlayback(force: true));
     } catch (e) {
       _logError(
           'handoff.commit failed tid=$tid sid=$sid: ${_failureReason(e)}');
+      if (player.hasControlSessionContext) {
+        try {
+          await player.endControlSessionContext(
+              mergeHistory: false, adoptCurrentAsLocal: true);
+        } catch (_) {}
+      }
       await _reportTransferResult(tid, 'started', 'failed',
           message: _failureReason(e), commitToken: token);
     } finally {
@@ -2417,7 +2689,7 @@ class PlaybackControlProvider extends ChangeNotifier
     _cancelGroupRuntime(sid);
     _onModeChanged(before);
     notifyListeners();
-    if (wasMember && !keepLocal) unawaited(_pauseLocalSilently());
+    if (wasMember && !keepLocal) unawaited(_pauseAfterContextExit());
     if (reason == 'removed' ||
         reason == 'offline' ||
         reason == 'device_revoked') {
@@ -2447,7 +2719,7 @@ class PlaybackControlProvider extends ChangeNotifier
       _cancelGroupRuntime(sid);
       _onModeChanged(before);
       notifyListeners();
-      if (!keepLocal) unawaited(_pauseLocalSilently());
+      if (!keepLocal) unawaited(_pauseAfterContextExit());
       if (reason == 'dissolved') {
         AppToast.show('齐播已结束，继续本机播放', isError: false);
       } else if (reason == 'ended') {
@@ -2498,6 +2770,24 @@ class PlaybackControlProvider extends ChangeNotifier
           unawaited(_pauseLocalSilently());
         }
       }
+      if (after == PlaybackControlMode.remoteTarget) {
+        final s = _session;
+        if (s != null && _controlledSessionId == s.sessionId) {
+          player.beginControlSessionContext(
+            sessionId: s.sessionId,
+            playlistUuid: s.queuePlan.playlistUuid ?? player.syncPlaylistUuid,
+          );
+        }
+      }
+      if (after == PlaybackControlMode.group) {
+        final s = _session;
+        if (s != null && s.outputOf(_selfId ?? '') != null) {
+          player.beginControlSessionContext(
+            sessionId: s.sessionId,
+            playlistUuid: s.queuePlan.playlistUuid ?? player.syncPlaylistUuid,
+          );
+        }
+      }
       if (before == PlaybackControlMode.remoteController &&
           after != PlaybackControlMode.remoteController) {
         // 退出遥控：本机保持暂停（旧队列仍在，可由用户本机继续）。
@@ -2507,10 +2797,12 @@ class PlaybackControlProvider extends ChangeNotifier
         _groupApplyToken++;
         _groupStartTimer?.cancel();
         _groupStartTimer = null;
+        _scheduleContextExit();
       }
       if (before == PlaybackControlMode.remoteTarget &&
           after != PlaybackControlMode.remoteTarget) {
         _controlledSessionId = null;
+        _scheduleContextExit();
       }
       // 模式切换后的展示位置刷新。
       final pos = displayPosition;
@@ -2784,6 +3076,10 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
+    if (player.hasControlSessionContext) {
+      await player.endControlSessionContext(
+          mergeHistory: true, adoptCurrentAsLocal: true);
+    }
     _onModeChanged(before);
     notifyListeners();
     try {
@@ -3176,6 +3472,10 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
+    if (player.hasControlSessionContext) {
+      await player.endControlSessionContext(
+          mergeHistory: true, adoptCurrentAsLocal: true);
+    }
     _onModeChanged(before);
     notifyListeners();
     if (sid != null) {

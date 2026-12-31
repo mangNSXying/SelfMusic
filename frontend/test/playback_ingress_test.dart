@@ -138,9 +138,13 @@ class _Gate implements PlaybackIngressGate {
   @override
   bool groupTimelineOwnsQueue = false;
   @override
+  bool remoteControlOwnsQueue = false;
+  @override
   bool breakpointMirrorSuspended = false;
   int completedHooks = 0;
   int failedHooks = 0;
+  int remoteCompletedHooks = 0;
+  int remoteFailedHooks = 0;
   Object? lastError;
 
   @override
@@ -158,6 +162,15 @@ class _Gate implements PlaybackIngressGate {
   @override
   void onGroupTimelineTrackFailed(Object error) {
     failedHooks++;
+    lastError = error;
+  }
+
+  @override
+  void onRemoteControlTrackCompleted() => remoteCompletedHooks++;
+
+  @override
+  void onRemoteControlTrackFailed(Object error) {
+    remoteFailedHooks++;
     lastError = error;
   }
 }

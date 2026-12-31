@@ -29,6 +29,15 @@ abstract class PlaybackIngressGate {
   /// 齐播成员装载失败时同样不自行跳过，交给协调器时间线推进。
   void onGroupTimelineTrackFailed(Object error);
 
+  /// 被控目标由控制端决定下一首/预载：本地完成或失败时不得自行推进。
+  bool get remoteControlOwnsQueue;
+
+  /// 被控目标自然播完：上报控制端，等待显式起播指令。
+  void onRemoteControlTrackCompleted();
+
+  /// 被控目标歌曲级失败：上报控制端，由控制端重新规划。
+  void onRemoteControlTrackFailed(Object error);
+
   /// 遥控/齐播/续播活跃时暂停套用远端断点镜像：目标端仍可正常写本地断点并
   /// 同步，但绝不能被别的设备断点把当前受控队列切走。
   bool get breakpointMirrorSuspended;
