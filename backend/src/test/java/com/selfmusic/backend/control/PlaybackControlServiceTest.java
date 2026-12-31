@@ -687,12 +687,91 @@ class PlaybackControlServiceTest {
         service.submitCommand("a", sid, Map.of("commandId", "g-seek-end", "type", "SEEK",
                 "payload", Map.of("positionMs", 999_999)));
         service.tick();
+        Map<String, Object> afterTick = map(service.getSession(sid, "a").get("timeline"));
+        assertEquals(true, afterTick.get("playing"),
+                "齐播自然推进改由控制端 planner 负责，服务端 tick 不再自行停播/切歌");
+        // 控制端收到成员曲末事件后显式下发 PAUSE（顺序模式队尾停住）。
+        Map<String, Object> paused = service.submitCommand("a", sid,
+                Map.of("commandId", "g-end", "type", "PAUSE", "payload", Map.of()));
+        assertEquals("applied", paused.get("status"));
         Map<String, Object> stopped = map(last("b", "group.timeline").payload().get("timeline"));
         assertEquals(false, stopped.get("playing"));
+        assertEquals(200_000L, ((Number) stopped.get("positionMs")).longValue());
         service.submitCommand("a", sid, Map.of("commandId", "g-play", "type", "PLAY", "payload", Map.of()));
         Map<String, Object> replayed = map(last("b", "group.timeline").payload().get("timeline"));
         assertEquals(true, replayed.get("playing"));
         assertEquals(0L, ((Number) replayed.get("positionMs")).longValue());
+    }
+
+    @Test
+    void groupMemberTrackEventForwardsToControllerAndPreloadBroadcasts() {
+        connect("a", true, "groupPlayback");
+        connect("b", true, "groupPlayback");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "group_prepare");
+        body.put("memberDeviceIds", List.of("a", "b"));
+        body.put("queuePlan", plan(2));
+        body.put("currentIndex", 0);
+        String sid = service.createSession("a", body).get("sessionId").toString();
+        service.groupPrepareResult(sid, "a", Map.of("ready", true));
+        service.groupPrepareResult(sid, "b", Map.of("ready", true));
+        service.groupStart(sid, "a", Map.of("memberDeviceIds", List.of("a", "b")));
+        armGroup(sid, "a", "b");
+
+        service.reportEvent(sid, "b", Map.of("type", "track_completed",
+                "itemId", "server|track0"));
+        Event ev = last("a", "session.event");
+        assertEquals("track_completed", ev.payload().get("type"));
+        assertEquals("server|track0", ev.payload().get("itemId"));
+        assertEquals("b", ev.payload().get("deviceId"));
+
+        int versionBefore = ((Number) map(service.getSession(sid, "a").get("timeline"))
+                .get("version")).intValue();
+        Map<String, Object> cmd = service.submitCommand("a", sid,
+                Map.of("commandId", "g-prepare", "type", "PREPARE_ITEM",
+                        "payload", Map.of("index", 1)));
+        assertEquals("applied", cmd.get("status"));
+        Event preload = last("b", "group.preload");
+        assertEquals(1, preload.payload().get("index"));
+        assertEquals(versionBefore, ((Number) map(service.getSession(sid, "a").get("timeline"))
+                .get("version")).intValue(), "预载不得修改共享时间线");
+    }
+
+    @Test
+    void compactPlaylistSpecPassesThroughGroupStartWithoutSongMetadata() {
+        connect("a", true, "groupPlayback");
+        connect("b", true, "groupPlayback");
+        Map<String, Object> compact = new LinkedHashMap<>();
+        compact.put("kind", "playlist");
+        compact.put("portable", true);
+        compact.put("readable", true);
+        compact.put("playMode", "sequence");
+        compact.put("playlistUuid", "pl-compact");
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", "webdav:home|/music/" + i + ".flac");
+            item.put("sourceKey", "webdav:home");
+            item.put("sourceRef", "/music/" + i + ".flac");
+            item.put("durationMs", 1000L + i);
+            items.add(item);
+        }
+        compact.put("items", items);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "group_prepare");
+        body.put("memberDeviceIds", List.of("a", "b"));
+        body.put("queuePlan", compact);
+        body.put("currentIndex", 0);
+        String sid = service.createSession("a", body).get("sessionId").toString();
+        service.groupPrepareResult(sid, "a", Map.of("ready", true));
+        service.groupPrepareResult(sid, "b", Map.of("ready", true));
+        service.groupStart(sid, "a", Map.of("memberDeviceIds", List.of("a", "b")));
+        Map<String, Object> sentPlan = map(last("b", "group.timeline").payload().get("queuePlan"));
+        assertEquals("playlist", sentPlan.get("kind"));
+        assertEquals("pl-compact", sentPlan.get("playlistUuid"));
+        Map<String, Object> first = list(sentPlan.get("items")).get(0);
+        assertEquals("webdav:home|/music/0.flac", first.get("id"));
+        assertNull(first.get("song"), "轻量歌单规格不应夹带歌曲元数据");
     }
 
     @SuppressWarnings("unchecked")

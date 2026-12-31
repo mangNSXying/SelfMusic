@@ -36,11 +36,15 @@ class PlaybackControlProvider extends ChangeNotifier
   final DirectSourceManager direct;
   final PlayerProvider player;
 
+  /// 可选：控制会话/续播开始前触发一次同步（flush+拉取歌单/断点基线）。
+  final Future<void> Function()? syncBaseline;
+
   PlaybackControlProvider({
     required this.api,
     required this.serverSettings,
     required this.direct,
     required this.player,
+    this.syncBaseline,
   }) {
     _resolver = PlanResolver(direct);
     _executor = PlaybackExecutor(player);
@@ -99,6 +103,20 @@ class PlaybackControlProvider extends ChangeNotifier
     if (now - last < interval.inMilliseconds) return;
     _lastErrorLogMs[key] = now;
     _logError(message);
+  }
+
+  /// 会话/续播前尝试同步一次歌单与断点基线：失败记录 ERROR 但不阻断控制
+  /// （离线/同步关闭时仍允许已有本地歌单的续播，退出合并继续由同步收敛）。
+  Future<void> _syncControlBaseline(String reason) async {
+    final sync = syncBaseline;
+    if (sync == null) return;
+    final sw = Stopwatch()..start();
+    try {
+      await sync().timeout(const Duration(seconds: 4));
+      _logInfo('baseline sync ok reason=$reason cost=${sw.elapsedMilliseconds}ms');
+    } catch (e) {
+      _logError('baseline sync failed reason=$reason: $e');
+    }
   }
 
   // ---------- 设备 ----------
@@ -177,6 +195,15 @@ class PlaybackControlProvider extends ChangeNotifier
   double _groupDriftMs = 0;
   String _groupHealth = 'unknown';
   String? _groupActiveSessionId;
+
+  // ---------- 齐播控制端规划器（预载 / 自然下一首由控制端计算） ----------
+  String? _groupPlannerSessionId;
+  String? _groupPlannerItemId;
+  String? _groupPreparedKey;
+  final Map<String, int> _groupPreparedIndex = {};
+  int _groupFailStreak = 0;
+  String? _groupPlanKey;
+  bool _groupPlanning = false;
 
   // ---------- 展示用 ----------
   final ValueNotifier<Duration> remotePosition =
@@ -623,7 +650,7 @@ class PlaybackControlProvider extends ChangeNotifier
       case 'session.attach':
         _logInfo('session.attach session=${data['sessionId']} '
             'controller=${data['controller']} leaseEpoch=${data['leaseEpoch']}');
-        _handleAttach(data);
+        await _handleAttach(data);
       case 'controller.changed':
         _handleControllerChanged(data);
       case 'session.ended':
@@ -650,6 +677,8 @@ class PlaybackControlProvider extends ChangeNotifier
         await _handleGroupPrepare(data);
       case 'group.timeline':
         _handleGroupTimelineEvent(data);
+      case 'group.preload':
+        _handleGroupPreload(data);
       case 'group.left':
         _handleGroupLeft(data);
       case 'group.ended':
@@ -1244,6 +1273,7 @@ class PlaybackControlProvider extends ChangeNotifier
         _lastGroupAckTick = _tickCount;
         unawaited(_sendTimelineAck(s));
       }
+      _maybeCatchUpGroupPlanner(s);
     }
   }
 
@@ -1334,6 +1364,8 @@ class PlaybackControlProvider extends ChangeNotifier
         if (_groupLastAcceptedVersion < _session!.timeline.version) {
           _acceptGroupTimeline(
               s.sessionId, _session!.timeline, _session!.queuePlan);
+        } else {
+          unawaited(_scheduleGroupPreload(_session!));
         }
       }
       return;
@@ -1401,9 +1433,10 @@ class PlaybackControlProvider extends ChangeNotifier
     }
   }
 
-  void _handleAttach(Map<String, dynamic> data) {
+  Future<void> _handleAttach(Map<String, dynamic> data) async {
     final sid = (data['sessionId'] ?? '').toString();
     if (sid.isEmpty || _selfId == null) return;
+    await _syncControlBaseline('remoteAttach');
     final controller = data['controller'] is Map
         ? Map<String, dynamic>.from(data['controller'] as Map)
         : const <String, dynamic>{};
@@ -1480,7 +1513,18 @@ class PlaybackControlProvider extends ChangeNotifier
       );
       changed = true;
     }
-    if (changed) notifyListeners();
+    if (changed) {
+      notifyListeners();
+      final cur = _session;
+      if (cur != null &&
+          cur.isGroup &&
+          cur.sessionId == sid &&
+          cur.controllerDeviceId == _selfId) {
+        _groupPlanKey = null;
+        _groupPlanning = false;
+        unawaited(_scheduleGroupPreload(cur));
+      }
+    }
   }
 
   void _handleSessionEnded(Map<String, dynamic> data) {
@@ -1836,29 +1880,50 @@ class PlaybackControlProvider extends ChangeNotifier
     return idx.clamp(0, len - 1);
   }
 
-  int? _computeRemoteNextIndex(
-      ControlSession s, int cur, String mode, bool failed) {
-    final len = s.queuePlan.items.length;
-    if (len <= 1) return null;
-    if (failed) return (cur + 1) % len;
+  int? _computeNextIndex({
+    required String sessionId,
+    required int length,
+    required int cur,
+    required String mode,
+    required bool failed,
+    required Map<String, int> preparedIndex,
+  }) {
+    if (failed) {
+      if (length <= 1 || cur < 0 || cur >= length) return null;
+      return (cur + 1) % length;
+    }
+    if (cur < 0 || cur >= length) return null;
     switch (mode) {
       case 'loopOne':
         return cur;
       case 'sequence':
-        if (cur >= len - 1) return null;
+        if (cur >= length - 1) return null;
         return cur + 1;
       case 'weighted':
-        final prepared = _remotePreparedIndex[s.sessionId];
-        if (prepared != null && prepared >= 0 && prepared < len) {
+        if (length <= 1) return cur;
+        final prepared = preparedIndex[sessionId];
+        if (prepared != null && prepared >= 0 && prepared < length) {
           return prepared;
         }
-        var pick = math.Random().nextInt(len);
-        if (pick == cur) pick = (pick + 1) % len;
+        var pick = math.Random().nextInt(length);
+        if (pick == cur) pick = (pick + 1) % length;
         return pick;
       case 'loopList':
       default:
-        return (cur + 1) % len;
+        return length <= 1 ? cur : (cur + 1) % length;
     }
+  }
+
+  int? _computeRemoteNextIndex(
+      ControlSession s, int cur, String mode, bool failed) {
+    return _computeNextIndex(
+      sessionId: s.sessionId,
+      length: s.queuePlan.items.length,
+      cur: cur,
+      mode: mode,
+      failed: failed,
+      preparedIndex: _remotePreparedIndex,
+    );
   }
 
   Future<void> _scheduleRemotePreload(ControlSession s) async {
@@ -1891,12 +1956,21 @@ class PlaybackControlProvider extends ChangeNotifier
     final sid = (data['sessionId'] ?? '').toString();
     final type = (data['type'] ?? '').toString();
     final reason = data['reason']?.toString();
+    final itemId = (data['itemId'] ?? '').toString();
     final s = _session;
-    if (s == null || s.sessionId != sid || s.isGroup || s.kind != 'remote') {
+    if (s == null || s.sessionId != sid) return;
+    if (type != 'track_completed' && type != 'track_failed') return;
+    if (s.isGroup) {
+      if (s.controllerDeviceId != _selfId) return;
+      final from = (data['deviceId'] ?? '').toString();
+      _logInfo('group member event sid=$sid type=$type item=$itemId '
+          'from=$from reason=${reason ?? '-'}');
+      _handleGroupTrackEvent(s, type,
+          itemId: itemId, reason: reason, source: 'event:$from');
       return;
     }
+    if (s.kind != 'remote') return;
     if (s.controllerDeviceId != _selfId || s.transfer != null) return;
-    if (type != 'track_completed' && type != 'track_failed') return;
     _ensureRemotePlannerSession(sid);
     _logInfo('session event sid=$sid type=$type reason=${reason ?? '-'}');
     unawaited(_planRemoteAfterTrackEvent(s, type == 'track_failed', reason));
@@ -1949,6 +2023,254 @@ class PlaybackControlProvider extends ChangeNotifier
     }
   }
 
+  // ---------- 齐播控制端规划器：预载与自然下一首 ----------
+
+  void _ensureGroupPlannerSession(ControlSession s) {
+    final sid = s.sessionId;
+    if (_groupPlannerSessionId != sid) {
+      _resetGroupPlanner();
+      _groupPlannerSessionId = sid;
+    }
+    final itemId = _groupTimelineItemId(s);
+    if (itemId.isNotEmpty && _groupPlannerItemId != itemId) {
+      _groupPlannerItemId = itemId;
+      _groupPreparedKey = null;
+      _groupPreparedIndex.remove(sid);
+    }
+  }
+
+  int _groupCurrentIndex(ControlSession s) {
+    final items = s.queuePlan.items;
+    if (items.isEmpty) return 0;
+    final itemId = s.timeline.itemId;
+    if (itemId.isNotEmpty) {
+      final i = items.indexWhere((x) => x.id == itemId);
+      if (i >= 0) return i;
+    }
+    return s.timeline.itemIndex.clamp(0, items.length - 1);
+  }
+
+  String _groupTimelineItemId(ControlSession s) {
+    final items = s.queuePlan.items;
+    if (items.isEmpty) return '';
+    final id = s.timeline.itemId;
+    if (id.isNotEmpty && items.any((x) => x.id == id)) return id;
+    return items[_groupCurrentIndex(s)].id;
+  }
+
+  Future<void> _scheduleGroupPreload(ControlSession s) async {
+    if (!s.isGroup || s.controllerDeviceId != _selfId) return;
+    if (s.state != 'active' || s.timeline.isArming || s.timeline.playing != true) {
+      return;
+    }
+    if (!_connected) return;
+    final plan = s.queuePlan;
+    final len = plan.items.length;
+    if (len == 0) return;
+    _ensureGroupPlannerSession(s);
+    final cur = _groupCurrentIndex(s);
+    final mode = normalizePlayModeName(plan.playMode);
+    if (mode == 'loopOne') return;
+    final itemKey = plan.items[cur].id;
+    final key = '${s.sessionId}|$itemKey|$len|$mode';
+    if (_groupPreparedKey == key) return;
+    final next = _computeNextIndex(
+      sessionId: s.sessionId,
+      length: len,
+      cur: cur,
+      mode: mode,
+      failed: false,
+      preparedIndex: _groupPreparedIndex,
+    );
+    _groupPreparedKey = key;
+    if (next == null) {
+      _groupPreparedIndex.remove(s.sessionId);
+      return;
+    }
+    _groupPreparedIndex[s.sessionId] = next;
+    _logInfo('group preload planned sid=${s.sessionId} cur=$cur next=$next '
+        'mode=$mode');
+    try {
+      await _sendGroupCommand(PlaybackAction.prepareItem(next));
+    } catch (e) {
+      _logErrorThrottled('group_preload',
+          'group prepare item $next failed sid=${s.sessionId}: ${_failureReason(e)}');
+    }
+  }
+
+  void _maybeCatchUpGroupPlanner(ControlSession s) {
+    if (s.controllerDeviceId != _selfId) return;
+    if (!_connected || s.timeline.isArming || s.timeline.playing != true) {
+      return;
+    }
+    final plan = s.queuePlan;
+    if (plan.items.isEmpty) return;
+    final cur = _groupCurrentIndex(s);
+    final dur = plan.items[cur].durationMs;
+    if (dur <= 0) return;
+    final pos = s.timeline.positionAt(serverNowMs, durationMs: dur);
+    if (pos < dur) return;
+    _handleGroupTrackEvent(s, 'track_completed',
+        itemId: plan.items[cur].id, source: 'deadline');
+  }
+
+  void _handleGroupTrackEvent(
+    ControlSession s,
+    String type, {
+    String? itemId,
+    String? reason,
+    String source = 'member',
+  }) {
+    final curSession = _session;
+    if (curSession == null ||
+        curSession.sessionId != s.sessionId ||
+        curSession.controllerDeviceId != _selfId ||
+        !curSession.isGroup) {
+      return;
+    }
+    if (!curSession.isGroupActive || curSession.timeline.isArming) return;
+    if (!_connected) return;
+    final plan = curSession.queuePlan;
+    if (plan.items.isEmpty) return;
+    _ensureGroupPlannerSession(curSession);
+    final cur = _groupCurrentIndex(curSession);
+    final currentId = plan.items[cur].id;
+    if (itemId != null && itemId.isNotEmpty && itemId != currentId) {
+      _logInfo('group track event stale sid=${curSession.sessionId} '
+          'eventItem=$itemId current=$currentId');
+      return;
+    }
+    if (_groupPlanning) return;
+    final failed = type == 'track_failed';
+    final key = '${curSession.sessionId}|${curSession.timeline.version}|'
+        '$currentId|${failed ? 'fail' : 'end'}';
+    if (_groupPlanKey == key) return;
+    _groupPlanKey = key;
+    _groupPlanning = true;
+    unawaited(_planGroupAfterTrackEvent(
+      curSession,
+      failed,
+      reason,
+      key,
+      source,
+    ).whenComplete(() {
+      _groupPlanning = false;
+    }));
+  }
+
+  Future<void> _planGroupAfterTrackEvent(
+    ControlSession s,
+    bool failed,
+    String? reason,
+    String key,
+    String source,
+  ) async {
+    try {
+      final curSession = _session;
+      if (curSession == null ||
+          curSession.sessionId != s.sessionId ||
+          curSession.controllerDeviceId != _selfId ||
+          !curSession.isGroup) {
+        _groupPlanKey = null;
+        return;
+      }
+      if (curSession.timeline.isArming) {
+        _groupPlanKey = null;
+        return;
+      }
+      final plan = curSession.queuePlan;
+      if (plan.items.isEmpty) {
+        _groupPlanKey = null;
+        return;
+      }
+      if (failed) {
+        _groupFailStreak++;
+        _logError('group track failed sid=${s.sessionId} '
+            'streak=$_groupFailStreak reason=${reason ?? '-'} source=$source');
+        if (_groupFailStreak >= 3) {
+          _logError(
+              'group track failed 3 times, pause session=${s.sessionId}');
+          await _sendGroupCommand(PlaybackAction.pause());
+          return;
+        }
+      } else {
+        _groupFailStreak = 0;
+      }
+      if (_session?.sessionId != curSession.sessionId ||
+          _session?.controllerDeviceId != _selfId) {
+        _groupPlanKey = null;
+        return;
+      }
+      final cur = _groupCurrentIndex(curSession);
+      final mode = normalizePlayModeName(plan.playMode);
+      final next = _computeNextIndex(
+        sessionId: curSession.sessionId,
+        length: plan.items.length,
+        cur: cur,
+        mode: mode,
+        failed: failed,
+        preparedIndex: _groupPreparedIndex,
+      );
+      _groupPreparedIndex.remove(curSession.sessionId);
+      _groupPreparedKey = null;
+      if (next == null) {
+        _logInfo('group sequence finished sid=${s.sessionId}, pause group');
+        await _sendGroupCommand(PlaybackAction.pause());
+        return;
+      }
+      _logInfo('group planner next sid=${s.sessionId} cur=$cur next=$next '
+          'mode=$mode failed=$failed source=$source');
+      await _sendGroupCommand(PlaybackAction.playItem(next));
+    } catch (e) {
+      _groupPlanKey = null;
+      _logErrorThrottled('group_planner',
+          'group planner failed sid=${s.sessionId} source=$source: ${_failureReason(e)}');
+    }
+  }
+
+  void _sendGroupMemberEvent(String sid, String type,
+      {String? itemId, String? reason}) {
+    _logInfo('group member event sid=$sid type=$type item=${itemId ?? ''}'
+        '${reason == null ? '' : ' reason=$reason'}');
+    unawaited(_apiPost('/sessions/$sid/events', {
+      'type': type,
+      if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
+      if (reason != null) 'reason': reason,
+    }).catchError((Object e) {
+      _logErrorThrottled(
+          'group_event_$sid',
+          'group member event report failed sid=$sid type=$type: $e');
+      return <String, dynamic>{};
+    }));
+  }
+
+  void _handleGroupPreload(Map<String, dynamic> data) {
+    final sid = (data['sessionId'] ?? '').toString();
+    final index = _intOrNull(data['index']) ?? -1;
+    final s = _session;
+    if (sid.isEmpty || s == null || s.sessionId != sid || !s.isGroup) return;
+    if (s.outputOf(_selfId ?? '') == null) return;
+    final items = s.queuePlan.items;
+    if (index < 0 || index >= items.length) {
+      _logError('group.preload invalid sid=$sid index=$index items=${items.length}');
+      return;
+    }
+    final origin = ExecutionOrigin(
+      kind: ExecutionKind.groupTimeline,
+      sessionId: sid,
+      receivedAtMs: serverNowMs,
+    );
+    final action = PlaybackAction.prepareItem(index);
+    unawaited(_dispatcher.submit(action, origin, () async {
+      if (_session?.sessionId != sid) return;
+      await _executor.execute(action, origin);
+      _logInfo('group preload prepared sid=$sid index=$index');
+    }).then<void>((_) {}, onError: (Object e, StackTrace st) {
+      _logErrorThrottled('group_preload_$sid$index',
+          'group preload failed sid=$sid index=$index: ${_failureReason(e)}');
+    }));
+  }
+
   // ======================================================================
   // 续播事件与动作
   // ======================================================================
@@ -1966,6 +2288,7 @@ class PlaybackControlProvider extends ChangeNotifier
         : const {});
     _logInfo('handoff.prepare tid=$tid sid=$sid items=${plan.items.length} '
         'index=${data['currentIndex']} pos=${data['positionMs']}');
+    await _syncControlBaseline('handoffPrepare');
     String? error;
     try {
       final songs = _resolver.resolveAll(plan);
@@ -2262,8 +2585,11 @@ class PlaybackControlProvider extends ChangeNotifier
     String? firstProblemReason;
     String? firstProblemCode;
     String? firstProblemItemId;
+    final fallbackSongs = plan.isPlaylistSpec
+        ? _resolver.playlistFallbackSongs(plan.playlistUuid)
+        : null;
     for (final item in plan.items) {
-      final r = _resolver.resolve(item);
+      final r = _resolver.resolve(item, fallbackSongs: fallbackSongs);
       if (r.ok) {
         playableCount++;
       } else {
@@ -2363,6 +2689,7 @@ class PlaybackControlProvider extends ChangeNotifier
       group: {...s.group, 'active': true, 'playMode': plan.playMode},
     );
     notifyListeners();
+    unawaited(_scheduleGroupPreload(_session!));
     // 必须在接收时同步递增令牌：连续到达的两条时间线若都拿
     // `_groupApplyToken + 1`，旧版本可能和新版本拿到同一个令牌而继续执行。
     final token = ++_groupApplyToken;
@@ -2739,6 +3066,17 @@ class PlaybackControlProvider extends ChangeNotifier
     _groupLoadedItemId = null;
     _groupLoadedPlanSig = null;
     _groupActiveSessionId = null;
+    if (_groupPlannerSessionId == sid) _resetGroupPlanner();
+  }
+
+  void _resetGroupPlanner() {
+    _groupPlannerSessionId = null;
+    _groupPlannerItemId = null;
+    _groupPreparedKey = null;
+    _groupPreparedIndex.clear();
+    _groupFailStreak = 0;
+    _groupPlanKey = null;
+    _groupPlanning = false;
   }
 
   // ======================================================================
@@ -2862,6 +3200,7 @@ class PlaybackControlProvider extends ChangeNotifier
     if (target.clientId == _selfId) return;
     _logInfo(
         'startRemote target=${target.name}(${target.clientId}) self=$_selfId');
+    await _syncControlBaseline('remoteAttachRequest');
     final data = await _apiPost('/sessions', {
       'intent': 'remote',
       'targetDeviceId': target.clientId,
@@ -2961,6 +3300,7 @@ class PlaybackControlProvider extends ChangeNotifier
     _logInfo(
         'handoffToDevice request mode=$m target=${target.name}(${target.clientId}) '
         'self=$_selfId session=${_session?.sessionId}');
+    await _syncControlBaseline('handoffRequest');
     if (m == PlaybackControlMode.remoteController) {
       final s = _session;
       if (s == null) return;
@@ -3324,9 +3664,18 @@ class PlaybackControlProvider extends ChangeNotifier
 
   @override
   void onGroupTimelineTrackCompleted() {
-    // 本地自然播完：不本地切歌，由服务端时间线推进后统一下发。
+    // 本地自然播完：不本地切歌；控制端由本机 planner 计算下一首，
+    // 普通成员上报事件并等待控制端显式命令 / 新时间线。
     final s = _session;
-    if (s != null) unawaited(_sendTimelineAck(s));
+    if (s == null || !s.isGroup) return;
+    final itemId = player.current == null ? '' : planItemIdOfSong(player.current!);
+    unawaited(_sendTimelineAck(s));
+    if (s.controllerDeviceId == _selfId) {
+      _handleGroupTrackEvent(s, 'track_completed',
+          itemId: itemId, source: 'local');
+    } else {
+      _sendGroupMemberEvent(s.sessionId, 'track_completed', itemId: itemId);
+    }
   }
 
   @override
@@ -3334,7 +3683,16 @@ class PlaybackControlProvider extends ChangeNotifier
     _groupHealth = 'error';
     notifyListeners();
     final s = _session;
-    if (s != null) unawaited(_sendTimelineAck(s));
+    if (s == null || !s.isGroup) return;
+    final itemId = player.current == null ? '' : planItemIdOfSong(player.current!);
+    unawaited(_sendTimelineAck(s));
+    if (s.controllerDeviceId == _selfId) {
+      _handleGroupTrackEvent(s, 'track_failed',
+          itemId: itemId, reason: error.toString(), source: 'local');
+    } else {
+      _sendGroupMemberEvent(s.sessionId, 'track_failed',
+          itemId: itemId, reason: error.toString());
+    }
   }
 
   @override

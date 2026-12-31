@@ -503,6 +503,7 @@ class SelfMusicApp extends StatelessWidget {
       serverSettings: settings,
       direct: direct,
       player: player,
+      syncBaseline: () => sync.syncNow(force: true),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       control.start();

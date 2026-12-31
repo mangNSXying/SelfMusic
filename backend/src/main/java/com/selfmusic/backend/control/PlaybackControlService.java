@@ -972,7 +972,6 @@ public class PlaybackControlService {
         Session s = requireSession(sessionId);
         boolean isOutput = s.outputs.stream().anyMatch(o -> o.deviceId.equals(clientId));
         if (!isOutput) throw new BizException(40301, "not a session output");
-        if (s.kind.equals("group")) return ok(sessionId);
         if (s.controller == null || s.controller.deviceId.equals(clientId)) return ok(sessionId);
         Map<String, Object> ev = new LinkedHashMap<>();
         ev.put("sessionId", sessionId);
@@ -1423,7 +1422,7 @@ public class PlaybackControlService {
             throw new BizException(40301, "not an active group member");
         }
         Set<String> allowed = Set.of("PLAY", "PAUSE", "SEEK", "NEXT", "PREVIOUS", "STOP",
-                "SET_PLAY_MODE", "PLAY_ITEM");
+                "SET_PLAY_MODE", "PLAY_ITEM", "PREPARE_ITEM");
         if (!allowed.contains(type)) throw new BizException(40004, "unsupported group command");
         validateCommandPayload(type, payload);
         Map<String, Object> result = applyGroupCommandLocked(s, type, payload);
@@ -1438,6 +1437,22 @@ public class PlaybackControlService {
 
     private Map<String, Object> applyGroupCommandLocked(Session s, String type, Map<String, Object> payload) {
         long now = now();
+        if (type.equals("PREPARE_ITEM")) {
+            int count = planItems(s.queuePlan).size();
+            int idx = intVal(payload.get("index"), -1);
+            if (idx < 0 || idx >= count) throw new BizException(40006, "invalid queue index");
+            // 控制端规划预载：服务端只广播校验指令，不改时间线/播放态。
+            Map<String, Object> preload = new LinkedHashMap<>();
+            preload.put("sessionId", s.sessionId);
+            preload.put("index", idx);
+            preload.put("serverTime", now());
+            sendToGroupOutputsLocked(s, "group.preload", preload);
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("timelineVersion", timelineVersion(s));
+            r.put("stateVersion", timelineVersion(s));
+            r.put("preloadIndex", idx);
+            return r;
+        }
         Map<String, Object> tl = new LinkedHashMap<>(s.timeline);
         int version = timelineVersion(s) + 1;
         int count = planItems(s.queuePlan).size();
@@ -1909,10 +1924,10 @@ public class PlaybackControlService {
                 }
             }
 
-            // 5) 齐播：先处理 arming 提交/超时，再推进自然播完
+            // 5) 齐播：只处理 arming 提交/超时；自然播完后的下一首由控制端
+            // planner 根据成员曲末事件/共享时间线计算后下发显式命令。
             if (s.kind.equals("group") && s.state.equals("active")) {
                 maybeCommitGroupArmLocked(s, now, false);
-                advanceGroupIfNeededLocked(s, now);
             }
         }
 
@@ -1925,61 +1940,6 @@ public class PlaybackControlService {
             Transfer t = e.getValue();
             return t.expiresAtMs == 0 && now - t.createdAtMs > COMMAND_RETENTION_MS;
         });
-    }
-
-    private void advanceGroupIfNeededLocked(Session s, long now) {
-        if (s.group.get("arm") instanceof Map<?, ?>) return;
-        Map<String, Object> tl = s.timeline;
-        if (!Boolean.TRUE.equals(tl.get("playing"))) return;
-        List<Map<String, Object>> items = planItems(s.queuePlan);
-        if (items.isEmpty()) return;
-        int index = clampIndex(intVal(tl.get("itemIndex"), 0), items.size());
-        long duration = durationMs(items.get(index));
-        if (duration <= 0) return;
-        long pos = timelinePositionAt(tl, now);
-        if (pos < duration) return;
-        int count = items.size();
-        String mode = String.valueOf(s.queuePlan.getOrDefault("playMode", "loopOne"));
-        if (mode.equals("loopOne")) {
-            if (count > 0) {
-                // 单曲循环：同一首按新版本从 0 开始（给成员留预载/对齐窗口）。
-                Map<String, Object> next = new LinkedHashMap<>(tl);
-                int version = timelineVersion(s) + 1;
-                next.put("version", version);
-                next.put("positionMs", 0L);
-                next.put("anchorServerTimeMs", now + GROUP_RESUME_LEAD_MS);
-                next.put("playing", true);
-                next.put("itemIndex", index);
-                next.put("itemId", itemId(items.get(index)));
-                s.timeline = next;
-                touch(s);
-                broadcastGroupTimelineLocked(s);
-            }
-            return;
-        }
-        if (mode.equals("sequence") && index >= count - 1) {
-            Map<String, Object> next = new LinkedHashMap<>(tl);
-            next.put("version", timelineVersion(s) + 1);
-            next.put("positionMs", duration);
-            next.put("anchorServerTimeMs", now);
-            next.put("playing", false);
-            s.timeline = next;
-            touch(s);
-            broadcastGroupTimelineLocked(s);
-            return;
-        }
-        int nextIndex;
-        if (mode.equals("weighted")) {
-            int pick;
-            do {
-                pick = RANDOM.nextInt(count);
-            } while (count > 1 && pick == index);
-            nextIndex = pick;
-        } else {
-            nextIndex = (index + 1) % count;
-        }
-        // 自然切到下一首同样先让成员装载新曲并回报 armed，再统一下发锚点。
-        beginGroupArmLocked(s, nextIndex, 0L, true, false);
     }
 
     // ======================================================================

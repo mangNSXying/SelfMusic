@@ -131,6 +131,42 @@ void main() {
     );
   });
 
+  test('已同步歌单使用轻量 PlaylistPlaybackSpec：不携带元数据且可按本地索引解析', () {
+    final plan = buildLocalQueuePlan(
+      songs: [_song()],
+      currentIndex: 0,
+      playMode: 'sequence',
+      isPortable: (_) => true,
+      playlistUuid: 'pl-uuid-compact',
+    );
+    final json = plan.toJson();
+    expect(json['kind'], 'playlist');
+    expect(json['playlistUuid'], 'pl-uuid-compact');
+    final rawItem = (json['items'] as List).single as Map;
+    expect(rawItem.containsKey('song'), isFalse);
+    expect(rawItem['sourceKey'], 'webdav:home');
+    expect(rawItem['sourceRef'], '/music/a.flac');
+    expect(rawItem['durationMs'], 236000);
+    final encoded = json.toString();
+    expect(encoded.contains('光年之外'), isFalse);
+    expect(encoded.contains('邓紫棋'), isFalse);
+    expect(encoded.contains('cover_path'), isFalse);
+
+    final back = QueuePlan.fromJson(json);
+    expect(back.isPlaylistSpec, isTrue);
+    expect(back.playlistUuid, 'pl-uuid-compact');
+    expect(back.portable, isTrue);
+    expect(back.items.single.sourceKey, 'webdav:home');
+    expect(back.items.single.sourceRef, '/music/a.flac');
+    final r = _resolveWithFakes(
+      back.items.single,
+      songByRef: (k, ref) =>
+          k == 'webdav:home' && ref == '/music/a.flac' ? _song() : null,
+    );
+    expect(r.ok, isTrue);
+    expect(r.song?.title, '光年之外');
+  });
+
   test('控制会话快照解析：控制器/输出/续播/齐播字段', () {
     final session = ControlSession.fromJson({
       'sessionId': 's1',

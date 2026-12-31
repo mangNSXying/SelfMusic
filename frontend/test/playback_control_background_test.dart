@@ -201,7 +201,8 @@ class _Harness {
   late PlaybackControlProvider control;
 }
 
-Future<_Harness> _createHarness(WidgetTester tester) async {
+Future<_Harness> _createHarness(WidgetTester tester,
+    {Future<void> Function()? syncBaseline}) async {
   final h = _Harness();
   await tester.runAsync(() async {
     open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
@@ -251,6 +252,7 @@ Future<_Harness> _createHarness(WidgetTester tester) async {
     serverSettings: _FakeServerSettings('https://example.test'),
     direct: h.direct,
     player: h.player,
+    syncBaseline: syncBaseline,
   );
   return h;
 }
@@ -280,15 +282,11 @@ Future<void> _startAndReady(WidgetTester tester, _Harness h) async {
 }
 
 QueuePlan _planWithPlaylist(String uuid, {bool withSecond = false}) =>
-    QueuePlan(
-      portable: true,
-      readable: true,
-      playMode: 'sequence',
-      playlistUuid: uuid,
-      items: [
-        QueuePlanItem.fromSong(_localSong()),
+    buildLocalQueuePlan(
+      songs: [
+        _localSong(),
         if (withSecond)
-          QueuePlanItem.fromSong(Song(
+          Song(
             id: 8,
             sourceKey: 'webdav:bg',
             title: '晴天',
@@ -296,8 +294,12 @@ QueuePlan _planWithPlaylist(String uuid, {bool withSecond = false}) =>
             sourceRef: '/music/b.flac',
             fileSize: 10,
             duration: 236,
-          )),
+          ),
       ],
+      currentIndex: 0,
+      playMode: 'sequence',
+      isPortable: (_) => true,
+      playlistUuid: uuid,
     );
 
 QueuePlan _unplayablePlan() => QueuePlan(
@@ -1246,6 +1248,195 @@ void main() {
     expect(h.control.session, isNull);
     expect(h.player.playing, isFalse, reason: '续播完成后源端停播且不自动恢复');
     expect(h.adapter.requests.any((r) => r.contains('/session.attach')), isFalse);
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('齐播控制端计算预载与自然下一首并通过群组指令下发', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+    final plan = _planWithPlaylist('pl-group-plan', withSecond: true);
+    expect(plan.isPlaylistSpec, isTrue);
+    h.adapter.requests.clear();
+    h.api.emit('session.snapshot', {
+      'sessionId': 'g-plan',
+      'kind': 'group',
+      'state': 'active',
+      'revision': 1,
+      'stateVersion': 1,
+      'queuePlan': plan.toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': true,
+        'rate': 1.0,
+        'version': 1,
+        'authority': 'coordinator',
+        'itemIndex': 0,
+        'itemId': plan.items.first.id,
+        'itemCount': 2,
+      },
+      'playback': {'playing': true, 'positionMs': 0},
+      'outputs': [
+        {'deviceId': 'self', 'role': 'active', 'online': true},
+        {'deviceId': 'other', 'role': 'active', 'online': true},
+      ],
+      'controller': {'deviceId': 'self', 'name': '我的电脑', 'leaseEpoch': 1},
+      'transfer': null,
+      'group': {'active': true, 'playMode': 'sequence'},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(h.control.mode, PlaybackControlMode.group);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/g-plan/commands') &&
+          r.contains('PREPARE_ITEM') &&
+          r.contains('index: 1')),
+      isTrue,
+      reason: '齐播控制端同样按普通逻辑提前计算并指令预载下一首',
+    );
+
+    h.adapter.requests.clear();
+    h.api.emit('session.event', {
+      'sessionId': 'g-plan',
+      'deviceId': 'other',
+      'type': 'track_completed',
+      'itemId': plan.items.first.id,
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/g-plan/commands') &&
+          r.contains('PLAY_ITEM') &&
+          r.contains('index: 1')),
+      isTrue,
+      reason: '成员曲末上报后由控制端计算并显式下发下一首',
+    );
+
+    // 服务端下发下一首时间线后，控制端按新时间线继续规划。
+    h.api.emit('group.timeline', {
+      'sessionId': 'g-plan',
+      'queuePlan': plan.toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': true,
+        'rate': 1.0,
+        'version': 2,
+        'authority': 'coordinator',
+        'itemIndex': 1,
+        'itemId': plan.items[1].id,
+        'itemCount': 2,
+      },
+    });
+    await _flushEvents(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    h.adapter.requests.clear();
+    h.api.emit('session.event', {
+      'sessionId': 'g-plan',
+      'deviceId': 'other',
+      'type': 'track_completed',
+      'itemId': plan.items[1].id,
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/g-plan/commands') &&
+          r.contains('PAUSE')),
+      isTrue,
+      reason: '顺序播放到队尾由控制端显式下发暂停，服务端 tick 不再自行推进',
+    );
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('齐播普通成员曲末上报成员事件，不本地推进共享队列', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+    final plan = _planWithPlaylist('pl-group-member', withSecond: true);
+    h.adapter.requests.clear();
+    h.api.emit('session.snapshot', {
+      'sessionId': 'g-member',
+      'kind': 'group',
+      'state': 'active',
+      'revision': 1,
+      'stateVersion': 1,
+      'queuePlan': plan.toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': true,
+        'rate': 1.0,
+        'version': 1,
+        'authority': 'coordinator',
+        'itemIndex': 0,
+        'itemId': plan.items.first.id,
+        'itemCount': 2,
+      },
+      'playback': {'playing': true, 'positionMs': 0},
+      'outputs': [
+        {'deviceId': 'self', 'role': 'active', 'online': true},
+        {'deviceId': 'other', 'role': 'active', 'online': true},
+      ],
+      'controller': {'deviceId': 'other', 'name': '客厅电脑', 'leaseEpoch': 1},
+      'transfer': null,
+      'group': {'active': true, 'playMode': 'sequence'},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(h.control.mode, PlaybackControlMode.group);
+    final before = h.player.current?.sourceRef;
+    h.adapter.requests.clear();
+    h.control.onGroupTimelineTrackCompleted();
+    await _flushEvents(tester);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/g-member/events') &&
+          r.contains('track_completed') &&
+          r.contains(plan.items.first.id)),
+      isTrue,
+      reason: '普通成员曲末只上报事件，等待控制端显式指令',
+    );
+    expect(h.player.current?.sourceRef, before,
+        reason: '普通齐播成员不得在本地自行推进队列');
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('续播/播控开始前触发一次基线同步', (tester) async {
+    var syncCalls = 0;
+    final h = await _createHarness(tester, syncBaseline: () async {
+      syncCalls++;
+    });
+    await _startAndReady(tester, h);
+    expect(syncCalls, 0);
+
+    final plan = _planWithPlaylist('pl-handoff');
+    h.adapter.requests.clear();
+    h.api.emit('handoff.prepare', {
+      'transferId': 't-sync',
+      'sessionId': 's1',
+      'queuePlan': plan.toJson(),
+      'currentIndex': 0,
+      'positionMs': 0,
+      'playing': true,
+      'playMode': 'sequence',
+      'expiresAt': 0,
+    });
+    await _flushEvents(tester);
+    expect(syncCalls, 1);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/transfers/t-sync/result') &&
+          r.contains('ready') &&
+          r.contains('ok')),
+      isTrue,
+    );
 
     await _disposeHarness(tester, h);
   });

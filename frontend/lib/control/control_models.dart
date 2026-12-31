@@ -163,25 +163,244 @@ class QueuePlanItem {
       );
 
   factory QueuePlanItem.fromJson(Map<String, dynamic> j) {
-    final song = _asMap(j['song']);
+    final rawSong = j['song'];
+    var song = rawSong is Map ? _asMap(rawSong) : <String, dynamic>{};
+    final id = (j['id'] ?? '').toString();
+    var sk = (j['sourceKey'] ?? song['sourceKey'] ?? '').toString();
+    var sr = (j['sourceRef'] ?? song['sourceRef'] ?? '').toString();
+    if ((sk.isEmpty || sr.isEmpty) && id.contains('|')) {
+      final i = id.indexOf('|');
+      if (sk.isEmpty) sk = id.substring(0, i);
+      if (sr.isEmpty) sr = id.substring(i + 1);
+    }
+    if (song.isEmpty) {
+      // 轻量 PlaylistPlaybackSpec 的条目不含歌曲元数据，只保留可移植身份；
+      // 歌曲标题/封面等由目标端本地索引解析。
+      song = <String, dynamic>{
+        'sourceKey': sk,
+        'sourceRef': sr,
+        'source': _sourceFromKey(sk),
+      };
+    } else {
+      song = {...song};
+      if (!song.containsKey('sourceKey') && sk.isNotEmpty) {
+        song['sourceKey'] = sk;
+      }
+      if (!song.containsKey('sourceRef') && sr.isNotEmpty) {
+        song['sourceRef'] = sr;
+      }
+      if (!song.containsKey('source')) {
+        song['source'] =
+            _sourceFromKey((song['sourceKey'] ?? sk).toString());
+      }
+    }
     int dur = _asInt(j['durationMs']);
     if (dur <= 0) {
       dur = math.max(0, _asInt(song['duration']) * 1000);
     }
-    final id = (j['id'] ?? '').toString();
-    final sk = (song['sourceKey'] ?? 'server').toString();
-    final sr = (song['sourceRef'] ?? '').toString();
+    String finalId = id;
+    if (finalId.isEmpty) {
+      final finalSk = (song['sourceKey'] ?? sk).toString();
+      final finalSr = (song['sourceRef'] ?? sr).toString();
+      finalId = '$finalSk|$finalSr';
+    }
     return QueuePlanItem(
-      id: id.isEmpty ? '$sk|$sr' : id,
+      id: finalId,
       songMap: song,
       durationMs: dur,
     );
   }
 
+  String get sourceKey => (songMap['sourceKey'] ?? '').toString();
+  String get sourceRef => (songMap['sourceRef'] ?? '').toString();
+
+  /// 是否携带完整歌曲元数据（旧版完整队列计划 / 非歌单临时队列）。
+  bool get hasSongMetadata => songMap.containsKey('title');
+
   Song song({Song? local}) => songFromControlMap(songMap, local: local);
 
   Map<String, dynamic> toJson() =>
       {'id': id, 'song': songMap, 'durationMs': durationMs};
+}
+
+String _sourceFromKey(String key) {
+  final i = key.indexOf(':');
+  if (i > 0) return key.substring(0, i);
+  return key.isEmpty ? 'server' : key;
+}
+
+/// 轻量歌单播放规格：用于已同步歌单的播控 / 续播 / 齐播。
+///
+/// 不再随控制协议传输整份歌曲元数据（标题、歌手、专辑、封面、源地址等）；
+/// 只保留歌单绑定 `playlistUuid`、播放模式、顺序与每条的 `sourceKey|sourceRef`
+/// 身份和时长。各输出端用自己的本地索引与已同步歌单解析真实歌曲。
+class PlaylistPlaybackItem {
+  final String id;
+  final String sourceKey;
+  final String sourceRef;
+  final int durationMs;
+
+  const PlaylistPlaybackItem({
+    required this.id,
+    required this.sourceKey,
+    required this.sourceRef,
+    required this.durationMs,
+  });
+
+  factory PlaylistPlaybackItem.fromSong(Song s) => PlaylistPlaybackItem(
+        id: planItemIdOfSong(s),
+        sourceKey: s.sourceKey,
+        sourceRef: s.sourceRef,
+        durationMs: math.max(0, (s.duration ?? 0) * 1000),
+      );
+
+  factory PlaylistPlaybackItem.fromPlanItem(QueuePlanItem item) =>
+      PlaylistPlaybackItem(
+        id: item.id,
+        sourceKey: item.sourceKey,
+        sourceRef: item.sourceRef,
+        durationMs: item.durationMs,
+      );
+
+  factory PlaylistPlaybackItem.fromJson(Map<String, dynamic> j) {
+    var id = (j['id'] ?? '').toString();
+    var sk = (j['sourceKey'] ?? '').toString();
+    var sr = (j['sourceRef'] ?? '').toString();
+    if ((sk.isEmpty || sr.isEmpty) && id.contains('|')) {
+      final i = id.indexOf('|');
+      if (sk.isEmpty) sk = id.substring(0, i);
+      if (sr.isEmpty) sr = id.substring(i + 1);
+    }
+    if (id.isEmpty) id = '$sk|$sr';
+    return PlaylistPlaybackItem(
+      id: id,
+      sourceKey: sk,
+      sourceRef: sr,
+      durationMs: math.max(0, _asInt(j['durationMs'])),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'sourceKey': sourceKey,
+        'sourceRef': sourceRef,
+        'durationMs': durationMs,
+      };
+
+  QueuePlanItem toPlanItem() => QueuePlanItem(
+        id: id,
+        durationMs: durationMs,
+        songMap: {
+          'sourceKey': sourceKey,
+          'sourceRef': sourceRef,
+          'source': _sourceFromKey(sourceKey),
+        },
+      );
+}
+
+class PlaylistPlaybackSpec {
+  final String playlistUuid;
+  final String playMode;
+  final List<PlaylistPlaybackItem> items;
+  final bool portable;
+  final bool readable;
+  final int excludedCount;
+
+  const PlaylistPlaybackSpec({
+    required this.playlistUuid,
+    this.playMode = 'sequence',
+    this.items = const [],
+    this.portable = true,
+    this.readable = true,
+    this.excludedCount = 0,
+  });
+
+  bool get isEmpty => items.isEmpty;
+
+  factory PlaylistPlaybackSpec.fromSongList({
+    required String playlistUuid,
+    required List<Song> songs,
+    required String playMode,
+    required bool portable,
+    int excludedCount = 0,
+  }) =>
+      PlaylistPlaybackSpec(
+        playlistUuid: playlistUuid,
+        playMode: normalizePlayModeName(playMode),
+        items: [for (final s in songs) PlaylistPlaybackItem.fromSong(s)],
+        portable: portable && songs.isNotEmpty,
+        readable: true,
+        excludedCount: excludedCount,
+      );
+
+  factory PlaylistPlaybackSpec.fromPlanItems({
+    required String playlistUuid,
+    required List<QueuePlanItem> items,
+    required String playMode,
+    required bool portable,
+    bool readable = true,
+    int excludedCount = 0,
+  }) =>
+      PlaylistPlaybackSpec(
+        playlistUuid: playlistUuid,
+        playMode: normalizePlayModeName(playMode),
+        items: [for (final i in items) PlaylistPlaybackItem.fromPlanItem(i)],
+        portable: portable,
+        readable: readable,
+        excludedCount: excludedCount,
+      );
+
+  factory PlaylistPlaybackSpec.fromJson(Map<String, dynamic> j) {
+    final rawItems = j['items'];
+    final items = <PlaylistPlaybackItem>[];
+    if (rawItems is List) {
+      for (final e in rawItems) {
+        if (e is Map) {
+          items.add(PlaylistPlaybackItem.fromJson(
+              e.map((k, v) => MapEntry(k.toString(), v))));
+        }
+      }
+    }
+    final rawUuid = (j['playlistUuid'] ?? j['playlist_uuid'])?.toString() ?? '';
+    return PlaylistPlaybackSpec(
+      playlistUuid: rawUuid,
+      playMode: normalizePlayModeName(j['playMode']?.toString()),
+      items: items,
+      portable: j['portable'] == true && items.isNotEmpty,
+      readable: j['readable'] != false,
+      excludedCount: math.max(0, _asInt(j['excludedCount'])),
+    );
+  }
+
+  PlaylistPlaybackSpec copyWith({
+    String? playlistUuid,
+    String? playMode,
+    List<PlaylistPlaybackItem>? items,
+    bool? portable,
+    bool? readable,
+    int? excludedCount,
+  }) =>
+      PlaylistPlaybackSpec(
+        playlistUuid: playlistUuid ?? this.playlistUuid,
+        playMode: playMode ?? this.playMode,
+        items: items ?? this.items,
+        portable: portable ?? this.portable,
+        readable: readable ?? this.readable,
+        excludedCount: excludedCount ?? this.excludedCount,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'kind': 'playlist',
+        'portable': portable,
+        'readable': readable,
+        'playMode': normalizePlayModeName(playMode),
+        'playlistUuid': playlistUuid,
+        if (excludedCount > 0) 'excludedCount': excludedCount,
+        'items': [for (final i in items) i.toJson()],
+      };
+
+  List<QueuePlanItem> toPlanItems() =>
+      [for (final i in items) i.toPlanItem()];
 }
 
 class QueuePlan {
@@ -195,6 +414,9 @@ class QueuePlan {
   /// 必须沿用该绑定，否则目标的断点会因“未绑定已同步歌单”而无法入队上报。
   final String? playlistUuid;
 
+  /// 已同步歌单使用轻量规格序列化：不传输完整歌曲元数据。
+  final PlaylistPlaybackSpec? spec;
+
   const QueuePlan({
     required this.portable,
     this.readable = true,
@@ -202,6 +424,7 @@ class QueuePlan {
     this.items = const [],
     this.excludedCount = 0,
     this.playlistUuid,
+    this.spec,
   });
 
   static const empty = QueuePlan(portable: false, readable: true, items: []);
@@ -209,6 +432,8 @@ class QueuePlan {
       QueuePlan(portable: false, readable: false, items: []);
 
   bool get isEmpty => items.isEmpty;
+  bool get isPlaylistSpec => spec != null;
+  bool get isCompact => spec != null;
 
   QueuePlan copyWith({
     bool? portable,
@@ -218,16 +443,39 @@ class QueuePlan {
     int? excludedCount,
     String? playlistUuid,
     bool clearPlaylistUuid = false,
-  }) =>
-      QueuePlan(
-        portable: portable ?? this.portable,
-        readable: readable ?? this.readable,
-        playMode: playMode ?? this.playMode,
-        items: items ?? this.items,
-        excludedCount: excludedCount ?? this.excludedCount,
-        playlistUuid:
-            clearPlaylistUuid ? null : (playlistUuid ?? this.playlistUuid),
+  }) {
+    final nextPlaylistUuid = clearPlaylistUuid
+        ? null
+        : (playlistUuid ?? this.playlistUuid);
+    final nextItems = items ?? this.items;
+    final nextPlayMode = playMode ?? this.playMode;
+    final nextPortable = portable ?? this.portable;
+    final nextReadable = readable ?? this.readable;
+    final nextExcluded = excludedCount ?? this.excludedCount;
+    PlaylistPlaybackSpec? nextSpec;
+    if (!clearPlaylistUuid &&
+        spec != null &&
+        nextPlaylistUuid != null &&
+        nextPlaylistUuid.isNotEmpty) {
+      nextSpec = PlaylistPlaybackSpec.fromPlanItems(
+        playlistUuid: nextPlaylistUuid,
+        items: nextItems,
+        playMode: nextPlayMode,
+        portable: nextPortable,
+        readable: nextReadable,
+        excludedCount: nextExcluded,
       );
+    }
+    return QueuePlan(
+      portable: nextPortable,
+      readable: nextReadable,
+      playMode: nextPlayMode,
+      items: nextItems,
+      excludedCount: nextExcluded,
+      playlistUuid: nextPlaylistUuid,
+      spec: nextSpec,
+    );
+  }
 
   factory QueuePlan.fromJson(Map<String, dynamic>? j) {
     if (j == null || j.isEmpty) return QueuePlan.empty;
@@ -242,25 +490,71 @@ class QueuePlan {
       }
     }
     final rawUuid = (j['playlistUuid'] ?? j['playlist_uuid'])?.toString();
+    final uuid = rawUuid == null || rawUuid.isEmpty ? null : rawUuid;
+    final portable = j['portable'] == true;
+    final readable = j['readable'] != false;
+    final mode = normalizePlayModeName(j['playMode']?.toString());
+    final excluded = _asInt(j['excludedCount']);
+    PlaylistPlaybackSpec? spec;
+    if (_isPlaylistSpecJson(j) && uuid != null) {
+      spec = PlaylistPlaybackSpec(
+        playlistUuid: uuid,
+        playMode: mode,
+        items: [for (final i in items) PlaylistPlaybackItem.fromPlanItem(i)],
+        portable: portable,
+        readable: readable,
+        excludedCount: excluded,
+      );
+    }
     return QueuePlan(
-      portable: j['portable'] == true,
-      readable: j['readable'] != false,
-      playMode: normalizePlayModeName(j['playMode']?.toString()),
+      portable: portable,
+      readable: readable,
+      playMode: mode,
       items: items,
-      excludedCount: _asInt(j['excludedCount']),
-      playlistUuid: rawUuid == null || rawUuid.isEmpty ? null : rawUuid,
+      excludedCount: excluded,
+      playlistUuid: uuid,
+      spec: spec,
     );
   }
 
-  Map<String, dynamic> toJson() => {
-        'portable': portable,
-        'readable': readable,
-        'playMode': playMode,
-        'items': [for (final i in items) i.toJson()],
-        if (excludedCount > 0) 'excludedCount': excludedCount,
-        if (playlistUuid != null && playlistUuid!.isNotEmpty)
-          'playlistUuid': playlistUuid,
-      };
+  Map<String, dynamic> toJson() {
+    final sp = spec;
+    if (sp != null && sp.playlistUuid.isNotEmpty) {
+      return sp
+          .copyWith(
+            playMode: playMode,
+            portable: portable,
+            readable: readable,
+            excludedCount: excludedCount,
+          )
+          .toJson();
+    }
+    return {
+      'portable': portable,
+      'readable': readable,
+      'playMode': playMode,
+      'items': [for (final i in items) i.toJson()],
+      if (excludedCount > 0) 'excludedCount': excludedCount,
+      if (playlistUuid != null && playlistUuid!.isNotEmpty)
+        'playlistUuid': playlistUuid,
+    };
+  }
+}
+
+bool _isPlaylistSpecJson(Map<String, dynamic> j) {
+  final kind = j['kind']?.toString();
+  if (kind == 'playlist') return true;
+  if (kind != null && kind.isNotEmpty) return false;
+  final rawUuid = (j['playlistUuid'] ?? j['playlist_uuid'])?.toString();
+  if (rawUuid == null || rawUuid.isEmpty) return false;
+  final rawItems = j['items'];
+  if (rawItems is! List || rawItems.isEmpty) return false;
+  for (final e in rawItems) {
+    if (e is! Map) return false;
+    final song = e['song'];
+    if (song is Map && song.isNotEmpty) return false;
+  }
+  return true;
 }
 
 class ControlTimeline {
@@ -624,6 +918,9 @@ Map<String, dynamic>? _asMapOrNull(Object? v) {
 }
 
 /// 生成当前本地播放队列的可移植计划。
+///
+/// 已绑定已同步歌单时生成轻量 [PlaylistPlaybackSpec]，不再随协议传输整份
+/// 歌曲元数据；未绑定歌单（临时队列/兼容路径）仍保留完整 QueuePlan。
 QueuePlan buildLocalQueuePlan({
   required List<Song> songs,
   required int currentIndex,
@@ -631,17 +928,36 @@ QueuePlan buildLocalQueuePlan({
   required bool Function(Song song) isPortable,
   String? playlistUuid,
 }) {
-  var portable = true;
+  var portable = songs.isNotEmpty;
+  final mode = normalizePlayModeName(playMode);
+  if (playlistUuid != null && playlistUuid.isNotEmpty) {
+    for (final s in songs) {
+      if (!isPortable(s)) portable = false;
+    }
+    final spec = PlaylistPlaybackSpec.fromSongList(
+      playlistUuid: playlistUuid,
+      songs: songs,
+      playMode: mode,
+      portable: portable,
+    );
+    return QueuePlan(
+      portable: portable,
+      readable: true,
+      playMode: mode,
+      items: spec.toPlanItems(),
+      playlistUuid: playlistUuid,
+      spec: spec,
+    );
+  }
   final items = <QueuePlanItem>[];
   for (final s in songs) {
     if (!isPortable(s)) portable = false;
     items.add(QueuePlanItem.fromSong(s));
   }
-  if (songs.isEmpty) portable = false;
   return QueuePlan(
     portable: portable,
     readable: true,
-    playMode: normalizePlayModeName(playMode),
+    playMode: mode,
     items: items,
     playlistUuid: playlistUuid,
   );

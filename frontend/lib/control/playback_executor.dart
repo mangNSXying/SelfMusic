@@ -24,10 +24,11 @@ ItemResolution resolvePlanItem(
   required bool Function(String key) sourceNeedsSecrets,
   required bool Function(String key) sourceNeedsPassword,
   required MusicSource? Function(String key) sourceByKey,
+  Song? Function(String sourceKey, String ref)? fallbackSongByRef,
 }) {
-  final rawKey = (item.songMap['sourceKey'] ?? 'server').toString();
-  final rawRef = (item.songMap['sourceRef'] ?? '').toString();
-  final local = songByRef(rawKey, rawRef);
+  final rawKey = item.sourceKey.isEmpty ? 'server' : item.sourceKey;
+  final rawRef = item.sourceRef;
+  final local = songByRef(rawKey, rawRef) ?? fallbackSongByRef?.call(rawKey, rawRef);
   if (rawKey == 'server') {
     if (local != null) {
       // 历史/同步占位：本地若没有实际播放源仍视为不可解析。
@@ -91,20 +92,42 @@ class PlanResolver {
     return true;
   }
 
-  ItemResolution resolve(QueuePlanItem item) => resolvePlanItem(
-        item,
-        songByRef: direct.index.songByRef,
-        getSource: direct.index.getSource,
-        sourceNeedsSecrets: direct.sourceNeedsSecrets,
-        sourceNeedsPassword: direct.sourceNeedsPassword,
-        sourceByKey: direct.sourceByKey,
-      );
+  /// 轻量歌单规格条目可能不在 idx_songs 实时快照里，但歌单条目本身带有
+  /// sourceKey/ref 与展示元数据；按歌单 uuid 建一份只读回退索引。
+  Map<String, Song> playlistFallbackSongs(String? playlistUuid) {
+    if (playlistUuid == null || playlistUuid.isEmpty) return const {};
+    final pid = direct.index.playlistIdOfUuid(playlistUuid);
+    if (pid == null) return const {};
+    final out = <String, Song>{};
+    for (final s in direct.index.playlistSongs(pid)) {
+      out['${s.sourceKey}|${s.sourceRef}'] = s;
+    }
+    return out;
+  }
+
+  ItemResolution resolve(QueuePlanItem item,
+      {Map<String, Song>? fallbackSongs}) {
+    return resolvePlanItem(
+      item,
+      songByRef: direct.index.songByRef,
+      getSource: direct.index.getSource,
+      sourceNeedsSecrets: direct.sourceNeedsSecrets,
+      sourceNeedsPassword: direct.sourceNeedsPassword,
+      sourceByKey: direct.sourceByKey,
+      fallbackSongByRef: fallbackSongs == null
+          ? null
+          : (k, ref) => fallbackSongs['$k|$ref'],
+    );
+  }
 
   /// 解析整份计划：返回本地可播放歌曲或抛出带原因码的控制异常。
   List<Song> resolveAll(QueuePlan plan) {
+    final fallback = plan.isPlaylistSpec
+        ? playlistFallbackSongs(plan.playlistUuid)
+        : null;
     final out = <Song>[];
     for (final item in plan.items) {
-      final r = resolve(item);
+      final r = resolve(item, fallbackSongs: fallback);
       if (!r.ok) {
         throw ControlFailure('unplayable', r.problem?.reason ?? '无法播放',
             detailCode: r.problem?.code, itemId: item.id);
