@@ -137,14 +137,48 @@ void main() {
 
       // 第二轮
       await rec.runLadder(at: const Duration(seconds: 60));
-      expect(host.reopens, greaterThan(reopensAfter1),
-          reason: '第二轮仍在预算内');
+      expect(host.reopens, greaterThan(reopensAfter1), reason: '第二轮仍在预算内');
 
       // 第三轮：预算耗尽
       final before = host.reopens;
       final out = await rec.runLadder(at: const Duration(seconds: 60));
       expect(out.stage, RecoveryStage.exhausted);
       expect(host.reopens, before, reason: '预算耗尽后不得再重载');
+    });
+
+    test('换线后的新预算 key 独立计账', () async {
+      final host = _FakeHost()..progressAfterAction = false;
+      final rec = RecoveryCoordinator(config: _fastConfig(), host: host);
+      host.sinkTo = rec;
+      rec.resetTrackBudget('track-a#0');
+      for (var i = 0; i < 2; i++) {
+        await rec.runLadder(at: const Duration(seconds: 60));
+      }
+      final before = host.reopens;
+      final exhausted = await rec.runLadder(at: const Duration(seconds: 60));
+      expect(exhausted.stage, RecoveryStage.exhausted);
+      expect(host.reopens, before);
+
+      rec.resetTrackBudget('track-a#1');
+      await rec.runLadder(at: const Duration(seconds: 60));
+      expect(host.reopens, greaterThan(before), reason: '新线路应获得自己的预算');
+    });
+
+    test('确认稳定播放开启新周期：同一首重新获得预算', () async {
+      final host = _FakeHost()..progressAfterAction = false;
+      final rec = RecoveryCoordinator(config: _fastConfig(), host: host);
+      host.sinkTo = rec;
+      rec.resetTrackBudget('track-a#0');
+      for (var i = 0; i < 2; i++) {
+        await rec.runLadder(at: const Duration(seconds: 60));
+      }
+      final before = host.reopens;
+      expect((await rec.runLadder(at: const Duration(seconds: 60))).stage,
+          RecoveryStage.exhausted);
+
+      rec.resetEpisodeBudget();
+      await rec.runLadder(at: const Duration(seconds: 60));
+      expect(host.reopens, greaterThan(before), reason: '稳定播稳后应结束旧故障周期并重新获得预算');
     });
 
     test('换曲重置预算', () async {

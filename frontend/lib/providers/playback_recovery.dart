@@ -133,7 +133,10 @@ class RecoveryOutcome {
 /// - **每步都有截止期**：超时即升级到下一步，不依赖外部定时器二次判定。
 /// - **成功由位置验证定义**：`onProgress` 观察到位置越过 `目标 + verifyAdvance`
 ///   才判成功，而不是「装载函数返回 true」。
-/// - **每曲预算**：同一首最多 [RecoveryConfig.cyclesPerTrack] 轮，耗尽即交棒。
+/// - **故障周期预算**：同一条线路在一次故障周期内最多
+///   [RecoveryConfig.cyclesPerTrack] 轮，耗尽即交棒；只有确认稳定播放后
+///   才开启新周期（[resetEpisodeBudget]）。不得切回已耗尽线路由上层记录
+///   已试线路保证，协调器只按传入的“曲目#线路”key 计账。
 ///
 /// 失败后是重试、换线、缓存还是跳过，由调用方（PlayerProvider）基于探测
 /// 诊断统一决策，不在这里分支。
@@ -164,7 +167,7 @@ class RecoveryCoordinator {
   /// 中止原因（日志用）。
   String? _abortReason;
 
-  /// 每曲预算。key = 曲目身份；换曲时由 [resetTrackBudget] 清理。
+  /// 预算 key：同一故障周期内按「曲目身份#线路」计账，换线才有独立预算。
   String? _budgetKey;
   int _cycles = 0;
 
@@ -176,10 +179,19 @@ class RecoveryCoordinator {
   /// 恢复流程是否应冻结断点写入：阶梯在跑都算。
   bool get freezesBreakpointWrites => _stage == RecoveryStage.recovering;
 
-  /// 切换曲目时重置本曲预算。
+  /// 切换到新的预算 key（曲目#线路）时重置本线路预算。
   void resetTrackBudget(String trackKey) {
     if (_budgetKey == trackKey) return;
     _budgetKey = trackKey;
+    _cycles = 0;
+  }
+
+  /// 开启新的故障周期：确认稳定播放或换曲后清空预算。
+  ///
+  /// 不能在每次失败入口无条件调用，否则同一轮故障里会无限重开；
+  /// 只有真正播稳一段窗口后才代表上一次故障已经结束。
+  void resetEpisodeBudget() {
+    _budgetKey = null;
     _cycles = 0;
   }
 

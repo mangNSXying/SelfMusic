@@ -1281,8 +1281,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // onError 冒出来（playerStateStream 内部 handleError 吞掉，见包的
     // `_processingStateSubject.addStream(...handleError(noop))`）。此前无人监听，
     // ExoPlayer 任何源错误都表现为「playing 仍为 true、界面显示播放中、却没声音」。
-    // 同时记录平台上报的**原生**播放位置（非 just_audio 的墙钟插值）：它只在平台
-    // 真的推进时更新、卡死即冻住，看门狗判据与恢复落点都以它为准。
+    // 同时记录平台上报的**原生**播放位置（非 just_audio 的墙钟插值），用于
+    // 位置回拨诊断与 seek 确认。事件流只在平台状态变化时发事件，不能当心跳：
+    // 看门狗只依据持续 buffering 且缓冲不前进，恢复落点由停滞入口快照。
     session.addSubscription(p.playbackEventStream.listen((e) {
       if (session.disposed) return;
       if (identical(_activeSession, session)) {
@@ -1316,6 +1317,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _handoverStartTimer?.cancel();
       _handoverStartTimer = null;
       _disarmStallWatchdog();
+      _resetRecoveryHealthyWindow();
       _lyricPositionStream?.cancelBoundary();
       unawaited(_playSecStop());
       // 鸿蒙焦点抢占的最终断点：正常用户暂停由 toggle/notifier 自己落，
@@ -1409,9 +1411,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _lastKnownPos = abs;
         _verifiedPos = abs;
         _recovery.onProgress(abs);
+        _noteRecoveryHealthyProgress(
+          abs,
+          playing: p.playing,
+          state: p.processingState,
+        );
       }
     }
-    // 位置在前进即视为未卡死：看门狗幂等，锚点在 [_checkStall] 里推进。
+    // 缓存/本地路由没有网络断流语义；是否布防由实际路由决定。
     if (p.playing) _armStallWatchdog();
     // 恢复期间的短暂位置不值得写进断点：等阶梯验证成功后再落；
     // 切网后旧实例在重建前的位置同样不落库（可能已回退/失真）。
@@ -1443,7 +1450,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _lastPlatformPos = e.updatePosition;
       session.lastNativeAbs =
           _sessionAbsolutePosition(session, e.updatePosition);
-      _stallPosSeen = true;
       _observeBufferProtectionProgress();
     } else if (e.updatePosition == Duration.zero) {
       _observeBufferProtectionProgress();
@@ -1522,14 +1528,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     return position;
   }
 
-  // ---------- 停滞看门狗（playing 但位置不前进 = 卡死） ----------
+  // ---------- 停滞看门狗（远端网络流持续 buffering 且无缓冲进展 = 卡死） ----------
 
-  /// 布防（幂等）：仅在有远端播放现场且实际在播时启动周期检查。
-  /// 本地源没有“网络断流”语义，不需要看门狗。
+  /// 布防（幂等）：仅远端网络路由且实际在播时启动周期检查。
+  /// 本地源、本地缓存文件都没有“网络断流”语义，不布防。
   void _armStallWatchdog() {
     if (_stallTimer != null || _disposed || _shuttingDown) return;
     final src = _curSource;
     if (_current == null || src == null || src.kind == SourceKind.local) return;
+    final kind = _activeSession?.route.kind;
+    if (kind != _PlaybackRouteKind.direct &&
+        kind != _PlaybackRouteKind.transcode) {
+      return;
+    }
     _stallTimer = Timer.periodic(stallCheckInterval, (_) => _checkStall());
   }
 
@@ -1537,16 +1548,64 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _disarmStallWatchdog() {
     _stallTimer?.cancel();
     _stallTimer = null;
+    _resetStallDetection();
+  }
+
+  /// 清空当前停滞观察，不触碰其他连续播放状态。
+  void _resetStallDetection() {
     _stallDetector.reset();
+    _stallResumeAt = null;
+    _stallBufferedAnchor = Duration.zero;
   }
 
   /// 位置基准被改写（拖动进度/原生回退）：锚点作废，下一拍在新位置重建。
   /// 锚点只在「位置超过锚点」时推进，回拨后旧高位锚点永远追不上——若不重建，
   /// 一个 [stallTimeout] 后必然误判卡死并重载回旧位置（回拨后播放又跳回原处）。
   void _resetStallAnchor() {
-    _stallDetector.reset();
-    _stallAnchorPos = Duration.zero;
-    _stallAnchorPlayPos = Duration.zero;
+    _resetStallDetection();
+    _resetRecoveryHealthyWindow();
+  }
+
+  /// 稳定播放窗口：只有确认位置真实前进且经过一个停滞阈值，才结束本次
+  /// 故障周期（重置恢复预算与已试线路）。恢复刚返回成功不算。
+  void _noteRecoveryHealthyProgress(
+    Duration abs, {
+    required bool playing,
+    required ProcessingState state,
+  }) {
+    final healthy = playing &&
+        state == ProcessingState.ready &&
+        !_recovery.inFlight &&
+        _waiting == null &&
+        !_networkStale &&
+        _pendingSeekTarget == null &&
+        !_sourceInvalid;
+    if (!healthy) {
+      _resetRecoveryHealthyWindow();
+      return;
+    }
+    final now = DateTime.now();
+    final since = _recoveryHealthySince;
+    if (since == null ||
+        abs + const Duration(seconds: 1) < _recoveryHealthyAnchor) {
+      _recoveryHealthySince = now;
+      _recoveryHealthyAnchor = abs;
+      return;
+    }
+    if (now.difference(since) < stallTimeout ||
+        abs < _recoveryHealthyAnchor + const Duration(seconds: 1)) {
+      return;
+    }
+    _recovery.resetEpisodeBudget();
+    _recoveryEpisodeKey = null;
+    _recoveryTriedLines.clear();
+    _recoveryHealthySince = now;
+    _recoveryHealthyAnchor = abs;
+  }
+
+  void _resetRecoveryHealthyWindow() {
+    _recoveryHealthySince = null;
+    _recoveryHealthyAnchor = Duration.zero;
   }
 
   void _checkStall() {
@@ -1554,7 +1613,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final p = _player;
     final cur = _current;
     if (p == null || cur == null) {
-      _stallDetector.reset();
+      _resetStallDetection();
       return;
     }
     // 装载/恢复/淡出暂停期间本就不动，不算卡死。
@@ -1564,58 +1623,51 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _hasDeferredRestore ||
         _recovery.inFlight ||
         _waiting != null) {
-      _stallDetector.reset();
+      _resetStallDetection();
       return;
     }
-    // 判据用两个「只随平台事件推进、卡死即冻住」的量：
-    //  - bufferedPosition：断流即停（Android/media_kit 口径）；
-    //  - 平台上报的原生播放位置：非 just_audio 的墙钟插值，卡死即停。
-    // 任一前进即视为未卡死。单看 bufferedPosition 会被「后端缓冲事件稀疏/不连续
-    // 上报」（如鸿蒙 AVPlayer 的 CACHED_DURATION）误判成断流——真机上表现为
-    // 反复重载、进度条归零回退。
+    // 只对真正的远端网络路由做停滞判断：缓存文件已在本机，不存在断流；
+    // src.kind 仍是 webdav 不代表当前走的是网络。
+    final routeKind = _activeSession?.route.kind;
+    final networkRoute = _tracksNetworkSource &&
+        (routeKind == _PlaybackRouteKind.direct ||
+            routeKind == _PlaybackRouteKind.transcode);
+    if (!networkRoute) {
+      _resetStallDetection();
+      return;
+    }
+    // 判据只看明确的“没数据”证据：processingState 持续 buffering 且缓冲
+    // 不再前进。playbackEventStream 只在平台状态变化时发事件，事件静默
+    // 不等于卡死（本地文件/稀疏上报平台上会长期停在初始 updatePosition）。
     final buffering = p.processingState == ProcessingState.buffering;
+    if (!buffering) {
+      _resetStallDetection();
+      return;
+    }
     final buffered = p.bufferedPosition;
-    final pos = _lastPlatformPos;
-    if (buffered > Duration.zero) _stallBufferedSeen = true;
     final dur = p.duration;
     final fullyBuffered = dur != null &&
         dur > Duration.zero &&
         buffered >= dur - const Duration(seconds: 2);
-    // 整曲已缓冲且不在 buffering 态：不可能因网络卡死（本地/已下完）。
-    if (fullyBuffered && !buffering) {
-      _stallDetector.reset();
+    // 整曲已缓冲：不可能因网络断流卡死，交给平台错误/其他机制。
+    if (fullyBuffered) {
+      _resetStallDetection();
       return;
     }
-    // 两个信号后端都不可用（既不报缓冲也不报原生位置）→ 无从判断。
-    if (!_stallBufferedSeen && !_stallPosSeen) {
-      _stallDetector.reset();
-      return;
-    }
-    // 缓冲位置或原生位置任一前进即正常：锚点跟随两者。
     final now = DateTime.now();
-    if (!_stallDetector.hasProgress ||
-        buffered > _stallAnchorPos ||
-        pos > _stallAnchorPlayPos) {
-      _stallAnchorPos = buffered;
-      _stallAnchorPlayPos = pos;
-      _stallDetector.mark(
-        buffered > pos ? buffered : pos,
-        now,
-      );
+    // 进入 buffering 或缓冲仍有推进：本次不算停滞。恢复落点在开始怀疑时
+    // 立即冻结，避免等待期间用墙钟插值多跳 12s，也避免重载后 0/2ms 噪声。
+    if (_stallResumeAt == null || buffered > _stallBufferedAnchor) {
+      _stallBufferedAnchor = buffered;
+      _stallResumeAt = _recoverAnchor(cur);
+      _stallDetector.mark(buffered, now);
       return;
     }
     if (!_stallDetector.isStalled(now, stallTimeout)) return;
-    // 判为停滞：落点用锚点时刻的原生位置（真实播放点），不是插值的当前值——
-    // 否则恢复会回退到 12s 前，正是「播放几秒又回退」的来源。
-    final at = _stallAnchorPlayPos > Duration.zero
-        ? _stallAnchorPlayPos
-        : _recoverAnchor(cur);
+    final at = _stallResumeAt ?? _recoverAnchor(cur);
     debugPrint('[play] 检测到播放停滞（${at.inMilliseconds}ms），交给统一失败处置');
-    // 锚点前移，避免恢复飞行期间反复触发。
-    _stallDetector.mark(
-      buffered > pos ? buffered : pos,
-      DateTime.now(),
-    );
+    // 清掉本次观察，避免恢复飞行期间反复触发。
+    _resetStallDetection();
     unawaited(_handleFailure(
       song: cur,
       // 停滞没有结构化错误码：按 transient 处理，探测决定后续动作。
@@ -1711,6 +1763,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         debugPrint('[rec] 重建播放器失败: $e');
       }
     }
+    // 恢复重开默认留在当前线路；显式换线方已提前写入 _preferredLine，
+    // 此处不可覆盖。否则候选表首项（主源）会把当前备源又切回主源。
+    _preferredLine ??= _curLine;
     return _play(
       s,
       source: src,
@@ -1746,8 +1801,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final old = _activeSession;
     _activeSession = null;
     _pendingSeekTarget = null;
-    _stallBufferedSeen = false;
-    _stallPosSeen = false;
     _disarmStallWatchdog();
     if (old != null) {
       await _disposeSession(old);
@@ -1837,13 +1890,20 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final fault = classifyFault(error);
     if (fault.kind == PlaybackFaultKind.aborted) return;
     _sourceInvalid = true;
+    _resetRecoveryHealthyWindow();
 
     final probes = await _diagnoseLines(cur);
     if (_shuttingDown || _disposed) return;
     final now = _current;
     if (now == null || _positionKeyOf(now) != _positionKeyOf(cur)) return;
 
-    _recovery.resetTrackBudget(_positionKeyOf(cur));
+    // 同一首的一次故障周期共享“已试线路”集合；只有稳定播放后才重新开启。
+    final episodeKey = _positionKeyOf(cur);
+    if (_recoveryEpisodeKey != episodeKey) {
+      _recoveryEpisodeKey = episodeKey;
+      _recoveryTriedLines.clear();
+      _recovery.resetEpisodeBudget();
+    }
     final scope = decideFailureScope(fault: fault, probes: probes);
     debugPrint('[play:failure] 《${cur.title}》 scope=${scope.name} '
         'fault=${fault.kind.name} '
@@ -1882,54 +1942,67 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           allowSkip: allowSkip);
       return;
     }
-    final chosen = ok.first;
-    // 可达线路不是当前线路：直接切过去重开（不在坏线路上做无谓阶梯）。
-    if (chosen.line != _curLine) {
-      for (final alt in ok) {
-        if (alt.line == _curLine) continue;
-        if (_shuttingDown || _disposed) return;
-        _preferredLine = alt.line;
-        final switched = await _reopenAt(at, forceRecreate: true);
-        if (_shuttingDown || _disposed) return;
-        if (switched) {
-          _onRecoverySuccess(song);
-          return;
-        }
-      }
-      await _fallbackOrSkip(song, _lastPlayError ?? StateError('线路重开失败'), at,
-          allowSkip: allowSkip, notifyError: notifyError);
-      return;
-    }
-    // 当前线路可达：走机制阶梯。
-    final outcome = await _recovery.runLadder(
-      at: at,
-      skipCheapSteps: skipCheapSteps,
-    );
-    if (_shuttingDown || _disposed) return;
-    if (outcome.success) {
-      _onRecoverySuccess(song);
-      return;
-    }
-    // 被中止（切歌接管/退出）不是失败，不得触发后备或跳歌。
-    if (outcome.stage != RecoveryStage.exhausted) return;
-    // 当前线路阶梯耗尽：再试其它可达线路。
-    for (final alt in ok.skip(1)) {
+    final currentReachable = ok.any((p) => p.line == _curLine);
+    if (currentReachable) {
+      // 当前线路可达就留在当前线路做机制阶梯；不能因为候选表首项是主源
+      // 就在备源上直接切回主源。
+      _recoveryTriedLines.add(_curLine);
+      _recovery.resetTrackBudget('${_positionKeyOf(song)}#$_curLine');
+      final outcome = await _recovery.runLadder(
+        at: at,
+        skipCheapSteps: skipCheapSteps,
+      );
       if (_shuttingDown || _disposed) return;
-      _preferredLine = alt.line;
-      final switched = await _reopenAt(at, forceRecreate: true);
-      if (_shuttingDown || _disposed) return;
-      if (switched) {
+      if (outcome.success) {
         _onRecoverySuccess(song);
         return;
       }
+      // 被中止（切歌接管/退出）不是失败，不得触发后备或跳歌。
+      if (outcome.stage != RecoveryStage.exhausted) return;
+      final switched = await _trySwitchToUntriedLine(song, ok, at);
+      if (_shuttingDown || _disposed) return;
+      if (switched) return;
+      await _fallbackOrSkip(song, StateError('恢复阶梯耗尽'), at,
+          allowSkip: allowSkip, notifyError: notifyError);
+      return;
     }
-    await _fallbackOrSkip(song, StateError('恢复阶梯耗尽'), at,
+
+    // 当前线路不可达：直接切到尚未试过的可达线路，不在坏线路上做阶梯。
+    _recoveryTriedLines.add(_curLine);
+    final switched = await _trySwitchToUntriedLine(song, ok, at);
+    if (_shuttingDown || _disposed) return;
+    if (switched) return;
+    await _fallbackOrSkip(song, _lastPlayError ?? StateError('线路重开失败'), at,
         allowSkip: allowSkip, notifyError: notifyError);
+  }
+
+  /// 在本次故障周期内切到一条尚未试过的可达线路；全部试完返回 false。
+  Future<bool> _trySwitchToUntriedLine(
+    Song song,
+    List<LineProbeResult> ok,
+    Duration at,
+  ) async {
+    for (final alt in ok) {
+      if (alt.line == _curLine || _recoveryTriedLines.contains(alt.line)) {
+        continue;
+      }
+      if (_shuttingDown || _disposed) return false;
+      _recoveryTriedLines.add(alt.line);
+      _preferredLine = alt.line;
+      final switched = await _reopenAt(at, forceRecreate: true);
+      if (_shuttingDown || _disposed) return false;
+      if (switched) {
+        _onRecoverySuccess(song);
+        return true;
+      }
+    }
+    return false;
   }
 
   void _onRecoverySuccess(Song song) {
     if (_shuttingDown || _disposed) return;
     _sourceInvalid = false;
+    _resetRecoveryHealthyWindow();
     _armStallWatchdog();
     _announceAfterRecovery(song);
     notifyListeners();
@@ -3242,8 +3315,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _lastPlatformPos = standby.liveTranscode && standby.transcodeStartSec > 0
           ? Duration.zero
           : boundaryAbs;
-      _stallBufferedSeen = false;
-      _stallPosSeen = false;
       _resetStallAnchor();
       _playSecPosBase = null;
       _sourceInvalid = false;
@@ -3562,19 +3633,27 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Timer? _stallTimer;
   final _PositionStallDetector _stallDetector = _PositionStallDetector();
-  Duration _stallAnchorPos = Duration.zero;
 
-  /// 锚点时刻的原生位置：恢复落点用它（真实播放点），而不是插值的当前值。
-  Duration _stallAnchorPlayPos = Duration.zero;
-  bool _stallBufferedSeen = false;
+  /// 进入 buffering 怀疑态时冻结的恢复落点；等待判定期间不得被墙钟插值
+  /// 或重载初值覆盖。非 null 表示正在计时。
+  Duration? _stallResumeAt;
+  Duration _stallBufferedAnchor = Duration.zero;
 
   /// 平台上报的原生播放位置（`playbackEventStream.updatePosition`，非墙钟插值）。
+  /// 它只在平台状态变化时更新，不能当作持续心跳或停滞判据。
   Duration _lastPlatformPos = Duration.zero;
-  bool _stallPosSeen = false;
+
+  /// 一次故障周期内已经尝试过的线路：耗尽后不得再切回去形成乒乓。
+  String? _recoveryEpisodeKey;
+  final Set<int> _recoveryTriedLines = <int>{};
+
+  /// 稳定播放计时：恢复成功后必须真实播稳一个停滞阈值，才重置故障周期。
+  DateTime? _recoveryHealthySince;
+  Duration _recoveryHealthyAnchor = Duration.zero;
 
   /// 最后一次被确认的原生播放位置。恢复流程的落点、断点写入的合理下限都读它。
   ///
-  /// 旧实现有五个位置副本（player.position / _lastPlatformPos / _lastKnownPos /
+  /// 旧实现有多个位置副本（player.position / _lastPlatformPos / _lastKnownPos /
   /// _stallAnchorPlayPos / _restorePositionMs），0ms 污染断点正是副本不一致的
   /// 直接后果。现在「最后确认位置」只有这一个字段。
   Duration _verifiedPos = Duration.zero;
@@ -5352,8 +5431,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_mediaProxyClient != null) unawaited(_mediaProxyClient!.stop());
     _playSecPosBase = null;
     _playSecWindow = null;
-    _stallBufferedSeen = false;
-    _stallPosSeen = false;
+    _resetStallDetection();
+    _resetRecoveryHealthyWindow();
     _netOutageResumePos = null;
     _netOutageKey = null;
     _sourceInvalid = false;
