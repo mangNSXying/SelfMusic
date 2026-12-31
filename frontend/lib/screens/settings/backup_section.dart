@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/local/backup_service.dart';
+import '../../platform/android_file_bridge.dart';
 import '../../platform/harmonyos/ohos_bootstrap.dart' show isOhos;
 import '../../platform/harmonyos/ohos_platform_bridge.dart';
 import '../../providers/direct_source_manager.dart';
@@ -376,7 +377,8 @@ class _BackupMigrationDialogState extends State<BackupMigrationDialog> {
       );
       if (savedPath == null || !mounted) return;
       _toast('已导出：$savedPath（不含令牌与源凭据）');
-    } catch (e) {
+    } catch (e, st) {
+      debugPrint('[backup] 导出失败：$e\n$st');
       if (!mounted) return;
       _toast('导出失败：$e', isError: true);
     } finally {
@@ -384,36 +386,62 @@ class _BackupMigrationDialogState extends State<BackupMigrationDialog> {
     }
   }
 
-  /// 与日志导出相同的平台保存分支：桌面另存为、Android 选目录、
-  /// 鸿蒙写临时文件后走平台保存选择器。返回实际保存位置，取消返回 null。
+  /// 与日志导出相同的平台保存分支：桌面另存为、Android 写临时文件后走
+  /// SAF 另存为、鸿蒙写临时文件后走平台保存选择器。返回实际保存位置，
+  /// 取消返回 null。
   Future<String?> _saveToChosenLocation({
     required String suggestedName,
     required Future<void> Function(String path) writeTo,
   }) async {
-    if (isOhos) {
+    if (isOhos || Platform.isAndroid) {
       final tmpDir = Directory(
           p.join((await getTemporaryDirectory()).path, 'selfmusic_backups'));
       await tmpDir.create(recursive: true);
       final tmpPath = p.join(tmpDir.path, suggestedName);
-      await writeTo(tmpPath);
-      return OhosPlatformBridge.saveFile(
-        suggestedName: suggestedName,
-        sourcePath: tmpPath,
-      );
+      try {
+        await writeTo(tmpPath);
+        debugPrint('[backup] 临时备份已写入：$tmpPath');
+        final saved = isOhos
+            ? await OhosPlatformBridge.saveFile(
+                suggestedName: suggestedName,
+                sourcePath: tmpPath,
+              )
+            : await AndroidFileBridge.saveFile(
+                suggestedName: suggestedName,
+                sourcePath: tmpPath,
+                mimeType: 'application/json',
+              );
+        debugPrint(
+            saved == null ? '[backup] 用户取消保存备份' : '[backup] 备份已保存：$saved');
+        return saved;
+      } finally {
+        try {
+          final tmp = File(tmpPath);
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
+      }
     }
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       final saveLocation = await getSaveLocation(
         suggestedName: suggestedName,
         confirmButtonText: '保存',
       );
-      if (saveLocation == null) return null;
+      if (saveLocation == null) {
+        debugPrint('[backup] 用户取消保存备份');
+        return null;
+      }
       await writeTo(saveLocation.path);
+      debugPrint('[backup] 备份已导出：${saveLocation.path}');
       return saveLocation.path;
     }
     final dir = await getDirectoryPath(confirmButtonText: '选择');
-    if (dir == null) return null;
+    if (dir == null) {
+      debugPrint('[backup] 用户取消选择目录');
+      return null;
+    }
     final target = p.join(dir, suggestedName);
     await writeTo(target);
+    debugPrint('[backup] 备份已导出：$target');
     return target;
   }
 
