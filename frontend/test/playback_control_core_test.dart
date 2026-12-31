@@ -76,7 +76,11 @@ void main() {
       portable: true,
       readable: true,
       playMode: 'loopList',
-      items: [QueuePlanItem.fromSong(_song()), QueuePlanItem.fromSong(_song(id: 2, sourceRef: '/music/b.flac', title: '晴天'))],
+      items: [
+        QueuePlanItem.fromSong(_song()),
+        QueuePlanItem.fromSong(
+            _song(id: 2, sourceRef: '/music/b.flac', title: '晴天'))
+      ],
     );
     final json = plan.toJson();
     final encoded = json.toString();
@@ -142,7 +146,12 @@ void main() {
           {
             'id': 'server|track0',
             'durationMs': 200000,
-            'song': {'id': 1, 'sourceKey': 'server', 'sourceRef': 'track0', 'title': '曲目0'}
+            'song': {
+              'id': 1,
+              'sourceKey': 'server',
+              'sourceRef': 'track0',
+              'title': '曲目0'
+            }
           }
         ]
       },
@@ -159,8 +168,19 @@ void main() {
       },
       'controller': {'deviceId': 'a', 'name': '客厅电脑', 'leaseEpoch': 2},
       'outputs': [
-        {'deviceId': 'a', 'role': 'ready', 'online': true, 'unplayableItemIds': []},
-        {'deviceId': 'b', 'role': 'failed', 'online': true, 'error': '缺少「家庭 NAS」凭据', 'unplayableItemIds': ['server|track0']}
+        {
+          'deviceId': 'a',
+          'role': 'ready',
+          'online': true,
+          'unplayableItemIds': []
+        },
+        {
+          'deviceId': 'b',
+          'role': 'failed',
+          'online': true,
+          'error': '缺少「家庭 NAS」凭据',
+          'unplayableItemIds': ['server|track0']
+        }
       ],
       'transfer': {
         'transferId': 't1',
@@ -171,7 +191,12 @@ void main() {
         'expiresAt': 99999,
         'uncertain': false,
       },
-      'group': {'prepared': false, 'preparing': true, 'commonCount': 0, 'excludedCount': 1}
+      'group': {
+        'prepared': false,
+        'preparing': true,
+        'commonCount': 0,
+        'excludedCount': 1
+      }
     });
     expect(session.isGroup, isTrue);
     expect(session.groupPrepared, isFalse);
@@ -189,6 +214,34 @@ void main() {
     expect(cleared.controllerDeviceId, isNull);
     expect(cleared.controllerName, isNull);
     expect(cleared.state, 'active');
+  });
+
+  test('时间线 arming 阶段解析：holding 位置且保留期望播放态', () {
+    final arm = ControlTimeline.fromJson({
+      'anchorServerTimeMs': 1000,
+      'positionMs': 700,
+      'playing': false,
+      'rate': 1.0,
+      'version': 3,
+      'authority': 'coordinator',
+      'itemIndex': 1,
+      'itemId': 'server|track1',
+      'itemCount': 2,
+      'phase': 'arming',
+      'startPlaying': true,
+    });
+    expect(arm.isArming, isTrue);
+    expect(arm.startPlaying, isTrue);
+    // arming 阶段 playing=false：位置冻结，不能随服务端时钟外推。
+    expect(arm.positionAt(999999), 700);
+    final normal = ControlTimeline.fromJson(arm.toJson()
+      ..remove('phase')
+      ..remove('startPlaying')
+      ..['playing'] = true
+      ..['anchorServerTimeMs'] = 1000);
+    expect(normal.isArming, isFalse);
+    expect(normal.positionAt(1500), 1200);
+    expect(ControlTimeline.fromJson({'playing': true}).startPlaying, isTrue);
   });
 
   test('调度器：本机优先于远端，夺回屏障丢弃尚未执行的远端命令', () async {
@@ -251,8 +304,7 @@ void main() {
     final local = _song(id: 9, sourceKey: 'webdav:home');
     final r = _resolveWithFakes(
       item,
-      songByRef: (k, ref) =>
-          k == 'server' && ref == 'track0' ? local : null,
+      songByRef: (k, ref) => k == 'server' && ref == 'track0' ? local : null,
     );
     expect(r.ok, isTrue);
     expect(r.problem, isNull);
@@ -292,8 +344,10 @@ void main() {
     final dispatcher = PlaybackDispatcher();
     // 仅验证模型层白名单构造与动作序列化。
     expect(PlaybackAction.seek(-5).payload['positionMs'], 0);
-    expect(PlaybackAction.playItem(3).toJson(),
-        {'type': 'PLAY_ITEM', 'payload': {'index': 3}});
+    expect(PlaybackAction.playItem(3).toJson(), {
+      'type': 'PLAY_ITEM',
+      'payload': {'index': 3}
+    });
     expect(const ControlFailure('x', '提示').toString(), '提示');
     expect(dispatcher.remoteEpoch, 0);
   });

@@ -8,7 +8,13 @@ const int kControlProtocolVersion = 1;
 const int kControlCommandTtlMs = 5000;
 const int kControlLeaseRenewMs = 10000;
 
-enum ExecutionKind { localUser, localSystem, remoteCommand, handoff, groupTimeline }
+enum ExecutionKind {
+  localUser,
+  localSystem,
+  remoteCommand,
+  handoff,
+  groupTimeline
+}
 
 class ExecutionOrigin {
   final ExecutionKind kind;
@@ -214,9 +220,8 @@ class QueuePlan {
         playMode: playMode ?? this.playMode,
         items: items ?? this.items,
         excludedCount: excludedCount ?? this.excludedCount,
-        playlistUuid: clearPlaylistUuid
-            ? null
-            : (playlistUuid ?? this.playlistUuid),
+        playlistUuid:
+            clearPlaylistUuid ? null : (playlistUuid ?? this.playlistUuid),
       );
 
   factory QueuePlan.fromJson(Map<String, dynamic>? j) {
@@ -264,6 +269,13 @@ class ControlTimeline {
   final String itemId;
   final int itemCount;
 
+  /// 空字符串 = 正式时间线；`arming` = 齐播成员正在装载/定位，等待全员就绪后
+  /// 由协调器另发带未来起播锚点的正式时间线（此时 playing=false，位置保持不动）。
+  final String phase;
+
+  /// `arming` 阶段期望的最终播放态，供控制端在装载窗口内仍显示正确的播放/暂停按钮。
+  final bool startPlaying;
+
   const ControlTimeline({
     this.anchorServerTimeMs = 0,
     this.positionMs = 0,
@@ -274,20 +286,28 @@ class ControlTimeline {
     this.itemIndex = 0,
     this.itemId = '',
     this.itemCount = 0,
+    this.phase = '',
+    this.startPlaying = false,
   });
+
+  bool get isArming => phase == 'arming';
 
   factory ControlTimeline.fromJson(Map<String, dynamic>? j) {
     if (j == null) return const ControlTimeline();
+    final playing = j['playing'] == true;
     return ControlTimeline(
       anchorServerTimeMs: _asInt(j['anchorServerTimeMs']),
       positionMs: _asInt(j['positionMs']),
-      playing: j['playing'] == true,
+      playing: playing,
       rate: (j['rate'] is num) ? (j['rate'] as num).toDouble() : 1.0,
       version: _asInt(j['version']),
       authority: (j['authority'] ?? 'output').toString(),
       itemIndex: _asInt(j['itemIndex']),
       itemId: (j['itemId'] ?? '').toString(),
       itemCount: _asInt(j['itemCount']),
+      phase: (j['phase'] ?? '').toString(),
+      startPlaying:
+          j.containsKey('startPlaying') ? j['startPlaying'] == true : playing,
     );
   }
 
@@ -301,6 +321,8 @@ class ControlTimeline {
         'itemIndex': itemIndex,
         'itemId': itemId,
         'itemCount': itemCount,
+        if (phase.isNotEmpty) 'phase': phase,
+        if (phase.isNotEmpty) 'startPlaying': startPlaying,
       };
 
   /// 按服务端时钟外推当前位置；rate 只用于显示，不改变时间线语义。
@@ -436,8 +458,10 @@ class ControlSession {
   bool get isHandoff => transfer != null;
 
   bool get groupPrepared =>
-      group['prepared'] == true || (isGroup && state == 'preparing' && !groupPreparing);
-  bool get groupPreparing => isGroup && state == 'preparing' && group['preparing'] != false;
+      group['prepared'] == true ||
+      (isGroup && state == 'preparing' && !groupPreparing);
+  bool get groupPreparing =>
+      isGroup && state == 'preparing' && group['preparing'] != false;
   int get groupCommonCount => _asInt(group['commonCount']);
   int get groupExcludedCount => _asInt(group['excludedCount']);
 
@@ -470,13 +494,10 @@ class ControlSession {
       timeline: ControlTimeline.fromJson(_asMapOrNull(j['timeline'])),
       playback: j['playback'] is Map ? _asMap(j['playback']) : const {},
       outputs: outputs,
-      controllerDeviceId: controller is Map
-          ? controller['deviceId']?.toString()
-          : null,
-      controllerName:
-          controller is Map ? controller['name']?.toString() : null,
-      leaseEpoch:
-          controller is Map ? _asInt(controller['leaseEpoch']) : 0,
+      controllerDeviceId:
+          controller is Map ? controller['deviceId']?.toString() : null,
+      controllerName: controller is Map ? controller['name']?.toString() : null,
+      leaseEpoch: controller is Map ? _asInt(controller['leaseEpoch']) : 0,
       transfer: transferRaw is Map
           ? ControlTransfer.fromJson(_asMap(transferRaw))
           : null,
@@ -511,8 +532,9 @@ class ControlSession {
         timeline: timeline ?? this.timeline,
         playback: playback ?? this.playback,
         outputs: outputs ?? this.outputs,
-        controllerDeviceId:
-            clearController ? null : (controllerDeviceId ?? this.controllerDeviceId),
+        controllerDeviceId: clearController
+            ? null
+            : (controllerDeviceId ?? this.controllerDeviceId),
         controllerName:
             clearController ? null : (controllerName ?? this.controllerName),
         leaseEpoch: leaseEpoch ?? this.leaseEpoch,

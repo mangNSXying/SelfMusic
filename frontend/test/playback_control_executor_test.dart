@@ -56,7 +56,8 @@ class _FakePlatformPlayer extends AudioPlayerPlatform {
   @override
   Stream<PlaybackEventMessage> get playbackEventMessageStream => _events.stream;
 
-  void _emit(Duration position, {ProcessingStateMessage state = ProcessingStateMessage.ready}) {
+  void _emit(Duration position,
+      {ProcessingStateMessage state = ProcessingStateMessage.ready}) {
     _events.add(PlaybackEventMessage(
       processingState: state,
       updateTime: DateTime.now(),
@@ -140,6 +141,50 @@ class _FakeJustAudio extends JustAudioPlatform {
   }
 }
 
+class _SpyPlayer extends PlayerProvider {
+  final events = <String>[];
+
+  @override
+  Future<void> playQueue(
+    List<Song> songs, {
+    int index = 0,
+    MusicSource? source,
+    String? playlistUuid,
+    bool resumeFromBreakpoint = false,
+    String? contextKey,
+    bool resetAnchor = false,
+    bool switchAnchor = false,
+    bool play = true,
+    bool trustQueue = false,
+  }) {
+    events.add('playQueue:play=$play:trust=$trustQueue');
+    return super.playQueue(
+      songs,
+      index: index,
+      source: source,
+      playlistUuid: playlistUuid,
+      resumeFromBreakpoint: resumeFromBreakpoint,
+      contextKey: contextKey,
+      resetAnchor: resetAnchor,
+      switchAnchor: switchAnchor,
+      play: play,
+      trustQueue: trustQueue,
+    );
+  }
+
+  @override
+  Future<void> seek(Duration d) {
+    events.add('seek:${d.inMilliseconds}');
+    return super.seek(d);
+  }
+
+  @override
+  Future<void> toggle() {
+    events.add('toggle:before=$playing');
+    return super.toggle();
+  }
+}
+
 Song _song(String ref) => Song(
       id: ref.hashCode,
       sourceKey: 'webdav:exec',
@@ -177,7 +222,8 @@ void main() {
     JustAudioPlatform.instance = saved;
   });
 
-  Future<(LocalIndex, PlayerProvider, String, PlaybackExecutor)> setup() async {
+  Future<(LocalIndex, PlayerProvider, String, PlaybackExecutor)> setup(
+      {bool spy = false}) async {
     open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
     final dir = await Directory.systemTemp.createTemp('selfmusic_exec_');
     PathProviderPlatform.instance = _FakePathProvider(dir.path);
@@ -211,9 +257,9 @@ void main() {
           size: 100,
           mtime: 0),
     ]);
-    final player = PlayerProvider()
-      ..attachSourceResolver((key) =>
-          key == 'webdav:exec' ? _FakeSource() : null)
+    final player = (spy ? _SpyPlayer() : PlayerProvider())
+      ..attachSourceResolver(
+          (key) => key == 'webdav:exec' ? _FakeSource() : null)
       ..attachPersistence(
         index: index,
         weight: SongWeightStore(index),
@@ -252,7 +298,35 @@ void main() {
         reason: '远端/续播装载不能清空 playlist_uuid，否则断点会停更');
   });
 
-  test('PLAY/PAUSE/SEEK/PLAY_ITEM/SET_PLAY_MODE/NEXT/PREVIOUS/STOP 全部生效', () async {
+  test('START_QUEUE 带进度起播先暂停装载并定位，最后才切到播放', () async {
+    final (_, player, uuid, executor) = await setup(spy: true);
+    final spy = player as _SpyPlayer;
+    final plan = _plan(uuid);
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 0,
+        'positionMs': 12345,
+        'play': true,
+        'playMode': 'sequence',
+      }),
+      origin,
+    );
+    await _settle();
+    final queueCall = spy.events.firstWhere((e) => e.startsWith('playQueue:'));
+    expect(queueCall, contains('play=false'),
+        reason: '不得先以 play=true 从 0 起播再 seek 到目标进度');
+    final seekIdx = spy.events.indexOf('seek:12345');
+    final toggleIdx = spy.events.indexOf('toggle:before=false');
+    expect(seekIdx, greaterThanOrEqualTo(0));
+    expect(toggleIdx, greaterThan(seekIdx), reason: '必须先定位到目标进度，再解除暂停开始播放');
+    expect(player.playing, isTrue);
+    expect(player.position.inMilliseconds, inInclusiveRange(12345, 13000));
+  });
+
+  test('PLAY/PAUSE/SEEK/PLAY_ITEM/SET_PLAY_MODE/NEXT/PREVIOUS/STOP 全部生效',
+      () async {
     final (_, player, uuid, executor) = await setup();
     final plan = _plan(uuid);
     await executor.execute(
@@ -297,7 +371,8 @@ void main() {
     await _settle();
     expect(player.current?.sourceRef, '/x/a.flac');
 
-    await executor.execute(const PlaybackAction('PLAY_ITEM', {'index': 1}), origin);
+    await executor.execute(
+        const PlaybackAction('PLAY_ITEM', {'index': 1}), origin);
     await _settle();
     expect(player.current?.sourceRef, '/x/b.flac');
 
@@ -324,8 +399,8 @@ void main() {
         }),
         origin,
       ),
-      throwsA(isA<ControlFailure>()
-          .having((e) => e.code, 'code', 'empty_queue')),
+      throwsA(
+          isA<ControlFailure>().having((e) => e.code, 'code', 'empty_queue')),
     );
   });
 }

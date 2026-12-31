@@ -124,6 +124,33 @@ class PlaybackControlServiceTest {
         return list.get(list.size() - 1);
     }
 
+    private void armGroup(String sid, String... deviceIds) {
+        Event tl = last(deviceIds[0], "group.timeline");
+        int v = ((Number) map(tl.payload().get("timeline")).get("version")).intValue();
+        for (String id : deviceIds) {
+            service.timelineAck(sid, id, Map.of("timelineVersion", v,
+                    "driftMs", 0.0, "health", "ok", "armed", true));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void ageGroupStartAnchor(String sessionId, long ageMs) throws Exception {
+        Object session = sessionMap().get(sessionId);
+        assertNotNull(session, "session missing for " + sessionId);
+        Map<String, Object> group = (Map<String, Object>) fieldValue(session, "group");
+        group.put("startAnchorMs", System.currentTimeMillis() - ageMs);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void expireGroupArm(String sessionId) throws Exception {
+        Object session = sessionMap().get(sessionId);
+        assertNotNull(session, "session missing for " + sessionId);
+        Map<String, Object> group = (Map<String, Object>) fieldValue(session, "group");
+        Map<String, Object> arm = (Map<String, Object>) group.get("arm");
+        assertNotNull(arm, "group arm missing for " + sessionId);
+        arm.put("expiresAtMs", System.currentTimeMillis() - 1000L);
+    }
+
     private static Map<String, Object> song(String ref, String title) {
         Map<String, Object> s = new LinkedHashMap<>();
         s.put("id", ref.hashCode());
@@ -273,8 +300,15 @@ class PlaybackControlServiceTest {
         Event commit = last("b", "handoff.commit");
         assertEquals(tid, commit.payload().get("transferId"));
         assertEquals(43000L, ((Number) commit.payload().get("positionMs")).longValue());
+        // 提交窗口内时间线保持冻结：目标端尚未确认起播前，控制端位置不空走。
+        Map<String, Object> commitTl = map(commit.payload().get("timeline"));
+        assertEquals(false, commitTl.get("playing"));
+        assertEquals(43000L, ((Number) commitTl.get("positionMs")).longValue());
+        Map<String, Object> holding = service.getSession(sid, "a");
+        assertEquals(false, map(holding.get("timeline")).get("playing"));
+        assertEquals(43000L, ((Number) map(holding.get("timeline")).get("positionMs")).longValue());
 
-        service.transferResult(tid, "b", Map.of("stage", "started", "status", "ok"));
+        service.transferResult(tid, "b", Map.of("stage", "started", "status", "ok", "positionMs", 43500));
         Event completed = last("b", "handoff.finalize");
         assertEquals("completed", completed.payload().get("status"));
         Event attach = last("b", "session.attach");
@@ -284,6 +318,9 @@ class PlaybackControlServiceTest {
         assertEquals(1, list(updated.get("outputs")).size());
         assertEquals("b", list(updated.get("outputs")).get(0).get("deviceId"));
         assertEquals("active", list(updated.get("outputs")).get(0).get("role"));
+        // 新时间线以目标端回报的实际起播落点为准，不回到旧暂停点。
+        assertEquals(43500L, ((Number) map(updated.get("timeline")).get("positionMs")).longValue());
+        assertEquals(true, map(updated.get("timeline")).get("playing"));
     }
 
     @Test
@@ -389,18 +426,35 @@ class PlaybackControlServiceTest {
         Map<String, Object> started = service.groupStart(sid, "a",
                 Map.of("memberDeviceIds", List.of("a", "b", "c")));
         assertEquals("active", started.get("state"));
-        Event tl = last("a", "group.timeline");
-        assertEquals(1, map(tl.payload().get("timeline")).get("version"));
-        assertEquals(2, list(map(tl.payload().get("queuePlan")).get("items")).size());
+        Event arm = last("a", "group.timeline");
+        Map<String, Object> armTl = map(arm.payload().get("timeline"));
+        assertEquals(1L, armTl.get("version"));
+        assertEquals("arming", armTl.get("phase"));
+        assertEquals(false, armTl.get("playing"));
+        assertEquals(2, list(map(arm.payload().get("queuePlan")).get("items")).size());
         assertEquals("group.timeline", last("b", "group.timeline").event());
         assertEquals("group.timeline", last("c", "group.timeline").event());
+
+        // 全员 armed 后才提交带未来锚点的正式时间线。
+        armGroup(sid, "a", "b", "c");
+        Event commit = last("a", "group.timeline");
+        Map<String, Object> commitTl = map(commit.payload().get("timeline"));
+        assertEquals(2L, commitTl.get("version"));
+        assertEquals(true, commitTl.get("playing"));
+        assertNull(commitTl.get("phase"));
 
         // D1：任一成员的应用内控制键作用于整个齐播会话。
         Map<String, Object> cmdResult = service.submitCommand("b", sid,
                 Map.of("commandId", "g-next", "type", "NEXT", "payload", Map.of()));
         assertEquals("applied", cmdResult.get("status"));
+        Event nextArm = last("c", "group.timeline");
+        Map<String, Object> nextArmTl = map(nextArm.payload().get("timeline"));
+        assertEquals(3L, nextArmTl.get("version"));
+        assertEquals("arming", nextArmTl.get("phase"));
+        assertEquals(1, nextArmTl.get("itemIndex"));
+        armGroup(sid, "a", "b", "c");
         Event nextTl = last("c", "group.timeline");
-        assertEquals(2, map(nextTl.payload().get("timeline")).get("version"));
+        assertEquals(4L, map(nextTl.payload().get("timeline")).get("version"));
         assertEquals(1, map(nextTl.payload().get("timeline")).get("itemIndex"));
 
         // 退出齐播是成员关系动作：B 离开，其余成员继续。
@@ -586,6 +640,7 @@ class PlaybackControlServiceTest {
                 Map.of("memberDeviceIds", List.of("b")));
         assertEquals(1, list(started.get("outputs")).size());
         assertEquals("b", list(started.get("outputs")).get(0).get("deviceId"));
+        armGroup(sid, "b");
         Map<String, Object> result = service.submitCommand("a", sid,
                 Map.of("commandId", "ctl-only", "type", "PAUSE", "payload", Map.of()));
         assertEquals("applied", result.get("status"));
@@ -607,8 +662,10 @@ class PlaybackControlServiceTest {
         service.groupPrepareResult(sid, "a", Map.of("ready", true));
         service.groupPrepareResult(sid, "b", Map.of("ready", true));
         service.groupStart(sid, "a", Map.of("memberDeviceIds", List.of("a", "b")));
+        armGroup(sid, "a", "b");
         // 单曲循环下手动 NEXT 仍切到下一首。
         service.submitCommand("a", sid, Map.of("commandId", "g-next", "type", "NEXT", "payload", Map.of()));
+        armGroup(sid, "a", "b");
         Map<String, Object> tl = map(last("b", "group.timeline").payload().get("timeline"));
         assertEquals(1, tl.get("itemIndex"));
 
@@ -810,5 +867,129 @@ class PlaybackControlServiceTest {
         Map<String, Object> prepare = last("b", "handoff.prepare").payload();
         Map<String, Object> sentPlan = map(prepare.get("queuePlan"));
         assertEquals("pl-uuid-1", sentPlan.get("playlistUuid"));
+    }
+
+    @Test
+    void groupArmWaitsForAllOnlineMembersThenCommitsWithFutureAnchor() {
+        connect("a", true, "groupPlayback");
+        connect("b", true, "groupPlayback");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "group_prepare");
+        body.put("memberDeviceIds", List.of("a", "b"));
+        body.put("queuePlan", plan(2));
+        body.put("currentIndex", 0);
+        body.put("positionMs", 1500);
+        body.put("playing", true);
+        String sid = service.createSession("a", body).get("sessionId").toString();
+        service.groupPrepareResult(sid, "a", Map.of("ready", true));
+        service.groupPrepareResult(sid, "b", Map.of("ready", true));
+        service.groupStart(sid, "a", Map.of("memberDeviceIds", List.of("a", "b"),
+                "positionMs", 1500, "playing", true));
+
+        Map<String, Object> armTl = map(last("b", "group.timeline").payload().get("timeline"));
+        assertEquals("arming", armTl.get("phase"));
+        assertEquals(false, armTl.get("playing"));
+        assertEquals(true, armTl.get("startPlaying"));
+        assertEquals(1L, armTl.get("version"));
+        assertEquals(1500L, ((Number) armTl.get("positionMs")).longValue());
+
+        service.timelineAck(sid, "a", Map.of("timelineVersion", 1, "armed", true,
+                "driftMs", 0.0, "health", "ok"));
+        // 只到齐一台：仍停在 arming，不能提前起播。
+        assertEquals(1, events("b", "group.timeline").size());
+        assertEquals("arming", map(service.getSession(sid, "a").get("timeline")).get("phase"));
+
+        long before = System.currentTimeMillis();
+        service.timelineAck(sid, "b", Map.of("timelineVersion", 1, "armed", true,
+                "driftMs", 0.0, "health", "ok"));
+        Event commit = last("b", "group.timeline");
+        Map<String, Object> commitTl = map(commit.payload().get("timeline"));
+        assertEquals(2L, commitTl.get("version"));
+        assertEquals(true, commitTl.get("playing"));
+        assertNull(commitTl.get("phase"));
+        assertEquals(1500L, ((Number) commitTl.get("positionMs")).longValue());
+        long anchor = ((Number) commitTl.get("anchorServerTimeMs")).longValue();
+        assertTrue(anchor >= before + PlaybackControlService.GROUP_COMMIT_LEAD_MS - 5,
+                "commit anchor must be in the future: anchor=" + anchor + " before=" + before);
+    }
+
+    @Test
+    void groupArmTimeoutStillCommitsSoSlowMemberCannotStallGroup() throws Exception {
+        connect("a", true, "groupPlayback");
+        connect("b", true, "groupPlayback");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "group_prepare");
+        body.put("memberDeviceIds", List.of("a", "b"));
+        body.put("queuePlan", plan(1));
+        body.put("currentIndex", 0);
+        String sid = service.createSession("a", body).get("sessionId").toString();
+        service.groupPrepareResult(sid, "a", Map.of("ready", true));
+        service.groupPrepareResult(sid, "b", Map.of("ready", true));
+        service.groupStart(sid, "a", Map.of("memberDeviceIds", List.of("a", "b")));
+        assertEquals("arming", map(service.getSession(sid, "a").get("timeline")).get("phase"));
+        expireGroupArm(sid);
+        service.tick();
+        Map<String, Object> tl = map(last("a", "group.timeline").payload().get("timeline"));
+        assertEquals(true, tl.get("playing"));
+        assertNull(tl.get("phase"));
+        assertEquals(2L, tl.get("version"));
+    }
+
+    @Test
+    void groupStartAdvancesPreparedPositionAndUsesFreshControllerPosition() throws Exception {
+        connect("a", true, "groupPlayback");
+        connect("b", true, "groupPlayback");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "group_prepare");
+        body.put("memberDeviceIds", List.of("a", "b"));
+        body.put("queuePlan", plan(2));
+        body.put("currentIndex", 0);
+        body.put("positionMs", 5000);
+        body.put("playing", true);
+        String sid = service.createSession("a", body).get("sessionId").toString();
+        service.groupPrepareResult(sid, "a", Map.of("ready", true));
+        service.groupPrepareResult(sid, "b", Map.of("ready", true));
+        ageGroupStartAnchor(sid, 2000);
+        // 无控制端覆盖时按准备后经过时间外推，不能回到准备请求时的 5000。
+        service.groupStart(sid, "a", Map.of("memberDeviceIds", List.of("a", "b")));
+        long advanced = ((Number) map(last("a", "group.timeline").payload()
+                .get("timeline")).get("positionMs")).longValue();
+        assertTrue(advanced >= 6800 && advanced <= 7600, "advanced position=" + advanced);
+        service.groupEnd(sid, "a", Map.of());
+
+        // 控制端本机仍在播放时携带点击瞬间的真实进度，服务端以它为准。
+        Map<String, Object> body2 = new LinkedHashMap<>(body);
+        body2.put("positionMs", 5000);
+        String sid2 = service.createSession("a", body2).get("sessionId").toString();
+        service.groupPrepareResult(sid2, "a", Map.of("ready", true));
+        service.groupPrepareResult(sid2, "b", Map.of("ready", true));
+        ageGroupStartAnchor(sid2, 2000);
+        service.groupStart(sid2, "a", Map.of("memberDeviceIds", List.of("a", "b"),
+                "positionMs", 12345, "playing", true));
+        long fresh = ((Number) map(last("a", "group.timeline").payload()
+                .get("timeline")).get("positionMs")).longValue();
+        assertEquals(12345L, fresh);
+    }
+
+    @Test
+    void groupStartWhenCurrentTrackExcludedStartsFromZeroOnNextCommonTrack() {
+        connect("a", true, "groupPlayback");
+        connect("b", true, "groupPlayback");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "group_prepare");
+        body.put("memberDeviceIds", List.of("a", "b"));
+        body.put("queuePlan", plan(2));
+        body.put("currentIndex", 0);
+        body.put("positionMs", 9000);
+        body.put("playing", true);
+        String sid = service.createSession("a", body).get("sessionId").toString();
+        service.groupPrepareResult(sid, "a", Map.of("ready", true));
+        service.groupPrepareResult(sid, "b", Map.of("ready", true,
+                "unplayableItemIds", List.of("server|track0")));
+        service.groupStart(sid, "a", Map.of("memberDeviceIds", List.of("a", "b")));
+        Map<String, Object> tl = map(last("a", "group.timeline").payload().get("timeline"));
+        assertEquals(0, tl.get("itemIndex"));
+        assertEquals("server|track1", tl.get("itemId"));
+        assertEquals(0L, ((Number) tl.get("positionMs")).longValue());
     }
 }

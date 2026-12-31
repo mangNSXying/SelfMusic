@@ -9,8 +9,8 @@ import 'control_models.dart';
 
 PlayMode playModeFromName(String? raw) {
   final name = normalizePlayModeName(raw);
-  return PlayMode.values.firstWhere((m) => m.name == name,
-      orElse: () => PlayMode.sequence);
+  return PlayMode.values
+      .firstWhere((m) => m.name == name, orElse: () => PlayMode.sequence);
 }
 
 /// 解析单个计划条目。
@@ -60,8 +60,7 @@ ItemResolution resolvePlanItem(
   // 本地文件夹源只在文件确实存在于本机索引时可用。
   if (row.kind == 'local' && local == null) {
     return ItemResolution(
-        QueuePlanItemResolution('音频文件仅在本机', 'local_only', row.name),
-        null);
+        QueuePlanItemResolution('音频文件仅在本机', 'local_only', row.name), null);
   }
   return ItemResolution(null, song);
 }
@@ -135,8 +134,7 @@ class ControlFailure implements Exception {
   final String message;
   final String? detailCode;
   final String? itemId;
-  const ControlFailure(this.code, this.message,
-      {this.detailCode, this.itemId});
+  const ControlFailure(this.code, this.message, {this.detailCode, this.itemId});
   @override
   String toString() => message;
 }
@@ -211,21 +209,23 @@ class PlaybackExecutor {
     await player.runWithoutIngress(() async {
       // 远端开播/续播接管本机队列：显式重锚，避免沿用控制端旧的歌单锚点
       // 只替换“外点”单曲而保留旧队列。计划已经由 PlanResolver 校验，
-      // trustQueue 防止本机索引过滤条目导致下标与共享时间线错位；play=false
-      // 直接装载为暂停态，避免暂停接续时先出声再暂停。
+      // trustQueue 防止本机索引过滤条目导致下标与共享时间线错位。
+      // 关键时序：始终先以暂停态装载并 seek 到目标进度，最后才起播；
+      // 若 playQueue(play:true) 后再 seek，会先从 0 播出一小段再跳回目标位置。
       await player.playQueue(list,
           index: index,
           resetAnchor: true,
-          play: play,
+          play: false,
           trustQueue: true,
           playlistUuid: playlistUuid);
       player.setMode(mode);
       if (positionMs > 0) {
         await player.seek(Duration(milliseconds: positionMs));
       }
-      if (!play && player.playing) {
+      if (player.playing) {
         await player.toggle();
-      } else if (play && !player.playing) {
+      }
+      if (play && !player.playing) {
         await player.toggle();
       }
     });
@@ -270,12 +270,16 @@ class PlaybackDispatcher {
   }
 
   Future<void> submit(PlaybackAction action, ExecutionOrigin origin,
-      Future<void> Function() run, {bool localPriority = false}) {
+      Future<void> Function() run,
+      {bool localPriority = false}) {
     final done = Completer<void>();
     final task = _DispatchTask(
       localPriority: localPriority ||
           origin.kind == ExecutionKind.localUser ||
-          origin.kind == ExecutionKind.localSystem,
+          origin.kind == ExecutionKind.localSystem ||
+          // 齐播时间线应用（装载/锚点起播/纠偏）必须紧跟最新版本执行，
+          // 不能被排队中的远端命令拖到锚点之后。
+          origin.kind == ExecutionKind.groupTimeline,
       origin: origin,
       run: run,
       done: done,

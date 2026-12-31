@@ -4,7 +4,8 @@ import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
+import 'package:flutter/widgets.dart'
+    show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
@@ -15,6 +16,7 @@ import '../services/sse_parser.dart';
 import '../services/server_settings.dart';
 import '../utils/platform_info.dart';
 import '../widgets/app_toast.dart';
+import 'control_clock.dart';
 import 'control_models.dart';
 import 'playback_executor.dart';
 import 'playback_ingress_gate.dart';
@@ -115,19 +117,33 @@ class PlaybackControlProvider extends ChangeNotifier
 
   // ---------- 时钟 ----------
   final Stopwatch _mono = Stopwatch()..start();
-  int _clockServerBaseMs = 0;
-  int _clockMonoBaseMs = 0;
-  bool _clockReady = false;
+  late final ServerClock _clock =
+      ServerClock(monoMs: () => _mono.elapsedMilliseconds);
 
-  int get serverNowMs => _clockReady
-      ? _clockServerBaseMs + (_mono.elapsedMilliseconds - _clockMonoBaseMs)
-      : DateTime.now().millisecondsSinceEpoch;
+  int get serverNowMs => _clock.nowMs();
 
+  /// 当前校准后的服务端偏移与最优往返时延，用于时间线回执/日志观测。
+  int get serverClockOffsetMs => _clock.offsetMs;
+
+  int get serverClockRttMs => _clock.rttMs;
+
+  /// SSE 事件的 serverTime 是单向时间，只作尚未校准时兜底；
+  /// 一旦有 REST 往返样本，不再让心跳/事件重置偏移。
   void _syncClock(int? serverTimeMs) {
-    if (serverTimeMs == null || serverTimeMs <= 0) return;
-    _clockServerBaseMs = serverTimeMs;
-    _clockMonoBaseMs = _mono.elapsedMilliseconds;
-    _clockReady = true;
+    _clock.observeSse(serverTimeMs, monoAt: _mono.elapsedMilliseconds);
+  }
+
+  void _syncClockFromRest(
+      int? serverTimeMs, int monoStartMs, int monoEndMs, String source) {
+    final hadSample = _clock.calibrated;
+    final before = _clock.offsetMs;
+    final accepted = _clock.observeRest(serverTimeMs, monoStartMs, monoEndMs);
+    if (!accepted) return;
+    final after = _clock.offsetMs;
+    if (!hadSample || (after - before).abs() >= 25) {
+      _logInfo('clock.sync source=$source offset=$after '
+          'rtt=${_clock.rttMs}ms');
+    }
   }
 
   // ---------- 本机状态上报 / 防抖 ----------
@@ -198,6 +214,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final url = serverSettings.baseUrl;
     if (url == _lastBaseUrl) return;
     _lastBaseUrl = url;
+    _clock.reset();
     _restartConnection();
   }
 
@@ -255,8 +272,8 @@ class PlaybackControlProvider extends ChangeNotifier
             : self == null || self.isEmpty
                 ? 'clientId unavailable'
                 : 'missing access token (not logged in to server)';
-        _logErrorThrottled('not_paired',
-            'control stream disabled: $reason (baseUrl=$base)',
+        _logErrorThrottled(
+            'not_paired', 'control stream disabled: $reason (baseUrl=$base)',
             interval: const Duration(seconds: 30));
         _scheduleReconnect(gen, const Duration(seconds: 3));
         return;
@@ -297,7 +314,8 @@ class PlaybackControlProvider extends ChangeNotifier
       _sseConnecting = false;
       _logErrorThrottled('open_stream',
           'open control stream failed: $e (base=${api.dio.options.baseUrl})');
-      _logInfo('open stream stack: ${st.toString().split('\n').take(3).join(' | ')}');
+      _logInfo(
+          'open stream stack: ${st.toString().split('\n').take(3).join(' | ')}');
       _scheduleReconnect(gen, null);
     }
   }
@@ -306,17 +324,18 @@ class PlaybackControlProvider extends ChangeNotifier
     final base = api.dio.options.baseUrl;
     if (base.isEmpty) {
       _serverCapable = false;
-      _logErrorThrottled('capability',
-          'playback control unavailable: server baseUrl is empty',
+      _logErrorThrottled(
+          'capability', 'playback control unavailable: server baseUrl is empty',
           interval: const Duration(seconds: 30));
       return false;
     }
     try {
       final meta = await api.fetchServerMeta();
       if (meta == null) {
-        _logErrorThrottled('capability',
+        _logErrorThrottled(
+            'capability',
             'playback control unavailable: GET /api/v1/meta/server returned '
-            'null/404 at $base (old server?)',
+                'null/404 at $base (old server?)',
             interval: const Duration(seconds: 30));
         if (_serverCapable) {
           _serverCapable = false;
@@ -329,9 +348,10 @@ class PlaybackControlProvider extends ChangeNotifier
           ? pc['remoteControl'] == true
           : meta['remoteControl'] == true;
       if (!capable) {
-        _logErrorThrottled('capability',
+        _logErrorThrottled(
+            'capability',
             'playback control unavailable: server at $base does not advertise '
-            'playbackControl.remoteControl (meta keys=${meta.keys.toList()})',
+                'playbackControl.remoteControl (meta keys=${meta.keys.toList()})',
             interval: const Duration(seconds: 30));
       }
       if (_serverCapable != capable) {
@@ -341,8 +361,7 @@ class PlaybackControlProvider extends ChangeNotifier
       }
       return capable;
     } catch (e) {
-      _logErrorThrottled('capability',
-          'fetch server meta failed at $base: $e',
+      _logErrorThrottled('capability', 'fetch server meta failed at $base: $e',
           interval: const Duration(seconds: 10));
       return _serverCapable;
     }
@@ -355,7 +374,8 @@ class PlaybackControlProvider extends ChangeNotifier
     _reconnectTimer?.cancel();
     final wait = delay ??
         Duration(
-            milliseconds: math.min(10000, 800 * (1 << math.min(_failCount, 4))));
+            milliseconds:
+                math.min(10000, 800 * (1 << math.min(_failCount, 4))));
     _failCount++;
     _reconnectScheduled++;
     _logInfo('reconnect scheduled in ${wait.inMilliseconds}ms fail=$_failCount '
@@ -384,8 +404,8 @@ class PlaybackControlProvider extends ChangeNotifier
     _logErrorThrottled(
         'sse_down',
         'control stream down: $reason (self=$_selfId '
-        'lastEventAgoMs=$lastEventAgoMs connectedForMs=$connectedForMs '
-        'heartbeats=$_heartbeatCount)',
+            'lastEventAgoMs=$lastEventAgoMs connectedForMs=$connectedForMs '
+            'heartbeats=$_heartbeatCount)',
         interval: const Duration(seconds: 15));
     _sseSub?.cancel();
     _sseSub = null;
@@ -428,7 +448,8 @@ class PlaybackControlProvider extends ChangeNotifier
         _controllerLostTimer = null;
         if (_connected) return;
         if (mode == PlaybackControlMode.remoteController) {
-          _logError('control stream lost >36s while controlling: dropping remote session');
+          _logError(
+              'control stream lost >36s while controlling: dropping remote session');
           _clearSessionLocally();
           AppToast.show('遥控连接已超时，已回到本机播放', isError: false);
         }
@@ -436,8 +457,7 @@ class PlaybackControlProvider extends ChangeNotifier
     }
   }
 
-  void _exitTargetModeLocally(
-      {required bool notifyServer, String? toast}) {
+  void _exitTargetModeLocally({required bool notifyServer, String? toast}) {
     final sid = _controlledSessionId ?? _session?.sessionId;
     final before = mode;
     _session = null;
@@ -458,7 +478,8 @@ class PlaybackControlProvider extends ChangeNotifier
 
   void _handleGroupConnectionLost() {
     if (mode != PlaybackControlMode.group) return;
-    _logError('group playback connection lost timeout (session=${_session?.sessionId})');
+    _logError(
+        'group playback connection lost timeout (session=${_session?.sessionId})');
     final before = mode;
     _groupApplyToken++;
     _groupStartTimer?.cancel();
@@ -502,6 +523,9 @@ class PlaybackControlProvider extends ChangeNotifier
         _connected = true;
         _failCount = 0;
         _cancelLossTimers();
+        // 重连/恢复前后设备可能经历休眠：单调时钟与服务器时间的旧偏移不再可信，
+        // 先丢弃旧样本并用 ready 时间兜底，随后由 _afterReady 的 REST 往返重新校准。
+        _clock.reset();
         _syncClock(_intOrNull(data['serverTime']));
         final nowMs = DateTime.now().millisecondsSinceEpoch;
         final downForMs = _downSinceMs == 0 ? 0 : nowMs - _downSinceMs;
@@ -520,7 +544,8 @@ class PlaybackControlProvider extends ChangeNotifier
       case 'heartbeat':
         _lastHeartbeatAtMs = DateTime.now().millisecondsSinceEpoch;
         _heartbeatCount++;
-        _logInfo('heartbeat n=$_heartbeatCount serverTime=${data['serverTime']}');
+        _logInfo(
+            'heartbeat n=$_heartbeatCount serverTime=${data['serverTime']}');
         break;
       case 'device.presence':
         _applyPresence(data);
@@ -597,8 +622,8 @@ class PlaybackControlProvider extends ChangeNotifier
               'refresh session ${s.sessionId} failed: code=${e.code} ${e.message}');
         }
       } catch (e) {
-        _logErrorThrottled('after_ready_session',
-            'refresh session ${s.sessionId} failed: $e');
+        _logErrorThrottled(
+            'after_ready_session', 'refresh session ${s.sessionId} failed: $e');
       }
     }
     final setup = _groupSetup;
@@ -666,8 +691,8 @@ class PlaybackControlProvider extends ChangeNotifier
   }
 
   /// 除本机外是否存在在线、允许遥控且支持播控的设备（内容菜单入口显示条件）。
-  bool get hasControllableDevice => otherDevices.any(
-      (d) => d.online && d.allowRemote && d.supports('remoteControl'));
+  bool get hasControllableDevice => otherDevices
+      .any((d) => d.online && d.allowRemote && d.supports('remoteControl'));
 
   bool isSongPortable(Song s) => _resolver.isPortable(s);
 
@@ -689,7 +714,8 @@ class PlaybackControlProvider extends ChangeNotifier
       }
       return PlaybackControlMode.local;
     }
-    if (s.controllerDeviceId == _selfId) return PlaybackControlMode.remoteController;
+    if (s.controllerDeviceId == _selfId)
+      return PlaybackControlMode.remoteController;
     if (s.kind == 'remote' &&
         !s.isGroup &&
         _controlledSessionId == s.sessionId &&
@@ -699,7 +725,8 @@ class PlaybackControlProvider extends ChangeNotifier
     final out = s.outputOf(_selfId ?? '');
     if (out != null) {
       if (s.kind == 'remote' || s.kind == 'handoff') {
-        if (out.isActive || out.isStandby) return PlaybackControlMode.remoteTarget;
+        if (out.isActive || out.isStandby)
+          return PlaybackControlMode.remoteTarget;
       }
     }
     return PlaybackControlMode.local;
@@ -731,7 +758,8 @@ class PlaybackControlProvider extends ChangeNotifier
   /// 控制端视图（遥控或齐播成员/控制端）：播放页展示会话内容而不是本地播放器。
   bool get isControllerView => isRemoteController || isGroup;
 
-  bool get isGroupController => isGroup && _session?.controllerDeviceId == _selfId;
+  bool get isGroupController =>
+      isGroup && _session?.controllerDeviceId == _selfId;
   bool get isGroupPreparingView => _groupSetup != null;
 
   bool get isStandby => _standbySessionId != null;
@@ -767,7 +795,8 @@ class PlaybackControlProvider extends ChangeNotifier
     return deviceById(id)?.name ?? nameOf(id);
   }
 
-  String get controllerName => _session?.controllerName ?? nameOf(_session?.controllerDeviceId);
+  String get controllerName =>
+      _session?.controllerName ?? nameOf(_session?.controllerDeviceId);
 
   // ---------- 展示值（本地/被控用 PlayerProvider，遥控/齐播用会话） ----------
 
@@ -866,13 +895,16 @@ class PlaybackControlProvider extends ChangeNotifier
     if (!isControllerView) return player.playing;
     final s = _session;
     if (s == null) return player.playing;
-    if (s.isGroup) return s.timeline.playing;
+    if (s.isGroup) {
+      return s.timeline.isArming ? s.timeline.startPlaying : s.timeline.playing;
+    }
     return s.playback['playing'] == true;
   }
 
   int get _displayDurationMs {
     if (!isControllerView) {
-      return player.duration?.inMilliseconds ?? (player.current?.duration ?? 0) * 1000;
+      return player.duration?.inMilliseconds ??
+          (player.current?.duration ?? 0) * 1000;
     }
     final s = _session;
     if (s == null) return 0;
@@ -983,8 +1015,8 @@ class PlaybackControlProvider extends ChangeNotifier
     final list = <ControlDevice>[];
     for (final e in raw) {
       if (e is Map) {
-        list.add(ControlDevice.fromJson(
-            e.map((k, v) => MapEntry(k.toString(), v))));
+        list.add(
+            ControlDevice.fromJson(e.map((k, v) => MapEntry(k.toString(), v))));
       }
     }
     _devices = list;
@@ -999,7 +1031,8 @@ class PlaybackControlProvider extends ChangeNotifier
         'self=$_selfId';
     if (summary != _lastPresenceSummary) {
       _lastPresenceSummary = summary;
-      _logInfo('presence $summary devices=${list.map((d) => '${d.name}:${d.online ? 'on' : 'off'}:allow=${d.allowRemote}').join(',')}');
+      _logInfo(
+          'presence $summary devices=${list.map((d) => '${d.name}:${d.online ? 'on' : 'off'}:allow=${d.allowRemote}').join(',')}');
     }
     // 同步当前控制者/目标显示名。
     final s = _session;
@@ -1045,14 +1078,16 @@ class PlaybackControlProvider extends ChangeNotifier
     }
   }
 
-  List<String> get _splitCaps => const ['remoteControl', 'handoff', 'groupPlayback'];
+  List<String> get _splitCaps =>
+      const ['remoteControl', 'handoff', 'groupPlayback'];
 
   Map<String, dynamic> _localSummary() {
     final s = player.current;
     return {
       'playing': player.playing,
       'positionMs': player.position.inMilliseconds,
-      'durationMs': player.duration?.inMilliseconds ?? (s?.duration ?? 0) * 1000,
+      'durationMs':
+          player.duration?.inMilliseconds ?? (s?.duration ?? 0) * 1000,
       if (s != null) 'song': songToPlanMap(s),
       'updatedAt': DateTime.now().millisecondsSinceEpoch,
     };
@@ -1072,7 +1107,8 @@ class PlaybackControlProvider extends ChangeNotifier
       'stateVersion': ++_localStateVersion,
       'playing': player.playing,
       'positionMs': player.position.inMilliseconds,
-      'durationMs': player.duration?.inMilliseconds ?? (s?.duration ?? 0) * 1000,
+      'durationMs':
+          player.duration?.inMilliseconds ?? (s?.duration ?? 0) * 1000,
       if (s != null) 'song': songToPlanMap(s),
       'queueReadable': true,
       if (includeQueue) 'queuePlan': plan.toJson(),
@@ -1214,7 +1250,9 @@ class PlaybackControlProvider extends ChangeNotifier
             ? s
             : s.copyWith(
                 timeline: useIncomingTimeline ? s.timeline : existing.timeline,
-                queuePlan: s.queuePlan.items.isEmpty ? existing.queuePlan : s.queuePlan,
+                queuePlan: s.queuePlan.items.isEmpty
+                    ? existing.queuePlan
+                    : s.queuePlan,
               );
         _groupActiveSessionId = s.sessionId;
         if (existing == null) {
@@ -1226,7 +1264,8 @@ class PlaybackControlProvider extends ChangeNotifier
         _onModeChanged(before);
         notifyListeners();
         if (_groupLastAcceptedVersion < _session!.timeline.version) {
-          _acceptGroupTimeline(s.sessionId, _session!.timeline, _session!.queuePlan);
+          _acceptGroupTimeline(
+              s.sessionId, _session!.timeline, _session!.queuePlan);
         }
       }
       return;
@@ -1270,11 +1309,13 @@ class PlaybackControlProvider extends ChangeNotifier
         : s.timeline;
     var plan = s.queuePlan;
     if (data['queuePlan'] is Map && data['queuePlanUpdated'] == true) {
-      plan = QueuePlan.fromJson(Map<String, dynamic>.from(data['queuePlan'] as Map));
+      plan = QueuePlan.fromJson(
+          Map<String, dynamic>.from(data['queuePlan'] as Map));
     } else if (data['queuePlan'] is Map && data['queuePlanUpdated'] != false) {
-      final incoming =
-          QueuePlan.fromJson(Map<String, dynamic>.from(data['queuePlan'] as Map));
-      if (incoming.readable == false || incoming.items.isNotEmpty) plan = incoming;
+      final incoming = QueuePlan.fromJson(
+          Map<String, dynamic>.from(data['queuePlan'] as Map));
+      if (incoming.readable == false || incoming.items.isNotEmpty)
+        plan = incoming;
     }
     _session = s.copyWith(
       state: data['state'] is String ? data['state'] as String : s.state,
@@ -1304,7 +1345,8 @@ class PlaybackControlProvider extends ChangeNotifier
       revision: existing?.revision ?? 1,
       stateVersion: existing?.stateVersion ?? 0,
       queuePlan: existing?.queuePlan ?? QueuePlan.empty,
-      timeline: existing?.timeline ?? const ControlTimeline(authority: 'output'),
+      timeline:
+          existing?.timeline ?? const ControlTimeline(authority: 'output'),
       playback: existing?.playback ?? const {},
       outputs: existing?.outputs ?? const [],
       controllerDeviceId: controllerId,
@@ -1328,7 +1370,8 @@ class PlaybackControlProvider extends ChangeNotifier
         : const <String, dynamic>{};
     final cid = ctrl['deviceId']?.toString();
     final cname = ctrl['name']?.toString();
-    final epoch = _intOrNull(ctrl['leaseEpoch']) ?? _intOrNull(data['leaseEpoch']);
+    final epoch =
+        _intOrNull(ctrl['leaseEpoch']) ?? _intOrNull(data['leaseEpoch']);
     var changed = false;
     final cur = _session;
     if (cur?.sessionId == sid) {
@@ -1490,7 +1533,8 @@ class PlaybackControlProvider extends ChangeNotifier
 
     final s = _session;
     if (s == null || s.sessionId != sid) {
-      _logError('command $type id=$commandId rejected: session $sid not active locally');
+      _logError(
+          'command $type id=$commandId rejected: session $sid not active locally');
       await _reportCommandResult(sid, commandId, 'rejected', 'no_session');
       return;
     }
@@ -1499,7 +1543,8 @@ class PlaybackControlProvider extends ChangeNotifier
       return;
     }
     if (leaseEpoch > 0 && s.leaseEpoch > 0 && leaseEpoch != s.leaseEpoch) {
-      _logInfo('command $type id=$commandId superseded: leaseEpoch $leaseEpoch != ${s.leaseEpoch}');
+      _logInfo(
+          'command $type id=$commandId superseded: leaseEpoch $leaseEpoch != ${s.leaseEpoch}');
       await _reportCommandResult(sid, commandId, 'superseded', 'lease_epoch');
       return;
     }
@@ -1526,17 +1571,19 @@ class PlaybackControlProvider extends ChangeNotifier
       case 'PREVIOUS':
         action = PlaybackAction.previous();
       case 'SEEK':
-        action = PlaybackAction.seek((payload['positionMs'] as num?)?.toInt() ?? 0);
+        action =
+            PlaybackAction.seek((payload['positionMs'] as num?)?.toInt() ?? 0);
       case 'SET_PLAY_MODE':
-        action = PlaybackAction.setPlayMode(payload['playMode']?.toString() ?? 'sequence');
+        action = PlaybackAction.setPlayMode(
+            payload['playMode']?.toString() ?? 'sequence');
       case 'PLAY_ITEM':
-        action = PlaybackAction.playItem((payload['index'] as num?)?.toInt() ?? 0);
+        action =
+            PlaybackAction.playItem((payload['index'] as num?)?.toInt() ?? 0);
       case 'START_QUEUE':
         try {
-          final plan = QueuePlan.fromJson(
-              payload['queuePlan'] is Map
-                  ? Map<String, dynamic>.from(payload['queuePlan'] as Map)
-                  : const {});
+          final plan = QueuePlan.fromJson(payload['queuePlan'] is Map
+              ? Map<String, dynamic>.from(payload['queuePlan'] as Map)
+              : const {});
           final songs = _resolver.resolveAll(plan);
           final startIndex = (payload['startIndex'] as num?)?.toInt() ?? 0;
           action = PlaybackAction.startQueue({
@@ -1587,7 +1634,8 @@ class PlaybackControlProvider extends ChangeNotifier
           _session?.sessionId != sid ||
           _session?.controllerDeviceId == _selfId ||
           _session?.controllerDeviceId == null) {
-        await _reportCommandResult(sid, commandId, 'superseded', 'local_takeover');
+        await _reportCommandResult(
+            sid, commandId, 'superseded', 'local_takeover');
         return;
       }
       _completedCommands.add(commandId);
@@ -1596,7 +1644,8 @@ class PlaybackControlProvider extends ChangeNotifier
       await _reportCommandResult(sid, commandId, 'applied', null);
       await _reportTargetState(force: true);
     } catch (e) {
-      _logError('command $type id=$commandId execution failed: ${_failureReason(e)}');
+      _logError(
+          'command $type id=$commandId execution failed: ${_failureReason(e)}');
       await _reportCommandResult(sid, commandId, 'rejected', _failureReason(e));
     }
   }
@@ -1645,7 +1694,8 @@ class PlaybackControlProvider extends ChangeNotifier
           'START_QUEUE': '在目标设备开播',
         };
         final label = labels[type] ?? type;
-        AppToast.show('$label未完成${reason.isEmpty ? '' : '：$reason'}', isError: true);
+        AppToast.show('$label未完成${reason.isEmpty ? '' : '：$reason'}',
+            isError: true);
       }
     }
   }
@@ -1679,7 +1729,8 @@ class PlaybackControlProvider extends ChangeNotifier
             .clamp(0, math.max(0, songs.length - 1)),
         positionMs: _intOrNull(data['positionMs']) ?? 0,
         playing: data['playing'] != false,
-        playMode: normalizePlayModeName(data['playMode']?.toString() ?? plan.playMode),
+        playMode: normalizePlayModeName(
+            data['playMode']?.toString() ?? plan.playMode),
         expiresAt: _intOrNull(data['expiresAt']) ?? 0,
       );
     } catch (e) {
@@ -1690,7 +1741,8 @@ class PlaybackControlProvider extends ChangeNotifier
           '${itemId == null ? '' : ' item=$itemId'}'
           '${detailCode == null ? '' : ' code=$detailCode'}: $error');
     }
-    _logInfo('handoff.ready tid=$tid sid=$sid ok=${error == null} ${error ?? ''}');
+    _logInfo(
+        'handoff.ready tid=$tid sid=$sid ok=${error == null} ${error ?? ''}');
     await _reportTransferResult(
       tid,
       'ready',
@@ -1732,13 +1784,15 @@ class PlaybackControlProvider extends ChangeNotifier
     _logInfo('handoff.commit tid=$tid sid=$sid token=$token');
     final prep = _pendingHandoffs.remove(tid);
     if (prep == null) {
-      _logError('handoff.commit failed tid=$tid sid=$sid: pending prepare not found');
+      _logError(
+          'handoff.commit failed tid=$tid sid=$sid: pending prepare not found');
       await _reportTransferResult(tid, 'started', 'failed',
           message: '目标端未准备完成', commitToken: token);
       return;
     }
     if (_handoffApplying) {
-      _logError('handoff.commit failed tid=$tid sid=$sid: another handoff applying');
+      _logError(
+          'handoff.commit failed tid=$tid sid=$sid: another handoff applying');
       await _reportTransferResult(tid, 'started', 'failed',
           message: '正在处理另一个接续', commitToken: token);
       return;
@@ -1751,13 +1805,14 @@ class PlaybackControlProvider extends ChangeNotifier
     final tl = ControlTimeline.fromJson(data['timeline'] is Map
         ? Map<String, dynamic>.from(data['timeline'] as Map)
         : const {});
-    final songs = plan.items.isEmpty ? prep.songs : _safeResolve(plan, prep.songs);
+    final songs =
+        plan.items.isEmpty ? prep.songs : _safeResolve(plan, prep.songs);
     final startIndex = (_intOrNull(data['currentIndex']) ?? prep.index)
         .clamp(0, math.max(0, songs.length - 1));
     final startPos = _intOrNull(data['positionMs']) ?? tl.positionMs;
     final play = data['startPlaying'] != false;
-    final mode = normalizePlayModeName(
-        data['playMode']?.toString() ?? plan.playMode);
+    final mode =
+        normalizePlayModeName(data['playMode']?.toString() ?? plan.playMode);
     final origin = ExecutionOrigin(
       kind: ExecutionKind.handoff,
       sessionId: sid,
@@ -1789,12 +1844,15 @@ class PlaybackControlProvider extends ChangeNotifier
         _onModeChanged(before);
         notifyListeners();
       }
+      final startedPos = player.position.inMilliseconds;
       _logInfo('handoff.started tid=$tid sid=$sid pos=$startPos play=$play '
-          'songs=${songs.length} index=$startIndex');
-      await _reportTransferResult(tid, 'started', 'ok', commitToken: token);
+          'actualPos=$startedPos songs=${songs.length} index=$startIndex');
+      await _reportTransferResult(tid, 'started', 'ok',
+          commitToken: token, positionMs: startedPos);
       unawaited(_reportPresencePlayback(force: true));
     } catch (e) {
-      _logError('handoff.commit failed tid=$tid sid=$sid: ${_failureReason(e)}');
+      _logError(
+          'handoff.commit failed tid=$tid sid=$sid: ${_failureReason(e)}');
       await _reportTransferResult(tid, 'started', 'failed',
           message: _failureReason(e), commitToken: token);
     } finally {
@@ -1818,7 +1876,8 @@ class PlaybackControlProvider extends ChangeNotifier
     final tl = ControlTimeline.fromJson(data['timeline'] is Map
         ? Map<String, dynamic>.from(data['timeline'] as Map)
         : const {});
-    _logInfo('handoff.rollback tid=$tid sid=$sid pos=${tl.positionMs} playing=${tl.playing}');
+    _logInfo(
+        'handoff.rollback tid=$tid sid=$sid pos=${tl.positionMs} playing=${tl.playing}');
     try {
       // 只有明确的 rollback 指令才自动恢复源端。
       await _executor.player.runWithoutIngress(() async {
@@ -1837,7 +1896,8 @@ class PlaybackControlProvider extends ChangeNotifier
       _logInfo('handoff.rollback done tid=$tid sid=$sid');
       await _reportTransferResult(tid, 'rollback_done', 'ok');
     } catch (e) {
-      _logError('handoff.rollback failed tid=$tid sid=$sid: ${_failureReason(e)}');
+      _logError(
+          'handoff.rollback failed tid=$tid sid=$sid: ${_failureReason(e)}');
       await _reportTransferResult(tid, 'rollback_done', 'failed',
           message: _failureReason(e));
     }
@@ -1871,13 +1931,16 @@ class PlaybackControlProvider extends ChangeNotifier
       return;
     }
     if (status == 'failed') {
-      _logError('handoff.finalize failed tid=$tid sid=$sid uncertain=$uncertain '
+      _logError(
+          'handoff.finalize failed tid=$tid sid=$sid uncertain=$uncertain '
           'reason=$reason');
       _pendingHandoffs.remove(tid);
       if (_standbySessionId == sid && (_standbyTransferId == tid)) {
         // 源端保持待机；不自动恢复，等待面板里的「继续在本机播放」。
         AppToast.show(
-          uncertain ? '接续结果待确认，本机保持待机' : '接续失败${reason == null ? '' : '：$reason'}',
+          uncertain
+              ? '接续结果待确认，本机保持待机'
+              : '接续失败${reason == null ? '' : '：$reason'}',
           isError: true,
         );
       } else if (!uncertain && reason != null && _session?.sessionId == sid) {
@@ -1974,8 +2037,7 @@ class PlaybackControlProvider extends ChangeNotifier
     _acceptGroupTimeline(sid, tl, plan);
   }
 
-  void _acceptGroupTimeline(
-      String sid, ControlTimeline tl, QueuePlan plan) {
+  void _acceptGroupTimeline(String sid, ControlTimeline tl, QueuePlan plan) {
     if (_selfId == null) return;
     var s = _session;
     if (s?.sessionId != sid) {
@@ -2029,21 +2091,27 @@ class PlaybackControlProvider extends ChangeNotifier
       group: {...s.group, 'active': true, 'playMode': plan.playMode},
     );
     notifyListeners();
-    unawaited(_applyGroupTimeline(sid, tl, plan, _groupApplyToken + 1));
+    // 必须在接收时同步递增令牌：连续到达的两条时间线若都拿
+    // `_groupApplyToken + 1`，旧版本可能和新版本拿到同一个令牌而继续执行。
+    final token = ++_groupApplyToken;
+    _groupStartTimer?.cancel();
+    _groupStartTimer = null;
+    unawaited(_applyGroupTimeline(sid, tl, plan, token));
   }
 
   Future<void> _applyGroupTimeline(
       String sid, ControlTimeline tl, QueuePlan plan, int token) async {
+    if (token != _groupApplyToken) return;
     final s = _session;
     if (s == null || s.sessionId != sid || s.outputOf(_selfId ?? '') == null) {
       return;
     }
-    if (tl.version <= _groupAppliedVersion &&
+    if (!tl.isArming &&
+        tl.version <= _groupAppliedVersion &&
         _groupActiveSessionId == sid &&
         _groupLoadedItemId != null) {
       return;
     }
-    _groupApplyToken = token;
     final items = plan.items;
     if (items.isEmpty) return;
     final index = tl.itemIndex.clamp(0, items.length - 1);
@@ -2076,78 +2144,114 @@ class PlaybackControlProvider extends ChangeNotifier
 
     try {
       await _dispatcher.submit(
-      PlaybackAction(tl.playing ? 'PLAY' : 'PAUSE'),
-      ExecutionOrigin(
-        kind: ExecutionKind.groupTimeline,
-        sessionId: sid,
-        timelineVersion: tl.version,
-        receivedAtMs: serverNowMs,
-      ),
-      () async {
-        if (token != _groupApplyToken || _session?.sessionId != sid) return;
-        await player.runWithoutIngress(() async {
-          if (needLoad) {
-            // 先按时间线装载并立即暂停，再按服务器锚点统一起播。
-            // resetAnchor 强制用齐播共享队列替换旧锚点，避免残留在旧歌单上下文；
-            // play:false 避免装载瞬间先出声再被暂停；trustQueue 保留计划条目与下标对齐。
-            await player.playQueue(songs,
-                index: index,
-                resetAnchor: true,
-                play: false,
-                trustQueue: true,
-                playlistUuid: plan.playlistUuid);
-            player.setMode(playModeFromName(plan.playMode));
-            if (player.playing) await player.toggle();
-            _groupLoadedItemId = targetId;
-            _groupLoadedPlanSig = planSig;
-            if (positionMs > 0) {
-              await player.seek(Duration(milliseconds: positionMs));
-            }
-          }
-          final expectedNow = tl.positionAt(serverNowMs, durationMs: durationMs);
-          final actual = player.position.inMilliseconds;
-          if (needLoad || !tl.playing || (actual - expectedNow).abs() > 400) {
-            await player.seek(Duration(milliseconds: expectedNow));
-          }
-          _groupStartTimer?.cancel();
-          _groupStartTimer = null;
-          if (!tl.playing) {
-            if (player.playing) await player.toggle();
-          } else {
-            final wait = tl.anchorServerTimeMs - serverNowMs;
-            if (wait > 40) {
-              if (player.playing) await player.toggle();
-              _groupStartTimer = Timer(Duration(milliseconds: wait), () {
-                _groupStartTimer = null;
-                if (token != _groupApplyToken || _session?.sessionId != sid) {
-                  return;
-                }
-                unawaited(_playGroupAtAnchor(sid, tl, token, durationMs));
-              });
-            } else {
-              final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
-              if ((player.position.inMilliseconds - exp).abs() > 450) {
-                await player.seek(Duration(milliseconds: exp));
+        PlaybackAction(tl.playing ? 'PLAY' : 'PAUSE'),
+        ExecutionOrigin(
+          kind: ExecutionKind.groupTimeline,
+          sessionId: sid,
+          timelineVersion: tl.version,
+          receivedAtMs: serverNowMs,
+        ),
+        () async {
+          if (token != _groupApplyToken || _session?.sessionId != sid) return;
+          await player.runWithoutIngress(() async {
+            if (needLoad) {
+              // 先按时间线装载并保持暂停：正式时间线还要等未来锚点统一起播，
+              // arming 时间线则等待全员装载完成后再由协调器下发锚点。
+              // resetAnchor 强制用齐播共享队列替换旧锚点，避免残留在旧歌单上下文；
+              // play:false 避免装载瞬间先出声；trustQueue 保留计划条目与下标对齐。
+              await player.playQueue(songs,
+                  index: index,
+                  resetAnchor: true,
+                  play: false,
+                  trustQueue: true,
+                  playlistUuid: plan.playlistUuid);
+              if (token != _groupApplyToken || _session?.sessionId != sid) {
+                return;
               }
-              if (!player.playing) await player.toggle();
+              player.setMode(playModeFromName(plan.playMode));
+              if (player.playing) await player.toggle();
+              _groupLoadedItemId = targetId;
+              _groupLoadedPlanSig = planSig;
+              if (positionMs > 0) {
+                await player.seek(Duration(milliseconds: positionMs));
+              }
             }
+            if (token != _groupApplyToken || _session?.sessionId != sid) return;
+
+            if (tl.isArming) {
+              // 齐播阶段一：装载/定位到目标曲与起始位置并保持暂停，回执 armed。
+              // 此时 playing=false，位置不随服务端时钟推进；协调器收齐所有在线
+              // 成员的 armed 回执后才会下发带未来锚点的正式时间线。
+              if (player.playing) await player.toggle();
+              final desired = Duration(milliseconds: positionMs);
+              if (!needLoad &&
+                  (player.position - desired).abs() >
+                      const Duration(milliseconds: 20)) {
+                await player.seek(desired);
+              }
+              if (token != _groupApplyToken || _session?.sessionId != sid) {
+                return;
+              }
+              _groupAppliedVersion = tl.version;
+              _groupDriftMs = 0;
+              _groupHealth = 'ok';
+              _lastGroupAckTick = -100;
+              _logInfo('group timeline armed session=$sid v=${tl.version} '
+                  'item=$targetId pos=$positionMs needLoad=$needLoad');
+              final latest = _session;
+              if (latest != null && latest.sessionId == sid) {
+                await _sendTimelineAck(latest, armed: true);
+              }
+              if (token == _groupApplyToken) notifyListeners();
+              return;
+            }
+
+            final expectedNow =
+                tl.positionAt(serverNowMs, durationMs: durationMs);
+            final actual = player.position.inMilliseconds;
+            if (needLoad || !tl.playing || (actual - expectedNow).abs() > 400) {
+              await player.seek(Duration(milliseconds: expectedNow));
+            }
+            if (token != _groupApplyToken || _session?.sessionId != sid) return;
+            _groupStartTimer?.cancel();
+            _groupStartTimer = null;
+            if (!tl.playing) {
+              if (player.playing) await player.toggle();
+            } else {
+              final wait = tl.anchorServerTimeMs - serverNowMs;
+              if (wait > 40) {
+                if (player.playing) await player.toggle();
+                _groupStartTimer = Timer(Duration(milliseconds: wait), () {
+                  _groupStartTimer = null;
+                  if (token != _groupApplyToken || _session?.sessionId != sid) {
+                    return;
+                  }
+                  unawaited(_playGroupAtAnchor(sid, tl, token, durationMs));
+                });
+              } else {
+                final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
+                if ((player.position.inMilliseconds - exp).abs() > 450) {
+                  await player.seek(Duration(milliseconds: exp));
+                }
+                if (!player.playing) await player.toggle();
+              }
+            }
+          });
+          if (!tl.isArming && token == _groupApplyToken) {
+            _groupAppliedVersion = tl.version;
+            _groupDriftMs = 0;
+            _groupHealth = 'ok';
+            _lastGroupAckTick = -100;
+            _logInfo('group timeline applied session=$sid v=${tl.version} '
+                'item=$targetId needLoad=$needLoad');
+            final latest = _session;
+            if (latest != null && latest.sessionId == sid) {
+              await _sendTimelineAck(latest);
+            }
+            notifyListeners();
           }
-        });
-        if (token == _groupApplyToken) {
-          _groupAppliedVersion = tl.version;
-          _groupDriftMs = 0;
-          _groupHealth = 'ok';
-          _lastGroupAckTick = -100;
-          _logInfo('group timeline applied session=$sid v=${tl.version} '
-              'item=$targetId needLoad=$needLoad');
-          final latest = _session;
-          if (latest != null && latest.sessionId == sid) {
-            await _sendTimelineAck(latest);
-          }
-          notifyListeners();
-        }
-      },
-    );
+        },
+      );
     } catch (e) {
       _logError('group timeline apply failed session=$sid v=${tl.version} '
           'item=$targetId: $e');
@@ -2164,24 +2268,25 @@ class PlaybackControlProvider extends ChangeNotifier
       String sid, ControlTimeline tl, int token, int durationMs) async {
     try {
       await _dispatcher.submit(
-      PlaybackAction.play(),
-      ExecutionOrigin(
-        kind: ExecutionKind.groupTimeline,
-        sessionId: sid,
-        timelineVersion: tl.version,
-        receivedAtMs: serverNowMs,
-      ),
-      () async {
-        if (token != _groupApplyToken || _session?.sessionId != sid) return;
-        await player.runWithoutIngress(() async {
-          final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
-          if ((player.position.inMilliseconds - exp).abs() > 450) {
-            await player.seek(Duration(milliseconds: exp));
-          }
-          if (!player.playing) await player.toggle();
-        });
-      },
-    );
+        PlaybackAction.play(),
+        ExecutionOrigin(
+          kind: ExecutionKind.groupTimeline,
+          sessionId: sid,
+          timelineVersion: tl.version,
+          receivedAtMs: serverNowMs,
+        ),
+        () async {
+          if (token != _groupApplyToken || _session?.sessionId != sid) return;
+          await player.runWithoutIngress(() async {
+            if (token != _groupApplyToken || _session?.sessionId != sid) return;
+            final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
+            if ((player.position.inMilliseconds - exp).abs() > 450) {
+              await player.seek(Duration(milliseconds: exp));
+            }
+            if (!player.playing) await player.toggle();
+          });
+        },
+      );
     } catch (e) {
       _logError('group anchor play failed session=$sid v=${tl.version}: $e');
     }
@@ -2193,6 +2298,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final plan = s.queuePlan;
     if (plan.items.isEmpty) return;
     final tl = s.timeline;
+    if (tl.isArming) return;
     final index = tl.itemIndex.clamp(0, plan.items.length - 1);
     final targetId = plan.items[index].id;
     if (_groupLoadedItemId != targetId) return;
@@ -2241,7 +2347,7 @@ class PlaybackControlProvider extends ChangeNotifier
     }
   }
 
-  Future<void> _sendTimelineAck(ControlSession s) async {
+  Future<void> _sendTimelineAck(ControlSession s, {bool armed = false}) async {
     if (!_connected) return;
     final tlVersion = _groupAppliedVersion;
     if (tlVersion <= 0) return;
@@ -2249,8 +2355,9 @@ class PlaybackControlProvider extends ChangeNotifier
       await _apiPost('/sessions/${s.sessionId}/timeline/ack', {
         'timelineVersion': tlVersion,
         'driftMs': _groupDriftMs,
-        'clockOffsetMs': 0,
+        'clockOffsetMs': serverClockOffsetMs,
         'health': _groupHealth,
+        if (armed) 'armed': true,
       });
     } catch (e) {
       _logErrorThrottled('timeline_ack',
@@ -2311,7 +2418,9 @@ class PlaybackControlProvider extends ChangeNotifier
     _onModeChanged(before);
     notifyListeners();
     if (wasMember && !keepLocal) unawaited(_pauseLocalSilently());
-    if (reason == 'removed' || reason == 'offline' || reason == 'device_revoked') {
+    if (reason == 'removed' ||
+        reason == 'offline' ||
+        reason == 'device_revoked') {
       AppToast.show('你已退出齐播', isError: false);
     } else if (reason == 'not_selected') {
       AppToast.show('未加入本次齐播', isError: false);
@@ -2447,7 +2556,8 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
-    if (_groupActiveSessionId != null) _cancelGroupRuntime(_groupActiveSessionId!);
+    if (_groupActiveSessionId != null)
+      _cancelGroupRuntime(_groupActiveSessionId!);
     _onModeChanged(before);
     notifyListeners();
   }
@@ -2458,7 +2568,8 @@ class PlaybackControlProvider extends ChangeNotifier
 
   Future<void> startRemote(ControlDevice target) async {
     if (target.clientId == _selfId) return;
-    _logInfo('startRemote target=${target.name}(${target.clientId}) self=$_selfId');
+    _logInfo(
+        'startRemote target=${target.name}(${target.clientId}) self=$_selfId');
     final data = await _apiPost('/sessions', {
       'intent': 'remote',
       'targetDeviceId': target.clientId,
@@ -2487,7 +2598,8 @@ class PlaybackControlProvider extends ChangeNotifier
       'play': play,
     });
     final parsed = ControlSession.fromJson(data);
-    _logInfo('startQueueOnDevice ok session=${parsed.sessionId} state=${parsed.state}');
+    _logInfo(
+        'startQueueOnDevice ok session=${parsed.sessionId} state=${parsed.state}');
     _applySnapshot(parsed);
   }
 
@@ -2501,7 +2613,8 @@ class PlaybackControlProvider extends ChangeNotifier
     String? playlistUuid,
   }) async {
     if (songs.isEmpty) {
-      _logError('playSongsToDevice rejected: empty queue target=${target.name}');
+      _logError(
+          'playSongsToDevice rejected: empty queue target=${target.name}');
       throw const ControlFailure('empty_queue', '没有可播放的歌曲');
     }
     _logInfo('playSongsToDevice target=${target.name}(${target.clientId}) '
@@ -2553,7 +2666,8 @@ class PlaybackControlProvider extends ChangeNotifier
 
   Future<void> handoffToDevice(ControlDevice target) async {
     final m = mode;
-    _logInfo('handoffToDevice request mode=$m target=${target.name}(${target.clientId}) '
+    _logInfo(
+        'handoffToDevice request mode=$m target=${target.name}(${target.clientId}) '
         'self=$_selfId session=${_session?.sessionId}');
     if (m == PlaybackControlMode.remoteController) {
       final s = _session;
@@ -2630,7 +2744,8 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> resumeStandbyLocally() async {
     final sid = _standbySessionId;
     if (sid == null) return;
-    _logInfo('resumeStandbyLocally session=$sid pos=${player.position.inMilliseconds}');
+    _logInfo(
+        'resumeStandbyLocally session=$sid pos=${player.position.inMilliseconds}');
     _localBarrier++;
     _dispatcher.invalidatePendingRemote();
     final before = mode;
@@ -2652,7 +2767,8 @@ class PlaybackControlProvider extends ChangeNotifier
         if (!player.playing) await player.resumeFromNotifier();
       });
     } catch (e) {
-      _logError('resumeStandbyLocally failed session=$sid: ${_failureReason(e)}');
+      _logError(
+          'resumeStandbyLocally failed session=$sid: ${_failureReason(e)}');
       AppToast.show('继续本机播放失败：${_failureReason(e)}', isError: true);
     }
   }
@@ -2779,7 +2895,8 @@ class PlaybackControlProvider extends ChangeNotifier
     final oldSessionId = _session?.sessionId;
     final data = await _apiPost('/sessions', body);
     final parsed = ControlSession.fromJson(data);
-    _logInfo('prepareGroup accepted session=${parsed.sessionId} state=${parsed.state} '
+    _logInfo(
+        'prepareGroup accepted session=${parsed.sessionId} state=${parsed.state} '
         'outputs=${parsed.outputs.map((o) => '${o.deviceId}:${o.role}').toList()}');
     // 服务端若结束了旧的单输出会话，后续 session.ended 不再清掉新的准备态。
     if (oldSessionId != null && oldSessionId != parsed.sessionId) {
@@ -2811,8 +2928,10 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> startGroup({List<String>? memberDeviceIds}) async {
     final setup = _groupSetup;
     if (setup == null) return;
+    final fromRemote = _setupChromeMode == PlaybackControlMode.remoteController;
     _logInfo('startGroup request session=${setup.sessionId} '
-        'members=${memberDeviceIds ?? setup.outputs.where((o) => o.isReady).map((o) => o.deviceId).toList()}');
+        'members=${memberDeviceIds ?? setup.outputs.where((o) => o.isReady).map((o) => o.deviceId).toList()} '
+        'fromRemote=$fromRemote');
     final body = <String, dynamic>{
       'memberDeviceIds': memberDeviceIds ??
           [
@@ -2820,8 +2939,15 @@ class PlaybackControlProvider extends ChangeNotifier
               if (o.isReady) o.deviceId
           ],
       'leaseEpoch': setup.leaseEpoch,
+      // 准备期间本机播放仍在继续：以点击「开始齐播」这一刻的本机进度为准，
+      // 不能沿用准备请求时的旧位置。由遥控转入齐播时本机播放器已被停用，
+      // 交给服务端按准备时刻与播放态外推（无位置覆盖）。
+      if (!fromRemote && player.hasCurrent)
+        'positionMs': player.position.inMilliseconds,
+      if (!fromRemote) 'playing': player.playing,
     };
-    final data = await _apiPost('/sessions/${setup.sessionId}/group/start', body);
+    final data =
+        await _apiPost('/sessions/${setup.sessionId}/group/start', body);
     final parsed = ControlSession.fromJson(data);
     _logInfo('startGroup ok session=${parsed.sessionId} state=${parsed.state} '
         'outputs=${parsed.outputs.map((o) => '${o.deviceId}:${o.role}').toList()}');
@@ -2951,9 +3077,10 @@ class PlaybackControlProvider extends ChangeNotifier
 
     // 控制端（遥控 / 齐播）：全部播放动作路由到当前会话；退出/选歌另算成员操作。
     if (!_connected) {
-      _logErrorThrottled('action_disconnected',
+      _logErrorThrottled(
+          'action_disconnected',
           'playback action "$method" ignored: control stream disconnected '
-          '(self=$_selfId session=${_session?.sessionId})');
+              '(self=$_selfId session=${_session?.sessionId})');
       AppToast.show('控制连接已断开，正在重连…', isError: true);
       return true;
     }
@@ -2966,13 +3093,11 @@ class PlaybackControlProvider extends ChangeNotifier
     switch (method) {
       case 'toggle':
         if (m == PlaybackControlMode.group) {
-          await _sendGroupCommand(displayPlaying
-              ? PlaybackAction.pause()
-              : PlaybackAction.play());
+          await _sendGroupCommand(
+              displayPlaying ? PlaybackAction.pause() : PlaybackAction.play());
         } else {
-          await _sendRemoteCommand(displayPlaying
-              ? PlaybackAction.pause()
-              : PlaybackAction.play());
+          await _sendRemoteCommand(
+              displayPlaying ? PlaybackAction.pause() : PlaybackAction.play());
         }
         return true;
       case 'systemResume':
@@ -3040,7 +3165,9 @@ class PlaybackControlProvider extends ChangeNotifier
 
   Future<void> _targetLocalTakeoverForAction() async {
     final sid = _controlledSessionId ??
-        (_session?.outputOf(_selfId ?? '') != null ? _session?.sessionId : null);
+        (_session?.outputOf(_selfId ?? '') != null
+            ? _session?.sessionId
+            : null);
     _logInfo('local takeover on target device session=$sid self=$_selfId');
     _localBarrier++;
     _dispatcher.invalidatePendingRemote();
@@ -3101,15 +3228,15 @@ class PlaybackControlProvider extends ChangeNotifier
   // ======================================================================
 
   Future<Map<String, dynamic>> _apiGet(String path) async {
+    final t0 = _mono.elapsedMilliseconds;
     try {
       final resp = await api.dio.get('/api/v1/control$path');
-      final data = resp.data is Map
-          ? (resp.data as Map)['data']
-          : null;
+      final t1 = _mono.elapsedMilliseconds;
+      final data = resp.data is Map ? (resp.data as Map)['data'] : null;
       final map = data is Map
           ? data.map((k, v) => MapEntry(k.toString(), v))
           : <String, dynamic>{};
-      _syncClock(_intOrNull(map['serverTime']));
+      _syncClockFromRest(_intOrNull(map['serverTime']), t0, t1, 'GET $path');
       return map;
     } on DioException catch (e) {
       final f = _dioFailure(e);
@@ -3121,14 +3248,16 @@ class PlaybackControlProvider extends ChangeNotifier
 
   Future<Map<String, dynamic>> _apiPost(String path,
       [Map<String, dynamic>? body]) async {
+    final t0 = _mono.elapsedMilliseconds;
     try {
       final resp =
           await api.dio.post('/api/v1/control$path', data: body ?? const {});
+      final t1 = _mono.elapsedMilliseconds;
       final data = resp.data is Map ? (resp.data as Map)['data'] : null;
       final map = data is Map
           ? data.map((k, v) => MapEntry(k.toString(), v))
           : <String, dynamic>{};
-      _syncClock(_intOrNull(map['serverTime']));
+      _syncClockFromRest(_intOrNull(map['serverTime']), t0, t1, 'POST $path');
       return map;
     } on DioException catch (e) {
       final f = _dioFailure(e);
@@ -3140,14 +3269,16 @@ class PlaybackControlProvider extends ChangeNotifier
 
   Future<Map<String, dynamic>> _apiPut(String path,
       [Map<String, dynamic>? body]) async {
+    final t0 = _mono.elapsedMilliseconds;
     try {
       final resp =
           await api.dio.put('/api/v1/control$path', data: body ?? const {});
+      final t1 = _mono.elapsedMilliseconds;
       final data = resp.data is Map ? (resp.data as Map)['data'] : null;
       final map = data is Map
           ? data.map((k, v) => MapEntry(k.toString(), v))
           : <String, dynamic>{};
-      _syncClock(_intOrNull(map['serverTime']));
+      _syncClockFromRest(_intOrNull(map['serverTime']), t0, t1, 'PUT $path');
       return map;
     } on DioException catch (e) {
       final f = _dioFailure(e);
@@ -3158,13 +3289,15 @@ class PlaybackControlProvider extends ChangeNotifier
   }
 
   Future<Map<String, dynamic>> _apiDelete(String path) async {
+    final t0 = _mono.elapsedMilliseconds;
     try {
       final resp = await api.dio.delete('/api/v1/control$path');
+      final t1 = _mono.elapsedMilliseconds;
       final data = resp.data is Map ? (resp.data as Map)['data'] : null;
       final map = data is Map
           ? data.map((k, v) => MapEntry(k.toString(), v))
           : <String, dynamic>{};
-      _syncClock(_intOrNull(map['serverTime']));
+      _syncClockFromRest(_intOrNull(map['serverTime']), t0, t1, 'DELETE $path');
       return map;
     } on DioException catch (e) {
       final f = _dioFailure(e);
@@ -3273,4 +3406,3 @@ class _PendingHandoffPrepare {
     required this.expiresAt,
   });
 }
-

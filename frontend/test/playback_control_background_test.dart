@@ -71,6 +71,7 @@ class _MemStorage extends FlutterSecureStorage {
       store[key] = value;
     }
   }
+
   @override
   Future<void> delete({
     required String key,
@@ -106,14 +107,18 @@ class _BgAdapter implements HttpClientAdapter {
     final method = options.method;
     requests.add('$method $path ${options.data ?? ''}');
     if (method == 'GET' && path.endsWith('/control/devices')) {
-      return _json({'data': {'devices': [], 'serverTime': 1000}});
+      return _json({
+        'data': {'devices': [], 'serverTime': 1000}
+      });
     }
     if (method == 'GET' && path.contains('/control/sessions/')) {
       return _json({
         'data': {'sessionId': 's1', 'kind': 'remote', 'state': 'active'}
       });
     }
-    return _json({'data': {'ok': true, 'accepted': true, 'serverTime': 1000}});
+    return _json({
+      'data': {'ok': true, 'accepted': true, 'serverTime': 1000}
+    });
   }
 
   @override
@@ -143,10 +148,9 @@ class _BgApi extends ApiClient {
     return Response<ResponseBody>(
       requestOptions: RequestOptions(path: path),
       statusCode: 200,
-      data: ResponseBody(controller.stream, 200,
-          headers: {
-            Headers.contentTypeHeader: ['text/event-stream'],
-          }),
+      data: ResponseBody(controller.stream, 200, headers: {
+        Headers.contentTypeHeader: ['text/event-stream'],
+      }),
     );
   }
 
@@ -154,7 +158,6 @@ class _BgApi extends ApiClient {
     controllers.last.add(Uint8List.fromList(
         utf8.encode('event: $event\ndata: ${jsonEncode(data)}\n\n')));
   }
-
 }
 
 class _FakeServerSettings extends ServerSettings {
@@ -235,7 +238,7 @@ Future<_Harness> _createHarness(WidgetTester tester) async {
     h.player = PlayerProvider();
     h.player.loadOverride = (s, src) async {};
     await h.player.playQueue([_localSong()],
-      source: _FakeSource(), playlistUuid: 'pl-bg');
+        source: _FakeSource(), playlistUuid: 'pl-bg');
   });
   h.adapter = _BgAdapter();
   final dio = Dio(BaseOptions(baseUrl: 'https://example.test'));
@@ -317,8 +320,8 @@ Future<void> _flushEvents(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 40));
   // 事件处理里 await 的 Dio 假适配器与 unawaited 上报需要真实事件循环推进
-  await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 25)));
+  await tester
+      .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 40));
 }
@@ -500,7 +503,8 @@ void main() {
     expect(localHandled, isFalse);
     expect(localRan, isFalse, reason: '入口门放行时不代跑本地动作，由 PlayerProvider 执行');
     expect(
-      h.adapter.requests.any((r) => r.contains('/control/sessions/s1/commands')),
+      h.adapter.requests
+          .any((r) => r.contains('/control/sessions/s1/commands')),
       isFalse,
     );
 
@@ -537,13 +541,13 @@ void main() {
     expect(h.control.breakpointMirrorSuspended, isTrue);
     h.adapter.requests.clear();
     localRan = false;
-    final ctrlHandled = await tester.runAsync(() =>
-        h.control.interceptPlaybackCall(
-          const LocalIngressRequest('toggle'),
-          () async {
-            localRan = true;
-          },
-        ));
+    final ctrlHandled =
+        await tester.runAsync(() => h.control.interceptPlaybackCall(
+              const LocalIngressRequest('toggle'),
+              () async {
+                localRan = true;
+              },
+            ));
     await _flushEvents(tester);
     expect(ctrlHandled, isTrue);
     expect(localRan, isFalse, reason: '控制端播放键不得再操作本机 PlayerProvider');
@@ -595,13 +599,13 @@ void main() {
     expect(h.control.breakpointMirrorSuspended, isTrue);
     h.adapter.requests.clear();
     localRan = false;
-    final targetHandled = await tester.runAsync(() =>
-        h.control.interceptPlaybackCall(
-          const LocalIngressRequest('toggle'),
-          () async {
-            localRan = true;
-          },
-        ));
+    final targetHandled =
+        await tester.runAsync(() => h.control.interceptPlaybackCall(
+              const LocalIngressRequest('toggle'),
+              () async {
+                localRan = true;
+              },
+            ));
     await _flushEvents(tester);
     expect(targetHandled, isTrue);
     expect(localRan, isTrue, reason: '被控端本机操作夺回后必须执行本地动作');
@@ -643,7 +647,8 @@ void main() {
     await _disposeHarness(tester, h);
   });
 
-  _testControlWidgets('续播事件：prepare 校验 ready、commit 装载共享队列保留 playlistUuid', (tester) async {
+  _testControlWidgets('续播事件：prepare 校验 ready、commit 装载共享队列保留 playlistUuid',
+      (tester) async {
     final h = await _createHarness(tester);
     await _startAndReady(tester, h);
 
@@ -808,7 +813,8 @@ void main() {
     await _disposeHarness(tester, h);
   });
 
-  _testControlWidgets('齐播事件：prepare-result 可播性校验；timeline 装载保留 playlistUuid', (tester) async {
+  _testControlWidgets('齐播事件：prepare-result 可播性校验；timeline 装载保留 playlistUuid',
+      (tester) async {
     final h = await _createHarness(tester);
     await _startAndReady(tester, h);
 
@@ -823,7 +829,8 @@ void main() {
     await _flushEvents(tester);
     expect(
       h.adapter.requests.any((r) =>
-          r.startsWith('POST /api/v1/control/sessions/g1/group/prepare-result') &&
+          r.startsWith(
+              'POST /api/v1/control/sessions/g1/group/prepare-result') &&
           r.contains('ready: true')),
       isTrue,
     );
@@ -838,7 +845,8 @@ void main() {
     await _flushEvents(tester);
     expect(
       h.adapter.requests.any((r) =>
-          r.startsWith('POST /api/v1/control/sessions/g2/group/prepare-result') &&
+          r.startsWith(
+              'POST /api/v1/control/sessions/g2/group/prepare-result') &&
           r.contains('ready: false') &&
           r.contains('没有本机可播放的曲目')),
       isTrue,
@@ -895,6 +903,84 @@ void main() {
     expect(h.player.queue.length, 2);
     expect(h.player.current?.sourceRef, '/music/a.flac');
     expect(h.player.syncPlaylistUuid, 'pl-group');
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('齐播 arming：暂停装载并回报 armed，收到正式锚点时间线后才起播', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+    final plan = _planWithPlaylist('pl-arm', withSecond: true);
+    h.adapter.requests.clear();
+    h.api.emit('session.snapshot', {
+      'sessionId': 'g-arm',
+      'kind': 'group',
+      'state': 'active',
+      'revision': 1,
+      'stateVersion': 1,
+      'queuePlan': plan.toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': false,
+        'rate': 1.0,
+        'version': 2,
+        'authority': 'coordinator',
+        'itemIndex': 0,
+        'itemId': plan.items.first.id,
+        'itemCount': 2,
+        'phase': 'arming',
+        'startPlaying': true,
+      },
+      'playback': {'playing': false, 'positionMs': 0},
+      'outputs': [
+        {'deviceId': 'self', 'role': 'active', 'online': true},
+      ],
+      'controller': {'deviceId': 'self', 'name': '我的电脑', 'leaseEpoch': 1},
+      'transfer': null,
+      'group': {'active': true, 'playMode': 'sequence'},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(h.control.mode, PlaybackControlMode.group);
+    expect(h.control.session?.timeline.isArming, isTrue);
+    expect(h.control.displayPlaying, isTrue, reason: 'arming 阶段 UI 仍应显示期望的播放态');
+    expect(h.player.current?.sourceRef, '/music/a.flac');
+    expect(h.player.playing, isFalse, reason: '装载阶段不能提前出声');
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/g-arm/timeline/ack') &&
+          r.contains('armed: true') &&
+          r.contains('timelineVersion: 2')),
+      isTrue,
+      reason: '装载并定位完成必须回报 armed 与对应时间线版本',
+    );
+
+    // 正式时间线带未来锚点（测试里锚点已过）：队列已装载，立即按期望位置起播。
+    h.api.emit('group.timeline', {
+      'sessionId': 'g-arm',
+      'queuePlan': plan.toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': true,
+        'rate': 1.0,
+        'version': 3,
+        'authority': 'coordinator',
+        'itemIndex': 0,
+        'itemId': plan.items.first.id,
+        'itemCount': 2,
+      },
+    });
+    await _flushEvents(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(h.control.session?.timeline.isArming, isFalse);
+    expect(h.control.session?.timeline.playing, isTrue);
+    expect(h.player.playing, isTrue);
+    expect(h.control.displayPlaying, isTrue);
 
     await _disposeHarness(tester, h);
   });
