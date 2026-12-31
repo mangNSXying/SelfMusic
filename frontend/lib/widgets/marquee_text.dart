@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 /// 单行文本，超长时自动横向滚动（marquee）替代折行/省略：
 /// - 不超长：按普通单行文本渲染；
-/// - 超长：横向来回滚动显示完整文本，点击可暂停/继续；
+/// - 超长：向左单向滚动到末尾，短暂停顿后回到开头循环；点击可暂停/继续；
 /// - 始终单行，避免长标题/长歌词折行挤占纵向空间。
 class MarqueeText extends StatefulWidget {
   final String text;
@@ -16,6 +16,9 @@ class MarqueeText extends StatefulWidget {
   /// 单程滚动时长（超长文本按长度自适应放大）。
   final Duration baseDuration;
 
+  /// 短文本（无需滚动）时的对齐方式；为空时保持原组件尺寸不变。
+  final AlignmentGeometry? alignment;
+
   const MarqueeText(
     this.text, {
     super.key,
@@ -24,6 +27,7 @@ class MarqueeText extends StatefulWidget {
     this.measureSpan,
     this.textAlign = TextAlign.center,
     this.baseDuration = const Duration(milliseconds: 6000),
+    this.alignment,
   });
 
   @override
@@ -35,6 +39,11 @@ class _MarqueeTextState extends State<MarqueeText>
   late final AnimationController _ctrl;
   bool _running = true;
   bool _pressed = false;
+
+  /// 一个滚动周期里实际行进的时间占比（后半段为末尾停顿）。
+  double _travelFraction = 1.0;
+
+  static const Duration _endHold = Duration(milliseconds: 500);
 
   @override
   void initState() {
@@ -63,8 +72,11 @@ class _MarqueeTextState extends State<MarqueeText>
   void _startIfNeeded(double overflow) {
     if (overflow > 0.5 && _running && !_pressed && !_ctrl.isAnimating) {
       final ratio = (overflow + _gap) / 200;
-      _ctrl.duration = widget.baseDuration * ratio.clamp(1.0, 4.0);
-      _ctrl.repeat(reverse: true);
+      final travel = widget.baseDuration * ratio.clamp(1.0, 4.0);
+      final cycle = travel + _endHold;
+      _travelFraction = travel.inMicroseconds / cycle.inMicroseconds;
+      _ctrl.duration = cycle;
+      _ctrl.repeat(reverse: false);
     }
   }
 
@@ -92,7 +104,7 @@ class _MarqueeTextState extends State<MarqueeText>
         _ctrl
           ..stop()
           ..value = 0;
-        return widget.content ??
+        final shortChild = widget.content ??
             Text(
               widget.text,
               style: widget.style,
@@ -100,6 +112,10 @@ class _MarqueeTextState extends State<MarqueeText>
               overflow: TextOverflow.ellipsis,
               textAlign: widget.textAlign,
             );
+        final alignment = widget.alignment;
+        return alignment == null
+            ? shortChild
+            : Align(alignment: alignment, child: shortChild);
       }
 
       if (tickerEnabled) {
@@ -134,7 +150,10 @@ class _MarqueeTextState extends State<MarqueeText>
                     Text(widget.text,
                         style: widget.style, maxLines: 1, softWrap: false),
                 builder: (context, child) {
-                  final shift = -(overflow + _gap) * _ctrl.value;
+                  final progress = _travelFraction <= 0
+                      ? 0.0
+                      : (_ctrl.value / _travelFraction).clamp(0.0, 1.0);
+                  final shift = -(overflow + _gap) * progress;
                   return SizedBox(
                     height: height,
                     child: Stack(

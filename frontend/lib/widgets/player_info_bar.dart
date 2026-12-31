@@ -7,13 +7,14 @@ import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
 import '../utils/player_info_fields.dart';
 import 'app_toast.dart';
+import 'marquee_text.dart';
 
-/// 播放页信息栏统一渲染组件：按配置顺序渲染字段令牌、分隔符、徽标与高亮。
+/// 播放页信息栏统一渲染组件：按配置顺序渲染字段令牌与分隔符。
 ///
 /// 普通字段沿用 `bodySmall` + `monospace` + `onSurface` 60% 透明度并随
-/// [scale] 缩放；线路、权重保留徽标样式与交互；音质仅在实际转码且开启
-/// 响度均衡时使用主题强调色 + w600 高亮。整栏居中 [Wrap]，仅在实际可见
-/// 字段之间插入 ` · `。
+/// [scale] 缩放；音质仅在实际转码且开启响度均衡时使用主题强调色 + w600
+/// 高亮。整栏保持单行：宽度足够时居中，超出时复用 [MarqueeText] 单向滚动；
+/// 仅在实际可见字段之间插入 ` · `，任意字段点击可弹 toast。
 class PlayerInfoBar extends StatelessWidget {
   const PlayerInfoBar({
     super.key,
@@ -64,26 +65,43 @@ class PlayerInfoBar extends StatelessWidget {
           ),
       scale,
     );
+    if (tokens.isEmpty) return const SizedBox.shrink();
+
+    final plain = tokens.map((t) => t.text).join(' · ');
+    final spans = <InlineSpan>[];
     final children = <Widget>[];
     for (var i = 0; i < tokens.length; i++) {
-      if (i > 0) children.add(Text(' · ', style: baseStyle));
-      children.add(_tokenText(tokens[i], baseStyle));
+      if (i > 0) {
+        spans.add(TextSpan(text: ' · ', style: baseStyle));
+        children.add(Text(' · ', style: baseStyle));
+      }
+      final token = tokens[i];
+      final style = _tokenStyle(token, baseStyle);
+      spans.add(TextSpan(text: token.text, style: style));
+      children.add(_tokenText(token, style));
     }
-    return Wrap(
-      alignment: WrapAlignment.center,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      runSpacing: kSpace8 * scale,
-      children: children,
+    return MarqueeText(
+      plain,
+      style: baseStyle,
+      measureSpan: TextSpan(children: spans),
+      alignment: Alignment.center,
+      content: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: children,
+      ),
     );
   }
 
-  Widget _tokenText(PlayerInfoToken token, TextStyle? baseStyle) {
-    final style = token.highlight
-        ? baseStyle?.copyWith(
-            color: cs.primary,
-            fontWeight: FontWeight.w600,
-          )
-        : baseStyle;
+  TextStyle? _tokenStyle(PlayerInfoToken token, TextStyle? baseStyle) =>
+      token.highlight
+          ? baseStyle?.copyWith(
+              color: cs.primary,
+              fontWeight: FontWeight.w600,
+            )
+          : baseStyle;
+
+  Widget _tokenText(PlayerInfoToken token, TextStyle? style) {
     return InkWell(
       key: ValueKey<String>('player-info-token-${token.id}'),
       borderRadius: BorderRadius.circular(kRadius4),

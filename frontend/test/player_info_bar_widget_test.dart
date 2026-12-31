@@ -19,6 +19,7 @@ import 'package:selfmusic/theme/app_theme.dart' show SettingsItem;
 import 'package:selfmusic/theme/theme_provider.dart';
 import 'package:selfmusic/utils/player_info_fields.dart';
 import 'package:selfmusic/widgets/app_toast.dart';
+import 'package:selfmusic/widgets/marquee_text.dart';
 import 'package:selfmusic/widgets/player_info_bar.dart';
 import 'package:sqlite3/open.dart';
 
@@ -96,6 +97,7 @@ Future<ColorScheme> _pumpBar(
   required List<String> items,
   required PlayerInfoBarContext data,
   double scale = 1.0,
+  double? width,
 }) async {
   late ColorScheme cs;
   await tester.pumpWidget(
@@ -107,13 +109,14 @@ Future<ColorScheme> _pumpBar(
         body: Builder(
           builder: (context) {
             cs = Theme.of(context).colorScheme;
+            final bar = PlayerInfoBar(
+              items: items,
+              data: data,
+              cs: cs,
+              scale: scale,
+            );
             return Center(
-              child: PlayerInfoBar(
-                items: items,
-                data: data,
-                cs: cs,
-                scale: scale,
-              ),
+              child: width == null ? bar : SizedBox(width: width, child: bar),
             );
           },
         ),
@@ -236,6 +239,42 @@ void main() {
       final lossless = tester.widget<Text>(find.text('无损'));
       expect(lossless.style?.color, cs.primary);
       expect(lossless.style?.fontWeight, FontWeight.w600);
+    });
+
+    testWidgets('信息栏超宽时单行滚动，字段点击 toast 仍生效', (tester) async {
+      await _pumpBar(
+        tester,
+        width: 250,
+        items: const ['sourceName', 'format', 'quality', 'line', 'weight'],
+        data: _ctx(
+          _song(),
+          sourceName: '我的很长很长很长的播放源名称',
+          hasFallbackLine: true,
+          lineIndex: 1,
+          weightFactor: 1.2,
+          transcode: PlaybackTranscodeSnapshot.transcoding(
+              bitrate: 192, loudnorm: 'off'),
+        ),
+      );
+
+      expect(find.byType(MarqueeText), findsOneWidget);
+      // 字段点击仍弹出 toast。
+      await tester.tap(find.byKey(const ValueKey('player-info-token-format')));
+      await tester.pump();
+      expect(find.text('当前歌曲的格式为 FLAC'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 3000));
+      expect(find.text('当前歌曲的格式为 FLAC'), findsNothing);
+
+      final transform = find
+          .descendant(
+              of: find.byType(MarqueeText), matching: find.byType(Transform))
+          .first;
+      double x() =>
+          tester.widget<Transform>(transform).transform.getTranslation().x;
+      final a = x();
+      await tester.pump(const Duration(seconds: 1));
+      final b = x();
+      expect(b, lessThan(a), reason: '超宽信息栏应单向持续向左滚动');
     });
 
     testWidgets('普通字段随 scale 缩放；各字段点击弹出对应 toast', (tester) async {
