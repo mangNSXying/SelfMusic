@@ -679,6 +679,12 @@ class _SongInfoDialogState extends State<SongInfoDialog>
         _requestClose();
       },
       child: AlertDialog(
+        // 显式关闭 AlertDialog 自带的外层滚动：宽屏两栏各自滚动（右栏
+        // SingleChildScrollView、左栏歌词编辑框），窄屏由 content 内的
+        // SingleChildScrollView 负责。HarmonyOS 上 AlertDialog 默认
+        // scrollable=true，会额外包一层整窗滚动，导致空白处滚轮带动两栏
+        // 一起动、右栏底部被外层视口裁掉滚不到。
+        scrollable: false,
         insetPadding: wide ? const EdgeInsets.all(kSpace24) : null,
         title: Text(unsaved ? '歌曲信息 •未保存' : '歌曲信息'),
         content: SizedBox(

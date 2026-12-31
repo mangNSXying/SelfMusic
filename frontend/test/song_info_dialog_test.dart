@@ -1161,4 +1161,67 @@ void main() {
       await tester.pump();
     }
   });
+
+  testWidgets('宽屏双栏：AlertDialog 不启用外层整窗滚动，右栏可滚到底部动作行', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics('local:info', '/music/a.flac',
+          List.generate(40, (i) => '[00:${i % 60}.00]第$i行歌词').join('\n'));
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1180, 700);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 放大字号模拟标题/动作条高于 220 的估算：内容应由 Flexible 压缩到
+    // 可用高度，而不是让外层把右栏底部裁到视口外。
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+        ChangeNotifierProvider<PlayerProvider>(create: (_) => PlayerProvider()),
+      ],
+      child: MaterialApp(
+        home: Builder(
+          builder: (c) => MediaQuery(
+            data: MediaQuery.of(c)
+                .copyWith(textScaler: const TextScaler.linear(1.35)),
+            child: Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: () => showDialog<void>(
+                    context: c,
+                    builder: (_) => SongInfoDialog(song: _song()),
+                  ),
+                  child: const Text('打开歌曲信息'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('打开歌曲信息'));
+    await tester.pumpAndSettle();
+
+    final dialog = tester.widget<AlertDialog>(find.byType(AlertDialog));
+    expect(dialog.scrollable, isFalse,
+        reason: '显式关闭 AlertDialog 外层滚动，HarmonyOS 默认 scrollable=true 才会假双栏');
+    // 宽屏只有右栏一个 SingleChildScrollView；左栏是歌词 TextField 内部滚动。
+    final scv = find.byType(SingleChildScrollView);
+    expect(scv, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 滚到右栏底部：在线获取应完整落在右栏视口与屏幕内，而不是被外层裁掉。
+    await tester.drag(scv, const Offset(0, -4000));
+    await tester.pumpAndSettle();
+    final scvRect = tester.getRect(scv);
+    final btnRect = tester.getRect(find.text('在线获取'));
+    expect(btnRect.top, greaterThanOrEqualTo(scvRect.top));
+    expect(btnRect.bottom, lessThanOrEqualTo(scvRect.bottom));
+    expect(btnRect.bottom, lessThanOrEqualTo(700));
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

@@ -180,6 +180,9 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
             );
     }
     return AlertDialog(
+      // 固定高度 + 内部预览/按钮布局；关闭外层滚动，避免 HarmonyOS 默认
+      // scrollable=true 时整窗跟随滚动。
+      scrollable: false,
       title: Text(_mem != null ? '封面 •未保存' : '封面'),
       content: SizedBox(
         width: 340,
@@ -377,6 +380,8 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
   Widget build(BuildContext context) {
     final dirty = _editor.anyDirty;
     return AlertDialog(
+      // 固定高度 + 共享歌词编辑面板内部滚动；关闭外层滚动。
+      scrollable: false,
       title: Text(dirty ? '歌词 •未保存' : '歌词'),
       content: SizedBox(
         width: 480,

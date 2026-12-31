@@ -348,6 +348,9 @@ void main() {
       await pumpDialog(tester, size: size);
       expect(tester.takeException(), isNull, reason: '$size 不应溢出');
       expect(find.text('预览'), findsOneWidget, reason: '$size 应走左右分栏');
+      expect(tester.widget<AlertDialog>(find.byType(AlertDialog)).scrollable,
+          isFalse,
+          reason: '$size 显式关闭 AlertDialog 外层滚动，避免 HarmonyOS 默认整窗滚动');
       expect(find.widgetWithText(FilledButton, '保存歌词'), findsOneWidget,
           reason: '$size 底部保存按钮应可见');
       expect(tester.getBottomLeft(find.widgetWithText(FilledButton, '保存歌词')).dy,

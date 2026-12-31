@@ -893,6 +893,10 @@ class _OnlineMetaDialogState extends State<OnlineMetaDialog>
     final height =
         wide ? (size.height - 220).clamp(420.0, 680.0).toDouble() : 520.0;
     return AlertDialog(
+      // 同歌曲信息窗：宽屏两栏各自滚动（左列表/右预览），窄屏由左栏内部
+      // 列表与详情子窗负责；显式关闭 AlertDialog 的外层整窗滚动，
+      // 避免 HarmonyOS 默认 scrollable=true 时空白处滚轮带动两栏。
+      scrollable: false,
       insetPadding: wide ? const EdgeInsets.all(kSpace24) : null,
       title: const Text('在线获取元数据'),
       content: SizedBox(

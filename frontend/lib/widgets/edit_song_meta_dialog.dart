@@ -276,6 +276,9 @@ class _EditSongMetaDialogState extends State<EditSongMetaDialog> {
       canEmbed = false;
     }
     return AlertDialog(
+      // content 自己包了 SingleChildScrollView；关闭外层滚动，避免
+      // HarmonyOS 默认 scrollable=true 时出现内外两层滚动。
+      scrollable: false,
       title: const Text('修改信息'),
       content: SizedBox(
         width: 340,
