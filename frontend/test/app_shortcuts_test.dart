@@ -31,6 +31,7 @@ void main() {
       expect(window[ShortcutAction.quit]!.describe(), 'Ctrl + Q');
       expect(window[ShortcutAction.help]!.describe(), 'F1');
       expect(window[ShortcutAction.removeFromQueue]!.describe(), 'Delete');
+      expect(window[ShortcutAction.collaboration]!.describe(), 'C');
     });
 
     test('macOS 使用 Command', () {

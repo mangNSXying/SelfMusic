@@ -19,6 +19,7 @@ import '../../providers/player_provider.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../providers/navigation_provider.dart';
 import '../../widgets/playback_boundary_glow.dart';
+import '../../widgets/playback_device_sheet.dart';
 import '../../services/bluetooth_service.dart';
 import '../../utils/focus_utils.dart';
 import '../../utils/motion.dart';
@@ -33,6 +34,16 @@ import 'queue_page.dart';
 
 bool useDesktopLandscape(Size size, {required bool isDesktopPlatform}) =>
     isDesktopPlatform || size.width >= 1000;
+
+/// 播放页上划打开协同播放弹层的判定：向上速度或累计上移距离足够即可。
+/// 与迷你条上滑打开播放页/队列的阈值口径一致（velocity < -700 / 位移 > 40）。
+@visibleForTesting
+bool isCollabUpSwipe(double? primaryVelocity, double startY, double lastY) =>
+    (primaryVelocity ?? 0) < -700 || startY - lastY > 40;
+
+/// 播放页竖向拖动方向锁：一次手势只归属「下滑回内容页」或「上划开协同播放」
+/// 之一，滑到一半反向不会跨到另一动作（避免先下滑再回滑误触协播面板）。
+enum _PlayerVerticalDragMode { closePlayer, openCollab, ignored }
 
 /// 全屏播放页（ui-playpage.html v5）：作为「首页」整屏展示，替换整个壳层。
 ///
@@ -68,7 +79,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   /// 播放页下拉跟手的起点（全局 Y + 起始进度）。
   double _dragStartY = 0;
+  double _dragLastY = 0;
   double _dragStartP = 0;
+  _PlayerVerticalDragMode? _dragMode;
+  bool _collabSwipeStarted = false;
 
   /// 桌面 ESC 键的焦点：悬浮层常驻挂载在 Stack 内（非路由），系统返回管不到
   /// 桌面 ESC；播放页可见时把焦点接过来，ESC 经 CallbackShortcuts 到达。
@@ -471,25 +485,70 @@ class _PlayerScreenState extends State<PlayerScreen> {
     return addrs.containsAll({for (final d in b) d.address});
   }
 
-  /// 播放页下拉跟手：整页随手指下移，底下显露分组区；松手按位移/速度吸附或离场。
+  /// 播放页竖向跟手（方向锁）：
+  /// - 起手向下 → 只归属播放页下滑关闭，回滑到起点以上也不触发协播；
+  /// - 起手向上 → 只归属协同播放悬浮层跟手升起，反向回滑到起点以下也不关播放页。
   void _onPlayerDragStart(DragStartDetails d) {
-    final sheet = context.read<PlayerSheetAnimator>();
     _dragStartY = d.globalPosition.dy;
-    _dragStartP = sheet.value;
-    sheet.dragStart();
+    _dragLastY = _dragStartY;
+    _dragStartP = context.read<PlayerSheetAnimator>().value;
+    _dragMode = null;
+    _collabSwipeStarted = false;
   }
 
   void _onPlayerDragUpdate(DragUpdateDetails d) {
-    final h = MediaQuery.of(context).size.height;
-    if (h <= 0) return;
-    context
-        .read<PlayerSheetAnimator>()
-        .dragTo(_dragStartP + (d.globalPosition.dy - _dragStartY) / h);
+    final y = d.globalPosition.dy;
+    _dragLastY = y;
+    final delta = y - _dragStartY;
+    if (_dragMode == null) {
+      if (delta.abs() < 1) return;
+      if (delta > 0) {
+        _dragMode = _PlayerVerticalDragMode.closePlayer;
+        context.read<PlayerSheetAnimator>().dragStart();
+      } else {
+        final control = readPlaybackControl(context);
+        if (control?.showCapsule != true) {
+          _dragMode = _PlayerVerticalDragMode.ignored;
+        } else {
+          _dragMode = _PlayerVerticalDragMode.openCollab;
+          _collabSwipeStarted = beginPlaybackControlSheetSwipe(context);
+        }
+      }
+    }
+    switch (_dragMode) {
+      case _PlayerVerticalDragMode.closePlayer:
+        final h = MediaQuery.sizeOf(context).height;
+        if (h <= 0) return;
+        context.read<PlayerSheetAnimator>()
+            .dragTo(_dragStartP + delta / h);
+      case _PlayerVerticalDragMode.openCollab:
+        if (_collabSwipeStarted) {
+          updatePlaybackControlSheetSwipe(context,
+              startY: _dragStartY, currentY: y);
+        }
+      case _PlayerVerticalDragMode.ignored:
+      case null:
+        break;
+    }
   }
 
   void _onPlayerDragEnd(DragEndDetails d) {
+    final mode = _dragMode;
+    final started = _collabSwipeStarted;
+    _dragMode = null;
+    _collabSwipeStarted = false;
     final sheet = context.read<PlayerSheetAnimator>();
     final v = d.primaryVelocity ?? 0;
+    if (mode == _PlayerVerticalDragMode.openCollab) {
+      if (started) {
+        endPlaybackControlSheetSwipe(context, velocity: v);
+      } else if (isCollabUpSwipe(v, _dragStartY, _dragLastY) && mounted) {
+        // 无悬浮层宿主（旧测试/独立预览）降级：松手后再弹路由版弹层。
+        showPlaybackControlPanel(context);
+      }
+      return;
+    }
+    if (mode != _PlayerVerticalDragMode.closePlayer) return;
     final p = sheet.value;
     if (v > 700 || p > 0.4) {
       sheet.settle(1, onDone: () {
@@ -714,6 +773,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   onVerticalDragEnd: _onPlayerDragEnd,
                 ),
           const Positioned(top: 6, left: 6, child: BackToContentButton()),
+          Positioned(
+            bottom: 6 + MediaQuery.paddingOf(context).bottom,
+            left: 6,
+            child: const CollaborationSheetButton(),
+          ),
         ],
       );
     }
@@ -729,6 +793,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
           child: _buildPlayerBody(context),
         ),
         const Positioned(top: 6, left: 6, child: BackToContentButton()),
+        Positioned(
+          bottom: 6 + MediaQuery.paddingOf(context).bottom,
+          left: 6,
+          child: const CollaborationSheetButton(),
+        ),
       ],
     );
   }

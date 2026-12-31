@@ -29,6 +29,7 @@ import '../utils/focus_utils.dart';
 import 'app_dialog_actions.dart';
 import 'app_toast.dart';
 import 'draggable_sheet.dart';
+import 'playback_device_sheet.dart';
 import 'root_focus_keeper.dart';
 import 'shortcut_help_dialog.dart';
 import 'sleep_timer_dialog.dart';
@@ -376,6 +377,8 @@ class _AppShortcutsState extends State<AppShortcuts> {
         } else {
           nav.openPlayer();
         }
+      case ShortcutAction.collaboration:
+        await showPlaybackControlPanel(context);
       case ShortcutAction.cyclePlayMode:
         if (control != null) {
           final cur = control.isControllerView

@@ -29,6 +29,7 @@ enum ShortcutAction {
   sectionArtists('歌手'),
   queue('播放队列'),
   player('播放页'),
+  collaboration('协同播放'),
   cyclePlayMode('切换播放模式'),
   toggleFavorite('喜欢/取消喜欢'),
   toggleSidebar('伸缩侧栏'),
@@ -72,6 +73,7 @@ enum ShortcutAction {
         sectionArtists ||
         queue ||
         player ||
+        collaboration ||
         toggleSidebar ||
         openSettingsAppearance ||
         openSettingsPlayback ||
@@ -275,6 +277,7 @@ Map<ShortcutAction, ShortcutBinding?> defaultWindowBindings({
     ShortcutAction.sectionArtists: p(LogicalKeyboardKey.digit6),
     ShortcutAction.queue: _binding(LogicalKeyboardKey.keyQ),
     ShortcutAction.player: _binding(LogicalKeyboardKey.keyP),
+    ShortcutAction.collaboration: _binding(LogicalKeyboardKey.keyC),
     ShortcutAction.cyclePlayMode: _binding(LogicalKeyboardKey.keyR),
     ShortcutAction.toggleFavorite: _binding(LogicalKeyboardKey.keyL),
     ShortcutAction.toggleSidebar: p(LogicalKeyboardKey.keyB),

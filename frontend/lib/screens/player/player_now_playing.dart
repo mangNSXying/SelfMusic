@@ -23,7 +23,6 @@ import '../../widgets/lyrics_content_fab.dart';
 import '../../widgets/lyrics_view.dart';
 import '../../widgets/player_controls.dart';
 import '../../widgets/player_info_bar.dart';
-import '../../widgets/playback_state_capsule.dart';
 import '../../widgets/pressable.dart';
 import '../../widgets/sleep_timer_dialog.dart';
 import '../../widgets/song_display.dart';
@@ -260,7 +259,6 @@ class TitleBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final control = watchPlaybackControl(context);
-    final showCapsule = control?.showCapsule == true;
     final s = control?.isControllerView == true
         ? control!.displaySong
         : player.current;
@@ -280,25 +278,10 @@ class TitleBlock extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // 状态胶囊放在歌名所在的标题栏（第一行）末尾，不放到歌手栏。
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: PlayerCreditLine(
-                parts: credits.title(direct.settings.songTitleFormat),
-                onOpen: open,
-                style: titleStyle,
-              ),
-            ),
-            if (showCapsule) ...[
-              SizedBox(width: kSpace8 * scale),
-              PlaybackStateCapsule(
-                compact: dense,
-                scale: dense ? 0.9 : scale,
-              ),
-            ],
-          ],
+        PlayerCreditLine(
+          parts: credits.title(direct.settings.songTitleFormat),
+          onOpen: open,
+          style: titleStyle,
         ),
         SizedBox(height: (dense ? 2 : (compact ? 4 : 6)) * scale),
         PlayerCreditLine(

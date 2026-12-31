@@ -6,11 +6,13 @@ import 'package:flutter/services.dart';
 
 import 'package:provider/provider.dart';
 
+import '../../control/control_context.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/navigation_provider.dart';
 import '../../providers/playlists_provider.dart';
 import '../../services/haptics.dart';
 import '../../widgets/corner_add_button.dart';
+import '../../widgets/playback_device_sheet.dart';
 import '../../widgets/playlist_song_picker.dart';
 import '../../widgets/song_list.dart';
 
@@ -101,6 +103,37 @@ class BackToContentButton extends StatelessWidget {
           onPressed: () {
             Haptics.fire(HapticStrength.light);
             context.read<NavigationProvider>().closePlayer();
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// 播放页左下角「协同播放」向上箭头：与左上角返回箭头呼应，悬浮覆盖不参与
+/// 布局；点击打开统一拖拽协同播放弹层（宽屏可点，触摸端也可从下往上划）。
+/// 未配对或服务端不支持播控能力时不显示；静置隐藏时淡出并忽略命中。
+class CollaborationSheetButton extends StatelessWidget {
+  const CollaborationSheetButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final control = watchPlaybackControl(context);
+    if (control == null || !control.showCapsule) return const SizedBox.shrink();
+    final hidden = PlayerControlsHidden.isHidden(context);
+    return IgnorePointer(
+      ignoring: hidden,
+      child: AnimatedOpacity(
+        opacity: hidden ? 0 : 1,
+        duration: const Duration(milliseconds: 200),
+        child: IconButton(
+          tooltip: '协同播放',
+          iconSize: 26,
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.keyboard_arrow_up_rounded),
+          onPressed: () {
+            Haptics.fire(HapticStrength.light);
+            showPlaybackControlPanel(context);
           },
         ),
       ),

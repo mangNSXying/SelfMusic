@@ -618,6 +618,7 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
       '设备',
       '吊销',
       '播放设备',
+      '协同播放',
       '遥控',
       '多设备播控',
       '允许遥控',

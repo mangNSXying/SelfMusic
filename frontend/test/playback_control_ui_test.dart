@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -16,14 +17,24 @@ import 'package:selfmusic/control/playback_executor.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
+import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
+import 'package:selfmusic/providers/playlists_provider.dart';
+import 'package:selfmusic/screens/player/player_band.dart';
 import 'package:selfmusic/screens/player/player_now_playing.dart';
+import 'package:selfmusic/screens/player/player_screen.dart';
 import 'package:selfmusic/services/api_client.dart';
 import 'package:selfmusic/services/log_buffer.dart';
 import 'package:selfmusic/services/server_settings.dart';
+import 'package:selfmusic/shortcuts/shortcut_settings.dart';
+import 'package:selfmusic/widgets/app_shortcuts.dart';
+import 'package:selfmusic/widgets/draggable_sheet.dart';
+import 'package:selfmusic/widgets/player_sheet_anim.dart';
+import 'package:selfmusic/widgets/playback_device_sheet.dart';
 import 'package:selfmusic/widgets/playback_state_capsule.dart';
 import 'package:selfmusic/widgets/row_action_button.dart';
 import 'package:sqlite3/open.dart';
+import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 
 DynamicLibrary _openOnLinux() {
   try {
@@ -170,6 +181,55 @@ class _FakeServerSettings extends ServerSettings {
   String get baseUrl => _baseUrl;
 }
 
+class _FakeWakelock extends WakelockPlusPlatformInterface {
+  @override
+  Future<void> toggle({required bool enable}) async {}
+  @override
+  Future<bool> get enabled async => false;
+}
+
+/// 为播放页手势测试提供 Root 持有的 PlayerSheetAnimator。
+class _SheetAnimatorHost extends StatefulWidget {
+  const _SheetAnimatorHost({required this.nav, required this.child});
+  final NavigationProvider nav;
+  final Widget child;
+
+  @override
+  State<_SheetAnimatorHost> createState() => _SheetAnimatorHostState();
+}
+
+class _SheetAnimatorHostState extends State<_SheetAnimatorHost>
+    with TickerProviderStateMixin {
+  late final PlayerSheetAnimator _anim;
+  late final AppSheetLauncher _launcher;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = PlayerSheetAnimator(
+      vsync: this,
+      progress: widget.nav.playerProgress,
+    );
+    _launcher = AppSheetLauncher(vsync: this);
+  }
+
+  @override
+  void dispose() {
+    _launcher.dispose();
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Provider<PlayerSheetAnimator>.value(
+        value: _anim,
+        child: Provider<AppSheetLauncher>.value(
+          value: _launcher,
+          child: widget.child,
+        ),
+      );
+}
+
 class _FakeSource extends MusicSource {
   @override
   String get key => 'webdav:ui';
@@ -278,7 +338,7 @@ Map<String, dynamic> _snapshot({required String controllerId}) => {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('标题栏胶囊（非歌手栏、无下拉箭头）、被控面板与远端状态切换', (tester) async {
+  testWidgets('标题栏不再放状态胶囊入口；协同播放改为统一拖拽弹层', (tester) async {
     late DirectSourceManager direct;
     late PlayerProvider player;
     late _UiApi api;
@@ -325,9 +385,20 @@ void main() {
         child: MaterialApp(
           home: Scaffold(
             body: Center(
-              child: SizedBox(
-                width: 420,
-                child: TitleBlock(player: player, direct: direct),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 420,
+                    child: TitleBlock(player: player, direct: direct),
+                  ),
+                  Builder(
+                    builder: (c) => TextButton(
+                      onPressed: () => showPlaybackControlPanel(c),
+                      child: const Text('open-collab'),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -343,9 +414,11 @@ void main() {
     api.emit('ready', {'serverTime': 1000});
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 30));
-    // 本机播放态：中性胶囊只在已配对且服务端声明能力时出现。
-    expect(find.text('本机播放'), findsOneWidget);
-    expect(find.byType(PlaybackStateCapsule), findsOneWidget);
+    // 标题行不再显示状态胶囊入口（状态改由迷你条胶囊与边界光晕表达）。
+    expect(find.text('本机播放'), findsNothing);
+    expect(find.byType(PlaybackStateCapsule), findsNothing);
+    expect(find.text('光年之外'), findsWidgets);
+    expect(find.text('邓紫棋'), findsWidgets);
 
     api.emit('device.presence', {
       'devices': adapter.devices,
@@ -355,21 +428,17 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 30));
 
-    expect(find.text('遥控中'), findsOneWidget);
-    final capsule = find.byType(PlaybackStateCapsule);
-    expect(capsule, findsOneWidget);
-    // 胶囊在歌名所在的标题行，而不是歌手栏。
-    final titleRow = find.ancestor(of: capsule, matching: find.byType(Row)).first;
-    expect(find.descendant(of: titleRow, matching: find.text('光年之外')), findsOneWidget);
-    expect(find.descendant(of: titleRow, matching: find.text('邓紫棋')), findsNothing);
-    // 胶囊内无倒三角/箭头图标。
-    expect(find.descendant(of: capsule, matching: find.byType(Icon)), findsNothing);
+    expect(find.text('遥控中'), findsNothing);
+    expect(find.byType(PlaybackStateCapsule), findsNothing);
+    expect(find.text('光年之外'), findsWidgets);
+    expect(find.text('邓紫棋'), findsWidgets);
 
-    // 点击胶囊打开精简控制面板：三组小标题；当前遥控目标行的「退出」在播控列表内，
-    // 勾选与底部「退出遥控」「停止播放」按钮都已移除。
-    await tester.tap(capsule);
+    // 统一拖拽弹层打开「协同播放」面板：头部有拖拽把手与关闭按钮。
+    await tester.tap(find.text('open-collab'));
     await tester.pumpAndSettle();
-    expect(find.text('播放设备'), findsOneWidget);
+    expect(find.byType(DraggableScrollableSheet), findsOneWidget);
+    expect(find.byKey(const ValueKey('app_sheet_handle')), findsOneWidget);
+    expect(find.text('协同播放'), findsOneWidget);
     expect(find.text('续播'), findsOneWidget);
     expect(find.text('播控'), findsOneWidget);
     expect(find.text('齐播'), findsOneWidget);
@@ -389,6 +458,31 @@ void main() {
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
 
+    // 弹层头部可拖拽调整高度（统一拖拽窗口语义）。
+    final sheetTitle = find.descendant(
+      of: find.byType(DraggableScrollableSheet),
+      matching: find.text('协同播放'),
+    );
+    final beforeDrag = tester.getTopLeft(sheetTitle).dy;
+    await tester.drag(sheetTitle, const Offset(0, -120));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(sheetTitle).dy, lessThan(beforeDrag),
+        reason: '拖标题栏向上可把弹层拉高');
+    expect(find.text('协同播放'), findsOneWidget);
+
+    // 「选择设备」关闭当前弹层并进入同一拖拽壳的齐播准备面板。
+    await tester.tap(find.text('选择设备'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsOneWidget);
+    expect(find.text('齐播'), findsOneWidget);
+    expect(find.textContaining('准备齐播'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsNothing);
+    await tester.tap(find.text('open-collab'));
+    await tester.pumpAndSettle();
+    expect(find.text('协同播放'), findsOneWidget);
+
     // 当前目标行的红色「退出」直接结束遥控关系并回到本机播放。
     final exitButton = find.widgetWithText(RowActionTextButton, '退出');
     expect(exitButton, findsOneWidget);
@@ -398,7 +492,8 @@ void main() {
     );
     await tester.tap(exitButton);
     await tester.pumpAndSettle();
-    expect(find.text('本机播放'), findsOneWidget);
+    expect(find.byType(DraggableScrollableSheet), findsNothing);
+    expect(find.text('本机播放'), findsNothing);
     expect(
       adapter.requests.any((r) =>
           r.startsWith('DELETE /api/v1/control/sessions/s1/lease')),
@@ -414,11 +509,11 @@ void main() {
     });
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 30));
-    expect(find.text('被控中'), findsOneWidget);
 
-    // 被控面板：控制者名称一次 + 唯一主按钮。
-    await tester.tap(find.byType(PlaybackStateCapsule));
+    // 被控面板：同一个拖拽弹层壳，控制者名称一次 + 唯一主按钮。
+    await tester.tap(find.text('open-collab'));
     await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsOneWidget);
     expect(find.text('播放控制'), findsOneWidget);
     expect(find.text('客厅音箱'), findsOneWidget);
     expect(find.text('正在遥控本机'), findsOneWidget);
@@ -428,7 +523,7 @@ void main() {
     await tester.tap(find.text('停止播放并拿回控制'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 80));
-    expect(find.text('本机播放'), findsOneWidget);
+    expect(find.text('本机播放'), findsNothing);
     expect(
       adapter.requests.any((r) =>
           r.startsWith('POST /api/v1/control/sessions/s1/local-takeover') &&
@@ -453,6 +548,195 @@ void main() {
     // 清掉控制流/心跳/状态摘要定时器，避免测试结束仍有挂起 Timer。
     control.dispose();
     player.dispose();
+    direct.dispose();
+    unawaited(api.sse.close());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('播放页左下角箭头/上划/C 键打开协同播放，下滑仍返回内容页', (tester) async {
+    final savedWakelock = WakelockPlusPlatformInterface.instance;
+    WakelockPlusPlatformInterface.instance = _FakeWakelock();
+    addTearDown(() => WakelockPlusPlatformInterface.instance = savedWakelock);
+
+    late DirectSourceManager direct;
+    late PlayerProvider player;
+    late _UiApi api;
+    late _FakeAdapter adapter;
+    late PlaybackControlProvider control;
+    late NavigationProvider nav;
+    late PlaylistsProvider playlists;
+    late ShortcutSettings shortcutSettings;
+
+    await tester.runAsync(() async {
+      open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
+      final dir = await Directory.systemTemp.createTemp('selfmusic_player_collab_');
+      PathProviderPlatform.instance = _FakePathProvider(dir.path);
+      direct = DirectSourceManager();
+      await direct.init();
+      player = PlayerProvider();
+      player.loadOverride = (s, src) async {};
+      await player.playQueue([_localSong()], source: _FakeSource());
+    });
+
+    adapter = _FakeAdapter()
+      ..devices = [
+        _device('self', '我的电脑'),
+        _device('b', '客厅音箱', playing: true),
+      ];
+    final dio = Dio(BaseOptions(baseUrl: 'https://example.test'));
+    dio.httpClientAdapter = adapter;
+    final storage = _MemStorage();
+    api = _UiApi(dio, storage);
+    await api.saveTokens(accessToken: 't', refreshToken: 'r', clientId: 'self');
+    control = PlaybackControlProvider(
+      api: api,
+      serverSettings: _FakeServerSettings('https://example.test'),
+      direct: direct,
+      player: player,
+    );
+    nav = NavigationProvider();
+    playlists = PlaylistsProvider(direct.playlists);
+    shortcutSettings = ShortcutSettings(direct.settings, primaryIsMeta: false);
+
+    tester.view.physicalSize = const Size(420, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+          ChangeNotifierProvider<NavigationProvider>.value(value: nav),
+          ChangeNotifierProvider<PlayerProvider>.value(value: player),
+          ChangeNotifierProvider<PlaylistsProvider>.value(value: playlists),
+          ChangeNotifierProvider<PlaybackControlProvider>.value(value: control),
+          ChangeNotifierProvider<ShortcutSettings>.value(value: shortcutSettings),
+        ],
+        child: MaterialApp(
+          home: _SheetAnimatorHost(
+            nav: nav,
+            child: const Stack(
+              children: [
+                AppSheetHost(),
+                Positioned.fill(
+                  child: AppShortcuts(
+                    enableGlobalHotkeys: false,
+                    child: PlayerScreen(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    control.start();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 30));
+
+    api.emit('ready', {'serverTime': 1000});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 30));
+    expect(find.byType(CollaborationSheetButton), findsOneWidget);
+    expect(find.byTooltip('协同播放'), findsOneWidget);
+    expect(find.byType(PlaybackStateCapsule), findsNothing);
+    final arrowRect = tester.getRect(find.byType(CollaborationSheetButton));
+    expect(arrowRect.center.dx, lessThan(60), reason: '箭头位于播放页左下角');
+    expect(arrowRect.bottom, greaterThan(740), reason: '箭头贴近底边且让出安全区');
+
+    // 点击左下角箭头打开统一拖拽协同播放弹层。
+    await tester.tap(find.byTooltip('协同播放'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsOneWidget);
+    expect(find.text('协同播放'), findsOneWidget);
+    expect(find.byKey(const ValueKey('app_sheet_handle')), findsOneWidget);
+    expect(find.text('新建齐播'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsNothing);
+
+    // 手指从下往上划：悬浮层跟手逐帧升起（未松手已可见并随手指继续上移）。
+    final sheetSurface = find.byKey(const ValueKey('app_sheet_surface'));
+    final drag = await tester.startGesture(
+        tester.getCenter(find.byType(NowPlaying)));
+    await drag.moveBy(const Offset(0, -30));
+    await tester.pump();
+    await drag.moveBy(const Offset(0, -60));
+    await tester.pump();
+    expect(sheetSurface, findsOneWidget,
+        reason: '手指未松开，协同播放弹层应已随手指升起');
+    final partialTop = tester.getTopLeft(sheetSurface).dy;
+    expect(partialTop, greaterThan(300), reason: '此时弹层仅部分拉起');
+    await drag.moveBy(const Offset(0, -100));
+    await tester.pump();
+    final afterTop = tester.getTopLeft(sheetSurface).dy;
+    expect(partialTop - afterTop, closeTo(100, 2),
+        reason: '1:1 跟手：手指上移 100，弹层应同步升起 100');
+    // 总行程约弹层高度 1/3（低于旧 40% 阈值）松手也应吸附完全打开。
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsOneWidget);
+    expect(find.text('协同播放'), findsOneWidget);
+    expect(nav.playerView, isTrue, reason: '上划不应把播放页拉回内容页');
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+
+    // 先下滑再回滑：方向已锁定为“回内容页”，反向不得拉起协同播放。
+    final reverse = await tester.startGesture(
+        tester.getCenter(find.byType(NowPlaying)));
+    await reverse.moveBy(const Offset(0, 30));
+    await tester.pump();
+    await reverse.moveBy(const Offset(0, 90));
+    await tester.pump();
+    expect(nav.playerProgress.value, greaterThan(0.05),
+        reason: '下滑已开始拖动播放页');
+    await reverse.moveBy(const Offset(0, -220));
+    await tester.pump();
+    expect(sheetSurface, findsNothing,
+        reason: '同一次手势反向回滑不得触发协同播放');
+    await reverse.up();
+    await tester.pumpAndSettle();
+    expect(sheetSurface, findsNothing);
+    expect(nav.playerView, isTrue);
+    expect(nav.playerProgress.value, closeTo(0, 0.001),
+        reason: '取消下滑后播放页回弹归位，不进入另一端动作');
+
+    // 快捷键 C 打开协同播放。
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsOneWidget);
+    expect(find.text('协同播放'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+
+    // 向下滑动仍保留原有“返回内容页”行为。
+    await tester.fling(find.byType(NowPlaying), const Offset(0, 300), 1200);
+    await tester.pumpAndSettle();
+    expect(nav.playerView, isFalse, reason: '下滑仍打开播放页关闭动画并返回内容页');
+
+    // 宽屏横屏：左下角箭头同样可见，弹层居中限宽（沿用原面板宽度档位）。
+    nav.openPlayer();
+    tester.view.physicalSize = const Size(900, 500);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('协同播放'), findsOneWidget);
+    await tester.tap(find.byTooltip('协同播放'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsOneWidget);
+    final sheetWidth =
+        tester.getSize(find.byType(DraggableScrollableSheet)).width;
+    expect(sheetWidth, lessThanOrEqualTo(520.5),
+        reason: '宽屏协同播放弹层居中限宽，不再全屏铺满');
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(const SizedBox());
+    control.dispose();
+    shortcutSettings.dispose();
+    playlists.dispose();
+    player.dispose();
+    nav.dispose();
     direct.dispose();
     unawaited(api.sse.close());
     await tester.pump(const Duration(seconds: 3));

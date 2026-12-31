@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../control/control_context.dart';
 import '../control/control_models.dart';
@@ -15,45 +16,149 @@ import 'app_icons.dart';
 import 'app_panel.dart';
 import 'app_toast.dart';
 import 'confirm_dialog.dart';
+import 'draggable_sheet.dart';
 import 'row_action_button.dart';
 
-/// 打开当前上下文对应的精简控制面板：
+/// 打开当前上下文对应的协同播放面板（统一拖拽弹层）：
 /// - 被控端：「播放控制」单按钮面板
 /// - 齐播中：同一壳的「齐播」管理面板
 /// - 齐播准备中：齐播准备面板
 /// - 待机源端：接续未完成 + 继续在本机播放
-/// - 其余：播放设备面板（续播 / 播控 / 齐播）
+/// - 其余：协同播放面板（续播 / 播控 / 齐播）
 Future<void> showPlaybackControlPanel(BuildContext context) async {
   final control = readPlaybackControl(context);
-  if (control == null) return;
+  if (control == null || !control.showCapsule) return;
   unawaited(control.refreshDevices());
-  final WidgetBuilder builder;
-  if (control.isStandby) {
-    builder = (_) => const _StandbyPanel();
-  } else if (control.isGroup) {
-    builder = (_) => const _GroupManagePanel();
-  } else if (control.isRemoteTarget) {
-    builder = (_) => const _TargetControlPanel();
-  } else if (control.groupSetup != null) {
-    builder = (_) => const _GroupSetupSheet();
-  } else {
-    builder = (_) => const _PlaybackDevicePanel();
+  final startGroupSetup = _shouldStartWithGroupSetup(control);
+  Widget builder(BuildContext c, ScrollController scrollCtrl) =>
+      _PlaybackControlSheet(
+        scrollCtrl: scrollCtrl,
+        startWithGroupSetup: startGroupSetup,
+      );
+  final launcher = _readSheetLauncher(context);
+  if (launcher != null) {
+    if (launcher.isShowing) return;
+    await launcher.openTap<void>(
+      builder: builder,
+      config: _controlSheetConfig(context),
+      onClose: () => unawaited(_cleanupPreparedGroup(control)),
+    );
+    return;
   }
-  return _showControlSurface(context, builder);
+  await showAppDraggableSheet<void>(
+    context,
+    config: _controlSheetConfig(context),
+    builder: builder,
+  );
+  await _cleanupPreparedGroup(control);
 }
 
 Future<void> showGroupSetupPanel(BuildContext context) async {
   final control = readPlaybackControl(context);
-  await _showControlSurface(context, (_) => const _GroupSetupSheet());
+  if (control == null || !control.showCapsule) return;
+  Widget builder(BuildContext c, ScrollController scrollCtrl) =>
+      _GroupSetupSheet(scrollCtrl: scrollCtrl);
+  final launcher = _readSheetLauncher(context);
+  if (launcher != null) {
+    if (launcher.isShowing) return;
+    await launcher.openTap<void>(
+      builder: builder,
+      config: _controlSheetConfig(context),
+      onClose: () => unawaited(_cleanupPreparedGroup(control)),
+    );
+    return;
+  }
+  await showAppDraggableSheet<void>(
+    context,
+    config: _controlSheetConfig(context),
+    builder: builder,
+  );
+  await _cleanupPreparedGroup(control);
+}
+
+AppSheetLauncher? _readSheetLauncher(BuildContext context) {
+  try {
+    return Provider.of<AppSheetLauncher?>(context, listen: false);
+  } on ProviderNotFoundException {
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 上划跟手打开协同播放弹层（悬浮层随手指逐帧升起）；返回是否已接管本次手势。
+bool beginPlaybackControlSheetSwipe(BuildContext context) {
+  final control = readPlaybackControl(context);
+  if (control == null || !control.showCapsule) return false;
+  final launcher = _readSheetLauncher(context);
+  if (launcher == null || launcher.isShowing) return false;
+  final startGroupSetup = _shouldStartWithGroupSetup(control);
+  return launcher.beginSwipe<void>(
+    builder: (c, scrollCtrl) => _PlaybackControlSheet(
+      scrollCtrl: scrollCtrl,
+      startWithGroupSetup: startGroupSetup,
+    ),
+    config: _controlSheetConfig(context),
+    onClose: () => unawaited(_cleanupPreparedGroup(control)),
+  );
+}
+
+/// 协同播放弹层松手打开阈值：已拉起弹层静息高度的 1/4 即吸附打开。
+/// 参考迷你条上滑的短行程判定，比队列窗口的 40% 阈值更轻、更跟手。
+const double kPlaybackSheetOpenRatio = 0.25;
+
+/// 上划跟手进度：按弹层实际静息高度 1:1 映射（手指上移多少，弹层升起多少），
+/// 即拉起一个弹层高度正好完全露出，不再用 0.7 屏固定行程稀释跟手距离。
+void updatePlaybackControlSheetSwipe(
+  BuildContext context, {
+  required double startY,
+  required double currentY,
+}) {
+  final launcher = _readSheetLauncher(context);
+  if (launcher == null) return;
+  final media = MediaQuery.of(context);
+  final available = media.size.height - media.padding.top;
+  final sheetHeight =
+      _controlSheetConfig(context).initialChildSize * available;
+  if (sheetHeight <= 0) return;
+  launcher.swipeTo((startY - currentY) / sheetHeight);
+}
+
+/// 上划松手定稿：速度足够（与其他上滑一致 -700）或已拉开四分之一即打开，
+/// 否则倒播收起。
+void endPlaybackControlSheetSwipe(
+  BuildContext context, {
+  required double velocity,
+}) {
+  final launcher = _readSheetLauncher(context);
+  if (launcher == null) return;
+  launcher.endSwipe(
+      open: velocity < -700 || launcher.swipeValue > kPlaybackSheetOpenRatio);
+}
+
+bool _shouldStartWithGroupSetup(PlaybackControlProvider control) =>
+    control.groupSetup != null &&
+    !control.isStandby &&
+    !control.isGroup &&
+    !control.isRemoteTarget;
+
+Future<void> _cleanupPreparedGroup(PlaybackControlProvider control) async {
   // 关闭准备面板时若齐播仍在准备且本机是发起端，撤销服务端准备会话，
   // 避免其他设备停留在旧准备态。开始/取消后 groupSetup 已清空，不会触发。
-  if (control != null &&
-      control.groupSetup != null &&
+  if (control.groupSetup != null &&
       control.groupSetup!.controllerDeviceId == control.selfId &&
       control.isGroupPreparingView) {
     await control.cancelGroupSetup();
   }
 }
+
+/// 统一拖拽弹层配置：窄屏全宽，宽屏居中限宽（沿用原面板宽度档位）。
+AppSheetConfig _controlSheetConfig(BuildContext context) => AppSheetConfig(
+      initialChildSize: 0.62,
+      minChildSize: 0.25,
+      maxChildSize: 1.0,
+      maxWidth: isWideWindow(MediaQuery.sizeOf(context)) ? 520 : null,
+    );
 
 /// 内容菜单「播放到设备…」：待开播内容模式下的设备选择。
 Future<void> showPlayToDeviceSheet(
@@ -133,7 +238,7 @@ Future<T?> _showControlSurface<T>(
               maxWidth: 520,
               maxHeight: MediaQuery.sizeOf(c).height * 0.84,
             ),
-            child: _PanelFrame(child: builder(c), showHandle: true),
+            child: _PanelFrame(showHandle: true, child: builder(c)),
           ),
         ),
       ),
@@ -268,6 +373,86 @@ class _PanelFrame extends StatelessWidget {
   }
 }
 
+/// 统一拖拽弹层内容壳：钉住标题栏（拖拽把手 + 标题 + 关闭），与内容列表共用
+/// 同一 scroll controller，任意位置按下可拖拽/滚动窗口（与专辑/歌手/队列同构）。
+class _ControlSheetFrame extends StatelessWidget {
+  const _ControlSheetFrame({
+    required this.title,
+    required this.scrollCtrl,
+    required this.slivers,
+    this.footer,
+  });
+
+  final String title;
+  final ScrollController scrollCtrl;
+  final List<Widget> slivers;
+  final Widget? footer;
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    return Column(
+      children: [
+        Expanded(
+          child: CustomScrollView(
+            controller: scrollCtrl,
+            slivers: [
+              AppSheetHeader(
+                height: AppSheetTitleBar.heightOf(context, showCount: false),
+                child: AppSheetTitleBar(
+                  title: title,
+                  scrollCtrl: scrollCtrl,
+                ),
+              ),
+              ...slivers,
+              SliverToBoxAdapter(
+                child: SizedBox(height: (footer == null ? bottomInset : 0) + kSpace8),
+              ),
+            ],
+          ),
+        ),
+        if (footer != null)
+          SafeArea(top: false, child: footer!),
+      ],
+    );
+  }
+}
+
+/// 协同播放弹层内容宿主：按当前播控状态选择面板，并允许「选择设备」在同一
+/// 弹层内原位切到齐播准备面板（无需关层重开，路由/悬浮层共用）。
+class _PlaybackControlSheet extends StatefulWidget {
+  const _PlaybackControlSheet({
+    required this.scrollCtrl,
+    required this.startWithGroupSetup,
+  });
+
+  final ScrollController scrollCtrl;
+  final bool startWithGroupSetup;
+
+  @override
+  State<_PlaybackControlSheet> createState() => _PlaybackControlSheetState();
+}
+
+class _PlaybackControlSheetState extends State<_PlaybackControlSheet> {
+  late bool _groupSetup = widget.startWithGroupSetup;
+
+  @override
+  Widget build(BuildContext context) {
+    final control = watchPlaybackControl(context);
+    if (control == null) return const SizedBox.shrink();
+    if (_groupSetup) return _GroupSetupSheet(scrollCtrl: widget.scrollCtrl);
+    if (control.isStandby) return _StandbyPanel(scrollCtrl: widget.scrollCtrl);
+    if (control.isGroup) return _GroupManagePanel(scrollCtrl: widget.scrollCtrl);
+    if (control.isRemoteTarget) {
+      return _TargetControlPanel(scrollCtrl: widget.scrollCtrl);
+    }
+    return _PlaybackDevicePanel(
+      scrollCtrl: widget.scrollCtrl,
+      onOpenGroupSetup: () => setState(() => _groupSetup = true),
+    );
+  }
+}
+
 Widget _sheetHeader(BuildContext context, String title) {
   final cs = Theme.of(context).colorScheme;
   return Padding(
@@ -352,11 +537,16 @@ TextStyle? _badgeTextStyle(BuildContext context, Color color) =>
 String _rowReason(BuildContext context, String text) => text;
 
 // ============================================================================
-// 播放设备面板（本地 / 控制端）
+// 协同播放面板（本地 / 控制端）
 // ============================================================================
 
 class _PlaybackDevicePanel extends StatelessWidget {
-  const _PlaybackDevicePanel();
+  const _PlaybackDevicePanel({
+    required this.scrollCtrl,
+    required this.onOpenGroupSetup,
+  });
+  final ScrollController scrollCtrl;
+  final VoidCallback onOpenGroupSetup;
 
   @override
   Widget build(BuildContext context) {
@@ -395,132 +585,128 @@ class _PlaybackDevicePanel extends StatelessWidget {
         control.isLocal &&
         _localHandoffReady(control);
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _sheetHeader(context, '播放设备'),
-        Flexible(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: kSpace4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (control.transientStatusLine != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                        kSpace16, 0, kSpace16, kSpace4),
-                    child: Text(
-                      control.transientStatusLine!,
-                      key: const ValueKey('control-transient-line'),
-                      style: _rowSubStyle(context),
-                    ),
+    return _ControlSheetFrame(
+      title: '协同播放',
+      scrollCtrl: scrollCtrl,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (control.transientStatusLine != null)
+                Padding(
+                  padding:
+                      const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, kSpace4),
+                  child: Text(
+                    control.transientStatusLine!,
+                    key: const ValueKey('control-transient-line'),
+                    style: _rowSubStyle(context),
                   ),
-                _sectionTitle(context, '续播'),
-                if (remote)
-                  _deviceRow(
-                    context,
-                    iconPlatform: control.deviceById(selfId)?.platform ?? '',
-                    name: '本机',
-                    detail: null,
-                    actionLabel: '在这里继续',
-                    enabled: !control.reconnecting &&
-                        !control.isBusySwitching &&
-                        control.session?.queuePlan.portable == true &&
-                        (control.session?.queuePlan.items.isNotEmpty ?? false),
-                    reason: control.session?.queuePlan.portable == true
-                        ? null
-                        : '队列仅本机可播',
-                    onAction: () => _runPanelAction(
-                        context, () => control.handoffBackToLocal()),
-                  ),
-                for (final d in handoffTargets.take(4))
-                  _deviceRow(
-                    context,
-                    iconPlatform: d.platform,
-                    name: d.name,
-                    detail: null,
-                    actionLabel: remote ? '接续到这里' : '接续到这里',
-                    enabled: !control.reconnecting &&
-                        !control.isBusySwitching &&
-                        (remote || localCanHandoff),
-                    reason: !remote && !localCanHandoff
-                        ? (control.isRemoteTarget ? '当前不能续播' : _localReason(control))
-                        : null,
-                    onAction: () => _runPanelAction(
-                        context, () => control.handoffToDevice(d)),
-                  ),
-                if (!remote && !localCanHandoff)
-                  _deviceRow(
-                    context,
-                    iconPlatform: control.deviceById(selfId)?.platform ?? '',
-                    name: '本机',
-                    detail: null,
-                    actionLabel: '在这里继续',
-                    enabled: false,
-                    reason: _localReason(control),
-                    onAction: null,
-                  ),
-                if (!remote && handoffTargets.isEmpty && localCanHandoff)
-                  _mutedRow(context, '没有其他在线且允许遥控的设备'),
-
-                _sectionTitle(context, '播控'),
-                if (playableControl.isEmpty)
-                  _mutedRow(context, '没有正在播放的可控设备')
-                else
-                  for (final d in playableControl.take(6))
-                    _controlRow(
-                      context,
-                      control,
-                      d,
-                      isCurrent: remote && d.clientId == currentTarget,
-                    ),
-
-                _sectionTitle(context, '齐播'),
+                ),
+              _sectionTitle(context, '续播'),
+              if (remote)
                 _deviceRow(
                   context,
                   iconPlatform: control.deviceById(selfId)?.platform ?? '',
-                  name: '新建齐播',
+                  name: '本机',
                   detail: null,
-                  actionLabel: '选择设备',
+                  actionLabel: '在这里继续',
                   enabled: !control.reconnecting &&
                       !control.isBusySwitching &&
-                      control.canStartGroupFromCurrent,
-                  reason: control.canStartGroupFromCurrent
+                      control.session?.queuePlan.portable == true &&
+                      (control.session?.queuePlan.items.isNotEmpty ?? false),
+                  reason: control.session?.queuePlan.portable == true
                       ? null
-                      : control.groupNotAllowedReason,
-                  onAction: () {
-                    Navigator.of(context).pop();
-                    showGroupSetupPanel(context);
-                  },
+                      : '队列仅本机可播',
+                  onAction: () => _runPanelAction(
+                      context, () => control.handoffBackToLocal()),
                 ),
-              ],
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace12, kSpace12),
-          child: Row(
-            children: [
-              const Spacer(),
-              if (uncontrollable.isNotEmpty)
-                TextButton(
-                  style: TextButton.styleFrom(
-                      foregroundColor: cs.onSurfaceVariant),
-                  onPressed: () =>
-                      _showUncontrollableDialog(context, uncontrollable),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text('${uncontrollable.length} 台不可控'),
-                      const SizedBox(width: kSpace4),
-                      const Icon(Icons.chevron_right_rounded, size: 16),
-                    ],
+              for (final d in handoffTargets.take(4))
+                _deviceRow(
+                  context,
+                  iconPlatform: d.platform,
+                  name: d.name,
+                  detail: null,
+                  actionLabel: remote ? '接续到这里' : '接续到这里',
+                  enabled: !control.reconnecting &&
+                      !control.isBusySwitching &&
+                      (remote || localCanHandoff),
+                  reason: !remote && !localCanHandoff
+                      ? (control.isRemoteTarget
+                          ? '当前不能续播'
+                          : _localReason(control))
+                      : null,
+                  onAction: () => _runPanelAction(
+                      context, () => control.handoffToDevice(d)),
+                ),
+              if (!remote && !localCanHandoff)
+                _deviceRow(
+                  context,
+                  iconPlatform: control.deviceById(selfId)?.platform ?? '',
+                  name: '本机',
+                  detail: null,
+                  actionLabel: '在这里继续',
+                  enabled: false,
+                  reason: _localReason(control),
+                  onAction: null,
+                ),
+              if (!remote && handoffTargets.isEmpty && localCanHandoff)
+                _mutedRow(context, '没有其他在线且允许遥控的设备'),
+
+              _sectionTitle(context, '播控'),
+              if (playableControl.isEmpty)
+                _mutedRow(context, '没有正在播放的可控设备')
+              else
+                for (final d in playableControl.take(6))
+                  _controlRow(
+                    context,
+                    control,
+                    d,
+                    isCurrent: remote && d.clientId == currentTarget,
                   ),
-                ),
+
+              _sectionTitle(context, '齐播'),
+              _deviceRow(
+                context,
+                iconPlatform: control.deviceById(selfId)?.platform ?? '',
+                name: '新建齐播',
+                detail: null,
+                actionLabel: '选择设备',
+                enabled: !control.reconnecting &&
+                    !control.isBusySwitching &&
+                    control.canStartGroupFromCurrent,
+                reason: control.canStartGroupFromCurrent
+                    ? null
+                    : control.groupNotAllowedReason,
+                onAction: onOpenGroupSetup,
+              ),
             ],
           ),
         ),
       ],
+      footer: Padding(
+        padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace12, kSpace12),
+        child: Row(
+          children: [
+            const Spacer(),
+            if (uncontrollable.isNotEmpty)
+              TextButton(
+                style: TextButton.styleFrom(
+                    foregroundColor: cs.onSurfaceVariant),
+                onPressed: () =>
+                    _showUncontrollableDialog(context, uncontrollable),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('${uncontrollable.length} 台不可控'),
+                    const SizedBox(width: kSpace4),
+                    const Icon(Icons.chevron_right_rounded, size: 16),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -724,7 +910,7 @@ Future<void> _runPanelAction(
     BuildContext context, Future<void> Function() action) async {
   try {
     await action();
-    if (context.mounted) Navigator.of(context).maybePop();
+    if (context.mounted) AppSheetScope.closeOf(context);
   } catch (e) {
     logControlUiError('panel action', e);
     if (context.mounted) {
@@ -738,7 +924,8 @@ Future<void> _runPanelAction(
 // ============================================================================
 
 class _TargetControlPanel extends StatelessWidget {
-  const _TargetControlPanel();
+  const _TargetControlPanel({required this.scrollCtrl});
+  final ScrollController scrollCtrl;
 
   @override
   Widget build(BuildContext context) {
@@ -747,47 +934,59 @@ class _TargetControlPanel extends StatelessWidget {
     final controllerId = control.session?.controllerDeviceId;
     final name = control.controllerName;
     final platform = control.deviceById(controllerId)?.platform ?? '';
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _sheetHeader(context, '播放控制'),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, kSpace8),
-          child: Row(
+    return _ControlSheetFrame(
+      title: '播放控制',
+      scrollCtrl: scrollCtrl,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _deviceIcon(platform, size: kButtonHeight),
-              const SizedBox(width: kSpace12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    kSpace16, kSpace8, kSpace16, kSpace8),
+                child: Row(
                   children: [
-                    Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: _rowTitleStyle(context, weight: FontWeight.w700),
+                    _deviceIcon(platform, size: kButtonHeight),
+                    const SizedBox(width: kSpace12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: _rowTitleStyle(context,
+                                weight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: kSpace4),
+                          Text('正在遥控本机', style: _rowSubStyle(context)),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: kSpace4),
-                    Text('正在遥控本机', style: _rowSubStyle(context)),
                   ],
                 ),
               ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    kSpace16, kSpace8, kSpace16, kSpace16),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: kButtonHeight,
+                  child: FilledButton.icon(
+                    onPressed: () {
+                      AppSheetScope.closeOf(context);
+                      unawaited(control.targetStopAndTakeBack());
+                    },
+                    icon:
+                        const Icon(Icons.stop_rounded, size: kRowActionIconSize),
+                    label: const Text('停止播放并拿回控制'),
+                  ),
+                ),
+              ),
             ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, kSpace16),
-          child: SizedBox(
-            width: double.infinity,
-            height: kButtonHeight,
-            child: FilledButton.icon(
-              onPressed: () {
-                Navigator.of(context).pop();
-                unawaited(control.targetStopAndTakeBack());
-              },
-              icon: const Icon(Icons.stop_rounded, size: kRowActionIconSize),
-              label: const Text('停止播放并拿回控制'),
-            ),
           ),
         ),
       ],
@@ -800,7 +999,8 @@ class _TargetControlPanel extends StatelessWidget {
 // ============================================================================
 
 class _StandbyPanel extends StatelessWidget {
-  const _StandbyPanel();
+  const _StandbyPanel({required this.scrollCtrl});
+  final ScrollController scrollCtrl;
 
   @override
   Widget build(BuildContext context) {
@@ -812,34 +1012,44 @@ class _StandbyPanel extends StatelessWidget {
         : (control.transfer?.error != null
             ? '接续未完成'
             : '正在接续…');
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _sheetHeader(context, '续播'),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace8),
-          child: Row(
+    return _ControlSheetFrame(
+      title: '续播',
+      scrollCtrl: scrollCtrl,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _deviceIcon(control.deviceById(targetId)?.platform ?? ''),
-              const SizedBox(width: kSpace12),
-              Expanded(
-                child: Text(status, style: _rowTitleStyle(context)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    kSpace16, kSpace4, kSpace16, kSpace8),
+                child: Row(
+                  children: [
+                    _deviceIcon(control.deviceById(targetId)?.platform ?? ''),
+                    const SizedBox(width: kSpace12),
+                    Expanded(
+                      child: Text(status, style: _rowTitleStyle(context)),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    kSpace16, kSpace4, kSpace16, kSpace16),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: kButtonHeight,
+                  child: OutlinedButton(
+                    onPressed: () {
+                      AppSheetScope.closeOf(context);
+                      unawaited(control.resumeStandbyLocally());
+                    },
+                    child: const Text('继续在本机播放'),
+                  ),
+                ),
               ),
             ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace16),
-          child: SizedBox(
-            width: double.infinity,
-            height: kButtonHeight,
-            child: OutlinedButton(
-              onPressed: () {
-                Navigator.of(context).pop();
-                unawaited(control.resumeStandbyLocally());
-              },
-              child: const Text('继续在本机播放'),
-            ),
           ),
         ),
       ],
@@ -852,7 +1062,8 @@ class _StandbyPanel extends StatelessWidget {
 // ============================================================================
 
 class _GroupSetupSheet extends StatefulWidget {
-  const _GroupSetupSheet();
+  const _GroupSetupSheet({required this.scrollCtrl});
+  final ScrollController scrollCtrl;
 
   @override
   State<_GroupSetupSheet> createState() => _GroupSetupSheetState();
@@ -928,7 +1139,7 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
             o.deviceId
       ];
       await control.startGroup(memberDeviceIds: ready);
-      if (mounted) Navigator.of(context).maybePop();
+      if (mounted) AppSheetScope.closeOf(context);
     } catch (e) {
       logControlUiError('startGroup', e);
       if (mounted) {
@@ -1037,106 +1248,106 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
             ? true
             : (!preparing && allResponded && readyCount > 0 && commonCount > 0));
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _sheetHeader(context, '齐播'),
-        Flexible(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: kSpace8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+    return _ControlSheetFrame(
+      title: '齐播',
+      scrollCtrl: widget.scrollCtrl,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    kSpace16, kSpace4, kSpace16, kSpace4),
+                child: Row(
+                  children: [
+                    Container(
+                      width: kButtonHeight,
+                      height: kButtonHeight,
+                      decoration: BoxDecoration(
+                        color: cs.primary.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(kRadius8),
+                      ),
+                      child: AppIcon(
+                        icon: AppIconData.musicNoteFilled,
+                        size: kRowActionIconSize,
+                        color: cs.primary,
+                      ),
+                    ),
+                    const SizedBox(width: kSpace12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            song == null
+                                ? '暂无歌曲'
+                                : '${song.title}${song.artist == null ? '' : ' · ${song.artist}'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: _rowTitleStyle(context),
+                          ),
+                          const SizedBox(height: kSpace4),
+                          Text('从 ${formatClock(startPos)} 开始',
+                              style: _rowSubStyle(context)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ...rows,
+              if (excludedCount > 0)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace4),
+                  padding:
+                      const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, 0),
                   child: Row(
                     children: [
-                      Container(
-                        width: kButtonHeight,
-                        height: kButtonHeight,
-                        decoration: BoxDecoration(
-                          color: cs.primary.withValues(alpha: 0.10),
-                          borderRadius: BorderRadius.circular(kRadius8),
-                        ),
-                        child: AppIcon(
-                          icon: AppIconData.musicNoteFilled,
-                          size: kRowActionIconSize,
-                          color: cs.primary,
-                        ),
-                      ),
-                      const SizedBox(width: kSpace12),
+                      Icon(Icons.info_outline_rounded,
+                          size: 16, color: cs.onSurfaceVariant),
+                      const SizedBox(width: kSpace8),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              song == null
-                                  ? '暂无歌曲'
-                                  : '${song.title}${song.artist == null ? '' : ' · ${song.artist}'}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: _rowTitleStyle(context),
-                            ),
-                            const SizedBox(height: kSpace4),
-                            Text('从 ${formatClock(startPos)} 开始',
-                                style: _rowSubStyle(context)),
-                          ],
-                        ),
+                        child: Text('$excludedCount 首仅本机可播，不加入齐播',
+                            style: _rowSubStyle(context)),
                       ),
                     ],
                   ),
                 ),
-                ...rows,
-                if (excludedCount > 0)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, 0),
-                    child: Row(
-                      children: [
-                        Icon(Icons.info_outline_rounded,
-                            size: 16, color: cs.onSurfaceVariant),
-                        const SizedBox(width: kSpace8),
-                        Expanded(
-                          child: Text('$excludedCount 首仅本机可播，不加入齐播',
-                              style: _rowSubStyle(context)),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (_error != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, 0),
-                    child: Text(_error!,
-                        style: _rowSubStyle(context, color: cs.error)),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace16),
-          child: SizedBox(
-            width: double.infinity,
-            height: kButtonHeight,
-            child: FilledButton(
-              onPressed: !canPrimary || _busy
-                  ? null
-                  : () {
-                      if (setup == null) {
-                        unawaited(_prepare(control));
-                      } else {
-                        unawaited(_start(control));
-                      }
-                    },
-              child: _busy
-                  ? const SizedBox(
-                      width: kRowActionIconSize,
-                      height: kRowActionIconSize,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : Text(primaryLabel),
-            ),
+              if (_error != null)
+                Padding(
+                  padding:
+                      const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, 0),
+                  child: Text(_error!,
+                      style: _rowSubStyle(context, color: cs.error)),
+                ),
+            ],
           ),
         ),
       ],
+      footer: Padding(
+        padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace16),
+        child: SizedBox(
+          width: double.infinity,
+          height: kButtonHeight,
+          child: FilledButton(
+            onPressed: !canPrimary || _busy
+                ? null
+                : () {
+                    if (setup == null) {
+                      unawaited(_prepare(control));
+                    } else {
+                      unawaited(_start(control));
+                    }
+                  },
+            child: _busy
+                ? const SizedBox(
+                    width: kRowActionIconSize,
+                    height: kRowActionIconSize,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : Text(primaryLabel),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1280,7 +1491,8 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
 }
 
 class _GroupManagePanel extends StatelessWidget {
-  const _GroupManagePanel();
+  const _GroupManagePanel({required this.scrollCtrl});
+  final ScrollController scrollCtrl;
 
   @override
   Widget build(BuildContext context) {
@@ -1293,114 +1505,112 @@ class _GroupManagePanel extends StatelessWidget {
     final song = control.displaySong;
     final isController = control.isGroupController;
     final members = s.outputs;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _sheetHeader(context, '齐播'),
-        Flexible(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: kSpace8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace4),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: kButtonHeight,
-                        height: kButtonHeight,
-                        decoration: BoxDecoration(
-                          color: cs.primary.withValues(alpha: 0.10),
-                          borderRadius: BorderRadius.circular(kRadius8),
-                        ),
-                        child: AppIcon(
-                          icon: AppIconData.musicNoteFilled,
-                          size: kRowActionIconSize,
-                          color: cs.primary,
-                        ),
-                      ),
-                      const SizedBox(width: kSpace12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              song == null
-                                  ? '齐播中'
-                                  : '${song.title}${song.artist == null ? '' : ' · ${song.artist}'}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: _rowTitleStyle(context),
-                            ),
-                            const SizedBox(height: kSpace4),
-                            Text('${members.length} 台设备',
-                                style: _rowSubStyle(context)),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                for (final o in members)
-                  _memberStatusRow(
-                    context,
-                    control,
-                    o,
-                    isSelf: o.deviceId == selfId,
-                    canRemove: isController && o.deviceId != selfId,
-                  ),
-              ],
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace16),
-          child: Row(
+    return _ControlSheetFrame(
+      title: '齐播',
+      scrollCtrl: scrollCtrl,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (isController)
-                Expanded(
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: cs.error,
-                      side: BorderSide(color: cs.error.withValues(alpha: 0.35)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    kSpace16, kSpace4, kSpace16, kSpace4),
+                child: Row(
+                  children: [
+                    Container(
+                      width: kButtonHeight,
+                      height: kButtonHeight,
+                      decoration: BoxDecoration(
+                        color: cs.primary.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(kRadius8),
+                      ),
+                      child: AppIcon(
+                        icon: AppIconData.musicNoteFilled,
+                        size: kRowActionIconSize,
+                        color: cs.primary,
+                      ),
                     ),
-                    onPressed: () async {
-                      final ok = await showConfirmDialog(
-                        context,
-                        title: '结束齐播？',
-                        content: '所有设备将退出齐播并停止同步播放。',
-                        confirmLabel: '结束齐播',
-                        destructive: true,
-                      );
-                      if (!ok || !context.mounted) return;
-                      Navigator.of(context).maybePop();
-                      try {
-                        await control.endGroup();
-                      } catch (e) {
-                        logControlUiError('endGroup', e);
-                        AppToast.show('结束齐播失败：$e', isError: true);
-                      }
-                    },
-                    child: const Text('结束齐播'),
-                  ),
-                )
-              else
-                const Spacer(),
-              if (isController) const SizedBox(width: kSpace8),
-              Expanded(
-                child: FilledButton(
-                  onPressed: () {
-                    Navigator.of(context).maybePop();
-                    unawaited(control.leaveGroup());
-                  },
-                  child: const Text('退出齐播'),
+                    const SizedBox(width: kSpace12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            song == null
+                                ? '齐播中'
+                                : '${song.title}${song.artist == null ? '' : ' · ${song.artist}'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: _rowTitleStyle(context),
+                          ),
+                          const SizedBox(height: kSpace4),
+                          Text('${members.length} 台设备',
+                              style: _rowSubStyle(context)),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
+              for (final o in members)
+                _memberStatusRow(
+                  context,
+                  control,
+                  o,
+                  isSelf: o.deviceId == selfId,
+                  canRemove: isController && o.deviceId != selfId,
+                ),
             ],
           ),
         ),
       ],
+      footer: Padding(
+        padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace16),
+        child: Row(
+          children: [
+            if (isController)
+              Expanded(
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: cs.error,
+                    side: BorderSide(color: cs.error.withValues(alpha: 0.35)),
+                  ),
+                  onPressed: () async {
+                    final ok = await showConfirmDialog(
+                      context,
+                      title: '结束齐播？',
+                      content: '所有设备将退出齐播并停止同步播放。',
+                      confirmLabel: '结束齐播',
+                      destructive: true,
+                    );
+                    if (!ok || !context.mounted) return;
+                    AppSheetScope.closeOf(context);
+                    try {
+                      await control.endGroup();
+                    } catch (e) {
+                      logControlUiError('endGroup', e);
+                      AppToast.show('结束齐播失败：$e', isError: true);
+                    }
+                  },
+                  child: const Text('结束齐播'),
+                ),
+              )
+            else
+              const Spacer(),
+            if (isController) const SizedBox(width: kSpace8),
+            Expanded(
+              child: FilledButton(
+                onPressed: () {
+                  AppSheetScope.closeOf(context);
+                  unawaited(control.leaveGroup());
+                },
+                child: const Text('退出齐播'),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1454,7 +1664,7 @@ class _GroupManagePanel extends StatelessWidget {
               label: '移出',
               color: cs.primary,
               onPressed: () {
-                Navigator.of(context).maybePop();
+                AppSheetScope.closeOf(context);
                 unawaited(control.removeGroupMember(o.deviceId).catchError((e) {
                   logControlUiError('removeGroupMember', e);
                   AppToast.show('移出失败：$e', isError: true);

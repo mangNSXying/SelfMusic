@@ -18,12 +18,16 @@ class AppSheetConfig {
   final bool snap;
   final List<double>? snapSizes;
 
+  /// 宽屏限宽（为空则铺满可用宽度）；路由版与悬浮层版共用。
+  final double? maxWidth;
+
   const AppSheetConfig({
     this.initialChildSize = 0.7,
     this.minChildSize = 0.25,
     this.maxChildSize = 1.0,
     this.snap = false,
     this.snapSizes,
+    this.maxWidth,
   });
 }
 
@@ -49,11 +53,16 @@ Future<T?> showAppDraggableSheet<T>(
   required Widget Function(BuildContext context, ScrollController scrollCtrl)
       builder,
   AppSheetConfig config = const AppSheetConfig(),
+  double? maxWidth,
 }) {
+  final effectiveMaxWidth = maxWidth ?? config.maxWidth;
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
+    constraints: effectiveMaxWidth == null
+        ? null
+        : BoxConstraints(maxWidth: effectiveMaxWidth),
     // 与悬浮层（[AppSheetLauncher]）同一动效口径：框架默认 250/200ms +
     // legacyDecelerate 会让路由版弹层比队列窗口更快更「钝」，三者手感不一致。
     sheetAnimationStyle: const AnimationStyle(
@@ -279,7 +288,7 @@ class AppSheetTitleBar extends StatelessWidget {
   const AppSheetTitleBar({
     super.key,
     required this.title,
-    required this.count,
+    this.count,
     this.unit = '首',
     this.countLabel,
     this.leading,
@@ -289,7 +298,9 @@ class AppSheetTitleBar extends StatelessWidget {
   });
 
   final String title;
-  final int count;
+
+  /// 为空时不显示计数行（协同播放等无计数语义的弹层）。
+  final int? count;
   final String unit;
 
   /// 计数行文案覆盖（如队列窗口的「第 500 / 1000 首」）；为空时按
@@ -309,13 +320,13 @@ class AppSheetTitleBar extends StatelessWidget {
   final bool showClose;
 
   /// 标题栏总高：8+4（拖拽把手，仅弹层）+ 8 上边距 + 标题行（关闭按钮不小于
-  /// 最小点按尺寸）+ 4 下边距 + 计数头 + 分隔线。
-  static double heightOf(BuildContext context) =>
+  /// 最小点按尺寸）+ 4 下边距 + 计数头（`count` 为空时不占）+ 分隔线。
+  static double heightOf(BuildContext context, {bool showCount = true}) =>
       (AppSheetScope.controllerOf(context) == null ? 0 : 8 + 4) +
       8 +
       math.max(kMinInteractiveDimension, _lineHeight(context)) +
       4 +
-      kListHeaderHeight +
+      (showCount ? kListHeaderHeight : 0) +
       kRowSeparatorHeight;
 
   static double _lineHeight(BuildContext context) {
@@ -344,8 +355,9 @@ class AppSheetTitleBar extends StatelessWidget {
     final dragController = canDrag ? controller : null;
     // 用 [heightOf] 固定总高：钉住的 head 声明高度须与子树实际高度严格一致，
     // 否则 SliverPersistentHeader 会因 layoutExtent/paintExtent 不等而断言。
+    final showCount = count != null;
     return SizedBox(
-      height: heightOf(context),
+      height: heightOf(context, showCount: showCount),
       child: GestureDetector(
         // 头部整块可抓（把手/标题/计数行）：按住拖动直接改窗口高度。框架的
         // DraggableScrollableSheet 只在列表滚到顶部（pixels == 0）时才把拖拽
@@ -414,13 +426,14 @@ class AppSheetTitleBar extends StatelessWidget {
                 ),
               ),
             ),
-            CountHeader(
-              count: count,
-              unit: unit,
-              label: countLabel,
-              trailing: trailing,
-              scrollCtrl: scrollCtrl,
-            ),
+            if (showCount)
+              CountHeader(
+                count: count!,
+                unit: unit,
+                label: countLabel,
+                trailing: trailing,
+                scrollCtrl: scrollCtrl,
+              ),
             const Divider(height: kRowSeparatorHeight),
           ],
         ),
@@ -753,9 +766,17 @@ class _SheetOverlayState extends State<_SheetOverlay> {
               bottom: 0,
               child: IgnorePointer(
                 ignoring: _dismissing,
-                child: Transform.translate(
-                  offset: Offset(0, (1 - p) * sheetHeight),
-                  child: child,
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: config.maxWidth ?? double.infinity,
+                    ),
+                    child: Transform.translate(
+                      offset: Offset(0, (1 - p) * sheetHeight),
+                      child: child,
+                    ),
+                  ),
                 ),
               ),
             ),
