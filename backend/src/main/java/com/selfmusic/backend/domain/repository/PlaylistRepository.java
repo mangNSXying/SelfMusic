@@ -9,4 +9,6 @@ public interface PlaylistRepository extends JpaRepository<Playlist, Long> {
     List<Playlist> findAllByOrderByUpdatedAtDesc();
 
     Optional<Playlist> findByClientUuid(String clientUuid);
+
+    List<Playlist> findByNameAndDeletedFalseOrderByCreatedAtAscIdAsc(String name);
 }

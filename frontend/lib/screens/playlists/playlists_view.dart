@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'package:provider/provider.dart';
@@ -10,10 +12,13 @@ import '../../providers/direct_source_manager.dart';
 import '../../providers/navigation_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/playlists_provider.dart';
+import '../../services/sync_engine.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/app_surfaces.dart';
 import '../../utils/collection_sort.dart';
 import '../../widgets/app_dialog_actions.dart';
+import '../../widgets/app_toast.dart';
+import '../../widgets/confirm_dialog.dart';
 import '../../widgets/app_icons.dart';
 import '../../widgets/context_menu.dart';
 import '../../widgets/corner_add_button.dart';
@@ -323,6 +328,7 @@ class _PlaylistsViewState extends State<PlaylistsView>
   /// 歌单菜单项（三点按钮与右键菜单共用）。
   static const List<PopupMenuEntry<String>> _playlistMenuItems = [
     PopupMenuItem(value: 'rename', child: Text('重命名')),
+    PopupMenuItem(value: 'forceSync', child: Text('强制同步')),
     PopupMenuItem(value: 'delete', child: Text('删除')),
   ];
 
@@ -340,8 +346,71 @@ class _PlaylistsViewState extends State<PlaylistsView>
     switch (v) {
       case 'rename':
         showRenamePlaylistDialog(context, provider, p);
+      case 'forceSync':
+        _forceSyncPlaylist(provider, p);
       case 'delete':
         confirmDeletePlaylist(context, provider, p);
+    }
+  }
+
+  Future<void> _forceSyncPlaylist(
+      PlaylistsProvider provider, PlaylistRow p) async {
+    final direct = context.read<DirectSourceManager>();
+    if (!direct.settings.syncEnabled || !direct.isServerAvailable) {
+      AppToast.show('请先开启多设备同步并完成配对', isError: true);
+      return;
+    }
+    final ok = await showConfirmDialog(
+      context,
+      title: '强制同步',
+      content: '将用本机「${p.name}」当前内容覆盖云端，本机删掉的歌曲也会从云端移除。'
+          '其他设备在同步后会强制与本机看齐，其未同步修改和仅本机可见的条目会被清除。',
+      confirmLabel: '强制同步',
+      destructive: true,
+    );
+    if (ok != true || !mounted) return;
+    final progress = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(width: 16),
+              Expanded(child: Text('正在强制同步…')),
+            ],
+          ),
+        ),
+      ),
+    );
+    unawaited(progress);
+    try {
+      final result = await context.read<SyncEngine>().forcePlaylist(p.id);
+      if (!mounted) return;
+      Navigator.of(context, rootNavigator: true).pop();
+      provider.refresh(changedUuids: {result.canonicalUuid});
+      final extras = <String>[];
+      if (result.skippedItems > 0) {
+        extras.add('${result.skippedItems} 首无法跨设备同步的条目仅保留本机');
+      }
+      if (result.unsyncedSources > 0) {
+        extras.add('${result.unsyncedSources} 个播放源尚未推送到服务端，其他设备可能需要补配');
+      }
+      AppToast.show(
+        '「${p.name}」已强制同步${extras.isEmpty ? '' : '；${extras.join('；')}'}',
+        isError: false,
+      );
+    } catch (e) {
+      if (mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        AppToast.error(e, '强制同步失败');
+      }
     }
   }
 

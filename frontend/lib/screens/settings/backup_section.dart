@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -14,6 +15,7 @@ import '../../providers/direct_source_manager.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/playlists_provider.dart';
 import '../../services/server_settings.dart';
+import '../../services/sync_engine.dart';
 import '../../shortcuts/shortcut_settings.dart';
 import '../../theme/theme_provider.dart';
 import '../../utils/format_bytes.dart';
@@ -497,7 +499,9 @@ class _BackupMigrationDialogState extends State<BackupMigrationDialog> {
     final service = _service();
     setState(() => _busy = true);
     try {
-      final result = await service.importBackup(preview, mode);
+      final sync = context.read<SyncEngine>();
+      final result = await sync.runExclusive(
+          () => service.importBackup(preview, mode));
       if (!mounted) return;
       context.read<ShortcutSettings>().reload();
       context.read<PlayerProvider>().reloadEqualizerSettings();
@@ -508,6 +512,7 @@ class _BackupMigrationDialogState extends State<BackupMigrationDialog> {
       direct.notifyPlayMetaChanged();
       context.read<PlaylistsProvider>().refresh();
       direct.refresh();
+      unawaited(sync.syncNow(force: true));
       _toast(result.message);
     } catch (e) {
       if (!mounted) return;

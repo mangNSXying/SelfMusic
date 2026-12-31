@@ -3,6 +3,7 @@ package com.selfmusic.backend.sync;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -93,6 +94,41 @@ public class BreakpointPushHub {
         if (byPlaylist.isEmpty()) return;
 
         Runnable task = () -> publish(originClientId, byPlaylist.values(), cursor);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            task.run();
+                        }
+                    });
+        } else {
+            task.run();
+        }
+    }
+
+    /**
+     * 歌单强制同步提交后唤醒其它在线设备立即 pull（不带快照，只做唤醒）。
+     */
+    public void publishPlaylistAfterCommit(String originClientId,
+                                           Collection<String> playlistUuids,
+                                           long cursor) {
+        if (playlistUuids == null || playlistUuids.isEmpty()) return;
+        List<String> uuids = playlistUuids.stream()
+                .filter(u -> u != null && !u.isBlank()).distinct().toList();
+        if (uuids.isEmpty()) return;
+        Runnable task = () -> {
+            for (String uuid : uuids) {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("playlist_uuid", uuid);
+                payload.put("cursor", cursor);
+                payload.put("server_time", SyncService.serverTimeNow());
+                for (Map.Entry<String, SseEmitter> entry : emitters.entrySet()) {
+                    if (entry.getKey().equals(originClientId)) continue;
+                    sendJson(entry.getValue(), entry.getKey(), "playlist", payload);
+                }
+            }
+        };
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(
                     new TransactionSynchronization() {

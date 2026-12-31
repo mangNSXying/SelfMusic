@@ -364,6 +364,15 @@ class ApiClient {
     return resp.data['data'] as Map<String, dynamic>?;
   }
 
+  /// 手动强制同步整张歌单：以本机快照覆盖服务端，返回权威快照。
+  Future<Map<String, dynamic>?> syncForcePlaylist(
+      Map<String, dynamic> body) async {
+    if (dio.options.baseUrl.isEmpty) return null;
+    final resp =
+        await dio.post('/api/v1/sync/playlists/force', data: body);
+    return resp.data['data'] as Map<String, dynamic>?;
+  }
+
   /// 增量拉取（since_cursor）。返回 data（cursor/has_more/songs/playlists/playstates）。
   ///
   /// [historyRevs]：本机已落镜像的历史版本（`uuid -> history_rev`），服务端据此在

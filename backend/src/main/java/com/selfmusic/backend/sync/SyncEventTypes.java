@@ -28,6 +28,8 @@ public final class SyncEventTypes {
     public static final String PLAYLIST_CREATE = "playlist.create";
     public static final String PLAYLIST_UPDATE = "playlist.update";
     public static final String PLAYLIST_DELETE = "playlist.delete";
+    /** 服务端生成：某设备强制同步后要求其它设备整单看齐（客户端不主动 push）。 */
+    public static final String PLAYLIST_FORCE = "playlist.force";
 
     // 歌单条目：按 seq 到达序重放（后到达胜出），天然收敛
     public static final String PLAYLIST_ITEM_ADD = "playlist.item_add";

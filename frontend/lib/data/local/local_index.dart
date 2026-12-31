@@ -1944,7 +1944,8 @@ class LocalIndex {
 
   List<PlaylistRow> listPlaylists() {
     final rs = _db!.select(
-        'SELECT id, name, description, created_at, client_uuid FROM playlists ORDER BY id');
+        'SELECT id, name, description, created_at, client_uuid, authority_epoch '
+        'FROM playlists ORDER BY id');
     return rs
         .map((r) => PlaylistRow(
               id: r['id'] as int,
@@ -1952,8 +1953,24 @@ class LocalIndex {
               description: r['description'] as String?,
               createdAt: r['created_at'] as String,
               clientUuid: r['client_uuid'] as String?,
+              authorityEpoch: (r['authority_epoch'] as int?) ?? 0,
             ))
         .toList();
+  }
+
+  /// 该歌单当前已知的权威版本（发歌单事件时附带，服务端据此拒绝旧 epoch 积压）。
+  int playlistAuthorityEpochOf(int id) {
+    final rs =
+        _db!.select('SELECT authority_epoch FROM playlists WHERE id=?', [id]);
+    if (rs.isEmpty) return 0;
+    return (rs.first['authority_epoch'] as int?) ?? 0;
+  }
+
+  int? playlistAuthorityEpochOfUuid(String uuid) {
+    final rs = _db!.select(
+        'SELECT authority_epoch FROM playlists WHERE client_uuid=?', [uuid]);
+    if (rs.isEmpty) return null;
+    return (rs.first['authority_epoch'] as int?) ?? 0;
   }
 
   /// 歌单内歌曲匹配：返回含匹配歌曲（标题/歌手/专辑，忽略大小写）的歌单 id 集合。
@@ -2304,6 +2321,19 @@ class LocalIndex {
   Future<void> applyPlaylistSnapshots(List<Map<String, dynamic>> snapshots) {
     if (snapshots.isEmpty) return Future.value();
     return _writer!.opBatch('applyPlaylistSnapshots', snapshots);
+  }
+
+  /// 强制同步接口返回的权威快照：清掉本机 pending 歌单事件并整单覆盖。
+  /// [rebindFromUuid] 是发起请求时的本机旧 UUID；服务端按同名最早歌单返回
+  /// 不同 UUID 时，本地行要重绑到规范 UUID，并清掉同名重复行。
+  Future<int?> applyForcedPlaylistSnapshot(
+      Map<String, dynamic> snapshot,
+      {String? rebindFromUuid, List<Map<String, Object?>> skippedRows = const []}) {
+    return _writer!.op<int?>('applyForcedPlaylistSnapshot', {
+      'snapshot': snapshot,
+      'rebindFromUuid': rebindFromUuid,
+      'skippedRows': skippedRows,
+    });
   }
 
   /// 元数据读取情况汇总（侧边栏「歌曲信息」页，改进 B6-4）。
@@ -3799,12 +3829,14 @@ class PlaylistRow {
   final String? description;
   final String createdAt;
   final String? clientUuid;
+  final int authorityEpoch;
   const PlaylistRow({
     required this.id,
     required this.name,
     this.description,
     required this.createdAt,
     this.clientUuid,
+    this.authorityEpoch = 0,
   });
 }
 

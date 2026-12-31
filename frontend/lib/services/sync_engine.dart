@@ -10,6 +10,7 @@ import '../data/local/playlist_store.dart';
 import '../data/local/sync_entity_key.dart';
 import '../data/local/sync_event_types.dart';
 import '../data/local/syncable_settings.dart';
+import '../data/sources/music_source.dart' show isSyncableKind;
 import '../utils/backoff.dart';
 import '../utils/log_throttle.dart';
 import '../utils/perf_log.dart';
@@ -51,6 +52,7 @@ class SyncEngine {
 
   Timer? _tick;
   Future<void>? _inflight;
+  Future<void>? _exclusive;
   bool _dirty = false;
   DateTime? _lastPullAt;
   DateTime? _lastFailAt;
@@ -300,6 +302,12 @@ class SyncEngine {
         _noteNetworkResult(true);
         perfLog('sse.ready',
             'push=${data['push_protocol']} epoch=${data['server_epoch']} cursor=${data['cursor']}');
+      case 'playlist':
+        final data = _decodeSseJson(event.data);
+        if (data != null) _noteServerTime(data['server_time']);
+        _scheduleSseFullPull();
+        perfLog('sse.event',
+            'playlist uuid=${data?['playlist_uuid'] ?? '-'} cursor=${data?['cursor'] ?? '-'}');
       case 'breakpoint':
         final data = _decodeSseJson(event.data);
         if (data == null) return;
@@ -650,8 +658,13 @@ class SyncEngine {
   /// 外部请求同步（手动按钮/回前台）。[force] 跳过退避；[pushOnly] 只推不拉
   /// （退出收口用：远端快照在 teardown 期间没有意义，只会拖慢退出）。
   Future<void> syncNow(
-      {bool pullOnly = false, bool force = false, bool pushOnly = false}) {
-    if (_exiting) return Future<void>.value();
+      {bool pullOnly = false, bool force = false, bool pushOnly = false}) async {
+    if (_exiting) return;
+    final exclusive = _exclusive;
+    if (exclusive != null) {
+      await exclusive;
+      if (_exiting) return;
+    }
     final inflight = _inflight;
     if (inflight != null) {
       _dirty = true;
@@ -670,6 +683,127 @@ class SyncEngine {
         _dirty = false;
         if (!_draining) unawaited(syncNow());
       }
+    });
+  }
+
+  /// 独占执行一个同步相关写操作（强制同步/备份导入）：等待当前轮次结束，
+  /// 期间 [syncNow] 会排队等它释放，避免自动 push/pull 与手动权威覆盖交错。
+  Future<T> runExclusive<T>(Future<T> Function() action) async {
+    while (_exclusive != null) {
+      await _exclusive;
+    }
+    final gate = Completer<void>();
+    _exclusive = gate.future;
+    try {
+      final inflight = _inflight;
+      if (inflight != null) {
+        try {
+          await inflight;
+        } catch (_) {}
+      }
+      return await action();
+    } finally {
+      _exclusive = null;
+      gate.complete();
+    }
+  }
+
+  /// 手动强制同步：以本机歌单为权威整单覆盖服务端。服务端按同名最早歌单
+  /// 选规范 UUID，本机若被重绑则迁移本地行并清掉该歌单所有旧 pending 事件。
+  Future<ForcePlaylistResult> forcePlaylist(int playlistId) async {
+    if (!settings.syncEnabled) throw StateError('未开启多设备同步');
+    if (api.baseUrl.isEmpty) throw StateError('未配置服务端地址');
+    return runExclusive(() async {
+      await PlaylistMutationGate.waitIdle();
+      return PlaylistMutationGate.run(() async {
+        PlaylistRow? row;
+        for (final p in index.listPlaylists()) {
+          if (p.id == playlistId) {
+            row = p;
+            break;
+          }
+        }
+        if (row == null) throw StateError('歌单不存在');
+        final oldUuid = await index.ensurePlaylistUuid(playlistId);
+        final items = index.playlistItems(playlistId);
+        final payloadItems = <Map<String, dynamic>>[];
+        final skippedRows = <Map<String, Object?>>[];
+        final unsyncedSources = <String>{};
+        var skipped = 0;
+        var order = 1;
+        for (final it in items) {
+          final source = index.getSource(it.sourceKey);
+          if (source == null ||
+              it.sourceKey == 'server' ||
+              !isSyncableKind(source.kind)) {
+            skipped++;
+            skippedRows.add({
+              'sourceKey': it.sourceKey,
+              'songRef': it.songRef,
+              'title': it.title,
+              'artist': it.artist,
+              'album': it.album,
+              'coverPath': it.coverPath,
+              'source': it.source ??
+                  (it.sourceKey.contains(':')
+                      ? it.sourceKey.substring(0, it.sourceKey.indexOf(':'))
+                      : it.sourceKey),
+            });
+            continue;
+          }
+          await index.ensureSourceUuid(it.sourceKey);
+          final sourceId = index.sourceUuidOf(it.sourceKey);
+          if (sourceId == null || sourceId.isEmpty) {
+            skipped++;
+            continue;
+          }
+          if (index.sourceSyncedSig(it.sourceKey) == null) {
+            unsyncedSources.add(it.sourceKey);
+          }
+          payloadItems.add({
+            'source_id': sourceId,
+            'source': source.kind,
+            'source_ref': it.songRef,
+            'title': it.title,
+            'artist': it.artist,
+            'album': it.album,
+            'sort_order': order++,
+          });
+        }
+        final data = await api.syncForcePlaylist({
+          'client_uuid': oldUuid,
+          'name': row.name,
+          'description': row.description,
+          'created_at': row.createdAt,
+          'items': payloadItems,
+        });
+        if (data == null) throw StateError('服务端未响应');
+        final rawSnap = data['playlist'];
+        if (rawSnap is! Map) throw StateError('服务端返回格式错误');
+        final snap = rawSnap.cast<String, dynamic>();
+        final canonical = snap['client_uuid'] as String? ?? oldUuid;
+        final newId = await index.applyForcedPlaylistSnapshot(
+          snap,
+          rebindFromUuid: oldUuid,
+          skippedRows: skippedRows,
+        );
+        _playlistsDirty = true;
+        _dirtyPlaylistUuids.add(canonical);
+        if (canonical != oldUuid) _dirtyPlaylistUuids.add(oldUuid);
+        _flushPlaylists();
+        settings.lastSyncAt = DateTime.now().toIso8601String();
+        lastError = '';
+        return ForcePlaylistResult(
+          localPlaylistId: newId ?? playlistId,
+          canonicalUuid: canonical,
+          skippedItems: skipped,
+          unsyncedSources: unsyncedSources.length,
+          mergedUuids: [
+            for (final v in (data['merged_uuids'] as List? ?? const []))
+              if (v is String) v
+          ],
+        );
+      });
     });
   }
 
@@ -1601,4 +1735,20 @@ class SyncEngine {
       p['deep_list'] is List ||
       p['deep_added'] is List ||
       p['base_deep_list'] is List;
+}
+
+/// 手动强制同步结果（UI toast 展示用）。
+class ForcePlaylistResult {
+  final int localPlaylistId;
+  final String canonicalUuid;
+  final int skippedItems;
+  final int unsyncedSources;
+  final List<String> mergedUuids;
+  const ForcePlaylistResult({
+    required this.localPlaylistId,
+    required this.canonicalUuid,
+    required this.skippedItems,
+    required this.unsyncedSources,
+    required this.mergedUuids,
+  });
 }

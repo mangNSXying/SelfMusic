@@ -62,6 +62,13 @@ public class SyncController {
         return ApiResponse.ok(syncService.push(clientId(), events));
     }
 
+    /** 手动强制同步：以本机歌单快照覆盖服务端，并令其它设备看齐。 */
+    @PostMapping("/playlists/force")
+    public ApiResponse<Map<String, Object>> forcePlaylist(
+            @RequestBody Map<String, Object> body) {
+        return ApiResponse.ok(syncService.forceReplacePlaylist(clientId(), body));
+    }
+
     /**
      * 断点变化 SSE 唤醒通道。只发“哪个歌单变了”的信号，不携带权威快照；
      * 客户端收到后仍走 /playstates/latest 或 /sync/pull，既有仲裁/守卫不变。

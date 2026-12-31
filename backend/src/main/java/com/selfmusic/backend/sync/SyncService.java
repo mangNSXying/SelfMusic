@@ -878,6 +878,15 @@ public class SyncService {
                 .orElseThrow(() -> new BizException(40402, "playlist not found: " + id));
     }
 
+    /** 强制同步后其它设备基于旧权威版本的积压事件一律拒绝，避免把强制结果改回去。 */
+    private static void requireAuthorityEpoch(Playlist pl, JsonNode p) {
+        long current = nvlLong(pl.getAuthorityEpoch());
+        long incoming = p == null ? 0L : p.path("authority_epoch").asLong(0L);
+        if (incoming != current) {
+            throw new BizException(40001, "stale_authority_epoch");
+        }
+    }
+
     private Object applyPlaylistMeta(PushEvent ev) {
         JsonNode p = ev.payload();
         if (SyncEventTypes.PLAYLIST_CREATE.equals(ev.type())) {
@@ -888,6 +897,7 @@ public class SyncService {
             if (playlistRepository.findByClientUuid(uuid).isPresent()) {
                 Playlist existing = playlistRepository.findByClientUuid(uuid).orElseThrow();
                 if (isBackfill(p)) return playlistSnapshot(existing);
+                requireAuthorityEpoch(existing, p);
                 return applyPlaylistUpdate(ev, existing);
             }
             Playlist pl = new Playlist();
@@ -897,12 +907,14 @@ public class SyncService {
             pl.setMode(parseMode(textOr(p, "mode", null)));
             pl.setDeleted(false);
             pl.setSyncVer(1L);
+            pl.setAuthorityEpoch(0L);
             pl.setLastEventAt(ev.occurred_at());
             playlistRepository.save(pl);
             applyCreateItems(pl, p);
             return null;
         }
         Playlist pl = playlistOf(p);
+        requireAuthorityEpoch(pl, p);
         if (SyncEventTypes.PLAYLIST_DELETE.equals(ev.type())) {
             if (pl.isDeleted()) return null; // 重复删除：幂等 no-op
             if (!eventWins(ev.occurred_at(), pl.getLastEventAt())) {
@@ -954,6 +966,7 @@ public class SyncService {
     private ApplyOutcome applyPlaylistItem(PushEvent ev) {
         JsonNode p = ev.payload();
         Playlist pl = playlistOf(p);
+        requireAuthorityEpoch(pl, p);
         if (pl.isDeleted()) throw new BizException(40001, "playlist_deleted");
         String t = ev.type();
         String ref = refOf(p);
@@ -1606,6 +1619,176 @@ public class SyncService {
                 settingKeys);
     }
 
+    /**
+     * 强制同步：以请求设备的歌单快照为权威，整单替换服务端歌单。
+     *
+     * 同名歌单只允许存在一个：若云端已有同名歌单（或请求 UUID 命中旧行），
+     * 选 created_at 最早者作为合并 UUID，其余行写墓碑并广播删除。发起设备
+     * 根据返回的 client_uuid 重绑本地 UUID。
+     */
+    @Transactional
+    public Map<String, Object> forceReplacePlaylist(String deviceClientId, Map<String, Object> body) {
+        if (body == null) throw new BizException(40001, "body required");
+        String reqUuid = textValue(body.get("client_uuid"));
+        String name = textValue(body.get("name"));
+        if (reqUuid == null || reqUuid.isBlank()) throw new BizException(40001, "client_uuid required");
+        if (name == null || name.isBlank()) throw new BizException(40001, "name required");
+        name = name.trim();
+        String desc = body.containsKey("description") ? textValue(body.get("description")) : null;
+        String modeRaw = textValue(body.get("mode"));
+        List<?> rawItems = body.get("items") instanceof List<?> l ? l : List.of();
+        if (rawItems.size() > 20000) throw new BizException(40001, "too many playlist items");
+
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime requestedCreatedAt = null;
+        String createdRaw = textValue(body.get("created_at"));
+        if (createdRaw != null && !createdRaw.isBlank()) {
+            try {
+                requestedCreatedAt = LocalDateTime.parse(createdRaw);
+            } catch (RuntimeException ignored) {
+                // 坏时间忽略，按服务端当前时间
+            }
+        }
+        Playlist requested = playlistRepository.findByClientUuid(reqUuid).orElse(null);
+
+        // 同名 active 行 + 请求 UUID 对应行（或本机候选）共同决定规范 UUID：
+        // 存在时间最长者胜出，保证同名只留一个歌单。
+        Map<Long, Playlist> pool = new LinkedHashMap<>();
+        for (Playlist pl : playlistRepository
+                .findByNameAndDeletedFalseOrderByCreatedAtAscIdAsc(name)) {
+            if (pl.getId() != null) pool.put(pl.getId(), pl);
+        }
+        if (requested != null && requested.getId() != null) {
+            pool.putIfAbsent(requested.getId(), requested);
+        }
+        Comparator<Playlist> oldest = (a, b) -> {
+            LocalDateTime ca = a.getCreatedAt();
+            LocalDateTime cb = b.getCreatedAt();
+            if (ca != null && cb != null) {
+                int c = ca.compareTo(cb);
+                if (c != 0) return c;
+            } else if (ca == null && cb != null) {
+                return 1;
+            } else if (ca != null && cb == null) {
+                return -1;
+            }
+            long ia = a.getId() == null ? Long.MAX_VALUE : a.getId();
+            long ib = b.getId() == null ? Long.MAX_VALUE : b.getId();
+            return Long.compare(ia, ib);
+        };
+        Playlist localCandidate = null;
+        if (requested == null) {
+            localCandidate = new Playlist();
+            localCandidate.setClientUuid(reqUuid);
+            localCandidate.setSyncVer(0L);
+            localCandidate.setAuthorityEpoch(0L);
+            localCandidate.setDeleted(false);
+            localCandidate.setCreatedAt(requestedCreatedAt != null ? requestedCreatedAt : now);
+        }
+        List<Playlist> candidates = new ArrayList<>(pool.values());
+        if (localCandidate != null) candidates.add(localCandidate);
+        Playlist canonical = candidates.stream().min(oldest).orElse(localCandidate);
+        long maxEpoch = candidates.stream()
+                .mapToLong(pl -> nvlLong(pl.getAuthorityEpoch()))
+                .max().orElse(0L);
+        long newEpoch = maxEpoch + 1;
+
+        if (canonical == null) {
+            canonical = new Playlist();
+            canonical.setClientUuid(reqUuid);
+            canonical.setSyncVer(0L);
+            canonical.setAuthorityEpoch(0L);
+            canonical.setDeleted(false);
+            canonical.setCreatedAt(now);
+        }
+        canonical.setName(name);
+        canonical.setDescription(desc);
+        if (modeRaw != null && !modeRaw.isBlank()) canonical.setMode(parseMode(modeRaw));
+        canonical.setDeleted(false);
+        canonical.setSyncVer(nvlLong(canonical.getSyncVer()) + 1);
+        canonical.setAuthorityEpoch(newEpoch);
+        canonical.setLastEventAt(now);
+        playlistRepository.saveAndFlush(canonical);
+
+        playlistItemRepository.deleteByPlaylistId(canonical.getId());
+        playlistItemRepository.flush();
+
+        Set<String> seen = new HashSet<>();
+        int order = 1;
+        for (Object raw : rawItems) {
+            if (!(raw instanceof Map<?, ?> m)) continue;
+            String sid = textValue(m.get("source_id"));
+            String ref = textValue(m.get("source_ref"));
+            if (sid == null || sid.isBlank() || ref == null || ref.isBlank()) {
+                throw new BizException(40001, "source_id and source_ref required");
+            }
+            String identity = sid + "\u0000" + ref;
+            if (!seen.add(identity)) continue;
+            JsonNode node = objectMapper.valueToTree(m);
+            PlaylistItem item = new PlaylistItem();
+            item.setPlaylist(canonical);
+            applyItemSnapshot(item, node, sid, ref);
+            if (item.getTitle() == null || item.getTitle().isBlank()) item.setTitle(ref);
+            item.setSortOrder(order++);
+            playlistItemRepository.save(item);
+        }
+        playlistItemRepository.flush();
+
+        // 广播强制快照（发起设备是 self event 会跳过，改由接口响应应用）。
+        Map<String, Object> forcePayload = new LinkedHashMap<>();
+        forcePayload.put("client_uuid", canonical.getClientUuid());
+        forcePayload.put("authority_epoch", newEpoch);
+        forcePayload.put("name", name);
+        appendServerEvent(deviceClientId, SyncEventTypes.PLAYLIST_FORCE, forcePayload, now);
+
+        List<String> merged = new ArrayList<>();
+        for (Playlist other : pool.values()) {
+            if (other.getId() != null && other.getId().equals(canonical.getId())) continue;
+            String otherUuid = other.getClientUuid();
+            other.setDeleted(true);
+            other.setSyncVer(nvlLong(other.getSyncVer()) + 1);
+            other.setAuthorityEpoch(newEpoch);
+            other.setLastEventAt(now);
+            playlistRepository.save(other);
+            if (otherUuid != null && !otherUuid.isBlank()) {
+                merged.add(otherUuid);
+                Map<String, Object> delPayload = new LinkedHashMap<>();
+                delPayload.put("client_uuid", otherUuid);
+                delPayload.put("authority_epoch", newEpoch);
+                appendServerEvent(deviceClientId, SyncEventTypes.PLAYLIST_DELETE, delPayload, now);
+            }
+        }
+        playlistRepository.flush();
+
+        List<String> allMerged = new ArrayList<>(merged);
+        List<String> wakeUuids = new ArrayList<>(merged);
+        if (canonical.getClientUuid() != null) wakeUuids.add(canonical.getClientUuid());
+        pushHub.publishPlaylistAfterCommit(deviceClientId, wakeUuids,
+                syncEventRepository.maxSeq());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("playlist", playlistSnapshot(canonical));
+        out.put("merged_uuids", allMerged);
+        return out;
+    }
+
+    private void appendServerEvent(String deviceClientId, String type,
+                                   Map<String, Object> payload, LocalDateTime occurredAt) {
+        JsonNode node = objectMapper.valueToTree(payload);
+        SyncEvent ev = new SyncEvent();
+        ev.setEventUuid(UUID.randomUUID().toString());
+        ev.setDeviceClientId(deviceClientId);
+        ev.setType(type);
+        ev.setPayload(node.toString());
+        ev.setOccurredAt(occurredAt);
+        ev.setEntityKey(entityKeyOf(type, node));
+        syncEventRepository.save(ev);
+    }
+
+    private static String textValue(Object v) {
+        if (v == null) return null;
+        return String.valueOf(v);
+    }
+
     @Transactional
     public Map<String, Object> pull(String authClientId, long sinceCursor) {
         return pull(authClientId, sinceCursor, Map.of(), false, false);
@@ -1765,6 +1948,8 @@ public class SyncService {
         m.put("mode", p.getMode() == null ? null : p.getMode().name());
         m.put("deleted", p.isDeleted());
         m.put("sync_ver", p.getSyncVer());
+        m.put("authority_epoch", nvlLong(p.getAuthorityEpoch()));
+        m.put("created_at", p.getCreatedAt() == null ? null : p.getCreatedAt().toString());
         m.put("updated_at", p.getUpdatedAt() == null ? null : p.getUpdatedAt().toString());
         List<Map<String, Object>> items = new ArrayList<>();
         if (!p.isDeleted()) {

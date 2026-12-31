@@ -977,4 +977,118 @@ void main() {
         ['c.mp3', 'a.mp3', 'b.mp3']);
     index.close();
   });
+
+  test('强制快照响应：重绑最早 UUID、清 pending 与同名重复行', () async {
+    final index = await _openIndex();
+    await index.upsertSource('webdav:NAS', 'webdav', 'NAS', '{}');
+    final sid = await index.ensureSourceUuid('webdav:NAS');
+    await index.applyPlaylistSnapshot(
+      uuid: 'old-uuid',
+      name: '全部',
+      deleted: false,
+      syncVer: 1,
+      items: [
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'old.mp3',
+            title: 'Old',
+            sortOrder: 1),
+      ],
+    );
+    await index.enqueueOutbox(SyncEventTypes.playlistItemAdd, {
+      'authority_epoch': 0,
+      'playlist_uuid': 'old-uuid',
+      'source_id': sid,
+      'source': 'webdav',
+      'source_ref': 'old.mp3',
+      'title': 'Old',
+    });
+    await index.createPlaylist('全部');
+    final newId = await index.applyForcedPlaylistSnapshot({
+      'client_uuid': 'canonical-uuid',
+      'name': '全部',
+      'description': null,
+      'deleted': false,
+      'sync_ver': 7,
+      'authority_epoch': 2,
+      'items': [
+        {
+          'source_id': sid,
+          'source': 'webdav',
+          'source_ref': 'a.mp3',
+          'title': 'A',
+          'sort_order': 1,
+        }
+      ],
+    }, rebindFromUuid: 'old-uuid');
+    expect(newId, isNotNull);
+    expect(index.listPlaylists().length, 1);
+    expect(index.listPlaylists().single.clientUuid, 'canonical-uuid');
+    expect(index.listPlaylists().single.authorityEpoch, 2);
+    expect(index.playlistUuidOf(newId!), 'canonical-uuid');
+    expect(index.playlistItems(newId).map((e) => e.songRef).toList(), ['a.mp3']);
+    expect(await index.pendingOutboxCount(), 0);
+    index.close();
+  });
+
+  test('强制快照：忽略 pending delete 并清除本地独占条目', () async {
+    final index = await _openIndex();
+    await index.upsertSource('webdav:NAS', 'webdav', 'NAS', '{}');
+    final sid = await index.ensureSourceUuid('webdav:NAS');
+    await index.applyPlaylistSnapshot(
+      uuid: 'p-force',
+      name: '全部',
+      deleted: false,
+      syncVer: 1,
+      items: [
+        SyncedItem(
+            sourceId: sid,
+            source: 'webdav',
+            songRef: 'b.mp3',
+            title: 'B',
+            sortOrder: 1),
+      ],
+    );
+    final pid = index.playlistIdOfUuid('p-force')!;
+    await index.addPlaylistItem(pid,
+        sourceKey: 'local:Disk',
+        songRef: 'local.mp3',
+        title: 'Local',
+        source: 'local',
+        origin: 'local');
+    await index.enqueueOutbox(SyncEventTypes.playlistDelete, {
+      'authority_epoch': 0,
+      'client_uuid': 'p-force',
+    });
+    await index.enqueueOutbox(SyncEventTypes.playlistItemRemove, {
+      'authority_epoch': 0,
+      'playlist_uuid': 'p-force',
+      'source_id': sid,
+      'source': 'webdav',
+      'source_ref': 'b.mp3',
+    });
+    await index.applyForcedPlaylistSnapshot({
+      'client_uuid': 'p-force',
+      'name': '全部',
+      'description': null,
+      'deleted': false,
+      'sync_ver': 5,
+      'authority_epoch': 1,
+      'items': [
+        {
+          'source_id': sid,
+          'source': 'webdav',
+          'source_ref': 'a.mp3',
+          'title': 'A',
+          'sort_order': 1,
+        }
+      ],
+    });
+    final id = index.playlistIdOfUuid('p-force')!;
+    expect(index.playlistItems(id).map((e) => e.songRef).toList(), ['a.mp3']);
+    expect(index.listPlaylists().single.authorityEpoch, 1);
+    expect(await index.pendingOutboxCount(), 0);
+    index.close();
+  });
 }

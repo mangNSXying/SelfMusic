@@ -708,6 +708,8 @@ Object? _runOp(Database db, String name, Map<String, dynamic> a) {
     case 'applyPlaylistSnapshot':
       _opApplyPlaylistSnapshot(db, a);
       return null;
+    case 'applyForcedPlaylistSnapshot':
+      return _opApplyForcedPlaylistSnapshot(db, a);
     case 'applySourceSnapshot':
       return _opApplySourceSnapshot(db, a);
     case 'createPlaylist':
@@ -1442,69 +1444,100 @@ void _opApplyPlaylistSnapshot(Database db, Map<String, dynamic> a) {
   final items = (a['items'] as List).cast<Map<String, dynamic>>();
   final rawVer = a['syncVersion'] ?? a['sync_ver'];
   final syncVer = rawVer is num ? rawVer.toInt() : null;
+  final incomingEpoch = ((a['authority_epoch'] as num?) ?? 0).toInt();
+  final explicitForce = a['force'] == true;
 
   final existing = db.select(
-      'SELECT id, synced_ver FROM playlists WHERE client_uuid=?', [uuid]);
+      'SELECT id, synced_ver, authority_epoch FROM playlists WHERE client_uuid=?',
+      [uuid]);
   final id = existing.isEmpty ? null : existing.first['id'] as int;
   final curVer =
       existing.isEmpty ? 0 : (existing.first['synced_ver'] as int? ?? 0);
+  final curEpoch = existing.isEmpty
+      ? 0
+      : (existing.first['authority_epoch'] as int? ?? 0);
+  final forced = explicitForce || incomingEpoch > curEpoch;
   if (deleted) {
     if (id == null) return;
+    if (forced) {
+      _clearPendingPlaylistOps(db, uuid);
+      _opDeletePlaylist(db, id);
+      return;
+    }
     if (syncVer != null && syncVer <= curVer) return;
     _opDeletePlaylist(db, id);
     return;
   }
-  if (id != null && syncVer != null && syncVer <= curVer) return;
+  if (id != null && !forced && syncVer != null && syncVer <= curVer) return;
 
-  // 本歌单尚未确认的本地操作：快照应用后按入队顺序重放，既不整单覆盖也不跳过。
+  // 本歌单尚未确认的本地操作：普通快照按入队顺序重放；强制快照则以服务端
+  // 权威状态为准，直接清掉旧 pending（含 delete/update/item_*），绝不重放。
   final pendingDelete = <String>{};
   final pendingMetaUpdates = <String>{};
   final pendingItemOps = <Map<String, dynamic>>[];
-  final outRows =
-      db.select('SELECT type, payload FROM weight_outbox WHERE acked=0 '
-          "AND (type LIKE 'playlist.%') ORDER BY rowid");
-  for (final r in outRows) {
-    final type = r['type'] as String;
-    Map<String, dynamic> pl;
-    try {
-      pl = (jsonDecode(r['payload'] as String) as Map).cast<String, dynamic>();
-    } catch (_) {
-      continue;
-    }
-    final pu = type.startsWith('playlist.item_')
-        ? pl['playlist_uuid']
-        : pl['client_uuid'];
-    if (pu != uuid) continue;
-    if (type == 'playlist.delete') {
-      pendingDelete.add(uuid);
-    } else if (type == 'playlist.update') {
-      pendingMetaUpdates.add(uuid);
-    } else if (type.startsWith('playlist.item_')) {
-      pendingItemOps.add({'type': type, 'payload': pl});
+  if (forced) {
+    _clearPendingPlaylistOps(db, uuid);
+  } else {
+    final outRows =
+        db.select('SELECT type, payload FROM weight_outbox WHERE acked=0 '
+            "AND (type LIKE 'playlist.%') ORDER BY rowid");
+    for (final r in outRows) {
+      final type = r['type'] as String;
+      Map<String, dynamic> pl;
+      try {
+        pl = (jsonDecode(r['payload'] as String) as Map).cast<String, dynamic>();
+      } catch (_) {
+        continue;
+      }
+      final pu = type.startsWith('playlist.item_')
+          ? pl['playlist_uuid']
+          : pl['client_uuid'];
+      if (pu != uuid) continue;
+      if (type == 'playlist.delete') {
+        pendingDelete.add(uuid);
+      } else if (type == 'playlist.update') {
+        pendingMetaUpdates.add(uuid);
+      } else if (type.startsWith('playlist.item_')) {
+        pendingItemOps.add({'type': type, 'payload': pl});
+      }
     }
   }
-  // 本地已删除歌单但删除事件未上推：不让旧快照把它复活。
-  if (pendingDelete.isNotEmpty) return;
+  // 本地已删除歌单但删除事件未上推：不让普通旧快照把它复活。
+  if (!forced && pendingDelete.isNotEmpty) return;
 
   final int pid;
   if (id == null) {
     db.execute(
-        'INSERT INTO playlists(name, description, created_at, client_uuid, deleted, synced_ver) '
-        'VALUES(?,?,?,?,0,?)',
+        'INSERT INTO playlists(name, description, created_at, client_uuid, deleted, synced_ver, authority_epoch) '
+        'VALUES(?,?,?,?,0,?,?)',
         [
           name,
           description,
           DateTime.now().toIso8601String(),
           uuid,
-          syncVer ?? 0
+          syncVer ?? 0,
+          incomingEpoch
         ]);
     pid = db.lastInsertRowId;
   } else {
-    if (pendingMetaUpdates.isEmpty) {
+    if (pendingMetaUpdates.isEmpty || forced) {
       db.execute('UPDATE playlists SET name=?, description=? WHERE id=?',
           [name, description, id]);
     }
     pid = id;
+  }
+  // 同名歌单不允许共存：强制快照到达时清掉本机同名但 UUID 不同的旧行。
+  if (forced) {
+    final dups = db.select(
+        'SELECT id, client_uuid FROM playlists WHERE name=? AND id<>?',
+        [name, pid]);
+    for (final r in dups) {
+      final dupUuid = r['client_uuid'] as String?;
+      if (dupUuid != null && dupUuid.isNotEmpty) {
+        _clearPendingPlaylistOps(db, dupUuid);
+      }
+      _opDeletePlaylist(db, r['id'] as int);
+    }
   }
 
   String idOf(String key, String ref) => '$key\u0000$ref';
@@ -1639,11 +1672,13 @@ void _opApplyPlaylistSnapshot(Database db, Map<String, dynamic> a) {
     order = [...localOrder, ...added];
   }
 
-  // 合并本地独占条目：保留其相对位置（跟在前驱之后），不参与服务端集合删除。
-  final localIds = existingRows.entries
-      .where((e) => (e.value['origin'] as String?) == 'local')
-      .map((e) => e.key)
-      .toList();
+  // 合并本地独占条目：普通快照保留；强制快照不保留（各端必须与本端一致）。
+  final localIds = forced
+      ? const <String>[]
+      : existingRows.entries
+          .where((e) => (e.value['origin'] as String?) == 'local')
+          .map((e) => e.key)
+          .toList();
   final oldOrder = existingRows.keys.toList();
   final finalOrder = List<String>.of(order);
   for (final lid in localIds) {
@@ -1664,10 +1699,11 @@ void _opApplyPlaylistSnapshot(Database db, Map<String, dynamic> a) {
   }
 
   final finalSet = finalOrder.toSet();
-  // 删除同步域内、服务端已不存在且未被本地 pending add 保留的条目；本地独占项永不删。
+  // 删除同步域内、服务端已不存在且未被本地 pending add 保留的条目；
+  // 普通快照保留本地独占项，强制快照连本地独占项一起清掉以完全对齐。
   for (final e in existingRows.entries) {
     final origin = e.value['origin'] as String? ?? 'synced';
-    if (origin == 'local') continue;
+    if (!forced && origin == 'local') continue;
     if (!members.contains(e.key) && !finalSet.contains(e.key)) {
       db.execute('DELETE FROM playlist_items WHERE id=?', [e.value['id']]);
     }
@@ -1676,7 +1712,7 @@ void _opApplyPlaylistSnapshot(Database db, Map<String, dynamic> a) {
   for (var i = 0; i < finalOrder.length; i++) {
     final iid = finalOrder[i];
     final prev = existingRows[iid];
-    final isLocal = (prev?['origin'] as String?) == 'local';
+    final isLocal = !forced && (prev?['origin'] as String?) == 'local';
     if (isLocal) {
       db.execute('UPDATE playlist_items SET sort_order=? WHERE id=?',
           [i, prev!['id']]);
@@ -1740,12 +1776,34 @@ void _opApplyPlaylistSnapshot(Database db, Map<String, dynamic> a) {
   if (syncVer != null) {
     db.execute('UPDATE playlists SET synced_ver=? WHERE id=?', [syncVer, pid]);
   }
+  final nextEpoch = incomingEpoch > curEpoch ? incomingEpoch : curEpoch;
+  db.execute('UPDATE playlists SET authority_epoch=? WHERE id=?',
+      [nextEpoch, pid]);
 }
 
-/// pull 歌单快照·服务端原始形态直通：uuid/条目解析在写连接内完成。
-void _opApplyPlaylistSnapshotRaw(Database db, Map<String, dynamic> p) {
-  final uuid = p['client_uuid'] as String?;
-  if (uuid == null || uuid.isEmpty) return;
+/// 删除某歌单 UUID 对应的全部未确认歌单事件（含已不在本机行上的墓碑/条目）。
+void _clearPendingPlaylistOps(Database db, String uuid) {
+  final rows = db.select('SELECT event_uuid, type, payload FROM weight_outbox '
+      "WHERE acked=0 AND type LIKE 'playlist.%'");
+  for (final r in rows) {
+    final type = r['type'] as String;
+    Map<String, dynamic> pl;
+    try {
+      pl = (jsonDecode(r['payload'] as String) as Map).cast<String, dynamic>();
+    } catch (_) {
+      continue;
+    }
+    final pu = type.startsWith('playlist.item_')
+        ? pl['playlist_uuid']
+        : pl['client_uuid'];
+    if (pu == uuid) {
+      db.execute('DELETE FROM weight_outbox WHERE event_uuid=?',
+          [r['event_uuid']]);
+    }
+  }
+}
+
+Map<String, dynamic> _playlistSnapshotInternal(Map<String, dynamic> p) {
   final items = <Map<String, dynamic>>[];
   final rawItems = p['items'];
   if (rawItems is List) {
@@ -1765,14 +1823,89 @@ void _opApplyPlaylistSnapshotRaw(Database db, Map<String, dynamic> p) {
       });
     }
   }
-  _opApplyPlaylistSnapshot(db, {
-    'uuid': uuid,
+  return {
+    'uuid': p['client_uuid'],
     'name': (p['name'] as String?) ?? '未命名',
     'description': p['description'],
     'deleted': p['deleted'] == true,
     'items': items,
     'sync_ver': p['sync_ver'],
+    'authority_epoch': ((p['authority_epoch'] as num?) ?? 0).toInt(),
+  };
+}
+
+/// pull 歌单快照·服务端原始形态直通：uuid/条目解析在写连接内完成。
+void _opApplyPlaylistSnapshotRaw(Database db, Map<String, dynamic> p) {
+  final snap = _playlistSnapshotInternal(p);
+  if (snap['uuid'] is! String || (snap['uuid'] as String).isEmpty) return;
+  _opApplyPlaylistSnapshot(db, snap);
+}
+
+/// 强制同步接口响应：可能把本机旧 UUID 重绑到服务端按同名最早歌单选出的
+/// 规范 UUID；整个过程（重绑、清 pending、整单覆盖、清同名旧行）同一事务。
+int? _opApplyForcedPlaylistSnapshot(Database db, Map<String, dynamic> a) {
+  final raw = a['snapshot'];
+  if (raw is! Map) return null;
+  final snap = _playlistSnapshotInternal(raw.cast<String, dynamic>());
+  final uuid = snap['uuid'] as String?;
+  if (uuid == null || uuid.isEmpty) return null;
+  final rebind = a['rebindFromUuid'] as String?;
+  int? resultId;
+  _inTx(db, () {
+    if (rebind != null && rebind.isNotEmpty && rebind != uuid) {
+      _clearPendingPlaylistOps(db, rebind);
+      final oldRows = db.select(
+          'SELECT id FROM playlists WHERE client_uuid=?', [rebind]);
+      final canonicalRows = db
+          .select('SELECT id FROM playlists WHERE client_uuid=?', [uuid]);
+      if (oldRows.isNotEmpty) {
+        final oldId = oldRows.first['id'] as int;
+        if (canonicalRows.isEmpty) {
+          _rebindPlaylistUuidLocal(db, oldId, rebind, uuid);
+        } else {
+          _opDeletePlaylist(db, oldId);
+        }
+      }
+    }
+    _clearPendingPlaylistOps(db, uuid);
+    final forced = Map<String, dynamic>.of(snap)..['force'] = true;
+    _opApplyPlaylistSnapshot(db, forced);
+    final rows = db.select('SELECT id FROM playlists WHERE client_uuid=?', [uuid]);
+    if (rows.isNotEmpty) {
+      final pid = rows.first['id'] as int;
+      resultId = pid;
+      // 发起端未能跨设备表示的条目（本机源/缺源占位）保留在本机，不随强制覆盖丢失。
+      final skipped = (a['skippedRows'] as List?) ?? const [];
+      if (skipped.isNotEmpty) {
+        var maxSort = db.select(
+                'SELECT COALESCE(MAX(sort_order),0) m FROM playlist_items WHERE playlist_id=?',
+                [pid]).first['m'] as int;
+        final addedAt = DateTime.now().toIso8601String();
+        for (final raw in skipped) {
+          if (raw is! Map) continue;
+          final r = raw.cast<String, dynamic>();
+          final sourceKey = r['sourceKey'] as String? ?? '';
+          final songRef = r['songRef'] as String? ?? '';
+          if (sourceKey.isEmpty || songRef.isEmpty) continue;
+          maxSort++;
+          db.execute(kPlaylistItemInsertIgnoreSql, [
+            pid,
+            sourceKey,
+            songRef,
+            r['title'] ?? songRef,
+            r['artist'],
+            r['album'],
+            r['coverPath'],
+            maxSort,
+            addedAt,
+            r['source'],
+            'local',
+          ]);
+        }
+      }
+    }
   });
+  return resultId;
 }
 
 /// pull 断点镜像·服务端原始形态直通：歌单存在性判定 + 墓碑清理 + upsert
@@ -2335,6 +2468,57 @@ void _opDeletePlaylist(Database db, int id) {
     db.execute(
         'DELETE FROM breakpoint_sync_base WHERE playlist_uuid=?', [uuid]);
   }
+}
+
+/// 歌单 UUID 重绑（同名合并到更早的规范 UUID）时，把仍以旧 UUID 为键的
+/// 断点镜像/深层历史/同步状态迁移到新 UUID；目标已有则保留目标状态。
+void _rebindPlaylistUuidLocal(
+    Database db, int playlistId, String oldUuid, String newUuid) {
+  db.execute(
+      'UPDATE playlists SET client_uuid=? WHERE id=?', [newUuid, playlistId]);
+  void moveSingleton(String table) {
+    final dst =
+        db.select('SELECT 1 FROM $table WHERE playlist_uuid=?', [newUuid]);
+    if (dst.isNotEmpty) {
+      db.execute('DELETE FROM $table WHERE playlist_uuid=?', [oldUuid]);
+    } else {
+      db.execute('UPDATE $table SET playlist_uuid=? WHERE playlist_uuid=?',
+          [newUuid, oldUuid]);
+    }
+  }
+
+  moveSingleton('breakpoint_mirror');
+  moveSingleton('breakpoint_sync_base');
+  moveSingleton('breakpoint_sync_state');
+  // deep_lists 的锚定键可能存原始 uuid，也可能存 playlist:<uuid>。
+  for (final entry in {
+    oldUuid: newUuid,
+    'playlist:$oldUuid': 'playlist:$newUuid',
+  }.entries) {
+    final src = entry.key;
+    final dst = entry.value;
+    final hasDst =
+        db.select('SELECT 1 FROM deep_lists WHERE playlist_uuid=?', [dst]);
+    if (hasDst.isNotEmpty) {
+      db.execute('DELETE FROM deep_lists WHERE playlist_uuid=?', [src]);
+    } else {
+      db.execute('UPDATE deep_lists SET playlist_uuid=? WHERE playlist_uuid=?',
+          [dst, src]);
+    }
+  }
+  for (final oldKey in [oldUuid, 'playlist:$oldUuid']) {
+    final newKey = oldKey == oldUuid ? newUuid : 'playlist:$newUuid';
+    db.execute(
+        'UPDATE OR IGNORE deep_removal_outbox SET playlist_uuid=? '
+        'WHERE playlist_uuid=?',
+        [newKey, oldKey]);
+    db.execute('DELETE FROM deep_removal_outbox WHERE playlist_uuid=?', [oldKey]);
+  }
+  db.execute('UPDATE play_state SET playlist_uuid=? WHERE playlist_uuid=?',
+      [newUuid, oldUuid]);
+  db.execute(
+      'UPDATE play_state SET anchor_key=? WHERE anchor_key=?',
+      ['playlist:$newUuid', 'playlist:$oldUuid']);
 }
 
 /// 删源（本机删除与其它设备同步删除两条路径共用本函数）。

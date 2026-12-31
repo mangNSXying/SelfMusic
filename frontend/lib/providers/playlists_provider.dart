@@ -82,7 +82,8 @@ class PlaylistsProvider extends ChangeNotifier {
               name: name,
               description: p.description,
               createdAt: p.createdAt,
-              clientUuid: p.clientUuid)
+              clientUuid: p.clientUuid,
+              authorityEpoch: p.authorityEpoch)
         else
           p,
     ];

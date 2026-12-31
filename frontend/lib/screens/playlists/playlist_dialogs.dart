@@ -7,6 +7,7 @@ import '../../data/local/local_index.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/playlists_provider.dart';
 import '../../widgets/app_dialog_actions.dart';
+import '../../widgets/app_toast.dart';
 import '../../widgets/text_input_dialog.dart';
 
 Future<void> showCreatePlaylistDialog(
@@ -17,8 +18,13 @@ Future<void> showCreatePlaylistDialog(
     hintText: '名称',
     confirmLabel: '创建',
   );
-  if (name != null && name.isNotEmpty && context.mounted) {
-    provider.create(name);
+  if (name != null && name.trim().isNotEmpty && context.mounted) {
+    final clean = name.trim();
+    if (provider.playlists.any((e) => e.name == clean)) {
+      AppToast.show('已有同名歌单「$clean」', isError: true);
+      return;
+    }
+    provider.create(clean);
   }
 }
 
@@ -31,7 +37,14 @@ Future<void> showRenamePlaylistDialog(
     hintText: '名称',
     confirmLabel: '保存',
   );
-  if (name != null && name.isNotEmpty) provider.rename(p.id, name);
+  if (name != null && name.trim().isNotEmpty) {
+    final clean = name.trim();
+    if (provider.playlists.any((e) => e.id != p.id && e.name == clean)) {
+      AppToast.show('已有同名歌单「$clean」', isError: true);
+      return;
+    }
+    provider.rename(p.id, clean);
+  }
 }
 
 Future<void> confirmDeletePlaylist(

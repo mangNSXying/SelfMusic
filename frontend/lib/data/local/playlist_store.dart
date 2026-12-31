@@ -55,6 +55,7 @@ class PlaylistStore {
         final id = await index.createPlaylist(name, description: description);
         final uuid = await index.ensurePlaylistUuid(id);
         await index.enqueueOutbox(SyncEventTypes.playlistCreate, {
+          'authority_epoch': index.playlistAuthorityEpochOf(id),
           'client_uuid': uuid,
           'name': name,
           if (description != null) 'description': description,
@@ -67,6 +68,7 @@ class PlaylistStore {
         final uuid = await index.ensurePlaylistUuid(id);
         await index.renamePlaylist(id, name);
         await index.enqueueOutbox(SyncEventTypes.playlistUpdate, {
+          'authority_epoch': index.playlistAuthorityEpochOf(id),
           'client_uuid': uuid,
           'name': name,
         });
@@ -75,7 +77,9 @@ class PlaylistStore {
   Future<void> delete(int id) => PlaylistMutationGate.run(() async {
         // 先取 uuid：本地是硬删，墓碑只活在服务端。
         final uuid = await index.ensurePlaylistUuid(id);
+        final epoch = index.playlistAuthorityEpochOf(id);
         await index.enqueueOutbox(SyncEventTypes.playlistDelete, {
+          'authority_epoch': epoch,
           'client_uuid': uuid,
         });
         await index.deletePlaylist(id);
@@ -153,6 +157,8 @@ class PlaylistStore {
       {bool backfill = false}) async {
     await index.enqueueOutbox(SyncEventTypes.playlistItemAdd, {
       if (backfill) 'backfill': true,
+      'authority_epoch':
+          index.playlistAuthorityEpochOfUuid(playlistUuid) ?? 0,
       'playlist_uuid': playlistUuid,
       'source': s.source,
       'source_ref': s.sourceRef,
@@ -179,6 +185,7 @@ class PlaylistStore {
           final uuid = await index.ensurePlaylistUuid(p.id);
           await index.enqueueOutbox(SyncEventTypes.playlistCreate, {
             'backfill': true,
+            'authority_epoch': index.playlistAuthorityEpochOf(p.id),
             'client_uuid': uuid,
             'name': p.name,
             if (p.description != null) 'description': p.description,
@@ -206,6 +213,7 @@ class PlaylistStore {
         if (!_syncable(s)) return;
         final uuid = await index.ensurePlaylistUuid(playlistId);
         await index.enqueueOutbox(SyncEventTypes.playlistItemRemove, {
+          'authority_epoch': index.playlistAuthorityEpochOf(playlistId),
           'playlist_uuid': uuid,
           'source': s.source,
           'source_ref': s.sourceRef,
@@ -231,6 +239,7 @@ class PlaylistStore {
       uuids.add(uuid);
       if (!syncable) continue;
       await index.enqueueOutbox(SyncEventTypes.playlistItemRemove, {
+        'authority_epoch': index.playlistAuthorityEpochOf(id),
         'playlist_uuid': uuid,
         'source': s.source,
         'source_ref': s.sourceRef,
@@ -257,6 +266,7 @@ class PlaylistStore {
         final s = songOf(item);
         if (!_syncable(s)) continue;
         await index.enqueueOutbox(SyncEventTypes.playlistItemRemove, {
+          'authority_epoch': index.playlistAuthorityEpochOf(entry.key),
           'playlist_uuid': uuid,
           'source': s.source,
           'source_ref': s.sourceRef,
@@ -338,6 +348,7 @@ class PlaylistStore {
         final anchorSid =
             anchor == null ? null : index.sourceUuidOf(anchor.sourceKey);
         await index.enqueueOutbox(SyncEventTypes.playlistItemMove, {
+          'authority_epoch': index.playlistAuthorityEpochOf(playlistId),
           'playlist_uuid': uuid,
           // legacy 行 source 列为空时透传占位，服务端按 source_ref 兜底解析。
           'source': b.source ?? 'server',

@@ -4,10 +4,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
+import '../../models/song.dart';
 import '../../services/server_settings.dart';
 import '../../theme/theme_provider.dart';
+import '../sources/music_source.dart' show isSyncableKind;
 import 'app_settings.dart';
 import 'local_index.dart';
+import 'playlist_store.dart';
 
 /// 备份文件类型：设置 / 歌单 / 收藏与播放统计 / 兼容旧的综合备份。
 enum BackupKind { settings, playlists, userdata, full, unknown }
@@ -380,72 +383,120 @@ class BackupService {
 
   Future<String> _importPlaylistsData(Map<String, dynamic> data,
       {required bool replace}) async {
-    final playlists =
-        (data['playlists'] as List<dynamic>?) ?? const <dynamic>[];
-    if (replace) {
-      for (final pl in index.listPlaylists()) {
-        await index.deletePlaylist(pl.id);
-      }
-      var itemCount = 0;
-      for (final raw in playlists) {
-        final pl = raw as Map<String, dynamic>;
-        final id = await index.createPlaylist(pl['name'] as String? ?? '未命名歌单',
-            description: pl['description'] as String?);
-        final rows = _playlistItemRows(pl);
-        if (rows.isNotEmpty) {
-          final res = await index.addPlaylistItems(id, rows);
-          itemCount += res.whereType<int>().length;
-        }
-      }
-      return '已替换歌单 ${playlists.length} 个、歌曲 $itemCount 首';
-    }
-    final existingByName = <String, int>{};
-    for (final pl in index.listPlaylists()) {
-      existingByName.putIfAbsent(pl.name, () => pl.id);
-    }
-    var created = 0;
-    var added = 0;
-    for (final raw in playlists) {
-      final pl = raw as Map<String, dynamic>;
-      final name = pl['name'] as String? ?? '未命名歌单';
-      var id = existingByName[name];
-      if (id == null) {
-        id = await index.createPlaylist(name,
-            description: pl['description'] as String?);
-        existingByName[name] = id;
-        created++;
-      }
-      final have = {
-        for (final it in index.playlistItems(id))
-          '${it.sourceKey}\u0000${it.songRef}',
-      };
-      final rows = [
-        for (final r in _playlistItemRows(pl))
-          if (have.add('${r['sourceKey']}\u0000${r['songRef']}')) r,
-      ];
-      if (rows.isNotEmpty) {
-        final res = await index.addPlaylistItems(id, rows);
-        added += res.whereType<int>().length;
-      }
-    }
-    return '已合并歌单：新建 $created 个、新增歌曲 $added 首';
-  }
+    return PlaylistMutationGate.run(() async {
+      final playlists =
+          (data['playlists'] as List<dynamic>?) ?? const <dynamic>[];
+      final store = PlaylistStore(
+        index,
+        serverAvailable: () => server.baseUrl.isNotEmpty,
+      );
+      final messages = <String>[];
+      var created = 0;
+      var added = 0;
+      var localOnly = 0;
 
-  static List<Map<String, Object?>> _playlistItemRows(Map<String, dynamic> pl) {
-    return [
-      for (final it in (pl['items'] as List<dynamic>? ?? const <dynamic>[]))
-        if (it is Map)
-          {
-            'sourceKey': it['sourceKey'] as String? ?? '',
-            'songRef': it['ref'] as String? ?? '',
-            'title': it['title'] as String? ?? '',
-            'artist': it['artist'] as String?,
-            'album': it['album'] as String?,
-            'coverPath': it['coverPath'] as String?,
-            'source': null,
-            'origin': null,
-          },
-    ];
+      Future<void> importItems(int playlistId, Map<String, dynamic> pl) async {
+        final rawItems =
+            (pl['items'] as List<dynamic>?) ?? const <dynamic>[];
+        final syncable = <Song>[];
+        final localRows = <Map<String, Object?>>[];
+        for (final raw in rawItems) {
+          if (raw is! Map) continue;
+          final it = raw.cast<String, dynamic>();
+          final sourceKey = it['sourceKey'] as String? ?? '';
+          final ref = it['ref'] as String? ?? '';
+          if (sourceKey.isEmpty || ref.isEmpty) continue;
+          final sourceRow = index.getSource(sourceKey);
+          final canSync = sourceRow != null &&
+              isSyncableKind(sourceRow.kind) &&
+              server.baseUrl.isNotEmpty;
+          if (canSync) {
+            await index.ensureSourceUuid(sourceKey);
+            syncable.add(Song(
+              id: 0,
+              sourceKey: sourceKey,
+              title: it['title'] as String? ?? ref,
+              artist: it['artist'] as String?,
+              albumName: it['album'] as String?,
+              source: sourceRow.kind,
+              sourceRef: ref,
+              fileSize: 0,
+              coverPath: it['coverPath'] as String?,
+            ));
+          } else {
+            final i = sourceKey.indexOf(':');
+            localRows.add({
+              'sourceKey': sourceKey,
+              'songRef': ref,
+              'title': it['title'] as String? ?? ref,
+              'artist': it['artist'] as String?,
+              'album': it['album'] as String?,
+              'coverPath': it['coverPath'] as String?,
+              'source': i > 0 ? sourceKey.substring(0, i) : sourceKey,
+              'origin': 'local',
+            });
+          }
+        }
+        var n = 0;
+        if (syncable.isNotEmpty) {
+          n += await store.addSongs(playlistId, syncable);
+        }
+        if (localRows.isNotEmpty) {
+          final res = await index.addPlaylistItems(playlistId, localRows);
+          n += res.whereType<int>().length;
+          localOnly += res.whereType<int>().length;
+        }
+        added += n;
+      }
+
+      if (replace) {
+        for (final pl in index.listPlaylists()) {
+          await store.delete(pl.id);
+        }
+        final existingByName = <String, int>{};
+        for (final raw in playlists) {
+          if (raw is! Map) continue;
+          final pl = raw.cast<String, dynamic>();
+          final name = pl['name'] as String? ?? '未命名歌单';
+          var id = existingByName[name];
+          if (id == null) {
+            id = await store.create(
+              name,
+              description: pl['description'] as String?,
+            );
+            existingByName[name] = id;
+            created++;
+          }
+          await importItems(id, pl);
+        }
+        messages.add('已替换歌单 $created 个、歌曲 $added 首');
+      } else {
+        final existingByName = <String, int>{};
+        for (final pl in index.listPlaylists()) {
+          existingByName.putIfAbsent(pl.name, () => pl.id);
+        }
+        for (final raw in playlists) {
+          if (raw is! Map) continue;
+          final pl = raw.cast<String, dynamic>();
+          final name = pl['name'] as String? ?? '未命名歌单';
+          var id = existingByName[name];
+          if (id == null) {
+            id = await store.create(
+              name,
+              description: pl['description'] as String?,
+            );
+            existingByName[name] = id;
+            created++;
+          }
+          await importItems(id, pl);
+        }
+        messages.add('已合并歌单：新建 $created 个、新增歌曲 $added 首');
+      }
+      if (localOnly > 0) {
+        messages.add('其中 $localOnly 首未找到可同步源，仅保留本机');
+      }
+      return messages.join('；');
+    });
   }
 
   Future<String> _importUserdataData(Map<String, dynamic> data,

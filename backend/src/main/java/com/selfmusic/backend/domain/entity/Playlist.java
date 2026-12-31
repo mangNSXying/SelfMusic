@@ -29,6 +29,10 @@ public class Playlist {
     @Column(name = "sync_ver")
     private Long syncVer = 0L;
 
+    /** 强制同步权威版本：递增后，其它设备基于旧 epoch 的积压事件一律拒绝。 */
+    @Column(name = "authority_epoch")
+    private Long authorityEpoch = 0L;
+
     @Column(name = "created_at")
     private LocalDateTime createdAt;
 
@@ -67,6 +71,9 @@ public class Playlist {
 
     public Long getSyncVer() { return syncVer; }
     public void setSyncVer(Long syncVer) { this.syncVer = syncVer; }
+
+    public Long getAuthorityEpoch() { return authorityEpoch; }
+    public void setAuthorityEpoch(Long authorityEpoch) { this.authorityEpoch = authorityEpoch; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }

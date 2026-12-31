@@ -466,6 +466,12 @@ void applySchema(Database db) {
     db.execute(
         'ALTER TABLE playlists ADD COLUMN synced_ver INTEGER NOT NULL DEFAULT 0');
   }
+  // 强制同步权威版本：服务端递增后，本机旧的 pending 歌单操作会被清掉，
+  // 本机后续事件必须携带新 epoch，否则会被服务端拒绝为 stale_authority_epoch。
+  if (!playlistCols.contains('authority_epoch')) {
+    db.execute(
+        'ALTER TABLE playlists ADD COLUMN authority_epoch INTEGER NOT NULL DEFAULT 0');
+  }
   // 条目归属源（local/smb/webdav）：同步条目事件解析服务端 song_id 用。
   // 既有行留空（NULL），仅新写入行携带。
   final itemCols = db

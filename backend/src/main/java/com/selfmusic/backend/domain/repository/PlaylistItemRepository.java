@@ -12,4 +12,5 @@ public interface PlaylistItemRepository extends JpaRepository<PlaylistItem, Long
     void deleteByPlaylistIdAndSourceIdAndSourceRef(
             Long playlistId, String sourceId, String sourceRef);
     long countByPlaylistId(Long playlistId);
+    void deleteByPlaylistId(Long playlistId);
 }
