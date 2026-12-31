@@ -32,6 +32,15 @@ class _FakeSource extends MusicSource {
   bool probeFails = false;
   int probeCalls = 0;
 
+  /// 返回本地缓存路径（null=无缓存），用于覆盖缓存路由不布防看门狗。
+  String? cachedPath;
+
+  @override
+  Future<String?> userCachedFilePath(Song song) async => cachedPath;
+
+  @override
+  Future<String?> cachedFilePath(Song song) async => cachedPath;
+
   @override
   Future<void> probe(Song song) async {
     probeCalls++;
@@ -52,9 +61,13 @@ class _FakePlatformPlayer extends AudioPlayerPlatform {
   @override
   Stream<PlaybackEventMessage> get playbackEventMessageStream => _events.stream;
 
-  void emitProgress(Duration position, {Duration? buffered}) {
+  void emitProgress(
+    Duration position, {
+    Duration? buffered,
+    ProcessingStateMessage state = ProcessingStateMessage.ready,
+  }) {
     _events.add(PlaybackEventMessage(
-      processingState: ProcessingStateMessage.ready,
+      processingState: state,
       updateTime: DateTime.now(),
       updatePosition: position,
       bufferedPosition: buffered ?? position,
@@ -164,7 +177,8 @@ Song _song() => Song(
       fileSize: 0,
     );
 
-Future<void> _settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+Future<void> _settle() =>
+    Future<void>.delayed(const Duration(milliseconds: 20));
 
 int _seekSeconds(SeekRequest s) => (s.position ?? Duration.zero).inSeconds;
 
@@ -202,8 +216,10 @@ void main() {
     // 恢复阶梯截止期调小到测试量级：真机默认 5s/15s，测试里白等会拖慢并留下
     // 未收敛的异步循环，污染后续用例。
     PlayerProvider.recoveryReseekDeadline = const Duration(milliseconds: 250);
-    PlayerProvider.recoveryReopenLoadDeadline = const Duration(milliseconds: 500);
-    PlayerProvider.recoveryReopenSeekDeadline = const Duration(milliseconds: 250);
+    PlayerProvider.recoveryReopenLoadDeadline =
+        const Duration(milliseconds: 500);
+    PlayerProvider.recoveryReopenSeekDeadline =
+        const Duration(milliseconds: 250);
     PlayerProvider.recoveryVerifyWindow = const Duration(milliseconds: 300);
   });
 
@@ -227,14 +243,14 @@ void main() {
         PlayerProvider.isNetworkFailure(
             PlayerException(1003, 'Source error: connection reset')),
         isTrue);
-    expect(
-        PlayerProvider.isNetworkFailure(const SourceAuthException('401')),
+    expect(PlayerProvider.isNetworkFailure(const SourceAuthException('401')),
         isFalse);
     expect(
         PlayerProvider.isNetworkFailure(
             const MediaProxyUnavailableException('文件不存在')),
         isFalse);
-    expect(PlayerProvider.isNetworkFailure(StateError('404 not found')), isFalse);
+    expect(
+        PlayerProvider.isNetworkFailure(StateError('404 not found')), isFalse);
   });
 
   test('播放错误后的恢复保留进度（不回到 0）', () async {
@@ -263,12 +279,56 @@ void main() {
 
     await p.playQueue([_song()], source: _FakeSource());
     fake.current.emitProgress(const Duration(seconds: 30));
+    fake.current.emitProgress(
+      const Duration(seconds: 30),
+      state: ProcessingStateMessage.buffering,
+    );
     final before = fake.allLoads.length;
 
     await _waitFor(() => fake.allLoads.length > before,
         timeout: const Duration(seconds: 3));
     final seek = fake.allSeeks.lastWhere((s) => _seekSeconds(s) >= 25);
     expect(_seekSeconds(seek), inInclusiveRange(29, 32));
+  });
+
+  test('缓存路由不布防看门狗：平台事件静默也不会误判停滞', () async {
+    PlayerProvider.stallTimeout = const Duration(milliseconds: 60);
+    PlayerProvider.stallCheckInterval = const Duration(milliseconds: 20);
+    final dir = await Directory.systemTemp.createTemp('selfmusic_cache_stall');
+    addTearDown(() async {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    });
+    final cacheFile = File('${dir.path}/cached.dat');
+    await cacheFile.writeAsBytes([1, 2, 3]);
+    final src = _FakeSource()..cachedPath = cacheFile.path;
+    final fake = JustAudioPlatform.instance as _FakeJustAudio;
+    final p = PlayerProvider();
+    addTearDown(p.dispose);
+
+    await p.playQueue([_song()], source: src);
+    // 缓存文件起播后平台可能只上报一次初始位置，随后不再发事件。
+    fake.current.emitProgress(const Duration(milliseconds: 2));
+    final before = fake.allLoads.length;
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+
+    expect(fake.allLoads.length, before, reason: '本地缓存没有网络断流语义，事件静默不能触发恢复');
+  });
+
+  test('远端 ready 但原生事件静默：不判停滞', () async {
+    PlayerProvider.stallTimeout = const Duration(milliseconds: 60);
+    PlayerProvider.stallCheckInterval = const Duration(milliseconds: 20);
+    final fake = JustAudioPlatform.instance as _FakeJustAudio;
+    final p = PlayerProvider();
+    addTearDown(p.dispose);
+
+    await p.playQueue([_song()], source: _FakeSource());
+    fake.current.emitProgress(const Duration(milliseconds: 2),
+        buffered: const Duration(seconds: 5));
+    final before = fake.allLoads.length;
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+
+    expect(fake.allLoads.length, before,
+        reason: '事件流不是心跳；processingState=ready 不能推定为卡死');
   });
 
   test('回拨进度后看门狗锚点重建：新位置前进不算卡死、恢复落在新位置', () async {
@@ -297,6 +357,11 @@ void main() {
         reason: '回拨后位置在新基准上前进，不能按旧锚点判停滞');
 
     // 真卡住时，恢复落点必须用回拨后的位置，而不是回拨前的 30s。
+    fake.current.emitProgress(
+      const Duration(seconds: 10),
+      buffered: const Duration(seconds: 30),
+      state: ProcessingStateMessage.buffering,
+    );
     await _waitFor(() => fake.allLoads.length > loadsBeforeSeek,
         timeout: const Duration(seconds: 3));
     final seek = fake.allSeeks.lastWhere((s) => _seekSeconds(s) >= 5);
@@ -338,6 +403,11 @@ void main() {
     fake.current.emitProgress(const Duration(seconds: 40),
         buffered: const Duration(seconds: 5));
     await _settle();
+    fake.current.emitProgress(
+      const Duration(seconds: 40),
+      buffered: const Duration(seconds: 5),
+      state: ProcessingStateMessage.buffering,
+    );
 
     await _waitFor(() => fake.allSeeks.any((s) => _seekSeconds(s) >= 30),
         timeout: const Duration(seconds: 3));
@@ -361,8 +431,8 @@ void main() {
         reason: '测试前提：位置事件应已生效');
 
     // 断网：装载失败 + 探针不可达。
-    fake.loadError = PlatformException(
-        code: 'load', message: 'Network is unreachable');
+    fake.loadError =
+        PlatformException(code: 'load', message: 'Network is unreachable');
     src.probeFails = true;
     p.debugPlaybackError(PlayerException(1003, 'Source error'));
 

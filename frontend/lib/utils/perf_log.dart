@@ -3,7 +3,7 @@
 //
 // 纯 Dart 不依赖 foundation：db_writer.dart 明确要求无 Flutter 依赖。
 //
-// 控制台输出走 `print`（logcat/hilog 可见）；App 内「收集日志」导出依赖
+// 控制台输出走 `print`（logcat/hilog 可见）；App 内「查看日志」导出依赖
 // [perfLogSink]——由 LogBuffer.init() 注入（本文件不能反向 import Flutter 侧）。
 // 未注入（如写隔离 isolate 内）时仅控制台输出。
 

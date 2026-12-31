@@ -1,6 +1,7 @@
 package com.shamiko.selfmusic
 
 import android.Manifest
+import android.app.Activity
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.ActivityNotFoundException
@@ -26,6 +27,10 @@ class MainActivity : AudioServiceActivity() {
     private val channelName = "com.shamiko.selfmusic/bluetooth"
     private val appChannelName = "com.shamiko.selfmusic/app"
     private val shareChannelName = "com.shamiko.selfmusic/share"
+    private val fileChannelName = "com.shamiko.selfmusic/file"
+    private val saveDocumentRequestCode = 0x5346
+    private var pendingSaveResult: MethodChannel.Result? = null
+    private var pendingSaveSourcePath: String? = null
 
     // 静音/断连暂停的原生信号源（settings.md §3.2，selfmusic/audio_guard 通道）。
     private val audioGuard: AudioGuard by lazy { AudioGuard(this) }
@@ -71,6 +76,82 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+        // 日志导出「另存为」：file_selector 在 Android 上返回的外部存储路径
+        // 在分区存储下不可写，改走 SAF ACTION_CREATE_DOCUMENT + ContentResolver。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, fileChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "saveFile" -> saveFileToDocument(call, result)
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != saveDocumentRequestCode) return
+        val result = pendingSaveResult ?: return
+        val sourcePath = pendingSaveSourcePath
+        clearPendingSave()
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null || sourcePath == null) {
+            result.success(null)
+            return
+        }
+        try {
+            val output = contentResolver.openOutputStream(uri, "w")
+                ?: throw IllegalStateException("无法打开目标文件输出流")
+            output.use { out ->
+                File(sourcePath).inputStream().use { input ->
+                    input.copyTo(out)
+                }
+                out.flush()
+            }
+            result.success(uri.toString())
+        } catch (e: Exception) {
+            result.error("WRITE_FAILED", e.message ?: e.toString(), null)
+        }
+    }
+
+    private fun clearPendingSave() {
+        pendingSaveResult = null
+        pendingSaveSourcePath = null
+    }
+
+    private fun saveFileToDocument(call: MethodCall, result: MethodChannel.Result) {
+        if (pendingSaveResult != null) {
+            result.error("BUSY", "已有保存操作进行中", null)
+            return
+        }
+        val suggestedName = call.argument<String>("suggestedName")?.trim().orEmpty()
+        val sourcePath = call.argument<String>("sourcePath")
+        val mimeType = call.argument<String>("mimeType")
+            ?.takeIf { it.isNotBlank() }
+            ?: "application/octet-stream"
+        if (suggestedName.isEmpty()) {
+            result.error("INVALID_NAME", "缺少建议文件名", null)
+            return
+        }
+        if (sourcePath.isNullOrEmpty() || !File(sourcePath).isFile) {
+            result.error("NO_SOURCE", "待保存文件不存在", null)
+            return
+        }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mimeType
+            putExtra(Intent.EXTRA_TITLE, suggestedName)
+        }
+        try {
+            pendingSaveResult = result
+            pendingSaveSourcePath = sourcePath
+            startActivityForResult(intent, saveDocumentRequestCode)
+        } catch (e: ActivityNotFoundException) {
+            clearPendingSave()
+            result.error("NO_PICKER", "系统未提供文件保存界面", null)
+        } catch (e: Exception) {
+            clearPendingSave()
+            result.error("SAVE_FAILED", e.message ?: e.toString(), null)
+        }
     }
 
     private fun hasConnectPermission(): Boolean =

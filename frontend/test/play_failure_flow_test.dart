@@ -80,7 +80,10 @@ class _FakePlatformPlayer extends AudioPlayerPlatform {
   Future<PauseResponse> pause(PauseRequest request) async => PauseResponse();
   @override
   Future<SeekResponse> seek(SeekRequest request) async {
-    emitProgress(request.position ?? Duration.zero);
+    if (!_owner.suppressSeekProgress) {
+      emitProgress(
+          (request.position ?? Duration.zero) + _owner.seekProgressAdvance);
+    }
     return SeekResponse();
   }
 
@@ -116,6 +119,12 @@ class _FakeJustAudio extends JustAudioPlatform {
   final players = <String, _FakePlatformPlayer>{};
   final all = <_FakePlatformPlayer>[];
   final loadedUris = <String>[];
+
+  /// 为真时 seek 不回报位置事件（模拟恢复后位置验证永不通过）。
+  bool suppressSeekProgress = false;
+
+  /// 模拟真实播放器 seek 到位后位置继续前进，供恢复阶梯验证成功。
+  Duration seekProgressAdvance = Duration.zero;
 
   Iterable<LoadRequest> get allLoads => all.expand((p) => p.loads);
 
@@ -273,6 +282,115 @@ void main() {
         reason: '应直接装载备用的 URL');
   });
 
+  test('当前备用线路可达：机制恢复留在备用，不切回主源', () async {
+    final savedReopenLoad = PlayerProvider.recoveryReopenLoadDeadline;
+    final savedReopenSeek = PlayerProvider.recoveryReopenSeekDeadline;
+    final savedVerify = PlayerProvider.recoveryVerifyWindow;
+    addTearDown(() {
+      PlayerProvider.recoveryReopenLoadDeadline = savedReopenLoad;
+      PlayerProvider.recoveryReopenSeekDeadline = savedReopenSeek;
+      PlayerProvider.recoveryVerifyWindow = savedVerify;
+    });
+    PlayerProvider.recoveryReopenLoadDeadline =
+        const Duration(milliseconds: 500);
+    PlayerProvider.recoveryReopenSeekDeadline =
+        const Duration(milliseconds: 250);
+    PlayerProvider.recoveryVerifyWindow = const Duration(milliseconds: 300);
+
+    final fake = JustAudioPlatform.instance as _FakeJustAudio;
+    final primary = _FakeSource('webdav:primary');
+    final backup = _FakeSource('webdav:backup');
+    final p = PlayerProvider();
+    addTearDown(p.dispose);
+
+    p.attachLineCandidates((_) => [(primary, 0), (backup, 1)]);
+    p.attachSourceResolver((key) => key == primary.key ? primary : backup);
+
+    await p.playQueue([_song('a.mp3')], source: primary);
+    expect(p.curLine, 0);
+
+    // 第一次失败：主源不可达 → 切到备用。
+    primary.probeError = const SocketException('unreachable');
+    await p.debugHandleFailure(
+      _song('a.mp3'),
+      const SocketException('unreachable'),
+      at: const Duration(seconds: 10),
+      allowSkip: true,
+      skipCheapSteps: true,
+    );
+    await _waitFor(() => p.curLine == 1);
+    expect(fake.loadedUris.last, contains('/webdav:backup/'));
+
+    // 第二次失败：两条都可达，当前在备用 → 必须在备用做恢复。
+    primary.probeError = null;
+    fake.seekProgressAdvance = const Duration(seconds: 2);
+    final loadsBefore = fake.allLoads.length;
+    await p.debugHandleFailure(
+      _song('a.mp3'),
+      const SocketException('unreachable'),
+      at: const Duration(seconds: 10),
+      allowSkip: true,
+      skipCheapSteps: true,
+    );
+    await _waitFor(() => fake.allLoads.length > loadsBefore);
+    expect(p.curLine, 1, reason: '当前备用可达不得因候选首项是主源而切回');
+    expect(fake.loadedUris.last, contains('/webdav:backup/'));
+    expect(p.current?.sourceRef, 'a.mp3', reason: '恢复成功不得跳歌');
+  });
+
+  test('两条线路都已试过：耗尽后停止切换，不形成主备乒乓', () async {
+    final savedReopenLoad = PlayerProvider.recoveryReopenLoadDeadline;
+    final savedReopenSeek = PlayerProvider.recoveryReopenSeekDeadline;
+    final savedVerify = PlayerProvider.recoveryVerifyWindow;
+    addTearDown(() {
+      PlayerProvider.recoveryReopenLoadDeadline = savedReopenLoad;
+      PlayerProvider.recoveryReopenSeekDeadline = savedReopenSeek;
+      PlayerProvider.recoveryVerifyWindow = savedVerify;
+    });
+    PlayerProvider.recoveryReopenLoadDeadline =
+        const Duration(milliseconds: 500);
+    PlayerProvider.recoveryReopenSeekDeadline =
+        const Duration(milliseconds: 250);
+    PlayerProvider.recoveryVerifyWindow = const Duration(milliseconds: 120);
+
+    final fake = JustAudioPlatform.instance as _FakeJustAudio;
+    final primary = _FakeSource('webdav:primary');
+    final backup = _FakeSource('webdav:backup');
+    final p = PlayerProvider();
+    addTearDown(p.dispose);
+
+    p.attachLineCandidates((_) => [(primary, 0), (backup, 1)]);
+    p.attachSourceResolver((key) => key == primary.key ? primary : backup);
+    await p.playQueue([_song('a.mp3')], source: primary);
+
+    // 恢复位置验证永不通过：每次阶梯都会耗尽。
+    fake.suppressSeekProgress = true;
+
+    // 第一次失败：主源预算耗尽 → 切到备用（仅一次）。
+    await p.debugHandleFailure(
+      _song('a.mp3'),
+      const SocketException('unreachable'),
+      at: const Duration(seconds: 10),
+      skipCheapSteps: true,
+    );
+    expect(p.curLine, 1);
+    expect(fake.loadedUris.last, contains('/webdav:backup/'));
+
+    // 第二次失败：备用预算耗尽 → 两条已试完，停在备用兜底，不切回主源。
+    final loadsBefore = fake.allLoads.length;
+    await p.debugHandleFailure(
+      _song('a.mp3'),
+      const SocketException('unreachable'),
+      at: const Duration(seconds: 10),
+      skipCheapSteps: true,
+    );
+    expect(p.curLine, 1);
+    final newUris = fake.loadedUris.skip(loadsBefore);
+    expect(newUris, isNotEmpty);
+    expect(newUris.every((u) => u.contains('/webdav:backup/')), isTrue,
+        reason: '已试过的主源不得被再次切回');
+  });
+
   test('全候选不可达且无缓存 → 进入等待；备用恢复后切到备用', () async {
     final fake = JustAudioPlatform.instance as _FakeJustAudio;
     final primary = _FakeSource('webdav:primary');
@@ -368,8 +486,7 @@ void main() {
     // 网络已恢复，但当前处于缓存兜底态：不立即打断。
     src.probeError = null;
     await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(p.debugCacheFallback, isTrue,
-        reason: '缓存兜底不曲中切回，等下次装载');
+    expect(p.debugCacheFallback, isTrue, reason: '缓存兜底不曲中切回，等下次装载');
     expect(p.reconnecting, isFalse);
   });
 }
