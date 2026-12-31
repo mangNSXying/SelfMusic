@@ -112,7 +112,7 @@ void main() {
     nav.openAbout();
     await tester.pumpAndSettle();
     expect(find.text('SelfMusic'), findsOneWidget);
-    expect(find.text('收集日志'), findsOneWidget);
+    expect(find.text('查看日志'), findsOneWidget);
     nav.backToPrevious(keepSearch: true);
     await tester.pumpAndSettle();
     expect(find.text('SelfMusic'), findsNothing);

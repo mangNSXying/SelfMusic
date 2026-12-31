@@ -9,7 +9,7 @@ import '../utils/perf_log.dart';
 
 /// 简易应用内日志缓冲区：捕获 [debugPrint] 输出与 [perfLog] 埋点
 /// （经 [perfLogSink] 注入，dart:core 的 print 无法被劫持），按时间保留
-/// 最近的日志条目，用于「收集日志」功能按设置时长（默认 1 分钟）导出日志。
+/// 最近的日志条目，用于「查看日志」功能按设置时长（默认 1 分钟）展示与导出日志。
 class LogEntry {
   final DateTime time;
   final String level;

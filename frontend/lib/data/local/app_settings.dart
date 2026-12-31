@@ -566,7 +566,7 @@ class AppSettings {
   static const String kHapticFeedback = 'haptic_feedback';
 
   /// 日志导出时长（设置→常规→日志，单位分钟，1~30，默认 1）。
-  /// 作用于「关于软件」的收集日志与反馈附件。
+  /// 作用于「关于软件」的查看日志与反馈附件。
   static const String kLogExportMinutes = 'log_export_minutes';
 
   /// 检查更新的发布源（设置→系统→更新，默认 Gitea）。
@@ -1945,7 +1945,7 @@ class AppSettings {
   set hapticFeedback(bool v) =>
       index.settingsSet(kHapticFeedback, v ? '1' : '0');
 
-  /// 日志导出时长（分钟，1~30，默认 1）：收集日志与反馈附件的导出范围。
+  /// 日志导出时长（分钟，1~30，默认 1）：查看日志与反馈附件的导出范围。
   int get logExportMinutes =>
       (int.tryParse(index.settingsGet(kLogExportMinutes) ?? '') ??
               logExportMinutesMin)

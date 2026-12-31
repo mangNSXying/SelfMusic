@@ -180,9 +180,7 @@ class _DesktopLyricsGroupState extends State<_DesktopLyricsGroup> {
             const SettingsSectionHeader('桌面歌词'),
             // 组说明紧跟组标题（放到组末尾会被读成"上一行"的注脚）。
             SettingsGroupNote(
-              Platform.isAndroid
-                  ? '首次开启需在系统设置中允许显示在其他应用上层'
-                  : '可在托盘菜单或快捷键快速开关',
+              Platform.isAndroid ? '首次开启需在系统设置中允许显示在其他应用上层' : '可在托盘菜单或快捷键快速开关',
             ),
             // 两个开关同质，容器按列排布。
             SettingsColumns(
@@ -191,9 +189,8 @@ class _DesktopLyricsGroupState extends State<_DesktopLyricsGroup> {
                   '桌面歌词',
                   SettingsTile.toggle(
                     title: '桌面歌词',
-                    description: active
-                        ? '在桌面上显示当前歌词，切到其它应用时仍可见'
-                        : '关闭后不显示桌面歌词',
+                    description:
+                        active ? '在桌面上显示当前歌词，切到其它应用时仍可见' : '关闭后不显示桌面歌词',
                     value: active,
                     onChanged: _busy ? null : _toggle,
                   ),
@@ -202,9 +199,7 @@ class _DesktopLyricsGroupState extends State<_DesktopLyricsGroup> {
                   '锁定桌面歌词',
                   SettingsTile.toggle(
                     title: '锁定桌面歌词',
-                    description: lyrics.locked
-                        ? '已锁定：悬浮歌词固定，不可拖动'
-                        : '可拖动调整位置',
+                    description: lyrics.locked ? '已锁定：悬浮歌词固定，不可拖动' : '可拖动调整位置',
                     value: lyrics.locked,
                     onChanged: (v) => lyrics.setLocked(v),
                   ),
@@ -234,7 +229,7 @@ class _DesktopLyricsGroupState extends State<_DesktopLyricsGroup> {
   }
 }
 
-/// 诊断：收集日志 / 反馈附件的导出时长。
+/// 诊断：查看日志 / 反馈附件的导出时长。
 class LogSection extends StatefulWidget {
   const LogSection();
 
@@ -244,7 +239,8 @@ class LogSection extends StatefulWidget {
 
 class _LogSectionState extends State<LogSection> {
   Future<void> _pickDuration() async {
-    final settings = context.read<DirectSourceManager>().settings;
+    final direct = context.read<DirectSourceManager>();
+    final settings = direct.settings;
     final picked = await showNumberWheelDialog(
       context: context,
       title: '日志时长',
@@ -259,6 +255,7 @@ class _LogSectionState extends State<LogSection> {
     );
     if (picked == null || !mounted) return;
     setState(() => settings.logExportMinutes = picked);
+    direct.refresh();
   }
 
   @override

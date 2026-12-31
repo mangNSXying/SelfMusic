@@ -2,6 +2,7 @@ import 'dart:ffi' as ffi;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:provider/provider.dart';
@@ -12,6 +13,7 @@ import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/screens/about_screen.dart';
 import 'package:selfmusic/screens/settings/system_section.dart';
 import 'package:selfmusic/screens/settings/settings_search_index.dart';
+import 'package:selfmusic/services/log_buffer.dart';
 import 'package:selfmusic/services/update_service.dart';
 import 'package:selfmusic/shortcuts/shortcut_settings.dart';
 import 'package:selfmusic/theme/app_theme.dart';
@@ -143,15 +145,13 @@ void main() {
   });
 
   test('搜索索引含更新分组', () {
-    final source =
-        settingsSearchEntries.firstWhere((e) => e.label == '更新源');
+    final source = settingsSearchEntries.firstWhere((e) => e.label == '更新源');
     expect(source.section, SettingsItem.system);
     expect(source.group, '更新');
     expect(source.aliases, contains('gitea'));
     expect(source.id, '${SettingsItem.system.name}/更新源');
 
-    final auto =
-        settingsSearchEntries.firstWhere((e) => e.label == '自动检查');
+    final auto = settingsSearchEntries.firstWhere((e) => e.label == '自动检查');
     expect(auto.section, SettingsItem.system);
     expect(auto.group, '更新');
 
@@ -175,8 +175,71 @@ void main() {
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.textContaining('更新源：Gitea'), findsOneWidget);
     // 原有入口不受影响。
-    expect(find.text('收集日志'), findsOneWidget);
+    expect(find.text('查看日志'), findsOneWidget);
     expect(find.text('反馈'), findsOneWidget);
+  });
+
+  testWidgets('关于软件页「查看日志」展示日志并保留返回/导出', (tester) async {
+    final settings = AppSettings(index);
+    final direct = DirectSourceManager()..settings = settings;
+    addTearDown(direct.dispose);
+    LogBuffer.instance.clear();
+    addTearDown(LogBuffer.instance.clear);
+    LogBuffer.instance.append('DEBUG', '测试日志条目');
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<DirectSourceManager>.value(
+        value: direct,
+        child: const MaterialApp(home: Scaffold(body: AboutScreen())),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('查看日志'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('测试日志条目'), findsOneWidget);
+    expect(find.text('返回'), findsOneWidget);
+    expect(find.text('导出'), findsOneWidget);
+    expect(find.text('收集'), findsNothing);
+
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
+    expect(find.text('导出'), findsNothing);
+  });
+
+  testWidgets('修改日志时长后关于软件入口说明同步更新', (tester) async {
+    final settings = AppSettings(index);
+    final direct = DirectSourceManager()..settings = settings;
+    addTearDown(direct.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<DirectSourceManager>.value(
+        value: direct,
+        child: const MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                Expanded(child: AboutScreen()),
+                LogSection(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('查看最近 1 分钟内的应用日志'), findsOneWidget);
+
+    await tester.tap(find.text('日志时长'));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+
+    expect(settings.logExportMinutes, 2);
+    expect(find.text('查看最近 2 分钟内的应用日志'), findsOneWidget);
   });
 
   testWidgets('窄屏下更新弹窗动作按钮折返而非每按钮一行', (tester) async {
@@ -217,8 +280,7 @@ void main() {
       for (final label in ['取消', '之后提醒', '不再提醒', '更新'])
         tester.getCenter(find.text(label)).dy,
     };
-    expect(rows.length, lessThanOrEqualTo(2),
-        reason: '应折返成两行，而不是每枚按钮各占一行');
+    expect(rows.length, lessThanOrEqualTo(2), reason: '应折返成两行，而不是每枚按钮各占一行');
     expect(tester.takeException(), isNull, reason: '不应出现溢出报错');
 
     await tester.tap(find.text('取消'));

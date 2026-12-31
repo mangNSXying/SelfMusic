@@ -107,11 +107,11 @@ class AboutScreen extends StatelessWidget {
         ListTile(
           dense: true,
           leading: const Icon(Icons.description_outlined),
-          title: const Text('收集日志'),
-          subtitle: Text('导出最近 $logMinutes 分钟内的应用日志',
+          title: const Text('查看日志'),
+          subtitle: Text('查看最近 $logMinutes 分钟内的应用日志',
               style: const TextStyle(fontSize: 11)),
           trailing: const Icon(Icons.chevron_right),
-          onTap: () => _collectLogs(context),
+          onTap: () => _viewLogs(context),
         ),
         const Divider(height: 1),
         ListTile(
@@ -229,26 +229,63 @@ class AboutScreen extends StatelessWidget {
     );
   }
 
-  Future<void> _collectLogs(BuildContext context) async {
+  Future<void> _viewLogs(BuildContext context) async {
     if (!context.mounted) return;
     final logMinutes =
         context.read<DirectSourceManager>().settings.logExportMinutes;
-    final proceed = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('收集日志'),
-        content: Text('将收集应用最近 $logMinutes 分钟内的日志。'
-            '如有 Bug 请先复现问题，再点击“收集”。'),
-        actions: appDialogActions(
-          c,
-          cancelLabel: '返回',
-          confirmLabel: '收集',
-          onCancel: () => Navigator.of(c).pop(false),
-          onConfirm: () => Navigator.of(c).pop(true),
-        ),
-      ),
+    final logs = LogBuffer.instance.recentLogs(
+      since: Duration(minutes: logMinutes),
     );
-    if (proceed != true || !context.mounted) return;
+    final export = await showDialog<bool>(
+      context: context,
+      builder: (c) {
+        final cs = Theme.of(c).colorScheme;
+        return AlertDialog(
+          title: const Text('查看日志'),
+          content: SizedBox(
+            width: double.maxFinite,
+            height: MediaQuery.sizeOf(c).height * 0.55,
+            child: Container(
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(kRadius12),
+                border: Border.all(color: cs.outlineVariant),
+              ),
+              child: Scrollbar(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(kSpace12),
+                  child: SelectableText(
+                    logs.isEmpty ? '最近 $logMinutes 分钟内暂无日志' : logs,
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                      height: 1.4,
+                      color: logs.isEmpty ? cs.onSurfaceVariant : cs.onSurface,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          actions: appDialogActions(
+            c,
+            cancelLabel: '返回',
+            confirmLabel: '导出',
+            onCancel: () => Navigator.of(c).pop(false),
+            onConfirm: () => Navigator.of(c).pop(true),
+          ),
+        );
+      },
+    );
+    if (export != true || !context.mounted) return;
+    await _exportLogs(context);
+  }
+
+  Future<void> _exportLogs(BuildContext context) async {
+    if (!context.mounted) return;
+    final logMinutes =
+        context.read<DirectSourceManager>().settings.logExportMinutes;
 
     final now = DateTime.now();
     final fileName =
@@ -260,7 +297,7 @@ class AboutScreen extends StatelessWidget {
     // - Android：file_selector 的 getDirectoryPath 只返回分区存储下不可写的
     //   外部存储路径，改走 ACTION_CREATE_DOCUMENT + ContentResolver 写出。
     debugPrint(
-        '[logs] 开始收集日志 minutes=$logMinutes platform=${Platform.operatingSystem}');
+        '[logs] 开始导出日志 minutes=$logMinutes platform=${Platform.operatingSystem}');
     try {
       if (isOhos || Platform.isAndroid) {
         final tempPath = await _exportLogsToTemp(logMinutes);
