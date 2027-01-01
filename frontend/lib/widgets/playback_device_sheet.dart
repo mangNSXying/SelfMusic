@@ -1006,12 +1006,9 @@ class _StandbyPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final control = watchPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
-    final targetId = control.transfer?.targetDeviceId;
-    final status = control.transfer?.phase == 'uncertain'
-        ? '接续未完成'
-        : (control.transfer?.error != null
-            ? '接续未完成'
-            : '正在接续…');
+    final targetId = control.standbyTargetDeviceId;
+    final status = control.standbyStatusText;
+    final reason = control.standbyError;
     return _ControlSheetFrame(
       title: '续播',
       scrollCtrl: scrollCtrl,
@@ -1029,7 +1026,31 @@ class _StandbyPanel extends StatelessWidget {
                     _deviceIcon(control.deviceById(targetId)?.platform ?? ''),
                     const SizedBox(width: kSpace12),
                     Expanded(
-                      child: Text(status, style: _rowTitleStyle(context)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(status, style: _rowTitleStyle(context)),
+                          if (reason != null && reason.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: kSpace4),
+                              child: Text(
+                                reason,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurface
+                                          .withValues(alpha: 0.6),
+                                    ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ],
                 ),

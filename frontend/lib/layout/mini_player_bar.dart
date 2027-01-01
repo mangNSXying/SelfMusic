@@ -18,6 +18,7 @@ import '../widgets/app_volume_control.dart';
 import '../widgets/draggable_sheet.dart';
 import '../widgets/playback_boundary_glow.dart';
 import '../widgets/playback_state_capsule.dart';
+import '../widgets/playback_standby_notice.dart';
 import '../widgets/player_controls.dart';
 import '../widgets/player_sheet_anim.dart';
 import '../widgets/pressable.dart';
@@ -264,6 +265,23 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     final settings = context.watch<DirectSourceManager>().settings;
     final cs = Theme.of(context).colorScheme;
     final wideWindow = isWideWindow(MediaQuery.sizeOf(context));
+
+    // 续播源端待机：整条替换为显式待机态，只保留「继续本机播放」，防止误触播控。
+    if (control?.isStandby == true) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(kMiniCardMargin, kMiniCardMarginTop,
+            kMiniCardMargin, miniBarBottomMarginOf(context)),
+        child: PlaybackStandbyMiniBar(
+          control: control!,
+          decoration: miniBarEdgeDecorationWithGlow(context,
+              base: miniBarEdgeDecoration(context)),
+          onOpenPlayer: () {
+            Haptics.fire(HapticStrength.light);
+            if (!nav.playerView) nav.openPlayer();
+          },
+        ),
+      );
+    }
 
     // 队列为空（初次进入）时显示占位条：点按进入播放源页添加歌曲，
     // 保证内容页底部始终有迷你条（改进 B6-U9）。

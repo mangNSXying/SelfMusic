@@ -820,6 +820,16 @@ class PlaybackControlServiceTest {
         setLongField(transfer, "expiresAtMs", System.currentTimeMillis() - 1000L);
     }
 
+    private void expireReadyWindow(String sessionId) throws Exception {
+        Object session = sessionMap().get(sessionId);
+        assertNotNull(session, "session missing for " + sessionId);
+        Field tf = session.getClass().getDeclaredField("transfer");
+        tf.setAccessible(true);
+        Object transfer = tf.get(session);
+        assertNotNull(transfer, "transfer missing for " + sessionId);
+        setLongField(transfer, "readyExpiresAtMs", System.currentTimeMillis() - 1000L);
+    }
+
     @SuppressWarnings("unchecked")
     private void ageOutputOffline(String sessionId, String deviceId, long ageMs) throws Exception {
         Object session = sessionMap().get(sessionId);
@@ -1082,6 +1092,69 @@ class PlaybackControlServiceTest {
         assertEquals(0, tl.get("itemIndex"));
         assertEquals("server|track1", tl.get("itemId"));
         assertEquals(0L, ((Number) tl.get("positionMs")).longValue());
+    }
+
+    @Test
+    void handoffTracksPreloadMetadataReadyWindowAndRejectsExpiredPreload() throws Exception {
+        connect("a", true, "remoteControl,handoff");
+        connect("b", true, "remoteControl,handoff");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "handoff_local");
+        body.put("targetDeviceId", "b");
+        body.put("queuePlan", plan(1));
+        body.put("currentIndex", 0);
+        body.put("positionMs", 1000);
+        body.put("playing", true);
+        String sid = service.createSession("a", body).get("sessionId").toString();
+        String tid = last("b", "handoff.prepare").payload().get("transferId").toString();
+        service.transferResult(tid, "b", Map.of(
+                "stage", "ready", "status", "ok",
+                "preloadState", "ready", "preloadMs", 123));
+        Event pause = last("a", "handoff.pause");
+        assertTrue(((Number) pause.payload().get("readyExpiresAt")).longValue() > System.currentTimeMillis());
+        Map<String, Object> tr = map(service.getSession(sid, "a").get("transfer"));
+        assertEquals("ready", tr.get("preloadState"));
+        assertEquals(123L, ((Number) tr.get("preloadMs")).longValue());
+        assertTrue(((Number) tr.get("readyExpiresAt")).longValue() > System.currentTimeMillis());
+
+        // 预载就绪窗口过期后不能再提交目标端：源端保持待机，进入待确认。
+        expireReadyWindow(sid);
+        service.transferResult(tid, "a", Map.of(
+                "stage", "source_paused", "status", "ok",
+                "positionMs", 1200, "fadeMs", 300));
+        assertTrue(events("b", "handoff.commit").isEmpty());
+        Map<String, Object> fin = last("a", "handoff.finalize").payload();
+        assertEquals("failed", fin.get("status"));
+        assertTrue(Boolean.TRUE.equals(fin.get("uncertain")));
+        assertEquals("uncertain", map(service.getSession(sid, "a").get("transfer")).get("phase"));
+    }
+
+    @Test
+    void groupPrepareAndArmReportPreloadMetadata() {
+        connect("a", true, "groupPlayback");
+        connect("b", true, "groupPlayback");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "group_prepare");
+        body.put("memberDeviceIds", List.of("a", "b"));
+        body.put("queuePlan", plan(1));
+        body.put("currentIndex", 0);
+        String sid = service.createSession("a", body).get("sessionId").toString();
+        service.groupPrepareResult(sid, "a", Map.of(
+                "ready", true, "preloadState", "ready", "preloadMs", 45));
+        service.groupPrepareResult(sid, "b", Map.of(
+                "ready", true, "preloadState", "resolvedOnly", "preloadMs", 2));
+        List<Map<String, Object>> outs = list(service.getSession(sid, "a").get("outputs"));
+        assertEquals("ready", outs.get(0).get("preloadState"));
+        assertEquals(45, outs.get(0).get("preloadMs"));
+        assertEquals("resolvedOnly", outs.get(1).get("preloadState"));
+        service.groupStart(sid, "a", Map.of("memberDeviceIds", List.of("a", "b")));
+        Event arm = last("a", "group.timeline");
+        int v = ((Number) map(arm.payload().get("timeline")).get("version")).intValue();
+        service.timelineAck(sid, "a", Map.of("timelineVersion", v, "armed", true, "preloadHit", true));
+        service.timelineAck(sid, "b", Map.of("timelineVersion", v, "armed", true, "preloadHit", false));
+        List<Map<String, Object>> after = list(service.getSession(sid, "a").get("outputs"));
+        assertEquals(true, after.get(0).get("preloadHit"));
+        assertEquals(false, after.get(1).get("preloadHit"));
     }
 
     @Test

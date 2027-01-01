@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:selfmusic/control/control_models.dart';
+import 'package:selfmusic/control/playback_control_provider.dart';
 import 'package:selfmusic/control/playback_executor.dart';
 import 'package:selfmusic/data/deep_list.dart';
 import 'package:selfmusic/data/local/local_index.dart';
@@ -158,6 +159,7 @@ class _SpyPlayer extends PlayerProvider {
     bool switchAnchor = false,
     bool play = true,
     bool trustQueue = false,
+    String? preloadScope,
   }) {
     events.add('playQueue:play=$play:trust=$trustQueue');
     return super.playQueue(
@@ -171,6 +173,7 @@ class _SpyPlayer extends PlayerProvider {
       switchAnchor: switchAnchor,
       play: play,
       trustQueue: trustQueue,
+      preloadScope: preloadScope,
     );
   }
 
@@ -523,6 +526,166 @@ void main() {
     expect(player.playing, isTrue);
     expect(player.queue.map((s) => s.sourceRef).toList(),
         ['/x/a.flac', '/x/b.flac']);
+  });
+
+  test('齐播软对齐倍率按偏差方向与幅度计算，并限制在 ±0.2%~3%', () {
+    expect(groupSoftRateFor(0), 1.0);
+    expect(groupSoftRateFor(10), closeTo(1.0 - 0.0025, 1e-9));
+    expect(groupSoftRateFor(-10), closeTo(1.0 + 0.0025, 1e-9));
+    expect(groupSoftRateFor(120), closeTo(1.0 - 0.03, 1e-9));
+    expect(groupSoftRateFor(-80), closeTo(1.0 + 0.02, 1e-9));
+    expect(groupSoftRateFor(320), closeTo(1.0 - 0.03, 1e-9));
+    expect(groupSoftRateFor(-320), closeTo(1.0 + 0.03, 1e-9));
+  });
+
+  test('准备阶段预载独立会话，命中后 START_QUEUE 直接接管且不打断原播放', () async {
+    final (_, player, uuid, executor) = await setup();
+    final plan = _plan(uuid);
+    // 先让目标端本机在播 B；预载 A 时不能打断本机 B。
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 1,
+        'positionMs': 0,
+        'play': true,
+        'playMode': 'sequence',
+      }),
+      origin,
+    );
+    await _settle();
+    expect(player.current?.sourceRef, '/x/b.flac');
+    expect(player.playing, isTrue);
+
+    final preloaded = await player.preparePlaybackStage(
+      key: 'handoff:t-hit',
+      song: _song('/x/a.flac'),
+      positionMs: 4000,
+    );
+    expect(preloaded.state, 'ready');
+    expect(player.current?.sourceRef, '/x/b.flac');
+    expect(player.playing, isTrue,
+        reason: '预载会话必须独立，不能打断目标端当前本机播放');
+    expect(player.hasReadyPreload('handoff:t-hit'), isTrue);
+
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 0,
+        'positionMs': 5000,
+        'play': true,
+        'playMode': 'sequence',
+      }),
+      origin,
+    );
+    await _settle();
+    expect(player.current?.sourceRef, '/x/a.flac');
+    expect(player.hasReadyPreload('handoff:t-hit'), isFalse,
+        reason: 'commit 接管后预载会话应被消费');
+    expect(player.lastLoadUsedPreload, isTrue);
+    expect(player.playing, isTrue);
+    expect(player.position.inMilliseconds, inInclusiveRange(5000, 6000));
+  });
+
+  test('续播专用暂停不使用用户淡出设置；fadeEnabled 默认关闭时立即暂停', () async {
+    final (_, player, uuid, executor) = await setup();
+    final plan = _plan(uuid);
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 0,
+        'positionMs': 0,
+        'play': true,
+        'playMode': 'sequence',
+      }),
+      origin,
+    );
+    await _settle();
+    expect(player.playing, isTrue);
+    final sw = Stopwatch()..start();
+    final elapsed = await player.pauseForHandoff();
+    sw.stop();
+    expect(player.playing, isFalse);
+    expect(elapsed, lessThan(220),
+        reason: '未启用淡出设置时应立即暂停，不继承用户淡出时长');
+    expect(sw.elapsedMilliseconds, lessThan(220));
+  });
+
+  test('预载只被对应控制域消费，普通本机播放不会误用准备态会话', () async {
+    final (_, player, uuid, executor) = await setup();
+    final plan = _plan(uuid);
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 0,
+        'positionMs': 0,
+        'play': true,
+        'playMode': 'sequence',
+      }),
+      origin,
+    );
+    await _settle();
+    expect(player.current?.sourceRef, '/x/a.flac');
+    final preloaded = await player.preparePlaybackStage(
+      key: 'handoff:t-scope',
+      song: _song('/x/a.flac'),
+      positionMs: 3000,
+    );
+    expect(preloaded.state, 'ready');
+
+    await player.playAt(1, source: _FakeSource());
+    await _settle();
+    expect(player.current?.sourceRef, '/x/b.flac');
+    expect(player.hasReadyPreload('handoff:t-scope'), isTrue,
+        reason: '普通本机播放不应消费续播准备态的预载会话');
+    expect(player.lastLoadUsedPreload, isFalse);
+    player.cancelPlaybackStage('handoff:t-scope');
+
+    // 对应控制域的 START_QUEUE 仍能正常命中/接管。
+    final exec = PlaybackExecutor(player);
+    await exec.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 0,
+        'positionMs': 3000,
+        'play': false,
+        'playMode': 'sequence',
+      }),
+      origin,
+    );
+    await _settle();
+    expect(player.current?.sourceRef, '/x/a.flac');
+  });
+
+  test('命中非零位置预载但目标位置为 0 时仍会 seek 回开头', () async {
+    final (_, player, uuid, executor) = await setup();
+    final plan = _plan(uuid);
+    final preloaded = await player.preparePlaybackStage(
+      key: 'handoff:t-zero',
+      song: _song('/x/a.flac'),
+      positionMs: 3000,
+    );
+    expect(preloaded.state, 'ready');
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 0,
+        'positionMs': 0,
+        'play': false,
+        'playMode': 'sequence',
+      }),
+      origin,
+    );
+    await _settle();
+    expect(player.current?.sourceRef, '/x/a.flac');
+    expect(player.lastLoadUsedPreload, isTrue);
+    expect(player.position.inMilliseconds, lessThan(100),
+        reason: '预载位置 3000ms，但目标时间线位置为 0，必须定位回 0');
   });
 
   test('执行器拒绝未知动作与空队列 START_QUEUE', () async {

@@ -66,6 +66,34 @@ class PreloadUnsafeSourceException implements Exception {
   String toString() => 'PreloadUnsafeSourceException: $message';
 }
 
+/// 准备阶段预载结果。`resolvedOnly` 表示源可解析但当前源类型/路由不适合
+/// 提前装载，commit/arm 时回退普通装载；`failed` 表示预载会话未能建立。
+class PlaybackPreloadResult {
+  final String state;
+  final int elapsedMs;
+  final String? reason;
+
+  const PlaybackPreloadResult({
+    required this.state,
+    this.elapsedMs = 0,
+    this.reason,
+  });
+
+  const PlaybackPreloadResult.resolvedOnly({this.reason, this.elapsedMs = 0})
+      : state = 'resolvedOnly';
+
+  const PlaybackPreloadResult.failed({this.reason, this.elapsedMs = 0})
+      : state = 'failed';
+
+  bool get ready => state == 'ready';
+
+  Map<String, Object?> toJson() => {
+        'state': state,
+        'elapsedMs': elapsedMs,
+        if (reason != null) 'reason': reason,
+      };
+}
+
 /// 装载前直连探针超时：实现 [TimeoutException] 以保持失败分类口径，
 /// 同时让 [_playDirect] 能据此关闭后续重试轮次的探针（替代可变字段侧信道）。
 class _DirectProbeTimeoutException implements TimeoutException {
@@ -149,6 +177,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 切网/路由变化后的备用预热会话（未就绪前绝不驱动 UI/统计/断点）。
   _PlaybackSession? _standbySession;
+
+  /// 续播/齐播准备阶段独立预载的会话，按阶段键隔离；不占用活动播放器。
+  final Map<String, _PreparedPlaybackStage> _preparedStages = {};
+
+  /// 软对齐变速后的当前倍率；1.0 表示未变速。
+  double _playbackRate = 1.0;
+
+  /// 最近一次 _loadTrack 是否命中准备阶段预载（用于齐播 armed 回执）。
+  String? _lastPreloadHitKey;
 
   /// 会话身份代次：每次新建（含备用）递增，迟到流事件据此丢弃。
   int _sessionGeneration = 0;
@@ -1273,6 +1310,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _onActivePlayerState(session, st);
       } else if (identical(_standbySession, session)) {
         _onStandbyPlayerState(session, st);
+      } else {
+        final stage = _stageOfSession(session);
+        if (stage != null) _onPreparedStageState(stage, st);
       }
     }));
     // 播放时长采集挂在这里：位置流在播放中持续跳动，暂停/停止时停止。
@@ -1299,6 +1339,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _onActivePlaybackEvent(session, e);
       } else if (identical(_standbySession, session)) {
         _onStandbyPlaybackEvent(session, e);
+      } else {
+        final stage = _stageOfSession(session);
+        if (stage != null) _onPreparedStagePlaybackEvent(stage, e);
       }
     }, onError: (Object e, StackTrace st) {
       if (session.disposed) return;
@@ -1306,6 +1349,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _onPlaybackError(e);
       } else if (identical(_standbySession, session)) {
         _onStandbyError(session, e);
+      } else {
+        final stage = _stageOfSession(session);
+        if (stage != null) _onPreparedStageError(stage, e);
       }
     }));
   }
@@ -3095,6 +3141,357 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugPrint('[play] 取消备用会话 reason=$reason');
     unawaited(_disposeSession(st));
     _stopBufferGuardIfIdle();
+  }
+
+  // ----------------------------------------------------------------------
+  // 准备阶段预载会话（续播 / 齐播 / 齐播下一首共用）
+  // ----------------------------------------------------------------------
+
+  _PreparedPlaybackStage? _stageOfSession(_PlaybackSession session) {
+    for (final stage in _preparedStages.values) {
+      if (identical(stage.session, session)) return stage;
+    }
+    return null;
+  }
+
+  bool _stageAlive(_PreparedPlaybackStage stage) =>
+      !_disposed &&
+      !_shuttingDown &&
+      !stage.cancelled &&
+      identical(_preparedStages[stage.key], stage);
+
+  void _onPreparedStageState(
+      _PreparedPlaybackStage stage, PlayerState st) {
+    if (!_stageAlive(stage)) return;
+    if (st.processingState == ProcessingState.completed) {
+      _onPreparedStageError(stage, StateError('预载会话提前结束'));
+    }
+  }
+
+  void _onPreparedStagePlaybackEvent(
+      _PreparedPlaybackStage stage, PlaybackEvent event) {
+    if (!_stageAlive(stage)) return;
+  }
+
+  void _onPreparedStageError(_PreparedPlaybackStage stage, Object error) {
+    if (!_stageAlive(stage)) return;
+    stage.error = error;
+    stage.state = 'resolvedOnly';
+    stage.reason = 'stage_error';
+    // 已预载好的会话在等待 commit/arm 期间失效：立即丢弃，commit 时回退普通装载。
+    _disposePreparedStage(stage, 'stageError');
+  }
+
+  Future<void> _waitPreparedStageReady(_PreparedPlaybackStage stage) async {
+    final p = stage.session.player;
+    if (p.processingState == ProcessingState.ready) return;
+    if (stage.error != null) throw stage.error!;
+    await p.playerStateStream
+        .firstWhere((st) => st.processingState == ProcessingState.ready)
+        .timeout(const Duration(seconds: 4));
+  }
+
+  void _disposePreparedStage(_PreparedPlaybackStage stage, String reason) {
+    stage.cancelled = true;
+    if (identical(_preparedStages[stage.key], stage)) {
+      _preparedStages.remove(stage.key);
+    }
+    stage.session.disposed = true;
+    debugPrint('[play] 丢弃预载会话 key=${stage.key} reason=$reason');
+    unawaited(_disposeSession(stage.session));
+  }
+
+  /// 为续播/齐播准备一个独立预载会话：保持暂停与静音，不影响当前本机播放。
+  ///
+  /// 仅本地文件/缓存/直连 URL 等可原生装载的路由会真正装载；直播转码、
+  /// 无代理字节流等返回 `resolvedOnly`，由 commit/arm 回退普通装载。
+  Future<PlaybackPreloadResult> preparePlaybackStage({
+    required String key,
+    required Song song,
+    int positionMs = 0,
+  }) async {
+    if (_disposed || _shuttingDown) {
+      return const PlaybackPreloadResult.resolvedOnly(reason: 'player_disposed');
+    }
+    final sw = Stopwatch()..start();
+    // 同一控制域/作用域的“下一首”预载只保留最新一个，避免模式切换后堆积旧会话。
+    if (key.contains(':queue:')) {
+      final scopePrefix =
+          key.substring(0, key.indexOf(':queue:') + ':'.length);
+      final stale = _preparedStages.keys
+          .where((k) =>
+              k != key &&
+              k.contains(':queue:') &&
+              k.startsWith(scopePrefix))
+          .toList();
+      for (final k in stale) {
+        final old = _preparedStages[k];
+        if (old != null) _disposePreparedStage(old, 'queueStale');
+      }
+    }
+    final previous = _preparedStages.remove(key);
+    if (previous != null) _disposePreparedStage(previous, 'replace');
+    final src = _resolver?.call(song.sourceKey) ?? _curSource;
+    if (src == null || !src.supportsDirect) {
+      final r = PlaybackPreloadResult.resolvedOnly(
+          reason: 'missing_source', elapsedMs: sw.elapsedMilliseconds);
+      debugPrint('[stage] preload key=$key state=${r.state} '
+          'ms=${r.elapsedMs} reason=${r.reason}');
+      return r;
+    }
+    final session = _spawnSession(standby: true);
+    session.song = song;
+    session.source = src;
+    final stage = _PreparedPlaybackStage(
+      key: key,
+      song: song,
+      source: src,
+      positionMs: positionMs,
+      session: session,
+    );
+    _preparedStages[key] = stage;
+    _setupPlayerStreams(session);
+    _setVolumeOn(session.player, 0.0);
+    try {
+      final injected = loadOverride;
+      if (injected != null) {
+        await injected(song, src);
+        if (!_stageAlive(stage)) {
+          return PlaybackPreloadResult.resolvedOnly(
+              reason: 'cancelled', elapsedMs: sw.elapsedMilliseconds);
+        }
+        session.prepared = true;
+        session.ready = true;
+        stage.state = 'ready';
+      } else {
+        final route = await _planStandbyRoute(
+          song,
+          src,
+          startPosition: Duration(milliseconds: positionMs),
+        );
+        if (!_stageAlive(stage)) {
+          return PlaybackPreloadResult.resolvedOnly(
+              reason: 'cancelled', elapsedMs: sw.elapsedMilliseconds);
+        }
+        if (route == null) {
+          stage.state = 'resolvedOnly';
+          stage.reason = 'no_preload_route';
+        } else if (route.kind == _PlaybackRouteKind.transcode) {
+          // 直播转码流随时间推进，预载位置不保值，留给 commit 时重开。
+          stage.state = 'resolvedOnly';
+          stage.reason = 'live_transcode';
+        } else {
+          await _applyPlaybackRoute(
+            session.player,
+            route,
+            song: song,
+            src: src,
+            tag: mediaItemOf(song, title: displayTitle(song)),
+            alive: () => _stageAlive(stage),
+            recordTraffic: false,
+            seekTo: positionMs > 0
+                ? Duration(milliseconds: positionMs)
+                : null,
+            fileLoadTimeout: _loadUrlTimeout,
+          );
+          if (!_stageAlive(stage)) {
+            return PlaybackPreloadResult.resolvedOnly(
+                reason: 'cancelled', elapsedMs: sw.elapsedMilliseconds);
+          }
+          await _waitPreparedStageReady(stage);
+          if (!_stageAlive(stage)) {
+            return PlaybackPreloadResult.resolvedOnly(
+                reason: 'cancelled', elapsedMs: sw.elapsedMilliseconds);
+          }
+          if (session.player.playing) await session.player.pause();
+          session.route = route;
+          session.boundaryAt = Duration(milliseconds: positionMs);
+          session.targetRelativeStart = Duration(milliseconds: positionMs);
+          session.prepared = true;
+          session.ready = true;
+          stage.state = 'ready';
+        }
+      }
+    } catch (e) {
+      stage.state = 'resolvedOnly';
+      stage.reason = e is PreloadUnsafeSourceException
+          ? 'unsafe_source'
+          : e.toString();
+      stage.error = e;
+    }
+    stage.elapsedMs = sw.elapsedMilliseconds;
+    final result = PlaybackPreloadResult(
+      state: stage.state,
+      elapsedMs: stage.elapsedMs,
+      reason: stage.reason,
+    );
+    debugPrint('[stage] preload key=$key song=${song.sourceRef} '
+        'state=${result.state} ms=${result.elapsedMs} '
+        'reason=${result.reason ?? '-'}');
+    if (result.state != 'ready') {
+      // 未真正就绪的会话没有复用价值，立刻释放，避免占用播放器实例。
+      _disposePreparedStage(stage, result.reason ?? 'notReady');
+    }
+    return result;
+  }
+
+  /// 按当前共享队列下标预载（齐播/遥控 PREPARE_ITEM 的下一首）。
+  /// [scope] 区分 group / remote，避免离开会话后旧预载被另一控制域误用。
+  Future<PlaybackPreloadResult> preloadQueueItem(int index,
+      {int positionMs = 0, String scope = 'remote'}) async {
+    if (index < 0 || index >= _queue.length) {
+      return const PlaybackPreloadResult.failed(reason: 'invalid_index');
+    }
+    final song = _queue[index];
+    if (isForeignLocalSong(song)) {
+      return const PlaybackPreloadResult.failed(reason: 'foreign_local');
+    }
+    if (!isQueueIndexPlayable(index)) {
+      return const PlaybackPreloadResult.failed(reason: 'unplayable');
+    }
+    return preparePlaybackStage(
+      key: '$scope:queue:$index',
+      song: song,
+      positionMs: positionMs,
+    );
+  }
+
+  /// 当前预载会话状态（调试/时机日志用）。
+  String preloadStageState(String key) =>
+      _preparedStages[key]?.state ?? 'none';
+
+  int preloadStageMs(String key) => _preparedStages[key]?.elapsedMs ?? 0;
+
+  bool get lastLoadUsedPreload =>
+      _lastPreloadHitKey != null && _lastPreloadHitKey!.isNotEmpty;
+
+  bool hasReadyPreload(String key) =>
+      _preparedStages[key]?.state == 'ready';
+
+  void cancelPlaybackStage(String key) {
+    final stage = _preparedStages[key];
+    if (stage == null) return;
+    _disposePreparedStage(stage, 'cancel');
+  }
+
+  void cancelPlaybackStages({String? prefix}) {
+    final keys = _preparedStages.keys
+        .where((k) => prefix == null || k.startsWith(prefix))
+        .toList();
+    for (final k in keys) {
+      final stage = _preparedStages[k];
+      if (stage != null) _disposePreparedStage(stage, 'cancelAll');
+    }
+  }
+
+  _PreparedPlaybackStage? _takeMatchingPreparedStage(Song song,
+      {String? scope}) {
+    bool inScope(String key) {
+      switch (scope) {
+        case 'handoff':
+          return key.startsWith('handoff:');
+        case 'group':
+          return key.startsWith('group:');
+        case 'remote':
+          return key.startsWith('remote:');
+        case 'start':
+          return key.startsWith('handoff:') ||
+              key.startsWith('group:') ||
+              key.startsWith('remote:');
+        default:
+          return false;
+      }
+    }
+
+    _PreparedPlaybackStage? found;
+    for (final stage in _preparedStages.values) {
+      if (stage.state == 'ready' &&
+          !stage.cancelled &&
+          !stage.consumed &&
+          inScope(stage.key) &&
+          _same(stage.song, song)) {
+        found = stage;
+        break;
+      }
+    }
+    if (found == null) return null;
+    _preparedStages.remove(found.key);
+    found.consumed = true;
+    return found;
+  }
+
+  // ----------------------------------------------------------------------
+  // 续播专用暂停与齐播软对齐
+  // ----------------------------------------------------------------------
+
+  /// 平台是否支持通过 setSpeed 做齐播软对齐（Windows / Linux / Android）。
+  /// 鸿蒙 just_audio 适配的 setSpeed 目前为空实现，先走高阈值硬定位。
+  bool get supportsPlaybackRate =>
+      !kIsWeb &&
+      !isOhos &&
+      (Platform.isWindows || Platform.isLinux || Platform.isAndroid);
+
+  double get playbackRate => _playbackRate;
+
+  /// 设置当前活动播放器倍率（仅用于齐播漂移软对齐）。失败返回 false。
+  Future<bool> setPlaybackRate(double rate) async {
+    if (!supportsPlaybackRate) return false;
+    final session = _activeSession;
+    if (session == null || session.disposed) return false;
+    final r = rate.clamp(0.95, 1.05).toDouble();
+    try {
+      await session.player.setSpeed(r);
+      _playbackRate = r;
+      return true;
+    } catch (e) {
+      debugPrint('[play] setPlaybackRate 失败 rate=$r: $e');
+      return false;
+    }
+  }
+
+  Future<void> resetPlaybackRate() async {
+    final session = _activeSession;
+    _playbackRate = 1.0;
+    if (session == null || session.disposed) return;
+    try {
+      await session.player.setSpeed(1.0);
+    } catch (_) {}
+  }
+
+  /// 续播源端专用暂停：固定 300ms 淡出（与用户播放淡出设置无关；用户关闭
+  /// 淡出时立即暂停）。返回实际耗时，便于上报时序日志。
+  static const int handoffFadeMs = 300;
+
+  Future<int> pauseForHandoff() async {
+    final session = _activeSession;
+    final p = session?.player;
+    if (session == null || p == null || session.disposed) return 0;
+    if (!p.playing) {
+      _setVolumeOn(p, _baseVolume);
+      return 0;
+    }
+    final sw = Stopwatch()..start();
+    _cancelBufferHandover(reason: 'handoffPause');
+    _cancelFadeAndComplete();
+    _fadingPause = false;
+    final fadeOn = _appSettings?.fadeEnabled ?? false;
+    final fadeMs = fadeOn ? handoffFadeMs : 0;
+    if (fadeMs > 0) {
+      while (identical(_activeSession, session) && p.playing) {
+        final t = (sw.elapsedMilliseconds / fadeMs).clamp(0.0, 1.0);
+        _setVolumeOn(p, _baseVolume * (1.0 - t));
+        if (t >= 1.0) break;
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+      }
+    }
+    try {
+      await p.pause();
+    } catch (_) {}
+    if (identical(_activeSession, session)) {
+      _setVolumeOn(p, _baseVolume);
+    }
+    _lastPlayerStatePlaying = p.playing;
+    return sw.elapsedMilliseconds;
   }
 
   void _cancelBufferHandover({
@@ -5142,7 +5539,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       bool resetAnchor = false,
       bool switchAnchor = false,
       bool play = true,
-      bool trustQueue = false}) async {
+      bool trustQueue = false,
+      String? preloadScope}) async {
     final gate = _ingressGate;
     if (gate != null && !_isIngressBypassed) {
       final handled = await gate.interceptPlaybackCall(
@@ -5167,7 +5565,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             resetAnchor: resetAnchor,
             switchAnchor: switchAnchor,
             play: play,
-            trustQueue: trustQueue),
+            trustQueue: trustQueue,
+            preloadScope: preloadScope),
       );
       if (handled) return;
     }
@@ -5180,7 +5579,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         resetAnchor: resetAnchor,
         switchAnchor: switchAnchor,
         play: play,
-        trustQueue: trustQueue);
+        trustQueue: trustQueue,
+        preloadScope: preloadScope);
   }
 
   Future<void> _playQueueLocal(List<Song> songs,
@@ -5192,7 +5592,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       bool resetAnchor = false,
       bool switchAnchor = false,
       bool play = true,
-      bool trustQueue = false}) async {
+      bool trustQueue = false,
+      String? preloadScope}) async {
     if (songs.isEmpty) return;
     // 统一队列入口：扫描已判定 missing / 索引已无行的直连歌不进入新队列；
     // 起播下标同步映射到过滤后的列表（被点曲不可用时落到其后第一首可播曲）。
@@ -5267,7 +5668,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _leaveFor(target);
         notifyListeners();
         await _play(target,
-            source: source, play: play, fromPlaylist: false, manual: true);
+            source: source,
+            play: play,
+            fromPlaylist: false,
+            manual: true,
+            preloadScope: preloadScope);
         return;
       }
       // 「重播」：目标歌单的旧现场作废；切到别的歌单时先把当前现场存起来。
@@ -5303,7 +5708,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _leaveFor(target);
       notifyListeners();
       await _play(target,
-          source: source, play: play, fromPlaylist: false, manual: true);
+          source: source,
+          play: play,
+          fromPlaylist: false,
+          manual: true,
+          preloadScope: preloadScope);
       return;
     }
 
@@ -5335,7 +5744,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _idx = _fusedIndexOf(index.clamp(0, resolved.length - 1), resolved);
       _leaveFor(target);
       notifyListeners();
-      await _play(target, source: source, fromPlaylist: false, manual: true);
+      await _play(target,
+          source: source,
+          fromPlaylist: false,
+          manual: true,
+          preloadScope: preloadScope);
       return;
     }
 
@@ -5351,7 +5764,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _idx = _fusedIndexOf(index.clamp(0, resolved.length - 1), resolved);
       _leaveFor(target);
       notifyListeners();
-      await _play(target, source: source, fromPlaylist: false, manual: true);
+      await _play(target,
+          source: source,
+          fromPlaylist: false,
+          manual: true,
+          preloadScope: preloadScope);
       return;
     }
 
@@ -5359,22 +5776,31 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final target = resolved[index.clamp(0, resolved.length - 1)];
     _leaveFor(target);
     notifyListeners();
-    await _play(target, source: source, fromPlaylist: false, manual: true);
+    await _play(target,
+        source: source,
+        fromPlaylist: false,
+        manual: true,
+        preloadScope: preloadScope);
   }
 
   Future<void> playAt(int index,
-      {MusicSource? source, bool fromPlaylist = false}) async {
+      {MusicSource? source,
+      bool fromPlaylist = false,
+      String? preloadScope}) async {
     final gate = _ingressGate;
     if (gate != null && !_isIngressBypassed) {
       final handled = await gate.interceptPlaybackCall(
         LocalIngressRequest('playAt',
             {'index': index, 'source': source, 'fromPlaylist': fromPlaylist}),
         () => _playAtLocal(index,
-            source: source, fromPlaylist: fromPlaylist),
+            source: source,
+            fromPlaylist: fromPlaylist,
+            preloadScope: preloadScope),
       );
       if (handled) return;
     }
-    await _playAtLocal(index, source: source, fromPlaylist: fromPlaylist);
+    await _playAtLocal(index,
+        source: source, fromPlaylist: fromPlaylist, preloadScope: preloadScope);
   }
 
   /// 该队列下标当前在本机是否可解析播放（控制端 PREPARE_ITEM 预载校验）。
@@ -5387,7 +5813,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _playAtLocal(int index,
-      {MusicSource? source, bool fromPlaylist = false}) async {
+      {MusicSource? source,
+      bool fromPlaylist = false,
+      String? preloadScope}) async {
     if (index < 0 || index >= _queue.length) return;
     final target = _queue[index];
     if (isForeignLocalSong(target)) {
@@ -5399,7 +5827,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _play(target,
         source: source,
         fromPlaylist: fromPlaylist,
-        manual: !fromPlaylist);
+        manual: !fromPlaylist,
+        preloadScope: preloadScope);
   }
 
   /// 「下一首播放」：把 [s] 排到当前曲之后（尚未播放任何内容时直接起播）。
@@ -5727,7 +6156,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       bool silentErrorToast = false,
       bool preloadOnly = false,
       bool fromRecovery = false,
-      Duration? startAt}) async {
+      Duration? startAt,
+      String? preloadScope}) async {
     if (_shuttingDown || _disposed) return false;
     // 别机 local 占位条不可装载：显式操作给提示；自动/恢复路径静默放弃，
     // 由 _advance/prev 先跳过占位。
@@ -5760,7 +6190,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         silentErrorToast: silentErrorToast,
         preloadOnly: preloadOnly,
         fromRecovery: fromRecovery,
-        startAt: startAt));
+        startAt: startAt,
+        preloadScope: preloadScope));
   }
 
   /// L1 瞬态复位：只清理本次装载/重建的一次性运行状态（挂钟、完成/预取、
@@ -5845,7 +6276,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       required bool silentErrorToast,
       required bool preloadOnly,
       required bool fromRecovery,
-      required Duration? startAt}) async {
+      required Duration? startAt,
+      String? preloadScope}) async {
     // 连按切歌 guard：每次 _play 领一个单调令牌，后续 await 间隙若令牌过期
     //（更新的切歌已接管），静默丢弃，不报错、不覆盖、不触发副作用。
     // 解决了快速 next/prev 时旧 setUrl 的 connection abort / source error  toast 刷屏。
@@ -5868,6 +6300,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // aborted，白白耗尽一次预算。
     if (!fromRecovery) _recovery.abort();
     _resetTransientLoadState();
+    if (_playbackRate != 1.0) {
+      final oldRateSession = _activeSession;
+      _playbackRate = 1.0;
+      if (oldRateSession != null && !oldRateSession.disposed) {
+        unawaited(oldRateSession.player
+            .setSpeed(1.0)
+            .catchError((Object _) {}));
+      }
+    }
     _applyLoadContinuityState(
       s,
       startAt: startAt,
@@ -5911,19 +6352,78 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             await _readNetworkFingerprint(bypassCache: _networkStale);
         if (!alive()) return false;
       }
-      // 睡眠定时曲末预切（play=false）：装载前先暂停，避免 just_audio 因
-      // playing 仍为 true（自然播完不复位）而在 setUrl 后自动续播下一首，
-      // 从装载开始一路发声到暂停写回，漏出可闻的下一首片段。
-      if (!play && player.playing) {
-        try {
-          await player.pause();
-        } catch (_) {}
+      final preloaded = _takeMatchingPreparedStage(cur, scope: preloadScope);
+      _lastPreloadHitKey = preloaded?.key;
+      var usedPreloadedStage = false;
+      LineLoadResult r;
+      Duration? preloadedStart;
+      if (preloaded != null) {
+        usedPreloadedStage = true;
+        // 命中准备阶段预载：直接接管已装载好的独立播放器，跳过 setUrl/缓冲等待。
+        // 旧活动会话立即暂停并释放，保证同一时刻只有一个输出实例。
+        final oldActive = _activeSession;
+        final nextSession = preloaded.session;
+        nextSession.standby = false;
+        nextSession.song = cur;
+        nextSession.source = preloaded.source;
+        _activeSession = nextSession;
+        _setVolumeOn(nextSession.player, _baseVolume);
+        if (nextSession.player.playing) {
+          try {
+            await nextSession.player.pause();
+          } catch (_) {}
+        }
+        if (oldActive != null && !identical(oldActive, nextSession)) {
+          try {
+            await oldActive.player.pause();
+          } catch (_) {}
+          unawaited(_disposeSession(oldActive));
+        }
+        _lastPlayerStatePlaying = nextSession.player.playing;
+        // 活动播放器已换实例：均衡器与歌词位置流跟随到新会话。
+        unawaited(_rebindEqualizerToSessionPlayer(nextSession.player));
+        _lyricPositionStream?.bind();
+        _curSource = preloaded.source;
+        _recordActiveSessionRoute(nextSession.route);
+        final desired =
+            startAt ?? Duration(milliseconds: preloaded.positionMs);
+        if (nextSession.route.kind != _PlaybackRouteKind.unknown) {
+          if ((nextSession.player.position - desired).abs() >
+              const Duration(milliseconds: 20)) {
+            try {
+              await nextSession.player.seek(desired);
+            } catch (_) {}
+            if (!alive()) return false;
+          }
+          preloadedStart = desired;
+        } else {
+          // 测试注入 loadOverride 时没有真实路由/时长，沿用播放器当前位置。
+          preloadedStart = nextSession.player.position;
+        }
+        r = (
+          source: preloaded.source,
+          line: 0,
+          failover: false,
+          auto: false,
+        );
+        debugPrint('[stage] hit key=${preloaded.key} song=${cur.sourceRef} '
+            'pos=${desired.inMilliseconds}ms '
+            'preloadMs=${preloaded.elapsedMs}');
+      } else {
+        // 睡眠定时曲末预切（play=false）：装载前先暂停，避免 just_audio 因
+        // playing 仍为 true（自然播完不复位）而在 setUrl 后自动续播下一首，
+        // 从装载开始一路发声到暂停写回，漏出可闻的下一首片段。
+        if (!play && player.playing) {
+          try {
+            await player.pause();
+          } catch (_) {}
+        }
+        r = await _playDirectTracked(cur, src,
+            alive: alive,
+            token: token,
+            startAt: startAt ?? Duration.zero,
+            preloadOnly: preloadOnly);
       }
-      final r = await _playDirectTracked(cur, src,
-          alive: alive,
-          token: token,
-          startAt: startAt ?? Duration.zero,
-          preloadOnly: preloadOnly);
       if (!alive()) return false; // 已被更新的切歌接管
       // Failover 成功：后续缓存/补读/歌词/预热一律走实际线路。
       _curSource = r.source;
@@ -5933,12 +6433,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (!preloadOnly && play && !fromRecovery) _announceLineChange(cur, r);
       _loadFailStreak = 0;
       // 恢复装载的落点由协调器给定，绝不在这里二次改写。
-      var targetPos = startAt;
+      var targetPos = startAt ?? preloadedStart;
       if (!fromRecovery && targetPos != null && _hasDeferredRestore) {
         targetPos = Duration(milliseconds: _restorePositionMs!);
       }
       if (targetPos != null) {
-        if (!_liveTranscode && targetPos > Duration.zero) {
+        if (!usedPreloadedStage &&
+            !_liveTranscode &&
+            targetPos > Duration.zero) {
           _pendingSeekTarget = targetPos;
           try {
             await player.seek(targetPos);
@@ -11298,6 +11800,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> shutdown() async {
     _shuttingDown = true;
     final standbyAtShutdown = _standbySession;
+    cancelPlaybackStages();
     _cancelBufferHandover(reason: 'shutdown');
     _stopNetworkFingerprintWatch();
     _bufferGuardTimer?.cancel();
@@ -11364,6 +11867,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (!kIsWeb) WidgetsBinding.instance.removeObserver(this);
     _disposed = true;
     ++_playToken;
+    cancelPlaybackStages();
     _cancelBufferHandover(reason: 'dispose');
     _stopNetworkFingerprintWatch();
     _bufferGuardTimer?.cancel();
@@ -11818,6 +12322,28 @@ class _PlaybackAsyncGuard {
     }
     return true;
   }
+}
+
+class _PreparedPlaybackStage {
+  _PreparedPlaybackStage({
+    required this.key,
+    required this.song,
+    required this.source,
+    required this.positionMs,
+    required this.session,
+  });
+
+  final String key;
+  final Song song;
+  final MusicSource source;
+  final int positionMs;
+  final _PlaybackSession session;
+  String state = 'preparing';
+  int elapsedMs = 0;
+  String? reason;
+  Object? error;
+  bool cancelled = false;
+  bool consumed = false;
 }
 
 class _PlaybackSession {

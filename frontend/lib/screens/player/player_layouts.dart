@@ -14,6 +14,7 @@ import '../../widgets/app_icons.dart';
 import '../../widgets/lyrics_content_fab.dart';
 import '../../widgets/lyrics_view.dart';
 import '../../widgets/player_controls.dart';
+import '../../widgets/playback_standby_notice.dart';
 import '../../widgets/pressable.dart';
 import '../../widgets/song_list.dart';
 
@@ -485,6 +486,7 @@ class DesktopPlayerColumn extends StatelessWidget {
     final scale = metrics.uiScale;
     final horizontal = metrics.columnPadding;
     final vertical = kSpace16 * scale;
+    final standby = watchPlaybackControl(context)?.isStandby == true;
     return SizedBox(
       width: width,
       child: LayoutBuilder(
@@ -539,7 +541,10 @@ class DesktopPlayerColumn extends StatelessWidget {
                   PlayerSeek(player: player, cs: cs, scale: scale),
                   // ControlRow 自身在放不下时等比收缩（窄桌面窗口左栏被钳到
                   // 最小 320×uiScale），这里不再重复包 FittedBox。
-                  ControlRow(player: player, cs: cs, scale: scale),
+                  if (standby)
+                    PlaybackStandbyNotice(scale: scale)
+                  else
+                    ControlRow(player: player, cs: cs, scale: scale),
                 ],
               ),
             ),

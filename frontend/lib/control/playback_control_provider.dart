@@ -24,6 +24,19 @@ import 'playback_ingress_gate.dart';
 /// 当前播放控制归属。
 enum PlaybackControlMode { local, remoteController, remoteTarget, group }
 
+/// 齐播软对齐倍率：signedDiffMs = 本地位置 - 期望位置（正=超前需降速）。
+double groupSoftRateFor(
+  int signedDiffMs, {
+  int targetWindowMs = 4000,
+  double minRate = 0.002,
+  double maxRate = 0.03,
+}) {
+  if (signedDiffMs == 0) return 1.0;
+  final diff = signedDiffMs.abs();
+  final ratio = (diff / targetWindowMs).clamp(minRate, maxRate).toDouble();
+  return signedDiffMs > 0 ? 1.0 - ratio : 1.0 + ratio;
+}
+
 /// 多设备播控代理：唯一持有控制流、会话、租约与齐播时间线的客户端状态机。
 ///
 /// 它同时实现 [PlaybackIngressGate]：本机 UI 的播放调用可经由它路由到
@@ -180,8 +193,13 @@ class PlaybackControlProvider extends ChangeNotifier
   // ---------- 续播 ----------
   String? _standbyTransferId;
   String? _standbySessionId;
+  String? _standbyTargetDeviceId;
+  bool _standbyUncertain = false;
+  String? _standbyError;
   final Map<String, _PendingHandoffPrepare> _pendingHandoffs = {};
   bool _handoffApplying = false;
+  int _handoffPrepareEpoch = 0;
+  final Map<String, int> _groupPrepareGeneration = {};
 
   // ---------- 齐播 ----------
   int _groupLastAcceptedVersion = 0;
@@ -192,9 +210,26 @@ class PlaybackControlProvider extends ChangeNotifier
   Timer? _groupStartTimer;
   bool _groupCorrectionInFlight = false;
   int _lastGroupCorrectionMs = 0;
+  int _groupSoftStartedMonoMs = 0;
+  int _groupSoftFailStreak = 0;
+  double _groupSoftRate = 1.0;
+  int _lastClockCalibrationTick = -100;
   double _groupDriftMs = 0;
   String _groupHealth = 'unknown';
   String? _groupActiveSessionId;
+
+  /// 齐播漂移分级阈值（毫秒）：60 以下不处理，60~320 支持变速的平台走
+  /// 软对齐（±0.2%~3%），超过阈值或软对齐连续失败 2 次转硬定位。
+  /// 鸿蒙 just_audio 暂不支持 setSpeed，硬定位阈值降到 320ms 单独标定。
+  static const int groupSoftDriftMinMs = 60;
+  static const int groupSoftDriftMaxMs = 320;
+  static const int groupHardDriftMs = 450;
+  static const int groupHardDriftOhosMs = 320;
+  static const int groupSoftWindowMs = 6000;
+  static const int groupHardCooldownMs = 3000;
+  static const double groupSoftMinRate = 0.002;
+  static const double groupSoftMaxRate = 0.03;
+  static const int groupSoftTargetWindowMs = 4000;
 
   // ---------- 齐播控制端规划器（预载 / 自然下一首由控制端计算） ----------
   String? _groupPlannerSessionId;
@@ -493,6 +528,10 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
+    _standbyTargetDeviceId = null;
+    _standbyUncertain = false;
+    _standbyError = null;
+    player.cancelPlaybackStages(prefix: 'remote:');
     _onModeChanged(before);
     notifyListeners();
     if (notifyServer && sid != null) {
@@ -608,6 +647,7 @@ class PlaybackControlProvider extends ChangeNotifier
     switch (ev.event) {
       case 'ready':
         _connected = true;
+        _lastClockCalibrationTick = -100;
         _failCount = 0;
         _cancelLossTimers();
         // 重连/恢复前后设备可能经历休眠：单调时钟与服务器时间的旧偏移不再可信，
@@ -739,6 +779,9 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
+    _standbyTargetDeviceId = null;
+    _standbyUncertain = false;
+    _standbyError = null;
     _clearPendingHandoffsFor(s.sessionId);
     _onModeChanged(before);
     notifyListeners();
@@ -860,6 +903,28 @@ class PlaybackControlProvider extends ChangeNotifier
   bool get isGroupPreparingView => _groupSetup != null;
 
   bool get isStandby => _standbySessionId != null;
+
+  bool get standbyUncertain =>
+      _standbyUncertain ||
+      _session?.transfer?.phase == 'uncertain' ||
+      _session?.transfer?.uncertain == true;
+
+  String? get standbyError => _standbyError ?? _session?.transfer?.error;
+
+  String? get standbyTargetDeviceId =>
+      _standbyTargetDeviceId ?? _session?.transfer?.targetDeviceId;
+
+  String? get standbyTargetName {
+    final id = standbyTargetDeviceId;
+    if (id == null || id.isEmpty) return null;
+    return deviceById(id)?.name ?? id;
+  }
+
+  String get standbyStatusText {
+    if (standbyUncertain) return '接续未完成';
+    final target = standbyTargetName;
+    return target == null ? '正在接续…' : '正在接续到 $target…';
+  }
 
   bool get reconnecting => !_connected && combinedCapable;
 
@@ -1257,6 +1322,14 @@ class PlaybackControlProvider extends ChangeNotifier
       unawaited(_reportPresencePlayback(force: true));
     }
 
+    // 2.5) 周期性服务端时钟校准（约 25s 一次；其余 REST 往返也会刷新最小 RTT 样本）。
+    if (_connected &&
+        _paired &&
+        _tickCount - _lastClockCalibrationTick >= 100) {
+      _lastClockCalibrationTick = _tickCount;
+      unawaited(_calibrateClock());
+    }
+
     // 3) 租约续期（控制端）。
     if (_connected &&
         (isRemoteController || (isGroup && isGroupController)) &&
@@ -1275,6 +1348,14 @@ class PlaybackControlProvider extends ChangeNotifier
       }
       _maybeCatchUpGroupPlanner(s);
     }
+  }
+
+  Future<void> _calibrateClock() async {
+    try {
+      await _apiGet('/devices');
+      _logInfo('[timing] clock.calibrate offset=$serverClockOffsetMs '
+          'rtt=$serverClockRttMs');
+    } catch (_) {}
   }
 
   Future<void> _reportPresencePlayback({required bool force}) async {
@@ -1488,6 +1569,9 @@ class PlaybackControlProvider extends ChangeNotifier
         _controlledSessionId = null;
         _standbySessionId = null;
         _standbyTransferId = null;
+        _standbyTargetDeviceId = null;
+        _standbyUncertain = false;
+        _standbyError = null;
         _clearPendingHandoffsFor(sid);
         _onModeChanged(before);
         changed = true;
@@ -1532,7 +1616,10 @@ class PlaybackControlProvider extends ChangeNotifier
     final reason = (data['reason'] ?? '').toString();
     final by = data['byDeviceId']?.toString();
     _logInfo('session.ended session=$sid reason=$reason by=$by');
+    _clearPendingHandoffsFor(sid);
+    _groupPrepareGeneration.remove(sid);
     if (_groupSetup?.sessionId == sid && _session?.sessionId != sid) {
+      player.cancelPlaybackStages(prefix: 'group:');
       _groupSetup = null;
       _setupChromeMode = null;
       notifyListeners();
@@ -1544,6 +1631,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final s = _session;
     if (s == null || s.sessionId != sid) {
       if (_groupSetup?.sessionId == sid) {
+        player.cancelPlaybackStages(prefix: 'group:');
         _groupSetup = null;
         _setupChromeMode = null;
         notifyListeners();
@@ -1560,9 +1648,13 @@ class PlaybackControlProvider extends ChangeNotifier
     if (_standbySessionId == sid) {
       _standbySessionId = null;
       _standbyTransferId = null;
+      _standbyTargetDeviceId = null;
+      _standbyUncertain = false;
+      _standbyError = null;
     }
     _clearPendingHandoffsFor(sid);
     _cancelGroupRuntime(sid);
+    player.cancelPlaybackStages(prefix: 'remote:');
     _onModeChanged(before);
     notifyListeners();
     if (before == PlaybackControlMode.remoteTarget &&
@@ -1608,6 +1700,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final reason = (data['reason'] ?? '').toString();
     final by = data['byDeviceId']?.toString();
     _logInfo('control.released session=$sid reason=$reason by=$by');
+    _clearPendingHandoffsFor(sid);
     final s = _session;
     if (s == null || s.sessionId != sid) return;
     if (s.isGroup) return;
@@ -1617,8 +1710,11 @@ class PlaybackControlProvider extends ChangeNotifier
     if (_standbySessionId == sid) {
       _standbySessionId = null;
       _standbyTransferId = null;
+      _standbyTargetDeviceId = null;
+      _standbyUncertain = false;
+      _standbyError = null;
     }
-    _clearPendingHandoffsFor(sid);
+    player.cancelPlaybackStages(prefix: 'remote:');
     _onModeChanged(before);
     notifyListeners();
     if (before == PlaybackControlMode.remoteTarget &&
@@ -1940,7 +2036,10 @@ class PlaybackControlProvider extends ChangeNotifier
     final key = '${s.sessionId}|$itemKey|${plan.items.length}|$mode';
     if (_remotePreparedKey == key) return;
     final next = _computeRemoteNextIndex(s, cur, mode, false);
-    if (next == null) return;
+    if (next == null || next == cur) {
+      _remotePreparedIndex.remove(s.sessionId);
+      return;
+    }
     _remotePreparedKey = key;
     _remotePreparedIndex[s.sessionId] = next;
     _logInfo('remote preload planned sid=${s.sessionId} cur=$cur next=$next');
@@ -2083,7 +2182,7 @@ class PlaybackControlProvider extends ChangeNotifier
       preparedIndex: _groupPreparedIndex,
     );
     _groupPreparedKey = key;
-    if (next == null) {
+    if (next == null || next == cur) {
       _groupPreparedIndex.remove(s.sessionId);
       return;
     }
@@ -2264,7 +2363,9 @@ class PlaybackControlProvider extends ChangeNotifier
     unawaited(_dispatcher.submit(action, origin, () async {
       if (_session?.sessionId != sid) return;
       await _executor.execute(action, origin);
-      _logInfo('group preload prepared sid=$sid index=$index');
+      _logInfo('[timing] group.preload sid=$sid index=$index '
+          'state=${player.preloadStageState('group:queue:$index')} '
+          'ms=${player.preloadStageMs('group:queue:$index')}');
     }).then<void>((_) {}, onError: (Object e, StackTrace st) {
       _logErrorThrottled('group_preload_$sid$index',
           'group preload failed sid=$sid index=$index: ${_failureReason(e)}');
@@ -2276,50 +2377,92 @@ class PlaybackControlProvider extends ChangeNotifier
   // ======================================================================
 
   void _clearPendingHandoffsFor(String sid) {
-    _pendingHandoffs.removeWhere((_, p) => p.sessionId == sid);
+    _handoffPrepareEpoch++;
+    final ids = _pendingHandoffs.entries
+        .where((e) => e.value.sessionId == sid)
+        .map((e) => e.key)
+        .toList();
+    for (final tid in ids) {
+      _pendingHandoffs.remove(tid);
+      player.cancelPlaybackStage('handoff:$tid');
+    }
   }
 
   Future<void> _handleHandoffPrepare(Map<String, dynamic> data) async {
     final tid = (data['transferId'] ?? '').toString();
     final sid = (data['sessionId'] ?? '').toString();
     if (tid.isEmpty) return;
+    final prepareEpoch = _handoffPrepareEpoch;
     final plan = QueuePlan.fromJson(data['queuePlan'] is Map
         ? Map<String, dynamic>.from(data['queuePlan'] as Map)
         : const {});
     _logInfo('handoff.prepare tid=$tid sid=$sid items=${plan.items.length} '
         'index=${data['currentIndex']} pos=${data['positionMs']}');
     await _syncControlBaseline('handoffPrepare');
+    if (_disposed || prepareEpoch != _handoffPrepareEpoch) {
+      player.cancelPlaybackStage('handoff:$tid');
+      return;
+    }
     String? error;
+    var preloadState = 'resolvedOnly';
+    var preloadMs = 0;
     try {
       final songs = _resolver.resolveAll(plan);
+      final idx = (_intOrNull(data['currentIndex']) ?? 0)
+          .clamp(0, math.max(0, songs.length - 1))
+          .toInt();
+      final pos = _intOrNull(data['positionMs']) ?? 0;
+      // 在独立播放器里真实预载当前曲，不能动目标端当前本机播放。
+      final preload = await player.preparePlaybackStage(
+        key: 'handoff:$tid',
+        song: songs[idx],
+        positionMs: pos < 0 ? 0 : pos,
+      );
+      if (_disposed || prepareEpoch != _handoffPrepareEpoch) {
+        player.cancelPlaybackStage('handoff:$tid');
+        return;
+      }
+      preloadState = preload.state;
+      preloadMs = preload.elapsedMs;
+      _logInfo('[timing] handoff.preload tid=$tid sid=$sid '
+          'state=$preloadState ms=$preloadMs reason=${preload.reason ?? '-'}');
       _pendingHandoffs[tid] = _PendingHandoffPrepare(
         transferId: tid,
         sessionId: sid,
         plan: plan,
         songs: songs,
-        index: (_intOrNull(data['currentIndex']) ?? 0)
-            .clamp(0, math.max(0, songs.length - 1)),
-        positionMs: _intOrNull(data['positionMs']) ?? 0,
+        index: idx,
+        positionMs: pos,
         playing: data['playing'] != false,
         playMode: normalizePlayModeName(
             data['playMode']?.toString() ?? plan.playMode),
         expiresAt: _intOrNull(data['expiresAt']) ?? 0,
+        preloadState: preloadState,
+        preloadMs: preloadMs,
       );
     } catch (e) {
       error = _failureReason(e);
+      player.cancelPlaybackStage('handoff:$tid');
       final detailCode = e is ControlFailure ? e.detailCode : null;
       final itemId = e is ControlFailure ? e.itemId : null;
       _logError('handoff.prepare failed tid=$tid sid=$sid'
           '${itemId == null ? '' : ' item=$itemId'}'
           '${detailCode == null ? '' : ' code=$detailCode'}: $error');
     }
+    if (_disposed || prepareEpoch != _handoffPrepareEpoch) {
+      player.cancelPlaybackStage('handoff:$tid');
+      return;
+    }
     _logInfo(
-        'handoff.ready tid=$tid sid=$sid ok=${error == null} ${error ?? ''}');
+        'handoff.ready tid=$tid sid=$sid ok=${error == null} '
+        'preloadState=$preloadState preloadMs=$preloadMs ${error ?? ''}');
     await _reportTransferResult(
       tid,
       'ready',
       error == null ? 'ok' : 'failed',
       message: error,
+      preloadState: error == null ? preloadState : null,
+      preloadMs: error == null ? preloadMs : null,
     );
   }
 
@@ -2329,18 +2472,27 @@ class PlaybackControlProvider extends ChangeNotifier
     if (tid.isEmpty) return;
     _logInfo('handoff.pause tid=$tid sid=$sid');
     try {
-      // HandoffIngress：暂停并进入待机保护，只有明确回滚或本机用户操作才恢复。
+      // HandoffIngress：续播源端使用独立 300ms 淡出（关闭淡出时立即暂停），
+      // 暂停后进入待机保护，只有明确回滚或本机用户操作才恢复。
+      var fadeMs = 0;
       await _executor.player.runWithoutIngress(() async {
         if (player.playing) {
-          await _executor.player.pauseFromNotifier();
+          fadeMs = await player.pauseForHandoff();
         }
       });
       _standbyTransferId = tid;
       _standbySessionId = sid;
+      _standbyTargetDeviceId = _session?.transfer?.id == tid
+          ? _session?.transfer?.targetDeviceId
+          : _standbyTargetDeviceId;
+      _standbyUncertain = false;
+      _standbyError = null;
       final pos = player.position.inMilliseconds;
       notifyListeners();
-      _logInfo('handoff.source_paused tid=$tid sid=$sid pos=$pos');
-      await _reportTransferResult(tid, 'source_paused', 'ok', positionMs: pos);
+      _logInfo('[timing] handoff.source_paused tid=$tid sid=$sid '
+          'pos=$pos fadeMs=$fadeMs');
+      await _reportTransferResult(tid, 'source_paused', 'ok',
+          positionMs: pos, fadeMs: fadeMs);
     } catch (e) {
       _logError('handoff.pause failed tid=$tid sid=$sid: ${_failureReason(e)}');
       await _reportTransferResult(tid, 'source_paused', 'failed',
@@ -2353,7 +2505,8 @@ class PlaybackControlProvider extends ChangeNotifier
     final sid = (data['sessionId'] ?? '').toString();
     final token = (data['commitToken'] ?? '').toString();
     if (tid.isEmpty) return;
-    _logInfo('handoff.commit tid=$tid sid=$sid token=$token');
+    _logInfo('[timing] handoff.commit tid=$tid sid=$sid token=$token '
+        'stageState=${player.preloadStageState('handoff:$tid')}');
     final prep = _pendingHandoffs.remove(tid);
     if (prep == null) {
       _logError(
@@ -2413,8 +2566,12 @@ class PlaybackControlProvider extends ChangeNotifier
       await _dispatcher.submit(action, origin, () async {
         await _executor.execute(action, origin);
       }, localPriority: true);
+      player.cancelPlaybackStage('handoff:$tid');
       _standbySessionId = null;
       _standbyTransferId = null;
+      _standbyTargetDeviceId = null;
+      _standbyUncertain = false;
+      _standbyError = null;
       if (wasController || hadOldSession) {
         final before = _session?.controllerDeviceId == _selfId
             ? PlaybackControlMode.remoteController
@@ -2440,6 +2597,7 @@ class PlaybackControlProvider extends ChangeNotifier
       }
       unawaited(_reportPresencePlayback(force: true));
     } catch (e) {
+      player.cancelPlaybackStage('handoff:$tid');
       _logError(
           'handoff.commit failed tid=$tid sid=$sid: ${_failureReason(e)}');
       if (player.hasControlSessionContext) {
@@ -2468,6 +2626,8 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> _handleHandoffRollback(Map<String, dynamic> data) async {
     final tid = (data['transferId'] ?? '').toString();
     final sid = (data['sessionId'] ?? '').toString();
+    _handoffPrepareEpoch++;
+    player.cancelPlaybackStage('handoff:$tid');
     final tl = ControlTimeline.fromJson(data['timeline'] is Map
         ? Map<String, dynamic>.from(data['timeline'] as Map)
         : const {});
@@ -2486,6 +2646,9 @@ class PlaybackControlProvider extends ChangeNotifier
       if (_standbySessionId == sid) {
         _standbySessionId = null;
         _standbyTransferId = null;
+        _standbyTargetDeviceId = null;
+        _standbyUncertain = false;
+        _standbyError = null;
       }
       notifyListeners();
       _logInfo('handoff.rollback done tid=$tid sid=$sid');
@@ -2501,7 +2664,9 @@ class PlaybackControlProvider extends ChangeNotifier
   void _handleHandoffCancel(Map<String, dynamic> data) {
     final tid = (data['transferId'] ?? '').toString();
     _logInfo('handoff.cancel tid=$tid reason=${data['reason']}');
+    _handoffPrepareEpoch++;
     _pendingHandoffs.remove(tid);
+    player.cancelPlaybackStage('handoff:$tid');
     final reason = (data['reason'] ?? '').toString();
     if (reason.isNotEmpty && _session?.transfer?.id == tid) {
       // 取消不等于自动恢复源端；状态由服务端快照/回滚决定。
@@ -2515,12 +2680,17 @@ class PlaybackControlProvider extends ChangeNotifier
     final status = (data['status'] ?? '').toString();
     final reason = data['reason']?.toString();
     final uncertain = data['uncertain'] == true;
+    _handoffPrepareEpoch++;
+    _pendingHandoffs.remove(tid);
+    player.cancelPlaybackStage('handoff:$tid');
     if (status == 'completed') {
       _logInfo('handoff.finalize completed tid=$tid sid=$sid');
-      _pendingHandoffs.remove(tid);
       if (_standbyTransferId == tid) {
         _standbyTransferId = null;
         _standbySessionId = null;
+        _standbyTargetDeviceId = null;
+        _standbyUncertain = false;
+        _standbyError = null;
       }
       notifyListeners();
       return;
@@ -2529,9 +2699,10 @@ class PlaybackControlProvider extends ChangeNotifier
       _logError(
           'handoff.finalize failed tid=$tid sid=$sid uncertain=$uncertain '
           'reason=$reason');
-      _pendingHandoffs.remove(tid);
       if (_standbySessionId == sid && (_standbyTransferId == tid)) {
         // 源端保持待机；不自动恢复，等待面板里的「继续在本机播放」。
+        _standbyUncertain = uncertain;
+        _standbyError = reason;
         AppToast.show(
           uncertain
               ? '接续结果待确认，本机保持待机'
@@ -2552,6 +2723,9 @@ class PlaybackControlProvider extends ChangeNotifier
     String? message,
     int? positionMs,
     String? commitToken,
+    String? preloadState,
+    int? preloadMs,
+    int? fadeMs,
   }) async {
     try {
       await _apiPost('/transfers/$transferId/result', {
@@ -2560,6 +2734,9 @@ class PlaybackControlProvider extends ChangeNotifier
         if (message != null) 'message': message,
         if (positionMs != null) 'positionMs': positionMs,
         if (commitToken != null) 'commitToken': commitToken,
+        if (preloadState != null) 'preloadState': preloadState,
+        if (preloadMs != null) 'preloadMs': preloadMs,
+        if (fadeMs != null) 'fadeMs': fadeMs,
       });
     } catch (e) {
       _logError('transfer result report failed tid=$transferId stage=$stage '
@@ -2574,6 +2751,11 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> _handleGroupPrepare(Map<String, dynamic> data) async {
     final sid = (data['sessionId'] ?? '').toString();
     if (sid.isEmpty) return;
+    // 同一会话重试/重发 prepare：先清掉旧一代的当前曲预载，避免堆叠。
+    player.cancelPlaybackStages(prefix: 'group:$sid:');
+    final prepareGen = (_groupPrepareGeneration[sid] ?? 0) + 1;
+    _groupPrepareGeneration[sid] = prepareGen;
+    final stageKey = 'group:$sid:current:$prepareGen';
     final plan = QueuePlan.fromJson(data['queuePlan'] is Map
         ? Map<String, dynamic>.from(data['queuePlan'] as Map)
         : const {});
@@ -2604,22 +2786,55 @@ class PlaybackControlProvider extends ChangeNotifier
           ? '队列为空'
           : '没有本机可播放的曲目${firstProblemReason == null ? '' : '：$firstProblemReason'}';
     }
+    var preloadState = 'resolvedOnly';
+    var preloadMs = 0;
+    if (error == null && plan.items.isNotEmpty) {
+      final idx = (_intOrNull(data['currentIndex']) ?? 0)
+          .clamp(0, plan.items.length - 1)
+          .toInt();
+      final pos = _intOrNull(data['positionMs']) ?? 0;
+      final r = _resolver.resolve(plan.items[idx], fallbackSongs: fallbackSongs);
+      if (r.ok && r.song != null) {
+        final preload = await player.preparePlaybackStage(
+          key: stageKey,
+          song: r.song!,
+          positionMs: pos < 0 ? 0 : pos,
+        );
+        if (_disposed || _groupPrepareGeneration[sid] != prepareGen) {
+          player.cancelPlaybackStage(stageKey);
+          return;
+        }
+        preloadState = preload.state;
+        preloadMs = preload.elapsedMs;
+        _logInfo('[timing] group.prepare.preload session=$sid '
+            'state=$preloadState ms=$preloadMs '
+            'reason=${preload.reason ?? '-'}');
+      }
+    }
     if (error != null) {
+      player.cancelPlaybackStage(stageKey);
       _logError('group.prepare failed session=$sid: $error '
           '(items=${plan.items.length} unplayable=${unplayable.length} '
           'firstItem=${firstProblemItemId ?? ''} code=${firstProblemCode ?? ''})');
     } else {
       _logInfo('group.prepare ready session=$sid playable=$playableCount '
-          'unplayable=${unplayable.length}');
+          'unplayable=${unplayable.length} preloadState=$preloadState '
+          'preloadMs=$preloadMs');
     }
     try {
       await _apiPost('/sessions/$sid/group/prepare-result', {
         'ready': error == null,
         'unplayableItemIds': unplayable,
         if (error != null) 'error': error,
+        if (error == null) 'preloadState': preloadState,
+        if (error == null) 'preloadMs': preloadMs,
       });
     } catch (e) {
       _logError('group prepare result report failed session=$sid: $e');
+    } finally {
+      if (_groupPrepareGeneration[sid] == prepareGen) {
+        _groupPrepareGeneration.remove(sid);
+      }
     }
   }
 
@@ -2688,6 +2903,11 @@ class PlaybackControlProvider extends ChangeNotifier
       timeline: tl,
       group: {...s.group, 'active': true, 'playMode': plan.playMode},
     );
+    // 新时间线（命令/换曲/重新武装）统一复位软对齐状态与倍率。
+    _groupSoftRate = 1.0;
+    _groupSoftStartedMonoMs = 0;
+    _groupSoftFailStreak = 0;
+    unawaited(player.resetPlaybackRate());
     notifyListeners();
     unawaited(_scheduleGroupPreload(_session!));
     // 必须在接收时同步递增令牌：连续到达的两条时间线若都拿
@@ -2763,15 +2983,18 @@ class PlaybackControlProvider extends ChangeNotifier
                   resetAnchor: true,
                   play: false,
                   trustQueue: true,
-                  playlistUuid: plan.playlistUuid);
+                  playlistUuid: plan.playlistUuid,
+                  preloadScope: 'group');
               if (token != _groupApplyToken || _session?.sessionId != sid) {
                 return;
               }
+              // 本次装载已消费当前曲预载；清掉 prepare 阶段残留会话。
+              player.cancelPlaybackStages(prefix: 'group:');
               player.setMode(playModeFromName(plan.playMode));
               if (player.playing) await player.toggle();
               _groupLoadedItemId = targetId;
               _groupLoadedPlanSig = planSig;
-              if (positionMs > 0) {
+              if ((player.position.inMilliseconds - positionMs).abs() > 20) {
                 await player.seek(Duration(milliseconds: positionMs));
               }
             }
@@ -2783,9 +3006,8 @@ class PlaybackControlProvider extends ChangeNotifier
               // 成员的 armed 回执后才会下发带未来锚点的正式时间线。
               if (player.playing) await player.toggle();
               final desired = Duration(milliseconds: positionMs);
-              if (!needLoad &&
-                  (player.position - desired).abs() >
-                      const Duration(milliseconds: 20)) {
+              if ((player.position - desired).abs() >
+                  const Duration(milliseconds: 20)) {
                 await player.seek(desired);
               }
               if (token != _groupApplyToken || _session?.sessionId != sid) {
@@ -2799,7 +3021,8 @@ class PlaybackControlProvider extends ChangeNotifier
                   'item=$targetId pos=$positionMs needLoad=$needLoad');
               final latest = _session;
               if (latest != null && latest.sessionId == sid) {
-                await _sendTimelineAck(latest, armed: true);
+                await _sendTimelineAck(latest,
+                    armed: true, preloadHit: player.lastLoadUsedPreload);
               }
               if (token == _groupApplyToken) notifyListeners();
               return;
@@ -2905,20 +3128,132 @@ class PlaybackControlProvider extends ChangeNotifier
     final dur = plan.items[index].durationMs;
     final expected = tl.positionAt(serverNowMs, durationMs: dur);
     final actual = player.position.inMilliseconds;
-    final diff = (actual - expected).abs();
+    final signed = actual - expected;
+    final diff = signed.abs();
     _groupDriftMs = diff.toDouble();
-    final wasHealth = _groupHealth;
-    _groupHealth = diff > 900 ? 'resync' : 'ok';
-    if (_groupHealth != wasHealth) notifyListeners();
-    if (!tl.playing || diff <= 900) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _lastGroupCorrectionMs < 3000) return;
-    _lastGroupCorrectionMs = now;
+    if (!tl.playing) {
+      if (_groupSoftStartedMonoMs > 0) {
+        await _endGroupSoft();
+      }
+      _setGroupHealth('ok');
+      return;
+    }
+    final softSupported = player.supportsPlaybackRate;
+    final hardThreshold =
+        softSupported ? groupHardDriftMs : groupHardDriftOhosMs;
+    if (diff < groupSoftDriftMinMs) {
+      if (_groupSoftStartedMonoMs > 0) {
+        await _endGroupSoft();
+        _groupSoftFailStreak = 0;
+      }
+      _setGroupHealth('ok');
+      return;
+    }
+    if (_groupSoftStartedMonoMs > 0) {
+      // 软对齐方向反转（已越过目标位置）：立刻恢复 1.0x 并按新方向重算，
+      // 不能继续沿旧方向降速/加速把偏差越拉越大。
+      final correctingSlower = _groupSoftRate < 1.0;
+      final overshot = correctingSlower ? signed < 0 : signed > 0;
+      if (overshot && softSupported && diff < hardThreshold) {
+        await _endGroupSoft();
+        _groupSoftFailStreak = 0;
+        _setGroupHealth('ok');
+        await _startGroupSoft(s, tl, signed, diff);
+        return;
+      }
+      final elapsed = _mono.elapsedMilliseconds - _groupSoftStartedMonoMs;
+      if (diff >= hardThreshold || elapsed >= groupSoftWindowMs) {
+        final previousRate = _groupSoftRate;
+        await _endGroupSoft();
+        _groupSoftFailStreak++;
+        _logInfo('[timing] ev=group.drift.soft_fail '
+            'session=${s.sessionId} v=${tl.version} '
+            'driftMs=$diff elapsedMs=$elapsed rate=$previousRate '
+            'streak=$_groupSoftFailStreak');
+        if (diff >= hardThreshold || _groupSoftFailStreak >= 2) {
+          _groupSoftFailStreak = 0;
+          _setGroupHealth('resync');
+          await _hardCorrectGroup(s, tl, dur, hardThreshold);
+        } else {
+          await _startGroupSoft(s, tl, signed, diff);
+        }
+      }
+      return;
+    }
+    if (!softSupported) {
+      if (diff >= hardThreshold) {
+        _setGroupHealth('resync');
+        await _hardCorrectGroup(s, tl, dur, hardThreshold);
+      } else {
+        _setGroupHealth('ok');
+      }
+      return;
+    }
+    if (diff >= hardThreshold) {
+      _setGroupHealth('resync');
+      await _hardCorrectGroup(s, tl, dur, hardThreshold);
+      return;
+    }
+    // 60ms~硬阈值之间：Windows/Linux/Android 用 setSpeed 短窗口软对齐。
+    _setGroupHealth('ok');
+    await _startGroupSoft(s, tl, signed, diff);
+  }
+
+  void _setGroupHealth(String health) {
+    if (_groupHealth == health) return;
+    _groupHealth = health;
+    notifyListeners();
+  }
+
+  Future<void> _startGroupSoft(
+      ControlSession s, ControlTimeline tl, int signedDiff, int diffMs) async {
+    final rate = groupSoftRateFor(
+      signedDiff,
+      targetWindowMs: groupSoftTargetWindowMs,
+      minRate: groupSoftMinRate,
+      maxRate: groupSoftMaxRate,
+    );
+    final ratio = (diffMs / groupSoftTargetWindowMs)
+        .clamp(groupSoftMinRate, groupSoftMaxRate)
+        .toDouble();
+    final ok = await player.setPlaybackRate(rate);
+    if (!ok) {
+      _setGroupHealth('resync');
+      await _hardCorrectGroup(
+        s,
+        tl,
+        s.queuePlan.items[tl.itemIndex.clamp(0, s.queuePlan.items.length - 1)]
+            .durationMs,
+        groupHardDriftMs,
+      );
+      return;
+    }
+    _groupSoftRate = rate;
+    _groupSoftStartedMonoMs = _mono.elapsedMilliseconds;
+    _logInfo('[timing] ev=group.drift.soft session=${s.sessionId} '
+        'v=${tl.version} driftMs=$diffMs signed=$signedDiff '
+        'rate=${rate.toStringAsFixed(4)} ratio=${ratio.toStringAsFixed(4)}');
+  }
+
+  Future<void> _endGroupSoft() async {
+    _groupSoftRate = 1.0;
+    _groupSoftStartedMonoMs = 0;
+    await player.resetPlaybackRate();
+  }
+
+  Future<void> _hardCorrectGroup(
+      ControlSession s, ControlTimeline tl, int dur, int thresholdMs) async {
+    final monoNow = _mono.elapsedMilliseconds;
+    if (monoNow - _lastGroupCorrectionMs < groupHardCooldownMs) return;
+    _lastGroupCorrectionMs = monoNow;
     _groupCorrectionInFlight = true;
     final token = _groupApplyToken;
+    final expectedNow = tl.positionAt(serverNowMs, durationMs: dur);
+    _logInfo('[timing] ev=group.drift.hard session=${s.sessionId} '
+        'v=${tl.version} expected=$expectedNow threshold=$thresholdMs');
     try {
       await _dispatcher.submit(
-        PlaybackAction.seek(expected),
+        PlaybackAction.seek(expectedNow),
         ExecutionOrigin(
           kind: ExecutionKind.groupTimeline,
           sessionId: s.sessionId,
@@ -2929,10 +3264,18 @@ class PlaybackControlProvider extends ChangeNotifier
           if (token != _groupApplyToken || _session?.sessionId != s.sessionId) {
             return;
           }
+          // 目标位置在执行时刻重新计算，补偿排队/调度耗时。
           final exp = tl.positionAt(serverNowMs, durationMs: dur);
           await player.runWithoutIngress(() async {
-            if ((player.position.inMilliseconds - exp).abs() > 450) {
-              await player.seek(Duration(milliseconds: exp));
+            final sw = Stopwatch()..start();
+            await player.seek(Duration(milliseconds: exp));
+            final seekCostMs = sw.elapsedMilliseconds;
+            // 远程 seek 可能耗时较长：按实际耗时补偿一次目标位置。
+            if (seekCostMs > 40) {
+              final latest = tl.positionAt(serverNowMs, durationMs: dur);
+              if ((player.position.inMilliseconds - latest).abs() > 80) {
+                await player.seek(Duration(milliseconds: latest));
+              }
             }
             if (!player.playing) await player.toggle();
           });
@@ -2946,7 +3289,8 @@ class PlaybackControlProvider extends ChangeNotifier
     }
   }
 
-  Future<void> _sendTimelineAck(ControlSession s, {bool armed = false}) async {
+  Future<void> _sendTimelineAck(ControlSession s,
+      {bool armed = false, bool preloadHit = false}) async {
     if (!_connected) return;
     final tlVersion = _groupAppliedVersion;
     if (tlVersion <= 0) return;
@@ -2957,6 +3301,7 @@ class PlaybackControlProvider extends ChangeNotifier
         'clockOffsetMs': serverClockOffsetMs,
         'health': _groupHealth,
         if (armed) 'armed': true,
+        if (armed) 'preloadHit': preloadHit,
       });
     } catch (e) {
       _logErrorThrottled('timeline_ack',
@@ -2997,6 +3342,8 @@ class PlaybackControlProvider extends ChangeNotifier
     final reason = (data['reason'] ?? '').toString();
     final keepLocal = data['keepLocal'] != false;
     _logInfo('group.left session=$sid reason=$reason keepLocal=$keepLocal');
+    _groupPrepareGeneration.remove(sid);
+    player.cancelPlaybackStages(prefix: 'group:');
     if (_groupSetup?.sessionId == sid) {
       _groupSetup = null;
       _setupChromeMode = null;
@@ -3013,6 +3360,9 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
+    _standbyTargetDeviceId = null;
+    _standbyUncertain = false;
+    _standbyError = null;
     _cancelGroupRuntime(sid);
     _onModeChanged(before);
     notifyListeners();
@@ -3031,6 +3381,8 @@ class PlaybackControlProvider extends ChangeNotifier
     final keepLocal = data['keepLocal'] == true;
     final reason = (data['reason'] ?? '').toString();
     _logInfo('group.ended session=$sid reason=$reason keepLocal=$keepLocal');
+    _groupPrepareGeneration.remove(sid);
+    player.cancelPlaybackStages(prefix: 'group:');
     final matched = _session?.sessionId == sid || _groupSetup?.sessionId == sid;
     if (_groupSetup?.sessionId == sid) {
       _groupSetup = null;
@@ -3043,6 +3395,9 @@ class PlaybackControlProvider extends ChangeNotifier
       _controlledSessionId = null;
       _standbySessionId = null;
       _standbyTransferId = null;
+      _standbyTargetDeviceId = null;
+      _standbyUncertain = false;
+      _standbyError = null;
       _cancelGroupRuntime(sid);
       _onModeChanged(before);
       notifyListeners();
@@ -3058,6 +3413,7 @@ class PlaybackControlProvider extends ChangeNotifier
   }
 
   void _cancelGroupRuntime(String sid) {
+    _groupPrepareGeneration.remove(sid);
     _groupApplyToken++;
     _groupStartTimer?.cancel();
     _groupStartTimer = null;
@@ -3066,6 +3422,11 @@ class PlaybackControlProvider extends ChangeNotifier
     _groupLoadedItemId = null;
     _groupLoadedPlanSig = null;
     _groupActiveSessionId = null;
+    _groupSoftRate = 1.0;
+    _groupSoftStartedMonoMs = 0;
+    _groupSoftFailStreak = 0;
+    unawaited(player.resetPlaybackRate());
+    player.cancelPlaybackStages(prefix: 'group:');
     if (_groupPlannerSessionId == sid) _resetGroupPlanner();
   }
 
@@ -3186,6 +3547,10 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
+    _standbyTargetDeviceId = null;
+    _standbyUncertain = false;
+    _standbyError = null;
+    player.cancelPlaybackStages(prefix: 'remote:');
     if (_groupActiveSessionId != null)
       _cancelGroupRuntime(_groupActiveSessionId!);
     _onModeChanged(before);
@@ -3275,6 +3640,9 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
+    _standbyTargetDeviceId = null;
+    _standbyUncertain = false;
+    _standbyError = null;
     _onModeChanged(before);
     notifyListeners();
     try {
@@ -3388,6 +3756,9 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
+    _standbyTargetDeviceId = null;
+    _standbyUncertain = false;
+    _standbyError = null;
     _onModeChanged(before);
     notifyListeners();
     unawaited(_apiPost('/sessions/$sid/local-takeover', {
@@ -3416,6 +3787,12 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
+    _standbyTargetDeviceId = null;
+    _standbyUncertain = false;
+    _standbyError = null;
+    _handoffPrepareEpoch++;
+    if (sid != null) _clearPendingHandoffsFor(sid);
+    player.cancelPlaybackStages(prefix: 'remote:');
     if (player.hasControlSessionContext) {
       await player.endControlSessionContext(
           mergeHistory: true, adoptCurrentAsLocal: true);
@@ -3625,6 +4002,9 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
+    _standbyTargetDeviceId = null;
+    _standbyUncertain = false;
+    _standbyError = null;
     _cancelGroupRuntime(sid);
     _onModeChanged(before);
     notifyListeners();
@@ -3701,11 +4081,24 @@ class PlaybackControlProvider extends ChangeNotifier
     final m = mode;
     final method = request.method;
 
+    // 续播源端待机：除退出清理外，所有本机播控都不响应，只能通过显式
+    // 「继续在本机播放」恢复（resumeStandbyLocally 走 runWithoutIngress 绕过）。
+    if (isStandby && method != 'stop') {
+      _logInfo('playback action "$method" blocked: standby');
+      AppToast.show('本机正在接续，请先选择「继续在本机播放」', isError: false);
+      return true;
+    }
+
     if (m == PlaybackControlMode.local) {
       // 续播准备态（本机作为目标，尚未进入被控）遇到本机操作：视为本机拿回控制，
       // 撤销服务端准备会话，防止稍后 commit 覆盖用户正在进行的本机播放。
+      // 即使 prepare 还在异步预载（尚未进入 _pendingHandoffs）也要使本次准备失效。
+      _handoffPrepareEpoch++;
       if (_pendingHandoffs.isNotEmpty) {
         final sids = {for (final p in _pendingHandoffs.values) p.sessionId};
+        for (final tid in _pendingHandoffs.keys.toList()) {
+          player.cancelPlaybackStage('handoff:$tid');
+        }
         _pendingHandoffs.clear();
         final before = mode;
         if (_session != null && sids.contains(_session!.sessionId)) {
@@ -3830,6 +4223,10 @@ class PlaybackControlProvider extends ChangeNotifier
     _controlledSessionId = null;
     _standbySessionId = null;
     _standbyTransferId = null;
+    _standbyTargetDeviceId = null;
+    _standbyUncertain = false;
+    _standbyError = null;
+    player.cancelPlaybackStages(prefix: 'remote:');
     if (player.hasControlSessionContext) {
       await player.endControlSessionContext(
           mergeHistory: true, adoptCurrentAsLocal: true);
@@ -4051,6 +4448,8 @@ class _PendingHandoffPrepare {
   final bool playing;
   final String playMode;
   final int expiresAt;
+  final String preloadState;
+  final int preloadMs;
 
   const _PendingHandoffPrepare({
     required this.transferId,
@@ -4062,5 +4461,7 @@ class _PendingHandoffPrepare {
     required this.playing,
     required this.playMode,
     required this.expiresAt,
+    this.preloadState = 'unknown',
+    this.preloadMs = 0,
   });
 }

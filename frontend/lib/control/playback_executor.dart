@@ -197,19 +197,33 @@ class PlaybackExecutor {
           throw const ControlFailure('invalid_index', '队列条目不存在');
         }
         final pushHistory = action.payload['pushHistory'] == true;
-        await player.runWithoutIngress(
-            () => player.playAt(idx, fromPlaylist: pushHistory));
+        await player.runWithoutIngress(() => player.playAt(idx,
+            fromPlaylist: pushHistory, preloadScope: 'remote'));
       case 'PREPARE_ITEM':
         final idx = (action.payload['index'] as num?)?.toInt() ?? -1;
+        final posMs = (action.payload['positionMs'] as num?)?.toInt() ?? 0;
+        final preloadScope =
+            origin.kind == ExecutionKind.groupTimeline ? 'group' : 'remote';
         await player.runWithoutIngress(() async {
           if (!player.isQueueIndexPlayable(idx)) {
             throw const ControlFailure('unplayable', '预载曲目不可播');
+          }
+          final result = await player.preloadQueueItem(idx,
+              positionMs: posMs < 0 ? 0 : posMs, scope: preloadScope);
+          if (result.state == 'failed') {
+            throw ControlFailure(
+                'preload_failed', result.reason ?? '预载失败');
           }
         });
       case 'SET_PLAY_MODE':
         final mode = playModeFromName(action.payload['playMode'] as String?);
         await player.runWithoutIngress(() async {
           player.setMode(mode);
+          if (mode == PlayMode.loopOne) {
+            final scope =
+                origin.kind == ExecutionKind.groupTimeline ? 'group' : 'remote';
+            player.cancelPlaybackStages(prefix: '$scope:queue:');
+          }
         });
       case 'START_QUEUE':
         await _startQueue(action.payload);
@@ -249,9 +263,10 @@ class PlaybackExecutor {
           resetAnchor: true,
           play: false,
           trustQueue: true,
-          playlistUuid: playlistUuid);
+          playlistUuid: playlistUuid,
+          preloadScope: 'start');
       player.setMode(mode);
-      if (positionMs > 0) {
+      if ((player.position.inMilliseconds - positionMs).abs() > 20) {
         await player.seek(Duration(milliseconds: positionMs));
       }
       if (player.playing) {

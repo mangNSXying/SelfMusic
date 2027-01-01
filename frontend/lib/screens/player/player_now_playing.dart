@@ -23,6 +23,7 @@ import '../../widgets/lyrics_content_fab.dart';
 import '../../widgets/lyrics_view.dart';
 import '../../widgets/player_controls.dart';
 import '../../widgets/player_info_bar.dart';
+import '../../widgets/playback_standby_notice.dart';
 import '../../widgets/pressable.dart';
 import '../../widgets/sleep_timer_dialog.dart';
 import '../../widgets/song_display.dart';
@@ -235,7 +236,10 @@ class NowPlaying extends StatelessWidget {
         ToolRow(player: player, direct: direct, cs: cs, song: s, scale: scale),
         PlayerSeek(player: player, cs: cs, scale: scale),
         SizedBox(height: kSpace8 * scale),
-        ControlRow(player: player, cs: cs, scale: scale),
+        if (control?.isStandby == true)
+          PlaybackStandbyNotice(scale: scale)
+        else
+          ControlRow(player: player, cs: cs, scale: scale),
       ],
     );
   }

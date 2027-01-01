@@ -39,6 +39,8 @@ public class PlaybackControlService {
     static final long COMMAND_RETENTION_MS = 60_000L;
     static final long LEASE_TTL_MS = 30_000L;
     static final long TRANSFER_TTL_MS = 15_000L;
+    /** 目标端预载就绪后的独立有效窗口；过期后不拿旧预载直接提交。 */
+    static final long HANDOFF_READY_TTL_MS = 10_000L;
     static final long GROUP_MEMBER_GRACE_MS = 10_000L;
     static final long TARGET_OFFLINE_GRACE_MS = 20_000L;
     /** 齐播成员完成装载并回报 armed 的最长等待；超时后仍提交，避免整组卡死。 */
@@ -603,10 +605,18 @@ public class PlaybackControlService {
                     failTransferBeforePauseLocked(s, t, message == null ? "目标端准备失败" : message);
                 } else {
                     t.phase = "pausing_source";
+                    t.readyAtMs = now();
+                    t.readyExpiresAtMs = t.readyAtMs + HANDOFF_READY_TTL_MS;
+                    t.preloadState = str(body, "preloadState", "unknown");
+                    t.preloadMs = (int) longVal(body.get("preloadMs"), 0L);
                     t.expiresAtMs = now() + TRANSFER_TTL_MS;
                     touch(s);
+                    log.info("[timing] ev=handoff.ready sid={} tid={} at={} preloadState={} preloadMs={} readyExpiresAt={}",
+                            s.sessionId, t.transferId, t.readyAtMs, t.preloadState, t.preloadMs,
+                            t.readyExpiresAtMs);
                     boolean sent = hub.send(t.sourceDeviceId, "handoff.pause",
-                            Map.of("transferId", t.transferId, "sessionId", s.sessionId, "serverTime", now()));
+                            Map.of("transferId", t.transferId, "sessionId", s.sessionId,
+                                    "serverTime", now(), "readyExpiresAt", t.readyExpiresAtMs));
                     if (!sent) {
                         failTransferBeforePauseLocked(s, t, "源设备不可达");
                     } else {
@@ -622,17 +632,30 @@ public class PlaybackControlService {
                 }
                 if (!status.equals("ok")) {
                     failTransferBeforePauseLocked(s, t, message == null ? "源端暂停失败" : message);
+                } else if (t.readyExpiresAtMs > 0 && now() > t.readyExpiresAtMs) {
+                    // 预载就绪窗口已过期：源端已暂停且不能自动恢复，目标端也
+                    // 不能拿过期预载提交，进入待人工确认的安全状态。
+                    t.fadeMs = (int) longVal(body.get("fadeMs"), 0L);
+                    log.info("[timing] ev=handoff.ready_expired sid={} tid={} now={} readyExpiresAt={}",
+                            s.sessionId, t.transferId, now(), t.readyExpiresAtMs);
+                    markTransferUncertainLocked(s, t, "目标端预载已过期");
                 } else {
                     long actualPos = longVal(body.get("positionMs"), t.positionMs);
                     t.positionMs = Math.max(0, actualPos);
+                    t.fadeMs = (int) longVal(body.get("fadeMs"), 0L);
+                    long sourcePausedAt = now();
+                    t.sourcePausedAtMs = sourcePausedAt;
                     t.phase = "committing";
                     t.commitToken = UUID.randomUUID().toString();
-                    t.expiresAtMs = now() + TRANSFER_TTL_MS;
+                    t.expiresAtMs = sourcePausedAt + TRANSFER_TTL_MS;
                     t.startedAck = false;
                     touch(s);
+                    log.info("[timing] ev=handoff.source_paused sid={} tid={} at={} pos={} fadeMs={} readyToCommitMs={}",
+                            s.sessionId, t.transferId, sourcePausedAt, t.positionMs, t.fadeMs,
+                            t.readyAtMs > 0 ? sourcePausedAt - t.readyAtMs : -1);
                     // 源端已暂停、目标端开始装载：提交窗口内时间线保持暂停态，
                     // 位置冻结在源端实际暂停点，控制端显示不会在目标出声前空走。
-                    long holdAt = now();
+                    long holdAt = sourcePausedAt;
                     Map<String, Object> timeline = outputTimeline(
                             timelineVersion(s) + 1, holdAt, t.positionMs, false, t.index, t.plan);
                     timeline.put("authority", "coordinator");
@@ -676,6 +699,10 @@ public class PlaybackControlService {
                     // 目标端起播后再回报实际落点；用它作为单输出新时间线基准，
                     // 避免服务端仍按暂停点起算导致进度回跳。
                     long startedPos = Math.max(0L, longVal(body.get("positionMs"), t.positionMs));
+                    long startedAt = now();
+                    log.info("[timing] ev=handoff.started sid={} tid={} at={} pos={} sourcePausedToStartedMs={}",
+                            s.sessionId, t.transferId, startedAt, startedPos,
+                            t.sourcePausedAtMs > 0 ? startedAt - t.sourcePausedAtMs : -1);
                     completeTransferLocked(s, t, startedPos);
                 }
             }
@@ -1241,6 +1268,10 @@ public class PlaybackControlService {
         boolean ready = !Boolean.FALSE.equals(body.get("ready"));
         o.role = ready ? "ready" : "failed";
         o.error = body.get("error") == null ? null : String.valueOf(body.get("error"));
+        o.preloadState = str(body, "preloadState", "unknown");
+        o.preloadMs = (int) longVal(body.get("preloadMs"), 0L);
+        log.info("[timing] ev=group.prepare_result sid={} device={} at={} ready={} preloadState={} preloadMs={}",
+                sessionId, clientId, now(), ready, o.preloadState, o.preloadMs);
         o.unplayableItemIds = new LinkedHashSet<>();
         if (body.get("unplayableItemIds") instanceof List<?> list) {
             for (Object e : list) {
@@ -1615,8 +1646,12 @@ public class PlaybackControlService {
         int ackVersion = (int) longVal(body.get("timelineVersion"), o.appliedTimelineVersion);
         o.appliedTimelineVersion = ackVersion;
         if (Boolean.TRUE.equals(body.get("armed"))) {
+            long armedAt = now();
             o.armedTimelineVersion = Math.max(o.armedTimelineVersion, ackVersion);
             o.health = "ok";
+            o.preloadHit = Boolean.TRUE.equals(body.get("preloadHit"));
+            log.info("[timing] ev=group.armed sid={} device={} v={} at={} preloadHit={}",
+                    sessionId, deviceId, ackVersion, armedAt, o.preloadHit);
         }
         o.driftMs = doubleVal(body.get("driftMs"), o.driftMs);
         if (!Boolean.TRUE.equals(body.get("armed"))) {
@@ -1748,8 +1783,8 @@ public class PlaybackControlService {
         tl.put("startPlaying", startPlaying);
         s.timeline = tl;
         touch(s);
-        log.info("group.arm session={} v={} itemIndex={} pos={} playing={} outputs={}",
-                s.sessionId, version, index, pos, startPlaying, s.outputs.size());
+        log.info("[timing] ev=group.arm sid={} v={} itemIndex={} pos={} playing={} outputs={} at={}",
+                s.sessionId, version, index, pos, startPlaying, s.outputs.size(), now);
         if (broadcastSnapshot) broadcastSnapshotToParticipantsLocked(s);
         broadcastGroupTimelineLocked(s);
     }
@@ -1787,8 +1822,8 @@ public class PlaybackControlService {
         tl.put("authority", "coordinator");
         s.timeline = tl;
         touch(s);
-        log.info("group.arm.commit session={} v={} itemIndex={} pos={} playing={} timeout={}",
-                s.sessionId, nextVersion, index, pos, startPlaying, timeout);
+        log.info("[timing] ev=group.arm.commit sid={} v={} itemIndex={} pos={} playing={} timeout={} at={}",
+                s.sessionId, nextVersion, index, pos, startPlaying, timeout, now);
         broadcastGroupTimelineLocked(s);
     }
 
@@ -1967,6 +2002,9 @@ public class PlaybackControlService {
             om.put("armedTimelineVersion", o.armedTimelineVersion);
             om.put("driftMs", o.driftMs);
             om.put("health", o.health);
+            if (o.preloadState != null) om.put("preloadState", o.preloadState);
+            om.put("preloadMs", o.preloadMs);
+            om.put("preloadHit", o.preloadHit);
             if (o.error != null) om.put("error", o.error);
             om.put("unplayableItemIds", new ArrayList<>(o.unplayableItemIds));
             outs.add(om);
@@ -1998,6 +2036,10 @@ public class PlaybackControlService {
         if (t.error != null) m.put("error", t.error);
         m.put("expiresAt", t.expiresAtMs);
         m.put("uncertain", t.uncertain || t.phase.equals("uncertain"));
+        if (t.readyExpiresAtMs > 0) m.put("readyExpiresAt", t.readyExpiresAtMs);
+        if (t.preloadState != null) m.put("preloadState", t.preloadState);
+        m.put("preloadMs", t.preloadMs);
+        m.put("fadeMs", t.fadeMs);
         return m;
     }
 
@@ -2509,6 +2551,9 @@ public class PlaybackControlService {
         int armedTimelineVersion;
         double driftMs;
         String health = "unknown";
+        String preloadState;
+        int preloadMs;
+        boolean preloadHit;
         long lastAckAtMs;
 
         Output(String deviceId, String role) {
@@ -2534,6 +2579,12 @@ public class PlaybackControlService {
         long positionMs;
         boolean playing;
         String playMode;
+        long readyAtMs;
+        long readyExpiresAtMs;
+        long sourcePausedAtMs;
+        String preloadState;
+        int preloadMs;
+        int fadeMs;
     }
 
     private static final class Session {
