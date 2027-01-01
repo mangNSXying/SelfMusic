@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart'
     show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 
 import '../models/song.dart';
+import '../playback/playback_runtime.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
 import '../services/api_client.dart';
@@ -50,33 +51,93 @@ class GroupSyncController {
   double _rate = 1.0;
   double _integral = 0;
 
+  /// 低通后的带符号误差（actual - expected）。短时左右跳动的采样噪声在这里
+  /// 相互抵消，只有持续偏差才驱动倍率，避免倍率在 250ms 周期上来回打摆。
+  double _filteredErrorMs = 0;
+
+  /// 上一次参与控制的有效方向：1=本机靠前，-1=本机落后，0=无。
+  int _lastSign = 0;
+
+  /// 同方向连续采样数。小幅偏差需要连续同向两次才动作，过滤抖动。
+  int _sameSignSamples = 0;
+
   double get rate => _rate;
   double get integral => _integral;
 
   void reset() {
     _rate = 1.0;
     _integral = 0;
+    _filteredErrorMs = 0;
+    _lastSign = 0;
+    _sameSignSamples = 0;
   }
 
-  double update({required double errorMs, required double dtSeconds}) {
+  double update({
+    required double errorMs,
+    required double dtSeconds,
+    double? maxRateDelta,
+  }) {
     if (dtSeconds <= 0 || !errorMs.isFinite) return _rate;
     final dt = dtSeconds.clamp(0.02, 1.0).toDouble();
     final error = errorMs;
-    if (error.abs() > deadbandMs) {
-      _integral = (_integral + ki * (error / 1000.0) * dt)
-          .clamp(-maxIntegral, maxIntegral)
-          .toDouble();
-      final control = _integral + kp * (error / 1000.0);
-      _rate = (1.0 - control)
-          .clamp(1.0 - maxRateDelta, 1.0 + maxRateDelta)
-          .toDouble();
+    final limit = maxRateDelta ?? this.maxRateDelta;
+
+    // 大偏差（起播/seek 后）直接采用本轮采样；小偏差走低通，避免把位置流
+    // 的 5~9ms 噪声当成真实漂移。
+    if (error.abs() >= 20 || _filteredErrorMs == 0) {
+      _filteredErrorMs = error;
     } else {
-      // 死区内不再施加 P 踢动，但保留积分学到的长期偏置，避免温度/晶振差
-      // 把误差反复推到死区边缘。
-      _rate = (1.0 - _integral)
-          .clamp(1.0 - maxRateDelta, 1.0 + maxRateDelta)
-          .toDouble();
+      _filteredErrorMs = _filteredErrorMs * 0.65 + error * 0.35;
     }
+
+    if (error.abs() <= deadbandMs) {
+      // 死区内不施加 P 踢动，倍率直接回中；积分只保留极小衰减，不再让过期
+      // 积分把倍率长期顶在 1.0 一侧（否则会出现“靠前反而更快”）。
+      _integral *= 0.995;
+      _sameSignSamples = 0;
+      _rate = 1.0;
+      return _rate;
+    }
+
+    final sign = error > 0 ? 1 : -1;
+    if (sign == _lastSign) {
+      _sameSignSamples++;
+    } else {
+      // 方向反转：快速泄放旧方向积分，禁止旧偏差继续驱动倍率。
+      _lastSign = sign;
+      _sameSignSamples = 1;
+      _integral *= 0.1;
+    }
+
+    // 小偏差必须连续同向两次才动作；单次反向抖动只把倍率往 1.0 收，并且
+    // 严格限制在当前误差允许的方向上。
+    if (error.abs() < 20 && _sameSignSamples < 2) {
+      final decayed = 1.0 + (_rate - 1.0) * 0.5;
+      _rate = (sign > 0 ? math.min(decayed, 1.0) : math.max(decayed, 1.0))
+          .clamp(1.0 - limit, 1.0 + limit)
+          .toDouble();
+      return _rate;
+    }
+
+    // 积分只允许向当前需要修正的方向累积；若它仍指反方向，先快速泄放，
+    // 不让旧积分压过当前误差。
+    final controlSign = sign > 0 ? 1 : -1; // 靠前需 control>0 减速；落后需 <0 加速
+    if (_integral * controlSign < 0) {
+      _integral *= 0.25;
+    }
+    final signedError =
+        (_filteredErrorMs * sign > 0) ? _filteredErrorMs : error;
+    _integral = (_integral + ki * (signedError / 1000.0) * dt)
+        .clamp(-maxIntegral, maxIntegral)
+        .toDouble();
+    var control = _integral + kp * (signedError / 1000.0);
+    // 方向约束：本机靠前时倍率不得 >1，落后时不得 <1。
+    if (sign > 0) {
+      control = control < 0 ? 0 : control;
+    } else {
+      control = control > 0 ? 0 : control;
+    }
+    _rate = (1.0 - control).clamp(1.0 - limit, 1.0 + limit).toDouble();
     return _rate;
   }
 }
@@ -258,12 +319,16 @@ class PlaybackControlProvider extends ChangeNotifier
   bool _groupDriftCheckInFlight = false;
   bool _groupRateUnavailable = false;
   bool _groupStartupAlignPending = false;
-  int _groupStartupAlignAttempts = 0;
   int _groupPlayStartedMonoMs = 0;
+  bool _groupStartupFastConverge = false;
+  int _groupStartupFastDeadlineMonoMs = 0;
+  bool _groupStartupDesiredDone = false;
+  int _groupDesiredRevision = 0;
   int _lastGroupCorrectionMs = 0;
   int _groupControlLastMonoMs = 0;
   double _groupSoftRate = 1.0;
-  double _groupSeekLatencyEwmaMs = 0;
+  int _groupPlaybackEpoch = -1;
+  int _groupInstanceEpoch = -1;
   final GroupSyncController _groupSync = GroupSyncController();
   int _lastClockCalibrationTick = -100;
   double _groupDriftMs = 0;
@@ -279,9 +344,10 @@ class PlaybackControlProvider extends ChangeNotifier
   static const int groupHardDriftMs = 450;
   static const int groupHardDriftOhosMs = 320;
   static const int groupHardCooldownMs = 1500;
-  static const int groupSeekLatencyMaxMs = 800;
   static const int groupStartupAlignDelayMs = 150;
   static const int groupStartupAlignThresholdMs = 20;
+  static const double groupStartupFastRateDelta = 0.12;
+  static const int groupStartupFastDeadlineMs = 3000;
 
   // ---------- 齐播控制端规划器（预载 / 自然下一首由控制端计算） ----------
   String? _groupPlannerSessionId;
@@ -3167,7 +3233,8 @@ class PlaybackControlProvider extends ChangeNotifier
       _groupLoadedItemId = null;
       _groupLoadedPlanSig = null;
       _groupRateUnavailable = false;
-      _groupSeekLatencyEwmaMs = 0;
+      _groupPlaybackEpoch = player.playbackEpoch;
+      _groupInstanceEpoch = player.playbackInstanceEpoch;
       _onModeChanged(before);
     }
     s = _session!;
@@ -3186,15 +3253,9 @@ class PlaybackControlProvider extends ChangeNotifier
       timeline: tl,
       group: {...s.group, 'active': true, 'playMode': plan.playMode},
     );
-    // 新时间线（命令/换曲/重新武装）统一复位闭环状态与倍率。
-    _groupSoftRate = 1.0;
-    _groupControlLastMonoMs = 0;
-    _groupStartupAlignPending = false;
-    _groupStartupAlignAttempts = 0;
-    _groupPlayStartedMonoMs = 0;
-    _groupDriftSamples.clear();
-    _groupDriftWindowMonoMs = 0;
-    _groupSync.reset();
+    // 新时间线（命令/换曲/重新武装）统一复位闭环状态与倍率；保留设备 seek
+    // 延迟样本，供后续启动对齐预测使用。
+    _resetGroupSyncState();
     unawaited(player.resetPlaybackRate());
     _clearGroupPreloadDelay();
     _clearIncomingGroupPreload();
@@ -3281,37 +3342,30 @@ class PlaybackControlProvider extends ChangeNotifier
               // 本次装载已消费当前曲预载；清掉 prepare 阶段残留会话。
               player.cancelPlaybackStages(prefix: 'group:');
               player.setMode(playModeFromName(plan.playMode));
-              if (player.playing) await player.toggle();
               _groupLoadedItemId = targetId;
               _groupLoadedPlanSig = planSig;
-              if ((player.syncPosition.inMilliseconds - positionMs).abs() >
-                  20) {
-                final res = await player
-                    .seekForSync(Duration(milliseconds: positionMs));
-                if (!res.confirmed) {
-                  _logError('group timeline initial seek unconfirmed '
-                      'session=$sid v=${tl.version} target=${positionMs}ms '
-                      'elapsed=${res.elapsedMs}ms');
-                }
-              }
             }
             if (token != _groupApplyToken || _session?.sessionId != sid) return;
+            if (!player.syncReady) {
+              _logInfo(
+                  '[timing] group timeline apply skipped: player not ready '
+                  'session=$sid v=${tl.version} epoch=${player.playbackEpoch}');
+              return;
+            }
 
             if (tl.isArming) {
               // 齐播阶段一：装载/定位到目标曲与起始位置并保持暂停，回执 armed。
-              // 此时 playing=false，位置不随服务端时钟推进；协调器收齐所有在线
-              // 成员的 armed 回执后才会下发带未来锚点的正式时间线。
-              if (player.playing) await player.toggle();
-              final desired = Duration(milliseconds: positionMs);
-              if ((player.syncPosition - desired).abs() >
-                  const Duration(milliseconds: 20)) {
-                final res = await player.seekForSync(desired);
-                if (!res.confirmed) {
-                  _logError('group armed seek unconfirmed '
-                      'session=$sid v=${tl.version} target=$positionMs ms '
-                      'elapsed=${res.elapsedMs}ms');
-                }
-              }
+              // 通过运行时期望状态定位（暂停态允许 seek，但不会在未起播的
+              // AVPlayer 上先 seek 再 play 导致卡死）。
+              // 暂停态由运行时期望状态协调器负责，不直接操作播放器。
+              await _submitGroupDesired(
+                sid,
+                tl,
+                durationMs,
+                playing: false,
+                allowSeek: true,
+                seekThresholdMs: 20,
+              );
               if (token != _groupApplyToken || _session?.sessionId != sid) {
                 return;
               }
@@ -3330,49 +3384,62 @@ class PlaybackControlProvider extends ChangeNotifier
               return;
             }
 
-            final expectedNow =
-                tl.positionAt(serverNowMs, durationMs: durationMs);
-            final actual = player.syncPosition.inMilliseconds;
-            if (needLoad || !tl.playing || (actual - expectedNow).abs() > 400) {
-              final res =
-                  await player.seekForSync(Duration(milliseconds: expectedNow));
-              if (!res.confirmed) {
-                _logError('group timeline apply seek unconfirmed '
-                    'session=$sid v=${tl.version} target=$expectedNow ms '
-                    'elapsed=${res.elapsedMs}ms');
+            if (!tl.playing) {
+              // 暂停态对齐同样只提交期望状态，由运行时执行暂停态 seek。
+              await _submitGroupDesired(
+                sid,
+                tl,
+                durationMs,
+                playing: false,
+                allowSeek: true,
+                seekThresholdMs: 20,
+              );
+              if (token != _groupApplyToken || _session?.sessionId != sid) {
+                return;
               }
+              _groupStartTimer?.cancel();
+              _groupStartTimer = null;
+              return;
             }
-            if (token != _groupApplyToken || _session?.sessionId != sid) return;
             _groupStartTimer?.cancel();
             _groupStartTimer = null;
-            if (!tl.playing) {
-              if (player.playing) await player.toggle();
-            } else {
-              final wait = tl.anchorServerTimeMs - serverNowMs;
-              if (wait > 40) {
-                if (player.playing) await player.toggle();
-                _groupStartTimer = Timer(Duration(milliseconds: wait), () {
-                  _groupStartTimer = null;
-                  if (token != _groupApplyToken || _session?.sessionId != sid) {
-                    return;
-                  }
-                  unawaited(_playGroupAtAnchor(sid, tl, token, durationMs));
-                });
-              } else {
-                final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
-                if ((player.syncPosition.inMilliseconds - exp).abs() > 450) {
-                  final res =
-                      await player.seekForSync(Duration(milliseconds: exp));
-                  if (!res.confirmed) {
-                    _logError('group timeline immediate seek unconfirmed '
-                        'session=$sid v=${tl.version} target=${exp}ms '
-                        'elapsed=${res.elapsedMs}ms');
-                  }
-                }
-                if (!player.playing) await player.toggle();
-                _markGroupPlaybackStarted();
+            final wait = tl.anchorServerTimeMs - serverNowMs;
+            if (wait > 40) {
+              if (player.playing) {
+                await _submitGroupDesired(
+                  sid,
+                  tl,
+                  durationMs,
+                  playing: false,
+                  allowSeek: false,
+                );
               }
+              _groupStartTimer = Timer(Duration(milliseconds: wait), () {
+                _groupStartTimer = null;
+                if (token != _groupApplyToken || _session?.sessionId != sid) {
+                  return;
+                }
+                unawaited(_playGroupAtAnchor(sid, tl, token, durationMs));
+              });
+              return;
             }
+            // 播放推进统一交给运行时期望状态协调器：先起播，原生动推进
+            // 确认且经过 150ms 安全延迟后再按实测延迟定位，避免在
+            // AVPlayer prepared 过渡态 seek 卡死无声，也不再先 seek 再 play。
+            _markGroupPlaybackStarted(startup: true);
+            unawaited(_submitGroupDesired(
+              sid,
+              tl,
+              durationMs,
+              playing: true,
+              allowSeek: true,
+              seekThresholdMs: 400,
+              startupAlign: true,
+            ).whenComplete(() {
+              if (token == _groupApplyToken && _session?.sessionId == sid) {
+                _groupStartupDesiredDone = true;
+              }
+            }));
           });
           if (!tl.isArming && token == _groupApplyToken) {
             _groupAppliedVersion = tl.version;
@@ -3401,11 +3468,86 @@ class PlaybackControlProvider extends ChangeNotifier
     }
   }
 
-  void _markGroupPlaybackStarted() {
+  void _markGroupPlaybackStarted({bool startup = false}) {
+    // 先吸收刚完成装载/接管产生的新 epoch，再标记启动对齐，避免下一拍
+    // 生命周期复位把刚设置的启动对齐状态清掉。
+    _syncGroupLifecycle();
     _groupStartupAlignPending = true;
-    _groupStartupAlignAttempts = 0;
-    _groupPlayStartedMonoMs = _mono.elapsedMilliseconds;
-    _groupControlLastMonoMs = _groupPlayStartedMonoMs;
+    _groupStartupDesiredDone = !startup;
+    _groupStartupFastConverge = startup;
+    _groupStartupFastDeadlineMonoMs =
+        _mono.elapsedMilliseconds + groupStartupFastDeadlineMs;
+    _groupPlayStartedMonoMs =
+        player.nativePlaybackAdvancing ? _mono.elapsedMilliseconds : 0;
+    _groupControlLastMonoMs = _mono.elapsedMilliseconds;
+  }
+
+  void _resetGroupSyncState() {
+    _groupSoftRate = 1.0;
+    _groupControlLastMonoMs = 0;
+    _groupStartupAlignPending = false;
+    _groupStartupDesiredDone = false;
+    _groupStartupFastConverge = false;
+    _groupStartupFastDeadlineMonoMs = 0;
+    _groupPlayStartedMonoMs = 0;
+    _groupDriftSamples.clear();
+    _groupDriftWindowMonoMs = 0;
+    _groupSync.reset();
+  }
+
+  /// 发现 PlayerProvider 生命周期代次变化：旧闭环状态、积分、启动对齐及
+  /// 偏差窗口全部作废；实例/换网代次变化时同时清空 seek 延迟样本。
+  void _syncGroupLifecycle() {
+    final pe = player.playbackEpoch;
+    final ie = player.playbackInstanceEpoch;
+    if (pe == _groupPlaybackEpoch && ie == _groupInstanceEpoch) return;
+    final instanceChanged = ie != _groupInstanceEpoch;
+    final epochChanged = pe != _groupPlaybackEpoch;
+    _groupPlaybackEpoch = pe;
+    _groupInstanceEpoch = ie;
+    if (epochChanged || instanceChanged) {
+      _resetGroupSyncState();
+      unawaited(player.resetPlaybackRate());
+      _logInfo('[timing] group.lifecycle epoch=$pe instance=$ie '
+          'epochChanged=$epochChanged instanceChanged=$instanceChanged');
+    }
+  }
+
+  /// 提交齐播期望状态给播放运行时：控制层不再拼装“先 seek 还是先 play”
+  /// 的物理命令序列，只描述时间线目标、播放意图与倍率；运行时负责起播确认、
+  /// 推进等待、150ms 启动延迟、按实测延迟定位以及 epoch 校验。
+  Future<void> _submitGroupDesired(
+    String sid,
+    ControlTimeline tl,
+    int durationMs, {
+    required bool playing,
+    double? rate,
+    bool allowSeek = false,
+    int seekThresholdMs = 400,
+    bool startupAlign = false,
+    int? expectedEpoch,
+  }) {
+    final targetMs = tl.positionAt(serverNowMs, durationMs: durationMs);
+    final desired = PlaybackDesiredState(
+      revision: ++_groupDesiredRevision,
+      itemId: _groupLoadedItemId,
+      sessionId: sid,
+      timelineVersion: tl.version,
+      playing: playing,
+      target: PlaybackPositionTarget(
+        positionMs: targetMs,
+        anchorMonoMs: DateTime.now().millisecondsSinceEpoch,
+        timelineRate:
+            playing ? (tl.rate <= 0 ? 1.0 : tl.rate) : 0.0,
+      ),
+      rate: rate,
+      expectedEpoch: expectedEpoch ?? player.playbackEpoch,
+      allowSeek: allowSeek,
+      seekThresholdMs: seekThresholdMs,
+      startupAlign: startupAlign,
+      startupDelayMs: groupStartupAlignDelayMs,
+    );
+    return player.submitPlaybackDesired(desired);
   }
 
   Future<void> _playGroupAtAnchor(
@@ -3423,17 +3565,29 @@ class PlaybackControlProvider extends ChangeNotifier
           if (token != _groupApplyToken || _session?.sessionId != sid) return;
           await player.runWithoutIngress(() async {
             if (token != _groupApplyToken || _session?.sessionId != sid) return;
-            final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
-            if ((player.syncPosition.inMilliseconds - exp).abs() > 450) {
-              final res = await player.seekForSync(Duration(milliseconds: exp));
-              if (!res.confirmed) {
-                _logError('group anchor seek unconfirmed '
-                    'session=$sid v=${tl.version} target=${exp}ms '
-                    'elapsed=${res.elapsedMs}ms');
-              }
+            if (!player.syncReady) {
+              _logInfo('[timing] group anchor play skipped: player not ready '
+                  'session=$sid v=${tl.version} epoch=${player.playbackEpoch}');
+              return;
             }
-            if (!player.playing) await player.toggle();
-            _markGroupPlaybackStarted();
+            final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
+            _logInfo('[timing] group anchor desired playing '
+                'session=$sid v=${tl.version} target=$exp '
+                'epoch=${player.playbackEpoch}');
+            _markGroupPlaybackStarted(startup: true);
+            unawaited(_submitGroupDesired(
+              sid,
+              tl,
+              durationMs,
+              playing: true,
+              allowSeek: true,
+              seekThresholdMs: 450,
+              startupAlign: true,
+            ).whenComplete(() {
+              if (token == _groupApplyToken && _session?.sessionId == sid) {
+                _groupStartupDesiredDone = true;
+              }
+            }));
           });
         },
       );
@@ -3444,7 +3598,6 @@ class PlaybackControlProvider extends ChangeNotifier
 
   void _recordGroupDrift(int signedMs, int diff) {
     final now = _mono.elapsedMilliseconds;
-    _groupDriftMs = diff.toDouble();
     _groupDriftSamples.add(diff.toDouble());
     if (_groupDriftWindowMonoMs == 0) _groupDriftWindowMonoMs = now;
     if (now - _groupDriftWindowMonoMs < 10000) return;
@@ -3471,10 +3624,11 @@ class PlaybackControlProvider extends ChangeNotifier
 
   Future<void> _checkGroupDrift(ControlSession s) async {
     if (_disposed) return;
-    if (!s.isGroupActive ||
-        _groupCorrectionInFlight ||
-        _groupDriftCheckInFlight ||
-        !_connected) {
+    if (!s.isGroupActive) return;
+    // epoch 变化先复位闭环/窗口，再判断是否可采样，避免恢复/重载瞬间继续
+    // 向旧会话下发倍率或 seek，也避免把重载期间的大偏差记入统计。
+    _syncGroupLifecycle();
+    if (_groupCorrectionInFlight || _groupDriftCheckInFlight || !_connected) {
       return;
     }
     if (_groupApplyToken == 0) return;
@@ -3486,12 +3640,23 @@ class PlaybackControlProvider extends ChangeNotifier
     final targetId = plan.items[index].id;
     if (_groupLoadedItemId != targetId) return;
     if (_groupStartTimer != null) return;
+    if (!player.syncReady) return;
+    final controlEpoch = player.playbackEpoch;
+    if (tl.playing) {
+      // 只有原生真实位置已经推进才允许采样/控速/seek；否则 AVPlayer 可能
+      // 还停在起播过渡期，此时 seek 会永不回调并卡死无声。
+      if (!player.nativePlaybackAdvancing) return;
+      if (_groupPlayStartedMonoMs == 0) {
+        _groupPlayStartedMonoMs = _mono.elapsedMilliseconds;
+        _groupControlLastMonoMs = _groupPlayStartedMonoMs;
+      }
+    }
     final dur = plan.items[index].durationMs;
     final expected = tl.positionAt(serverNowMs, durationMs: dur);
     final actual = player.syncPosition.inMilliseconds;
     final signed = actual - expected;
     final diff = signed.abs();
-    _recordGroupDrift(signed, diff);
+    _groupDriftMs = diff.toDouble();
     if (!tl.playing) {
       if (_groupSoftRate != 1.0) await _endGroupSoft();
       _groupSync.reset();
@@ -3499,6 +3664,17 @@ class PlaybackControlProvider extends ChangeNotifier
       _groupStartupAlignPending = false;
       _setGroupHealth('ok');
       return;
+    }
+    _recordGroupDrift(signed, diff);
+    if (_groupStartupAlignPending) {
+      // 启动对齐由运行时期望状态协调器执行（先起播→确认推进→150ms→实测
+      // 延迟定位）。期间控制层只等待，不抢跑 hard seek；协调完成后再交
+      // 快速软收敛处理残余偏差。
+      if (!_groupStartupDesiredDone) return;
+      if (diff <= groupStartupAlignThresholdMs ||
+          _mono.elapsedMilliseconds >= _groupStartupFastDeadlineMonoMs) {
+        _groupStartupAlignPending = false;
+      }
     }
     final softSupported = player.supportsPlaybackRate && !_groupRateUnavailable;
     final hardThreshold =
@@ -3512,28 +3688,6 @@ class PlaybackControlProvider extends ChangeNotifier
       }
       return;
     }
-    // 起播/切歌后的第一次对齐：播放首帧延迟通常 100~300ms，纯倍率追平会
-    // 超出 1~2 秒收敛目标；用一次“按未来时间点补偿”的确认 seek 拉回，再交给
-    // 连续闭环微调。仅触发一次，且偏差在死区附近时不打扰播放。
-    if (_groupStartupAlignPending) {
-      final sinceStart = _mono.elapsedMilliseconds - _groupPlayStartedMonoMs;
-      if (diff <= groupStartupAlignThresholdMs) {
-        _groupStartupAlignPending = false;
-      } else if (sinceStart >= groupStartupAlignDelayMs) {
-        _groupStartupAlignAttempts++;
-        _setGroupHealth('resync');
-        await _hardCorrectGroup(s, tl, dur, hardThreshold,
-            reason: 'startup', bypassCooldown: true);
-        // 第一次 seek 还没有该设备的延迟样本（鸿蒙约 300~500ms）：首轮按
-        // 预测值重定位后若仍超阈值，用刚学到的延迟再校准一次，然后交给闭环。
-        if (_groupStartupAlignAttempts >= 2) {
-          _groupStartupAlignPending = false;
-        }
-        return;
-      } else {
-        return;
-      }
-    }
     if (diff >= hardThreshold) {
       _setGroupHealth('resync');
       if (_groupSoftRate != 1.0) await _endGroupSoft();
@@ -3543,14 +3697,36 @@ class PlaybackControlProvider extends ChangeNotifier
     _groupDriftCheckInFlight = true;
     try {
       final nowMono = _mono.elapsedMilliseconds;
+      if (_groupStartupFastConverge &&
+          (diff <= groupStartupAlignThresholdMs ||
+              nowMono >= _groupStartupFastDeadlineMonoMs)) {
+        _groupStartupFastConverge = false;
+      }
       final last = _groupControlLastMonoMs;
       final dt = last == 0 ? 0.25 : ((nowMono - last) / 1000.0);
       _groupControlLastMonoMs = nowMono;
       final previousRate = _groupSoftRate;
-      final rate = _groupSync.update(errorMs: signed.toDouble(), dtSeconds: dt);
+      final rate = _groupSync.update(
+        errorMs: signed.toDouble(),
+        dtSeconds: dt,
+        maxRateDelta:
+            _groupStartupFastConverge ? groupStartupFastRateDelta : null,
+      );
       if ((rate - previousRate).abs() >= 0.00005) {
-        final ok = await player.setPlaybackRate(rate);
-        if (!ok) {
+        await _submitGroupDesired(
+          s.sessionId,
+          tl,
+          dur,
+          playing: true,
+          rate: rate,
+          allowSeek: false,
+          expectedEpoch: controlEpoch,
+        );
+        if (player.playbackEpoch != controlEpoch || !player.syncReady) {
+          return;
+        }
+        if (!player.nativePlaybackAdvancing) return;
+        if ((player.playbackRate - rate).abs() > 0.0003) {
           _groupRateUnavailable = true;
           _groupSync.reset();
           if (previousRate != 1.0) {
@@ -3593,6 +3769,8 @@ class PlaybackControlProvider extends ChangeNotifier
       ControlSession s, ControlTimeline tl, int dur, int thresholdMs,
       {String reason = 'drift', bool bypassCooldown = false}) async {
     if (_disposed || _groupCorrectionInFlight) return;
+    if (!player.syncReady) return;
+    if (tl.playing && !player.nativePlaybackAdvancing) return;
     final monoNow = _mono.elapsedMilliseconds;
     if (!bypassCooldown &&
         monoNow - _lastGroupCorrectionMs < groupHardCooldownMs) {
@@ -3601,13 +3779,14 @@ class PlaybackControlProvider extends ChangeNotifier
     _lastGroupCorrectionMs = monoNow;
     _groupCorrectionInFlight = true;
     final token = _groupApplyToken;
-    final predictedMs =
-        _groupSeekLatencyEwmaMs.round().clamp(0, groupSeekLatencyMaxMs);
-    final targetHint =
-        tl.positionAt(serverNowMs + predictedMs, durationMs: dur);
+    final epoch = player.playbackEpoch;
+    final targetHint = tl.positionAt(
+        serverNowMs + player.predictedActiveSeekLatencyMs,
+        durationMs: dur);
     _logInfo('[timing] ev=group.drift.hard session=${s.sessionId} '
         'v=${tl.version} expected=$targetHint threshold=$thresholdMs '
-        'reason=$reason predictedLatencyMs=$predictedMs');
+        'reason=$reason predictedLatencyMs=${player.predictedActiveSeekLatencyMs} '
+        'epoch=$epoch');
     try {
       await _dispatcher.submit(
         PlaybackAction.seek(targetHint),
@@ -3620,39 +3799,32 @@ class PlaybackControlProvider extends ChangeNotifier
         () async {
           if (_disposed ||
               token != _groupApplyToken ||
-              _session?.sessionId != s.sessionId) {
+              _session?.sessionId != s.sessionId ||
+              player.playbackEpoch != epoch ||
+              !player.syncReady) {
             return;
           }
           await player.runWithoutIngress(() async {
             if (_disposed ||
                 token != _groupApplyToken ||
-                _session?.sessionId != s.sessionId) {
+                _session?.sessionId != s.sessionId ||
+                player.playbackEpoch != epoch ||
+                !player.syncReady ||
+                (tl.playing && !player.nativePlaybackAdvancing)) {
               return;
             }
-            // 目标位置按“执行时刻 + 预计原生 seek 耗时”重算：硬定位在
-            // seekDone 完成时正好落在时间线应在的位置，而不是发起时位置。
-            final target =
-                tl.positionAt(serverNowMs + predictedMs, durationMs: dur);
-            final res =
-                await player.seekForSync(Duration(milliseconds: target));
-            if (res.confirmed && res.elapsedMs > 0 && res.elapsedMs < 2000) {
-              _groupSeekLatencyEwmaMs = _groupSeekLatencyEwmaMs <= 0
-                  ? res.elapsedMs.toDouble()
-                  : _groupSeekLatencyEwmaMs * 0.6 + res.elapsedMs * 0.4;
-            }
-            if (!res.confirmed) {
-              _logErrorThrottled(
-                'group_seek_confirm',
-                'group seek unconfirmed session=${s.sessionId} v=${tl.version} '
-                    'target=$target elapsed=${res.elapsedMs}ms',
-              );
-              return;
-            }
-            if (token != _groupApplyToken ||
-                _session?.sessionId != s.sessionId) {
-              return;
-            }
-            if (!player.playing && tl.playing) await player.toggle();
+            // 硬定位同样只提交期望状态：运行时按执行时刻 + 实测活跃 seek
+            // 延迟计算目标并确认，epoch 变化时旧结果自动丢弃。
+            await _submitGroupDesired(
+              s.sessionId,
+              tl,
+              dur,
+              playing: tl.playing,
+              rate: 1.0,
+              allowSeek: true,
+              seekThresholdMs: 0,
+              expectedEpoch: epoch,
+            );
           });
         },
       );
@@ -3661,7 +3833,9 @@ class PlaybackControlProvider extends ChangeNotifier
           'group drift correction failed session=${s.sessionId}: $e');
     } finally {
       _groupCorrectionInFlight = false;
-      _groupControlLastMonoMs = _mono.elapsedMilliseconds;
+      if (player.playbackEpoch == epoch && player.syncReady) {
+        _groupControlLastMonoMs = _mono.elapsedMilliseconds;
+      }
     }
   }
 
@@ -3812,16 +3986,10 @@ class PlaybackControlProvider extends ChangeNotifier
     _groupLoadedItemId = null;
     _groupLoadedPlanSig = null;
     _groupActiveSessionId = null;
-    _groupSoftRate = 1.0;
-    _groupControlLastMonoMs = 0;
-    _groupStartupAlignPending = false;
-    _groupStartupAlignAttempts = 0;
-    _groupPlayStartedMonoMs = 0;
+    _resetGroupSyncState();
     _groupRateUnavailable = false;
-    _groupSeekLatencyEwmaMs = 0;
-    _groupDriftSamples.clear();
-    _groupDriftWindowMonoMs = 0;
-    _groupSync.reset();
+    _groupPlaybackEpoch = player.playbackEpoch;
+    _groupInstanceEpoch = player.playbackInstanceEpoch;
     unawaited(player.resetPlaybackRate());
     player.cancelPlaybackStages(prefix: 'group:');
     if (_groupPlannerSessionId == sid) _resetGroupPlanner();
