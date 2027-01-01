@@ -21,6 +21,7 @@ import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/providers/playlists_provider.dart';
 import 'package:selfmusic/screens/player/player_band.dart';
+import 'package:selfmusic/screens/player/player_layouts.dart';
 import 'package:selfmusic/screens/player/player_now_playing.dart';
 import 'package:selfmusic/screens/player/player_screen.dart';
 import 'package:selfmusic/services/api_client.dart';
@@ -730,6 +731,13 @@ void main() {
         reason: '宽屏协同播放弹层居中限宽，不再全屏铺满');
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
+
+    // 宽屏双栏：左播放列下滑同样返回内容页（回归：曾因桌面布局未接手势而失效）。
+    await tester.fling(
+        find.byType(DesktopPlayerColumn), const Offset(0, 300), 1200);
+    await tester.pumpAndSettle();
+    expect(nav.playerView, isFalse,
+        reason: '宽屏双栏左播放列下滑应关闭播放页返回内容页');
 
     await tester.pumpWidget(const SizedBox());
     control.dispose();
