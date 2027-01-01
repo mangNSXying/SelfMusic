@@ -390,11 +390,8 @@ void main() {
   test('控制会话使用独立深层列表：会话中不写 canonical，退出时与并发独立历史三向合并', () async {
     final (index, player, uuid, executor) = await setup();
     final anchor = PlayerProvider.anchorForPlaylist(uuid);
-    await player.playQueue(
-        [_song('/x/a.flac'), _song('/x/b.flac')],
-        index: 0,
-        source: _FakeSource(),
-        playlistUuid: uuid);
+    await player.playQueue([_song('/x/a.flac'), _song('/x/b.flac')],
+        index: 0, source: _FakeSource(), playlistUuid: uuid);
     await _settle();
     expect(
       DeepListController.parseEntries(jsonDecode(index.loadDeepList(anchor)!))
@@ -455,11 +452,8 @@ void main() {
   test('控制会话退出可选择丢弃会话历史并恢复 canonical 上下文', () async {
     final (index, player, uuid, executor) = await setup();
     final anchor = PlayerProvider.anchorForPlaylist(uuid);
-    await player.playQueue(
-        [_song('/x/a.flac'), _song('/x/b.flac')],
-        index: 0,
-        source: _FakeSource(),
-        playlistUuid: uuid);
+    await player.playQueue([_song('/x/a.flac'), _song('/x/b.flac')],
+        index: 0, source: _FakeSource(), playlistUuid: uuid);
     await _settle();
     await index.saveDeepList(anchor, jsonEncode([_song('/x/a.flac').toJson()]));
 
@@ -491,11 +485,8 @@ void main() {
 
   test('控制会话丢弃时恢复进入前的歌单上下文与当前播放', () async {
     final (_, player, uuid, executor) = await setup();
-    await player.playQueue(
-        [_song('/x/a.flac'), _song('/x/b.flac')],
-        index: 0,
-        source: _FakeSource(),
-        playlistUuid: uuid);
+    await player.playQueue([_song('/x/a.flac'), _song('/x/b.flac')],
+        index: 0, source: _FakeSource(), playlistUuid: uuid);
     await _settle();
     expect(player.current?.sourceRef, '/x/a.flac');
     expect(player.playing, isTrue);
@@ -519,8 +510,7 @@ void main() {
 
     await player.endControlSessionContext(mergeHistory: false);
     await _settle();
-    expect(player.syncPlaylistUuid, uuid,
-        reason: '丢弃会话必须回到进入前的歌单上下文');
+    expect(player.syncPlaylistUuid, uuid, reason: '丢弃会话必须回到进入前的歌单上下文');
     expect(player.current?.sourceRef, '/x/a.flac',
         reason: '失败/丢弃会话应恢复进入前的本地曲目');
     expect(player.playing, isTrue);
@@ -528,14 +518,52 @@ void main() {
         ['/x/a.flac', '/x/b.flac']);
   });
 
-  test('齐播软对齐倍率按偏差方向与幅度计算，并限制在 ±0.2%~3%', () {
-    expect(groupSoftRateFor(0), 1.0);
-    expect(groupSoftRateFor(10), closeTo(1.0 - 0.0025, 1e-9));
-    expect(groupSoftRateFor(-10), closeTo(1.0 + 0.0025, 1e-9));
-    expect(groupSoftRateFor(120), closeTo(1.0 - 0.03, 1e-9));
-    expect(groupSoftRateFor(-80), closeTo(1.0 + 0.02, 1e-9));
-    expect(groupSoftRateFor(320), closeTo(1.0 - 0.03, 1e-9));
-    expect(groupSoftRateFor(-320), closeTo(1.0 + 0.03, 1e-9));
+  test('齐播闭环控制器：连续倍率 PI 收敛、6ms 死区与 ±5% 限幅', () {
+    final c = GroupSyncController();
+    // 超前 100ms -> 立即降速（限幅 5%）。
+    expect(c.update(errorMs: 100, dtSeconds: 0.25), closeTo(0.95, 1e-9));
+    // 设备长期慢 0.4ms/s 时，积分学习偏置后误差不会无限增长。
+    c.reset();
+    var errMs = 0.0;
+    var rate = 1.0;
+    for (var i = 0; i < 480; i++) {
+      errMs += (rate - 1.0) * 1000 * 0.25 - 0.4 * 0.25;
+      rate = c.update(errorMs: errMs, dtSeconds: 0.25);
+    }
+    expect(errMs.abs(), lessThan(12.0));
+    expect(c.integral, lessThan(0));
+    // 死区内不施加 P 项；积分清零时保持 1.0x。
+    c.reset();
+    expect(c.update(errorMs: 3, dtSeconds: 0.25), 1.0);
+  });
+
+  test('PlayerProvider 同步时钟与 seekForSync 确认/倍率接口', () async {
+    final (_, player, uuid, executor) = await setup();
+    final plan = _plan(uuid);
+    await executor.execute(
+      PlaybackAction.startQueue({
+        'queuePlan': plan.toJson(),
+        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
+        'startIndex': 0,
+        'positionMs': 5000,
+        'play': false,
+        'playMode': 'sequence',
+      }),
+      origin,
+    );
+    await _settle();
+    expect(player.syncPosition.inMilliseconds, closeTo(5000, 100));
+
+    final res = await player.seekForSync(const Duration(seconds: 12));
+    expect(res.confirmed, isTrue);
+    expect(res.position.inMilliseconds, inInclusiveRange(12000, 12300));
+    expect(res.elapsedMs, greaterThanOrEqualTo(0));
+    expect(player.syncPosition.inMilliseconds, inInclusiveRange(12000, 12300));
+
+    expect(await player.setPlaybackRate(1.02), isTrue);
+    expect(player.playbackRate, closeTo(1.02, 1e-9));
+    await player.resetPlaybackRate();
+    expect(player.playbackRate, 1.0);
   });
 
   test('准备阶段预载独立会话，命中后 START_QUEUE 直接接管且不打断原播放', () async {
@@ -564,8 +592,7 @@ void main() {
     );
     expect(preloaded.state, 'ready');
     expect(player.current?.sourceRef, '/x/b.flac');
-    expect(player.playing, isTrue,
-        reason: '预载会话必须独立，不能打断目标端当前本机播放');
+    expect(player.playing, isTrue, reason: '预载会话必须独立，不能打断目标端当前本机播放');
     expect(player.hasReadyPreload('handoff:t-hit'), isTrue);
 
     await executor.execute(
@@ -608,8 +635,7 @@ void main() {
     final elapsed = await player.pauseForHandoff();
     sw.stop();
     expect(player.playing, isFalse);
-    expect(elapsed, lessThan(220),
-        reason: '未启用淡出设置时应立即暂停，不继承用户淡出时长');
+    expect(elapsed, lessThan(220), reason: '未启用淡出设置时应立即暂停，不继承用户淡出时长');
     expect(sw.elapsedMilliseconds, lessThan(220));
   });
 

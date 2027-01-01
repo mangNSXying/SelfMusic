@@ -56,6 +56,8 @@ class PlayerEntry {
   /** seek 看门狗的定时器（-1 = 无）与目标位置（-1 = 无）。 */
   seekWatchdog: number = -1;
   pendingSeekMs: number = -1;
+  /** 连续倍率（API 20+ setPlaybackRate）；prepared 前先暂存，就绪后补发。 */
+  pendingRate: number = -1;
   /** error 态 reset 不可靠，下次 load 直接 release + 重建。 */
   needsRecreate: boolean = false;
   released: boolean = false;
@@ -84,7 +86,7 @@ class PlayerEntry {
  * - 方法 selfmusic/avplayer：
  *   createPlayer{playerId} / load{playerId,url|filePath,headersJson,initialPositionMs}
  *   play / pause / stop / seek{positionMs} / setVolume{volume} /
- *   reset / dispose / disposeAll（后三者均带 playerId 或空）
+ *   setPlaybackRate{rate} / reset / dispose / disposeAll（后三者均带 playerId 或空）
  * - 事件 selfmusic/avplayer/events：Map 负载，均带 type + playerId：
  *   state / position / duration / buffered / seekDone / ended / error /
  *   audioInterrupt（hint/forced/wasPlaying/positionMs）
@@ -166,6 +168,9 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
         return;
       case 'setVolume':
         this.handleSetVolume(call, result);
+        return;
+      case 'setPlaybackRate':
+        this.handleSetPlaybackRate(call, result);
         return;
       case 'reset':
         await this.handleReset(call, result);
@@ -410,10 +415,11 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
   }
 
   /**
-   * 布防 seek 看门狗：8s 内没收到 seekDone 就上报 seekTimeout，
-   * Dart 侧据此把本次恢复判为失败并强制重建原生实例。
+   * 布防 seek 看门狗：3s 内没收到 seekDone 就上报 seekTimeout，
+   * Dart 侧据此把本次 seek/恢复判为失败并强制重建原生实例。
    *
-   * 幂等：重复 seek 会重置目标并重排定时器（只保留最新一次）。
+   * 幂等：重复 seek 会重置目标并重排定时器（只保留最新一次）；齐播/恢复
+   * 现在会等待 seek Future 完成，不会再每 3s 重发把看门狗无限续命。
    */
   private armSeekWatchdog(entry: PlayerEntry, targetMs: number): void {
     this.clearSeekWatchdog(entry);
@@ -428,7 +434,7 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
           }
           Log.w(TAG, `${entry.id} seek 超时 target=${pending}ms`);
           this.emitSeekTimeout(entry.id, pending);
-        }, 8000);
+        }, 3000);
   }
 
   private clearSeekWatchdog(entry: PlayerEntry): void {
@@ -451,6 +457,35 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     event.set('playerId', playerId);
     event.set('targetMs', targetMs);
     this.sink?.success(event);
+  }
+
+  private handleSetPlaybackRate(call: MethodCall, result: MethodResult): void {
+    const entry = this.entryOf(call);
+    const player = entry !== null ? entry.player : null;
+    const rate = this.numberArg(call, 'rate');
+    if (entry === null || player === null) {
+      result.error('404', '播放器不存在', null);
+      return;
+    }
+    if (rate === null || !Number.isFinite(rate) || rate < 0.125 || rate > 4.0) {
+      result.error('400', 'rate 非法', null);
+      return;
+    }
+    const state = player.state;
+    if (state !== 'prepared' && state !== 'playing' && state !== 'paused' && state !== 'completed') {
+      // just_audio 激活平台时会先 setSpeed(1.0) 再 load：暂存到 prepared 后补发。
+      entry.pendingRate = rate;
+      result.success(null);
+      return;
+    }
+    try {
+      // API 20+ 连续倍率；旧系统没有该方法时调用抛错，由 Dart 侧回退硬定位。
+      player.setPlaybackRate(rate);
+      result.success(null);
+    } catch (e) {
+      Log.w(TAG, `${entry.id} setPlaybackRate 失败 rate=${rate}: ${(e as BusinessError).code}`);
+      result.error('setPlaybackRate', 'AVPlayer 不支持连续倍率', null);
+    }
   }
 
   private handleSetVolume(call: MethodCall, result: MethodResult): void {
@@ -599,6 +634,14 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
           Log.w(TAG, `${entry.id} 补发音量失败: ${(e as BusinessError).code}`);
         }
         entry.pendingVolume = -1;
+      }
+      if (entry.pendingRate >= 0 && entry.player !== null) {
+        try {
+          entry.player.setPlaybackRate(entry.pendingRate);
+        } catch (e) {
+          Log.w(TAG, `${entry.id} 补发倍率失败: ${(e as BusinessError).code}`);
+        }
+        entry.pendingRate = -1;
       }
       if (resolve !== null) {
         resolve(duration);
@@ -919,6 +962,7 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     entry.onPrepared = null;
     entry.onLoadError = null;
     entry.pendingPlay = false;
+    entry.pendingRate = -1;
     if (player === null) {
       return;
     }
@@ -945,6 +989,7 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     entry.released = true;
     entry.preparing = false;
     entry.onPrepared = null;
+    entry.pendingRate = -1;
     if (entry.onLoadError !== null) {
       const reject = entry.onLoadError;
       entry.onLoadError = null;

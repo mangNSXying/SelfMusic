@@ -9,6 +9,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:just_audio/just_audio.dart';
 import '../models/song.dart';
 import '../control/playback_ingress_gate.dart';
+import '../control/control_clock.dart';
 import '../data/sources/music_source.dart';
 import '../data/sources/transcode_variant.dart';
 import '../data/sources/direct_audio_source.dart';
@@ -183,6 +184,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 软对齐变速后的当前倍率；1.0 表示未变速。
   double _playbackRate = 1.0;
+
+  /// 齐播闭环控制使用的本地播放时钟：单调时钟外推 + 原生位置低通校正。
+  /// 与展示用 `position` getter 分开：展示保留断点恢复/未确认 seek 的乐观值，
+  /// 控制环只信经过确认的播放位置。
+  final PlaybackSyncClock _syncClock = PlaybackSyncClock();
+
+  /// 正在执行原生 seek（挂起期间的乐观位置事件不能把控制时钟拉走）。
+  bool _syncSeekInFlight = false;
+
+  /// 真正下发到原生播放器的 seek 次数（供齐播 seek 确认判断是否实际执行）。
+  int _nativeSeekSeq = 0;
 
   /// 最近一次 _loadTrack 是否命中准备阶段预载（用于齐播 armed 回执）。
   String? _lastPreloadHitKey;
@@ -1305,6 +1317,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _fadingPause = false;
       final old = _activeSession;
       _activeSession = null;
+      _syncClock.clear();
       unawaited(_disposeEqualizer());
       unawaited(_disposeSession(old));
       _buildAndWire();
@@ -1416,6 +1429,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 没有 notifyListeners，按钮图标/播放态文案滞留在“播放中”。
       notifyListeners();
       _syncSystemMedia();
+    }
+    if (!_syncSeekInFlight && identical(_activeSession, session)) {
+      final clockPlaying =
+          st.playing && st.processingState == ProcessingState.ready;
+      if (_syncClock.anchored) {
+        _syncClock.setPlaying(clockPlaying);
+      } else if (st.processingState == ProcessingState.ready) {
+        _syncClock.observeNative(
+          p.position,
+          playing: clockPlaying,
+          rate: _playbackRate,
+        );
+      }
     }
     if (st.processingState != ProcessingState.completed) return;
     // 到点暂停会把 playing 置 false 并再发一次 completed：
@@ -1531,6 +1557,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _observeBufferProtectionProgress();
     } else if (e.updatePosition == Duration.zero) {
       _observeBufferProtectionProgress();
+    }
+    if (!_syncSeekInFlight && identical(_activeSession, session)) {
+      final clockPlaying =
+          p.playing && e.processingState == ProcessingState.ready;
+      _syncClock.observeNative(
+        e.updatePosition,
+        playing: clockPlaying,
+        rate: _playbackRate,
+      );
     }
     if (_bufferProtected || _standbySession != null) {
       _tickBufferProtectionGuard();
@@ -3178,8 +3213,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       !stage.cancelled &&
       identical(_preparedStages[stage.key], stage);
 
-  void _onPreparedStageState(
-      _PreparedPlaybackStage stage, PlayerState st) {
+  void _onPreparedStageState(_PreparedPlaybackStage stage, PlayerState st) {
     if (!_stageAlive(stage)) return;
     if (st.processingState == ProcessingState.completed) {
       _onPreparedStageError(stage, StateError('预载会话提前结束'));
@@ -3229,18 +3263,16 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     int positionMs = 0,
   }) async {
     if (_disposed || _shuttingDown) {
-      return const PlaybackPreloadResult.resolvedOnly(reason: 'player_disposed');
+      return const PlaybackPreloadResult.resolvedOnly(
+          reason: 'player_disposed');
     }
     final sw = Stopwatch()..start();
     // 同一控制域/作用域的“下一首”预载只保留最新一个，避免模式切换后堆积旧会话。
     if (key.contains(':queue:')) {
-      final scopePrefix =
-          key.substring(0, key.indexOf(':queue:') + ':'.length);
+      final scopePrefix = key.substring(0, key.indexOf(':queue:') + ':'.length);
       final stale = _preparedStages.keys
           .where((k) =>
-              k != key &&
-              k.contains(':queue:') &&
-              k.startsWith(scopePrefix))
+              k != key && k.contains(':queue:') && k.startsWith(scopePrefix))
           .toList();
       for (final k in stale) {
         final old = _preparedStages[k];
@@ -3307,9 +3339,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             tag: mediaItemOf(song, title: displayTitle(song)),
             alive: () => _stageAlive(stage),
             recordTraffic: false,
-            seekTo: positionMs > 0
-                ? Duration(milliseconds: positionMs)
-                : null,
+            seekTo: positionMs > 0 ? Duration(milliseconds: positionMs) : null,
             fileLoadTimeout: _loadUrlTimeout,
           );
           if (!_stageAlive(stage)) {
@@ -3332,9 +3362,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     } catch (e) {
       stage.state = 'resolvedOnly';
-      stage.reason = e is PreloadUnsafeSourceException
-          ? 'unsafe_source'
-          : e.toString();
+      stage.reason =
+          e is PreloadUnsafeSourceException ? 'unsafe_source' : e.toString();
       stage.error = e;
     }
     stage.elapsedMs = sw.elapsedMilliseconds;
@@ -3375,16 +3404,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 当前预载会话状态（调试/时机日志用）。
-  String preloadStageState(String key) =>
-      _preparedStages[key]?.state ?? 'none';
+  String preloadStageState(String key) => _preparedStages[key]?.state ?? 'none';
 
   int preloadStageMs(String key) => _preparedStages[key]?.elapsedMs ?? 0;
 
   bool get lastLoadUsedPreload =>
       _lastPreloadHitKey != null && _lastPreloadHitKey!.isNotEmpty;
 
-  bool hasReadyPreload(String key) =>
-      _preparedStages[key]?.state == 'ready';
+  bool hasReadyPreload(String key) => _preparedStages[key]?.state == 'ready';
 
   void cancelPlaybackStage(String key) {
     final stage = _preparedStages[key];
@@ -3442,16 +3469,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   // 续播专用暂停与齐播软对齐
   // ----------------------------------------------------------------------
 
-  /// 平台是否支持通过 setSpeed 做齐播软对齐（Windows / Linux / Android）。
-  /// 鸿蒙 just_audio 适配的 setSpeed 目前为空实现，先走高阈值硬定位。
+  /// 平台是否支持通过 setSpeed 做齐播连续倍率对齐。
+  ///
+  /// Windows/Linux(media_kit)、Android(ExoPlayer) 一直具备；鸿蒙由 AVPlayer
+  /// 桥的 `setPlaybackRate` 提供（API < 20 时调用失败，由控制层自动回退硬定位）。
   bool get supportsPlaybackRate =>
       !kIsWeb &&
-      !isOhos &&
-      (Platform.isWindows || Platform.isLinux || Platform.isAndroid);
+      (Platform.isWindows || Platform.isLinux || Platform.isAndroid || isOhos);
 
   double get playbackRate => _playbackRate;
 
-  /// 设置当前活动播放器倍率（仅用于齐播漂移软对齐）。失败返回 false。
+  /// 设置当前活动播放器倍率（仅用于齐播漂移连续对齐）。失败返回 false。
   Future<bool> setPlaybackRate(double rate) async {
     if (!supportsPlaybackRate) return false;
     final session = _activeSession;
@@ -3460,6 +3488,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await session.player.setSpeed(r);
       _playbackRate = r;
+      _syncClock.setRate(r);
       return true;
     } catch (e) {
       debugPrint('[play] setPlaybackRate 失败 rate=$r: $e');
@@ -3470,6 +3499,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> resetPlaybackRate() async {
     final session = _activeSession;
     _playbackRate = 1.0;
+    _syncClock.setRate(1.0);
     if (session == null || session.disposed) return;
     try {
       await session.player.setSpeed(1.0);
@@ -3727,6 +3757,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 提升备用会话为活动会话：迁移路由/转码偏移/位置锚点/看门狗。
       _standbySession = null;
       _activeSession = standby;
+      _syncClock.clear();
       standby.standby = false;
       final targetRoute = standby.targetRoute ?? standby.route;
       standby.route = targetRoute.kind == _PlaybackRouteKind.transcode
@@ -4483,6 +4514,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _disposeEqualizer();
     final old = _activeSession;
     _activeSession = null;
+    _syncClock.clear();
     await _disposeSession(old);
   }
 
@@ -4787,6 +4819,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 重建播放器即放弃旧的焦点暂停意图，避免旧实例的 RESUME 事件误触发。
     _audioFocusPaused = false;
     _audioFocusSavePending = false;
+    _syncClock.clear();
     final session = _spawnSession();
     _activeSession = session;
     _lastPlayerStatePlaying = session.player.playing;
@@ -5142,6 +5175,23 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
+  /// 齐播闭环控制使用的播放位置：单调时钟外推 + 原生位置低通校正。
+  ///
+  /// 与展示用 [position] 的区别：
+  /// - 不含断点恢复的乐观值/未确认 seek 目标（那些是展示语义）；
+  /// - 原生位置事件只做限幅校正，不受各端 `playbackEvent`/`timeUpdate` 粒度
+  ///   与墙钟外推影响；
+  /// - 尚未定位（未收到任何平台事件）时回退到 [position]，保证兼容旧测试桩。
+  Duration get syncPosition {
+    if (!_syncClock.anchored) return position;
+    final raw = _syncClock.position();
+    return absolutePositionForStream(
+      raw,
+      liveTranscode: _liveTranscode,
+      transcodeStartSec: _transcodeStartSec,
+    );
+  }
+
   /// 展示用总时长：播放器未装载出真实时长时，回退到当前歌曲元数据时长
   /// （[Song.duration] 为秒）——首帧即有正确的总时长，不再显示 0:00/0:00。
   Duration? get duration {
@@ -5275,7 +5325,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   List<Song> _loadCanonicalDeepSongs(String playlistUuid) {
     final idx = _index;
     if (idx == null) return const <Song>[];
-    final raw = idx.loadDeepList(PlayerProvider.anchorForPlaylist(playlistUuid));
+    final raw =
+        idx.loadDeepList(PlayerProvider.anchorForPlaylist(playlistUuid));
     if (raw == null || raw.isEmpty) return const <Song>[];
     try {
       return DeepListController.parseEntries(jsonDecode(raw));
@@ -5366,8 +5417,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       previousSyncPlaylistUuid: _syncPlaylistUuid,
       previousDeepEntries: List<Song>.of(_deepList?.entries ?? const <Song>[]),
       previousDeepCapacity: _deepList?.capacity ?? capacity,
-      previousFusedBase:
-          _fusedBase == null ? null : List<Song>.of(_fusedBase!),
+      previousFusedBase: _fusedBase == null ? null : List<Song>.of(_fusedBase!),
       previousQueue: List<Song>.of(_queue),
       previousIndex: _idx,
       previousCurrent: _current,
@@ -5442,10 +5492,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _queue = _fusedQueue(playlistSongs);
       if (_current != null) _rebuildFusedQueue(target: _current);
     }
-    perfLog('session.merge',
+    perfLog(
+        'session.merge',
         'sid=${session.sessionId} playlist=$uuid base=${baseEntries.length} '
-        'server=${serverEntries.length} device=${sessionEntries.length} '
-        'merged=${mergedEntries.length}');
+            'server=${serverEntries.length} device=${sessionEntries.length} '
+            'merged=${mergedEntries.length}');
     try {
       final pos = position;
       await _saveState(pos,
@@ -5482,8 +5533,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
               ? 0
               : session.previousIndex.clamp(0, _queue.length - 1);
           final prev = session.previousCurrent;
-          if (prev != null &&
-              (_current == null || !_same(_current!, prev))) {
+          if (prev != null && (_current == null || !_same(_current!, prev))) {
             try {
               await _play(
                 prev,
@@ -5509,7 +5559,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           _syncPlaylistUuid = uuid;
           _bindV2State(uuid);
           _anchorKey = key;
-          _deepList = DeepListController(capacity: capacity, entries: canonical);
+          _deepList =
+              DeepListController(capacity: capacity, entries: canonical);
           _anchorContexts.remove(key);
           if (playlistSongs.isNotEmpty && adoptCurrentAsLocal) {
             _fusedBase = playlistSongs;
@@ -5523,9 +5574,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           capacity: session.baseCapacity, entries: session.baseEntries);
       _anchorKey = session.anchorKey;
     }
-    perfLog('session.end',
+    perfLog(
+        'session.end',
         'sid=${session.sessionId} playlist=${session.playlistUuid ?? '-'} '
-        'merge=$mergeHistory adopt=$adoptCurrentAsLocal');
+            'merge=$mergeHistory adopt=$adoptCurrentAsLocal');
     notifyListeners();
   }
 
@@ -6328,10 +6380,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_playbackRate != 1.0) {
       final oldRateSession = _activeSession;
       _playbackRate = 1.0;
+      _syncClock.setRate(1.0);
       if (oldRateSession != null && !oldRateSession.disposed) {
-        unawaited(oldRateSession.player
-            .setSpeed(1.0)
-            .catchError((Object _) {}));
+        unawaited(
+            oldRateSession.player.setSpeed(1.0).catchError((Object _) {}));
       }
     }
     _applyLoadContinuityState(
@@ -6392,6 +6444,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         nextSession.song = cur;
         nextSession.source = preloaded.source;
         _activeSession = nextSession;
+        _syncClock.clear();
         _setVolumeOn(nextSession.player, _baseVolume);
         if (nextSession.player.playing) {
           try {
@@ -6410,8 +6463,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _lyricPositionStream?.bind();
         _curSource = preloaded.source;
         _recordActiveSessionRoute(nextSession.route);
-        final desired =
-            startAt ?? Duration(milliseconds: preloaded.positionMs);
+        final desired = startAt ?? Duration(milliseconds: preloaded.positionMs);
         if (nextSession.route.kind != _PlaybackRouteKind.unknown) {
           if ((nextSession.player.position - desired).abs() >
               const Duration(milliseconds: 20)) {
@@ -6562,7 +6614,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           } else {
             unawaited(enrichCurrent());
           }
-          unawaited(meta.child('lyrics').run(() => _loadLyrics(cur, enrichSrc)));
+          unawaited(
+              meta.child('lyrics').run(() => _loadLyrics(cur, enrichSrc)));
         }
       }
       _sourceInvalid = false;
@@ -7578,8 +7631,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final root = _playTraffic ??
         TrafficContext.root('play',
             songKey: song.uid, purpose: TrafficPurpose.playback);
-    final meta =
-        root.child('currentMeta', purpose: TrafficPurpose.metadata);
+    final meta = root.child('currentMeta', purpose: TrafficPurpose.metadata);
     Future<void> work() async {
       try {
         await meta.run(() => _enrichLazily(song, src));
@@ -8670,8 +8722,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final completeRule =
         _appSettings?.feedbackRule(WeightFeedbackRuleKind.complete) ??
             WeightFeedback.defaultRule(WeightFeedbackRuleKind.complete);
-    final pointRule = _appSettings?.feedbackRule(WeightFeedbackRuleKind.point) ??
-        WeightFeedback.defaultRule(WeightFeedbackRuleKind.point);
+    final pointRule =
+        _appSettings?.feedbackRule(WeightFeedbackRuleKind.point) ??
+            WeightFeedback.defaultRule(WeightFeedbackRuleKind.point);
     final feedbackEnabled =
         skipRule.enabled || completeRule.enabled || pointRule.enabled;
     final weights = <double>[];
@@ -9358,6 +9411,36 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _seekLocal(d);
   }
 
+  /// 齐播/自动对齐专用 seek：等待平台 seek 完成并返回耗时，供控制层学习
+  /// 该设备的 seek 延迟、按未来时间点补偿硬定位目标。
+  ///
+  /// 不经过 ingress（调用方已在 runWithoutIngress 中），失败/超时返回
+  /// `confirmed=false` 而不是向 UI 抛错；实际原生异常由平台层恢复链路收口。
+  Future<({bool confirmed, Duration position, int elapsedMs})> seekForSync(
+    Duration target, {
+    Duration? timeout,
+  }) async {
+    final sw = Stopwatch()..start();
+    final seqBefore = _nativeSeekSeq;
+    var ok = false;
+    try {
+      final future = _seekLocal(target);
+      await (timeout == null ? future : future.timeout(timeout));
+      ok = true;
+    } catch (e) {
+      debugPrint('[play] seekForSync 失败/超时 '
+          'target=${target.inMilliseconds}ms: $e');
+    }
+    final pos = syncPosition;
+    final performed = _nativeSeekSeq != seqBefore;
+    final landed = (pos - target).abs() <= const Duration(milliseconds: 200);
+    return (
+      confirmed: ok && performed && landed,
+      position: pos,
+      elapsedMs: sw.elapsedMilliseconds,
+    );
+  }
+
   Future<void> _seekLocal(Duration d) async {
     _userTookOver = true;
     _cancelBufferHandover(reason: 'seek');
@@ -9480,12 +9563,46 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _resetStallAnchor();
     final seekTarget = d.isNegative ? Duration.zero : d;
     _lastPlatformPos = seekTarget;
-    // 直播转码流不可原生 seek：带偏移重开流（服务端输出端 -ss）。
-    if (_liveTranscode) {
-      await _seekLiveTranscode(d);
-    } else {
-      _setActiveNativeAbs(seekTarget);
-      await player.seek(d);
+    // seek 期间位置事件可能是原生乐观回写/旧位置回退，控制时钟先冻结在目标，
+    // 等平台 seek 完成（鸿蒙 seek Future 会等 seekDone）后再按实际播放态重锚；
+    // 否则 300~500ms 的 seek 耗时会全被外推成“播放位置已前进”。
+    Duration toStreamClock(Duration absPos) {
+      if (!_liveTranscode || _transcodeStartSec <= 0) return absPos;
+      final rawMs = absPos.inMilliseconds - (_transcodeStartSec * 1000).round();
+      return Duration(milliseconds: rawMs < 0 ? 0 : rawMs);
+    }
+
+    _syncSeekInFlight = true;
+    _syncClock.seekTo(toStreamClock(seekTarget),
+        playing: false, rate: _playbackRate);
+    var syncSeekOk = false;
+    try {
+      // 直播转码流不可原生 seek：带偏移重开流（服务端输出端 -ss）。
+      if (_liveTranscode) {
+        await _seekLiveTranscode(d);
+        syncSeekOk = true;
+      } else {
+        _setActiveNativeAbs(seekTarget);
+        _nativeSeekSeq++;
+        await player.seek(d);
+        syncSeekOk = true;
+      }
+    } finally {
+      _syncSeekInFlight = false;
+      final curP = _player;
+      if (syncSeekOk && curP != null) {
+        final playingNow =
+            curP.playing && curP.processingState == ProcessingState.ready;
+        _syncClock.seekTo(toStreamClock(seekTarget),
+            playing: playingNow, rate: _playbackRate);
+      } else if (curP != null) {
+        final playingNow =
+            curP.playing && curP.processingState == ProcessingState.ready;
+        _syncClock.seekTo(toStreamClock(curP.position),
+            playing: playingNow, rate: _playbackRate);
+      } else {
+        _syncClock.clear();
+      }
     }
     // v2：seek 是真实操作，参与 head 仲裁；进度心跳不能代替它。
     _saveForcedAndPoke(intent: 'seek');
@@ -10508,8 +10625,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       // anchor_key 明确是 playlist:<uuid> 但 playlist_uuid 丢失时优先采用锚定键。
       final rawAnchor = st.anchorKey ?? '';
-      if (restoredPlaylistUuid == null &&
-          rawAnchor.startsWith('playlist:')) {
+      if (restoredPlaylistUuid == null && rawAnchor.startsWith('playlist:')) {
         final fromAnchor = rawAnchor.substring('playlist:'.length);
         if (fromAnchor.isNotEmpty && idx.playlistIdOfUuid(fromAnchor) != null) {
           restoredPlaylistUuid = fromAnchor;

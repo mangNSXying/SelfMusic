@@ -71,4 +71,75 @@ void main() {
     mono = 500;
     expect(clock.nowMs(), 100490);
   });
+
+  test('长会话中高 RTT 抖动样本不会覆盖窗口内的低 RTT 校准', () {
+    var mono = 0;
+    final clock = ServerClock(monoMs: () => mono, sampleWindowMs: 30000);
+    expect(clock.observeRest(100000, 0, 6), isTrue);
+    expect(clock.offsetMs, 99997);
+    // 15s 后一次 100ms 级 RTT 的 ack：窗口内仍有 6ms 样本，必须忽略。
+    mono = 15000;
+    expect(clock.observeRest(115000, 15300, 15402), isFalse);
+    expect(clock.offsetMs, 99997);
+    expect(clock.rttMs, 6);
+    // 极低 RTT 新样本仍可替换。
+    expect(clock.observeRest(115000, 15500, 15504), isTrue);
+    expect(clock.rttMs, 4);
+    expect(clock.offsetMs, 115000 - 15502);
+  });
+
+  test('同 RTT 邻域多个样本取中位数，抑制服务端取整噪声', () {
+    var mono = 0;
+    final clock = ServerClock(monoMs: () => mono, sampleWindowMs: 30000);
+    expect(clock.observeRest(100000, 0, 10), isTrue); // offset 99995
+    mono = 1000;
+    expect(clock.observeRest(101004, 1000, 1010),
+        isTrue); // offset 100 - 5 = 99999
+    mono = 2000;
+    expect(clock.observeRest(102000, 2000, 2010),
+        isTrue); // offset 1000-5? => 99995? 102000-2005=99995
+    // 三次 rtt=10 的样本偏移分别为 99995/99999/99995 -> 中位数 99995
+    expect(clock.rttMs, 10);
+    expect(clock.offsetMs, 99995);
+  });
+
+  test('PlaybackSyncClock 单调外推、暂停与倍率', () {
+    var monoUs = 0;
+    final clock = PlaybackSyncClock(monoUs: () => monoUs);
+    clock.seekTo(const Duration(seconds: 10), playing: true);
+    monoUs = 1000000;
+    expect(clock.position(), const Duration(seconds: 11));
+
+    clock.setRate(1.02);
+    monoUs = 2000000;
+    // 10s + 1s*1.0 + 1s*1.02 = 12.02s
+    expect(clock.position().inMilliseconds, closeTo(12020, 2));
+
+    clock.setPlaying(false);
+    monoUs = 9000000;
+    expect(clock.position().inMilliseconds, closeTo(12020, 2));
+
+    // 暂停时直接接受新位置；恢复后从新位置继续。
+    clock.observeNative(const Duration(seconds: 30), playing: false, rate: 1.0);
+    clock.setPlaying(true);
+    monoUs = 10000000;
+    expect(clock.position(), const Duration(seconds: 31));
+  });
+
+  test('PlaybackSyncClock 原生位置只做限幅校正，大幅跳变才硬重锚', () {
+    var monoUs = 0;
+    final clock = PlaybackSyncClock(monoUs: () => monoUs);
+    clock.seekTo(const Duration(seconds: 10), playing: true);
+    monoUs = 1000000;
+    // 原生事件滞后 100ms（量化/上报延迟）：单次只拉回最多 3ms。
+    clock.observeNative(const Duration(milliseconds: 10900), playing: true);
+    expect(clock.position().inMilliseconds, inInclusiveRange(10997, 11000));
+    monoUs = 1000000;
+    expect(clock.position().inMilliseconds, lessThan(11000));
+
+    // 外部 seek 导致 500ms 级跳变：直接硬重锚。
+    monoUs = 2000000;
+    clock.observeNative(const Duration(seconds: 20), playing: true);
+    expect(clock.position(), const Duration(seconds: 20));
+  });
 }

@@ -20,7 +20,7 @@ class _FakePlatform extends JustAudioPlatform {
 
   @override
   Future<DisposePlayerResponse> disposePlayer(
-      DisposePlayerRequest request) async =>
+          DisposePlayerRequest request) async =>
       DisposePlayerResponse();
 
   @override
@@ -100,7 +100,8 @@ void main() {
 
   /// 直接驱动适配层的 handleEvent 需要拿到 EventChannel 的 sink；
   /// 用平台实例的事件通道把消息送进 AvPlayerHandle。
-  Future<void> emitToHandle(AvPlayerHandle handle, Map<String, dynamic> ev) async {
+  Future<void> emitToHandle(
+      AvPlayerHandle handle, Map<String, dynamic> ev) async {
     // 通过公开入口投递：AvPlayerHandle.handleEvent 是公开方法。
     handle.handleEvent(ev);
   }
@@ -163,57 +164,113 @@ void main() {
     await handle.release(notifyNative: false);
   });
 
-  test('seek 记录未决目标，seekDone 到位后清除', () async {
+  test('seek 等待原生 seekDone 后才完成并清除未决状态', () async {
     final handle = AvPlayerHandle('p3');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(const MethodChannel('selfmusic/avplayer'),
-            (call) async => null);
+        .setMockMethodCallHandler(
+            const MethodChannel('selfmusic/avplayer'), (call) async => null);
     addTearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(const MethodChannel('selfmusic/avplayer'), null);
+          .setMockMethodCallHandler(
+              const MethodChannel('selfmusic/avplayer'), null);
     });
 
-    await handle.seek(SeekRequest(position: const Duration(seconds: 42)));
+    var completed = false;
+    final future = handle
+        .seek(SeekRequest(position: const Duration(seconds: 42)))
+        .then((_) => completed = true);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(handle.pendingSeekTarget, const Duration(seconds: 42),
-        reason: '发出 seek 后必须记下未决目标');
+        reason: '发出 seek 后必须记下未决目标，且不能提前完成');
+    expect(completed, isFalse, reason: 'seekDone 未到前平台 seek Future 必须挂起');
 
     await emitToHandle(handle, {
       'type': 'seekDone',
       'playerId': 'p3',
       'value': 42000,
     });
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(handle.pendingSeekTarget, isNull,
-        reason: 'seekDone 到位后必须清除未决状态');
+    await future;
+    expect(completed, isTrue);
+    expect(handle.pendingSeekTarget, isNull, reason: 'seekDone 到位后必须清除未决状态');
 
     await handle.release(notifyNative: false);
   });
 
-  test('seekDone 与目标不符时保留未决状态（交给超时处理）', () async {
+  test('seekDone 与目标不符时保留未决状态，并最终以失败收口', () async {
     final handle = AvPlayerHandle('p4');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(const MethodChannel('selfmusic/avplayer'),
-            (call) async => null);
+        .setMockMethodCallHandler(
+            const MethodChannel('selfmusic/avplayer'), (call) async => null);
     addTearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(const MethodChannel('selfmusic/avplayer'), null);
+          .setMockMethodCallHandler(
+              const MethodChannel('selfmusic/avplayer'), null);
     });
 
-    await handle.seek(SeekRequest(position: const Duration(seconds: 217)));
+    Object? error;
+    final future = handle
+        .seek(SeekRequest(position: const Duration(seconds: 217)))
+        .then<void>((_) {}, onError: (Object e) => error = e);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
     // 原生回到开头（无感重连/被新建的请求覆盖）：不能当成 seek 成功。
     await emitToHandle(handle, {
       'type': 'seekDone',
       'playerId': 'p4',
       'value': 0,
     });
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(handle.pendingSeekTarget, const Duration(seconds: 217),
         reason: '落到别处不算确认，必须让上层按超时处理');
+    expect(error, isNull, reason: '尚未确认/超时前不能提前完成 seek Future');
+
+    await emitToHandle(handle, {
+      'type': 'seekTimeout',
+      'playerId': 'p4',
+      'targetMs': 217000,
+    });
+    await future;
+    expect(error, isA<PlatformException>());
+    expect(handle.pendingSeekTarget, isNull);
 
     await handle.release(notifyNative: false);
   });
 
-  test('新装载清除上一个 seek 的未决状态', () async {
+  test('seek 超时事件同时失败平台 seek Future 并通知错误流', () async {
+    final handle = AvPlayerHandle('p4b');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            const MethodChannel('selfmusic/avplayer'), (call) async => null);
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+              const MethodChannel('selfmusic/avplayer'), null);
+    });
+    final errors = <Object>[];
+    final sub = handle.playbackEventMessageStream.listen(
+      (_) {},
+      onError: (Object e) => errors.add(e),
+    );
+    Object? seekError;
+    final future = handle
+        .seek(SeekRequest(position: const Duration(seconds: 10)))
+        .then<void>((_) {}, onError: (Object e) => seekError = e);
+    await emitToHandle(handle, {
+      'type': 'seekTimeout',
+      'playerId': 'p4b',
+      'targetMs': 10000,
+    });
+    await future;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(seekError, isA<PlatformException>());
+    expect((seekError as PlatformException).code, 'seekTimeout');
+    expect(errors, hasLength(1));
+    expect((errors.single as PlatformException).code, 'seekTimeout');
+    expect(handle.pendingSeekTarget, isNull);
+    await sub.cancel();
+    await handle.release(notifyNative: false);
+  });
+
+  test('新装载清除上一个 seek 的未决状态并失败旧 Future', () async {
     final handle = AvPlayerHandle('p5');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('selfmusic/avplayer'),
@@ -225,10 +282,15 @@ void main() {
     });
     addTearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(const MethodChannel('selfmusic/avplayer'), null);
+          .setMockMethodCallHandler(
+              const MethodChannel('selfmusic/avplayer'), null);
     });
 
-    await handle.seek(SeekRequest(position: const Duration(seconds: 42)));
+    Object? error;
+    final future = handle
+        .seek(SeekRequest(position: const Duration(seconds: 42)))
+        .then<void>((_) {}, onError: (Object e) => error = e);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(handle.pendingSeekTarget, isNotNull);
 
     await handle.load(LoadRequest(
@@ -237,8 +299,41 @@ void main() {
         uri: 'https://example.com/a.flac',
       ),
     ));
-    expect(handle.pendingSeekTarget, isNull,
-        reason: 'reset 后旧 seek 的目标不再有意义');
+    await future;
+    expect(handle.pendingSeekTarget, isNull, reason: 'reset 后旧 seek 的目标不再有意义');
+    expect(error, isA<PlatformException>());
+
+    await handle.release(notifyNative: false);
+  });
+
+  test('setSpeed 转发原生 setPlaybackRate，失败时让调用方回退', () async {
+    final handle = AvPlayerHandle('p6');
+    var failSetRate = false;
+    String? calledMethod;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('selfmusic/avplayer'),
+            (call) async {
+      calledMethod = call.method;
+      if (call.method == 'setPlaybackRate' && failSetRate) {
+        throw PlatformException(
+            code: 'setPlaybackRate', message: 'unsupported');
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+              const MethodChannel('selfmusic/avplayer'), null);
+    });
+
+    await handle.setSpeed(SetSpeedRequest(speed: 1.0125));
+    expect(calledMethod, 'setPlaybackRate');
+
+    failSetRate = true;
+    await expectLater(
+      handle.setSpeed(SetSpeedRequest(speed: 1.02)),
+      throwsA(isA<PlatformException>()),
+    );
 
     await handle.release(notifyNative: false);
   });

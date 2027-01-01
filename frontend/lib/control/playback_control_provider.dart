@@ -24,17 +24,61 @@ import 'playback_ingress_gate.dart';
 /// 当前播放控制归属。
 enum PlaybackControlMode { local, remoteController, remoteTarget, group }
 
-/// 齐播软对齐倍率：signedDiffMs = 本地位置 - 期望位置（正=超前需降速）。
-double groupSoftRateFor(
-  int signedDiffMs, {
-  int targetWindowMs = 4000,
-  double minRate = 0.002,
-  double maxRate = 0.03,
-}) {
-  if (signedDiffMs == 0) return 1.0;
-  final diff = signedDiffMs.abs();
-  final ratio = (diff / targetWindowMs).clamp(minRate, maxRate).toDouble();
-  return signedDiffMs > 0 ? 1.0 - ratio : 1.0 + ratio;
+/// 齐播连续闭环（PI）控制器：输入「本地位置 - 期望位置」偏差（毫秒）与经过
+/// 时间，输出播放倍率（1.0 为标准速率）。
+///
+/// 与旧的阈值/按偏差折算倍率相比：
+/// - 小偏差不再被 60ms 死区整体忽略，也不设 0.2% 最小倍率台阶；
+/// - P 项快速收敛、I 项学习设备长期时钟速率差（如某端音频时钟慢 0.04%）；
+/// - 6ms 死区与 ±5% 限幅避免持续抖动和明显听感变化；
+/// - 输出倍率连续，由负反馈闭环保证不越过目标。
+class GroupSyncController {
+  GroupSyncController({
+    this.deadbandMs = 6,
+    this.maxRateDelta = 0.05,
+    this.kp = 1.2,
+    this.ki = 0.1,
+    this.maxIntegral = 0.01,
+  });
+
+  final double deadbandMs;
+  final double maxRateDelta;
+  final double kp;
+  final double ki;
+  final double maxIntegral;
+
+  double _rate = 1.0;
+  double _integral = 0;
+
+  double get rate => _rate;
+  double get integral => _integral;
+
+  void reset() {
+    _rate = 1.0;
+    _integral = 0;
+  }
+
+  double update({required double errorMs, required double dtSeconds}) {
+    if (dtSeconds <= 0 || !errorMs.isFinite) return _rate;
+    final dt = dtSeconds.clamp(0.02, 1.0).toDouble();
+    final error = errorMs;
+    if (error.abs() > deadbandMs) {
+      _integral = (_integral + ki * (error / 1000.0) * dt)
+          .clamp(-maxIntegral, maxIntegral)
+          .toDouble();
+      final control = _integral + kp * (error / 1000.0);
+      _rate = (1.0 - control)
+          .clamp(1.0 - maxRateDelta, 1.0 + maxRateDelta)
+          .toDouble();
+    } else {
+      // 死区内不再施加 P 踢动，但保留积分学到的长期偏置，避免温度/晶振差
+      // 把误差反复推到死区边缘。
+      _rate = (1.0 - _integral)
+          .clamp(1.0 - maxRateDelta, 1.0 + maxRateDelta)
+          .toDouble();
+    }
+    return _rate;
+  }
 }
 
 /// 多设备播控代理：唯一持有控制流、会话、租约与齐播时间线的客户端状态机。
@@ -126,7 +170,8 @@ class PlaybackControlProvider extends ChangeNotifier
     final sw = Stopwatch()..start();
     try {
       await sync().timeout(const Duration(seconds: 4));
-      _logInfo('baseline sync ok reason=$reason cost=${sw.elapsedMilliseconds}ms');
+      _logInfo(
+          'baseline sync ok reason=$reason cost=${sw.elapsedMilliseconds}ms');
     } catch (e) {
       _logError('baseline sync failed reason=$reason: $e');
     }
@@ -210,27 +255,33 @@ class PlaybackControlProvider extends ChangeNotifier
   int _groupApplyToken = 0;
   Timer? _groupStartTimer;
   bool _groupCorrectionInFlight = false;
+  bool _groupDriftCheckInFlight = false;
+  bool _groupRateUnavailable = false;
+  bool _groupStartupAlignPending = false;
+  int _groupStartupAlignAttempts = 0;
+  int _groupPlayStartedMonoMs = 0;
   int _lastGroupCorrectionMs = 0;
-  int _groupSoftStartedMonoMs = 0;
-  int _groupSoftFailStreak = 0;
+  int _groupControlLastMonoMs = 0;
   double _groupSoftRate = 1.0;
+  double _groupSeekLatencyEwmaMs = 0;
+  final GroupSyncController _groupSync = GroupSyncController();
   int _lastClockCalibrationTick = -100;
   double _groupDriftMs = 0;
   String _groupHealth = 'unknown';
   String? _groupActiveSessionId;
 
-  /// 齐播漂移分级阈值（毫秒）：60 以下不处理，60~320 支持变速的平台走
-  /// 软对齐（±0.2%~3%），超过阈值或软对齐连续失败 2 次转硬定位。
-  /// 鸿蒙 just_audio 暂不支持 setSpeed，硬定位阈值降到 320ms 单独标定。
-  static const int groupSoftDriftMinMs = 60;
-  static const int groupSoftDriftMaxMs = 320;
+  // 持续偏差采样窗口（每 10 秒汇总一次 p50/p90/p95/max，用于验证 10ms 目标）。
+  final List<double> _groupDriftSamples = <double>[];
+  int _groupDriftWindowMonoMs = 0;
+
+  /// 齐播漂移分级（毫秒）：支持连续倍率的平台稳定闭环到 6ms 死区，超过
+  /// 450ms 才硬定位兜底；不支持连续倍率的平台回退 320ms 硬定位。
   static const int groupHardDriftMs = 450;
   static const int groupHardDriftOhosMs = 320;
-  static const int groupSoftWindowMs = 6000;
-  static const int groupHardCooldownMs = 3000;
-  static const double groupSoftMinRate = 0.002;
-  static const double groupSoftMaxRate = 0.03;
-  static const int groupSoftTargetWindowMs = 4000;
+  static const int groupHardCooldownMs = 1500;
+  static const int groupSeekLatencyMaxMs = 800;
+  static const int groupStartupAlignDelayMs = 150;
+  static const int groupStartupAlignThresholdMs = 20;
 
   // ---------- 齐播控制端规划器（预载 / 自然下一首由控制端计算） ----------
   String? _groupPlannerSessionId;
@@ -562,7 +613,8 @@ class PlaybackControlProvider extends ChangeNotifier
       }).catchError((_) => <String, dynamic>{}));
     }
     if (before == PlaybackControlMode.remoteTarget) {
-      unawaited(_applyTargetDisconnectPolicy('stream_lost', toastOverride: toast));
+      unawaited(
+          _applyTargetDisconnectPolicy('stream_lost', toastOverride: toast));
     } else if (toast != null) {
       AppToast.show(toast, isError: false);
     }
@@ -595,8 +647,7 @@ class PlaybackControlProvider extends ChangeNotifier
     } else {
       _logInfo('control link lost -> keep local playback reason=$reason '
           '(controlDisconnectStopTarget=false)');
-      AppToast.show(toastOverride ?? '控制连接已断开，已切换本机播放',
-          isError: false);
+      AppToast.show(toastOverride ?? '控制连接已断开，已切换本机播放', isError: false);
     }
   }
 
@@ -1387,10 +1438,12 @@ class PlaybackControlProvider extends ChangeNotifier
       unawaited(_renewLease());
     }
 
-    // 4) 齐播漂移检测与同步确认。
+    // 4) 齐播漂移检测与同步确认：250ms 一拍持续闭环，硬定位仍按冷却时间限频。
     final s = _session;
     if (isGroup && s != null && s.isGroupActive && _connected) {
-      if (_tickCount % 4 == 0) unawaited(_checkGroupDrift(s));
+      if (!_groupDriftCheckInFlight && !_groupCorrectionInFlight) {
+        unawaited(_checkGroupDrift(s));
+      }
       if (_tickCount - _lastGroupAckTick >= 8) {
         _lastGroupAckTick = _tickCount;
         unawaited(_sendTimelineAck(s));
@@ -2226,7 +2279,8 @@ class PlaybackControlProvider extends ChangeNotifier
         _logError('remote track failed sid=${s.sessionId} '
             'streak=$_remoteFailStreak reason=${reason ?? '-'}');
         if (_remoteFailStreak >= 3) {
-          _logError('remote track failed 3 times, pause session=${s.sessionId}');
+          _logError(
+              'remote track failed 3 times, pause session=${s.sessionId}');
           await _sendRemoteCommand(PlaybackAction.pause());
           return;
         }
@@ -2248,7 +2302,8 @@ class PlaybackControlProvider extends ChangeNotifier
       await _sendRemoteCommand(
           PlaybackAction.playItem(next, pushHistory: !failed));
     } catch (e) {
-      _logError('remote planner failed sid=${s.sessionId}: ${_failureReason(e)}');
+      _logError(
+          'remote planner failed sid=${s.sessionId}: ${_failureReason(e)}');
     } finally {
       _remotePlanning = false;
     }
@@ -2292,7 +2347,9 @@ class PlaybackControlProvider extends ChangeNotifier
   Future<void> _scheduleGroupPreload(ControlSession s,
       {bool ignoreQuiet = false}) async {
     if (!s.isGroup || s.controllerDeviceId != _selfId) return;
-    if (s.state != 'active' || s.timeline.isArming || s.timeline.playing != true) {
+    if (s.state != 'active' ||
+        s.timeline.isArming ||
+        s.timeline.playing != true) {
       return;
     }
     if (!_connected) return;
@@ -2483,8 +2540,7 @@ class PlaybackControlProvider extends ChangeNotifier
         _logError('group track failed sid=${s.sessionId} '
             'streak=$_groupFailStreak reason=${reason ?? '-'} source=$source');
         if (_groupFailStreak >= 3) {
-          _logError(
-              'group track failed 3 times, pause session=${s.sessionId}');
+          _logError('group track failed 3 times, pause session=${s.sessionId}');
           await _sendGroupCommand(PlaybackAction.pause());
           return;
         }
@@ -2532,8 +2588,7 @@ class PlaybackControlProvider extends ChangeNotifier
       if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
       if (reason != null) 'reason': reason,
     }).catchError((Object e) {
-      _logErrorThrottled(
-          'group_event_$sid',
+      _logErrorThrottled('group_event_$sid',
           'group member event report failed sid=$sid type=$type: $e');
       return <String, dynamic>{};
     }));
@@ -2547,7 +2602,8 @@ class PlaybackControlProvider extends ChangeNotifier
     if (s.outputOf(_selfId ?? '') == null) return;
     final items = s.queuePlan.items;
     if (index < 0 || index >= items.length) {
-      _logError('group.preload invalid sid=$sid index=$index items=${items.length}');
+      _logError(
+          'group.preload invalid sid=$sid index=$index items=${items.length}');
       return;
     }
     final curIndex = _groupCurrentIndex(s);
@@ -2557,7 +2613,8 @@ class PlaybackControlProvider extends ChangeNotifier
       final gen = _incomingGroupPreloadGen;
       _logInfo('[timing] group.preload deferred sid=$sid index=$index '
           'waitMs=$waitMs');
-      _incomingGroupPreloadTimer = Timer(Duration(milliseconds: waitMs + 20), () {
+      _incomingGroupPreloadTimer =
+          Timer(Duration(milliseconds: waitMs + 20), () {
         _incomingGroupPreloadTimer = null;
         if (gen != _incomingGroupPreloadGen) return;
         final cur = _session;
@@ -2677,8 +2734,7 @@ class PlaybackControlProvider extends ChangeNotifier
       player.cancelPlaybackStage('handoff:$tid');
       return;
     }
-    _logInfo(
-        'handoff.ready tid=$tid sid=$sid ok=${error == null} '
+    _logInfo('handoff.ready tid=$tid sid=$sid ok=${error == null} '
         'preloadState=$preloadState preloadMs=$preloadMs ${error ?? ''}');
     await _reportTransferResult(
       tid,
@@ -3017,7 +3073,8 @@ class PlaybackControlProvider extends ChangeNotifier
           .clamp(0, plan.items.length - 1)
           .toInt();
       final pos = _intOrNull(data['positionMs']) ?? 0;
-      final r = _resolver.resolve(plan.items[idx], fallbackSongs: fallbackSongs);
+      final r =
+          _resolver.resolve(plan.items[idx], fallbackSongs: fallbackSongs);
       if (r.ok && r.song != null) {
         final preload = await player.preparePlaybackStage(
           key: stageKey,
@@ -3109,6 +3166,8 @@ class PlaybackControlProvider extends ChangeNotifier
       _groupAppliedVersion = 0;
       _groupLoadedItemId = null;
       _groupLoadedPlanSig = null;
+      _groupRateUnavailable = false;
+      _groupSeekLatencyEwmaMs = 0;
       _onModeChanged(before);
     }
     s = _session!;
@@ -3127,10 +3186,15 @@ class PlaybackControlProvider extends ChangeNotifier
       timeline: tl,
       group: {...s.group, 'active': true, 'playMode': plan.playMode},
     );
-    // 新时间线（命令/换曲/重新武装）统一复位软对齐状态与倍率。
+    // 新时间线（命令/换曲/重新武装）统一复位闭环状态与倍率。
     _groupSoftRate = 1.0;
-    _groupSoftStartedMonoMs = 0;
-    _groupSoftFailStreak = 0;
+    _groupControlLastMonoMs = 0;
+    _groupStartupAlignPending = false;
+    _groupStartupAlignAttempts = 0;
+    _groupPlayStartedMonoMs = 0;
+    _groupDriftSamples.clear();
+    _groupDriftWindowMonoMs = 0;
+    _groupSync.reset();
     unawaited(player.resetPlaybackRate());
     _clearGroupPreloadDelay();
     _clearIncomingGroupPreload();
@@ -3220,8 +3284,15 @@ class PlaybackControlProvider extends ChangeNotifier
               if (player.playing) await player.toggle();
               _groupLoadedItemId = targetId;
               _groupLoadedPlanSig = planSig;
-              if ((player.position.inMilliseconds - positionMs).abs() > 20) {
-                await player.seek(Duration(milliseconds: positionMs));
+              if ((player.syncPosition.inMilliseconds - positionMs).abs() >
+                  20) {
+                final res = await player
+                    .seekForSync(Duration(milliseconds: positionMs));
+                if (!res.confirmed) {
+                  _logError('group timeline initial seek unconfirmed '
+                      'session=$sid v=${tl.version} target=${positionMs}ms '
+                      'elapsed=${res.elapsedMs}ms');
+                }
               }
             }
             if (token != _groupApplyToken || _session?.sessionId != sid) return;
@@ -3232,9 +3303,14 @@ class PlaybackControlProvider extends ChangeNotifier
               // 成员的 armed 回执后才会下发带未来锚点的正式时间线。
               if (player.playing) await player.toggle();
               final desired = Duration(milliseconds: positionMs);
-              if ((player.position - desired).abs() >
+              if ((player.syncPosition - desired).abs() >
                   const Duration(milliseconds: 20)) {
-                await player.seek(desired);
+                final res = await player.seekForSync(desired);
+                if (!res.confirmed) {
+                  _logError('group armed seek unconfirmed '
+                      'session=$sid v=${tl.version} target=$positionMs ms '
+                      'elapsed=${res.elapsedMs}ms');
+                }
               }
               if (token != _groupApplyToken || _session?.sessionId != sid) {
                 return;
@@ -3256,9 +3332,15 @@ class PlaybackControlProvider extends ChangeNotifier
 
             final expectedNow =
                 tl.positionAt(serverNowMs, durationMs: durationMs);
-            final actual = player.position.inMilliseconds;
+            final actual = player.syncPosition.inMilliseconds;
             if (needLoad || !tl.playing || (actual - expectedNow).abs() > 400) {
-              await player.seek(Duration(milliseconds: expectedNow));
+              final res =
+                  await player.seekForSync(Duration(milliseconds: expectedNow));
+              if (!res.confirmed) {
+                _logError('group timeline apply seek unconfirmed '
+                    'session=$sid v=${tl.version} target=$expectedNow ms '
+                    'elapsed=${res.elapsedMs}ms');
+              }
             }
             if (token != _groupApplyToken || _session?.sessionId != sid) return;
             _groupStartTimer?.cancel();
@@ -3278,10 +3360,17 @@ class PlaybackControlProvider extends ChangeNotifier
                 });
               } else {
                 final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
-                if ((player.position.inMilliseconds - exp).abs() > 450) {
-                  await player.seek(Duration(milliseconds: exp));
+                if ((player.syncPosition.inMilliseconds - exp).abs() > 450) {
+                  final res =
+                      await player.seekForSync(Duration(milliseconds: exp));
+                  if (!res.confirmed) {
+                    _logError('group timeline immediate seek unconfirmed '
+                        'session=$sid v=${tl.version} target=${exp}ms '
+                        'elapsed=${res.elapsedMs}ms');
+                  }
                 }
                 if (!player.playing) await player.toggle();
+                _markGroupPlaybackStarted();
               }
             }
           });
@@ -3312,6 +3401,13 @@ class PlaybackControlProvider extends ChangeNotifier
     }
   }
 
+  void _markGroupPlaybackStarted() {
+    _groupStartupAlignPending = true;
+    _groupStartupAlignAttempts = 0;
+    _groupPlayStartedMonoMs = _mono.elapsedMilliseconds;
+    _groupControlLastMonoMs = _groupPlayStartedMonoMs;
+  }
+
   Future<void> _playGroupAtAnchor(
       String sid, ControlTimeline tl, int token, int durationMs) async {
     try {
@@ -3328,10 +3424,16 @@ class PlaybackControlProvider extends ChangeNotifier
           await player.runWithoutIngress(() async {
             if (token != _groupApplyToken || _session?.sessionId != sid) return;
             final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
-            if ((player.position.inMilliseconds - exp).abs() > 450) {
-              await player.seek(Duration(milliseconds: exp));
+            if ((player.syncPosition.inMilliseconds - exp).abs() > 450) {
+              final res = await player.seekForSync(Duration(milliseconds: exp));
+              if (!res.confirmed) {
+                _logError('group anchor seek unconfirmed '
+                    'session=$sid v=${tl.version} target=${exp}ms '
+                    'elapsed=${res.elapsedMs}ms');
+              }
             }
             if (!player.playing) await player.toggle();
+            _markGroupPlaybackStarted();
           });
         },
       );
@@ -3340,8 +3442,41 @@ class PlaybackControlProvider extends ChangeNotifier
     }
   }
 
+  void _recordGroupDrift(int signedMs, int diff) {
+    final now = _mono.elapsedMilliseconds;
+    _groupDriftMs = diff.toDouble();
+    _groupDriftSamples.add(diff.toDouble());
+    if (_groupDriftWindowMonoMs == 0) _groupDriftWindowMonoMs = now;
+    if (now - _groupDriftWindowMonoMs < 10000) return;
+    final sorted = List<double>.of(_groupDriftSamples)..sort();
+    double pct(double p) {
+      final idx = ((sorted.length - 1) * p).round().clamp(0, sorted.length - 1);
+      return sorted[idx];
+    }
+
+    var sum = 0.0;
+    for (final v in sorted) {
+      sum += v;
+    }
+    _logInfo('[timing] group.drift.stats '
+        'windowMs=${now - _groupDriftWindowMonoMs} n=${sorted.length} '
+        'p50=${pct(0.50).toStringAsFixed(1)} '
+        'p90=${pct(0.90).toStringAsFixed(1)} '
+        'p95=${pct(0.95).toStringAsFixed(1)} '
+        'max=${sorted.last.toStringAsFixed(1)} '
+        'avg=${(sum / sorted.length).toStringAsFixed(1)}');
+    _groupDriftSamples.clear();
+    _groupDriftWindowMonoMs = now;
+  }
+
   Future<void> _checkGroupDrift(ControlSession s) async {
-    if (!s.isGroupActive || _groupCorrectionInFlight || !_connected) return;
+    if (_disposed) return;
+    if (!s.isGroupActive ||
+        _groupCorrectionInFlight ||
+        _groupDriftCheckInFlight ||
+        !_connected) {
+      return;
+    }
     if (_groupApplyToken == 0) return;
     final plan = s.queuePlan;
     if (plan.items.isEmpty) return;
@@ -3353,133 +3488,129 @@ class PlaybackControlProvider extends ChangeNotifier
     if (_groupStartTimer != null) return;
     final dur = plan.items[index].durationMs;
     final expected = tl.positionAt(serverNowMs, durationMs: dur);
-    final actual = player.position.inMilliseconds;
+    final actual = player.syncPosition.inMilliseconds;
     final signed = actual - expected;
     final diff = signed.abs();
-    _groupDriftMs = diff.toDouble();
+    _recordGroupDrift(signed, diff);
     if (!tl.playing) {
-      if (_groupSoftStartedMonoMs > 0) {
-        await _endGroupSoft();
-      }
+      if (_groupSoftRate != 1.0) await _endGroupSoft();
+      _groupSync.reset();
+      _groupControlLastMonoMs = 0;
+      _groupStartupAlignPending = false;
       _setGroupHealth('ok');
       return;
     }
-    final softSupported = player.supportsPlaybackRate;
+    final softSupported = player.supportsPlaybackRate && !_groupRateUnavailable;
     final hardThreshold =
         softSupported ? groupHardDriftMs : groupHardDriftOhosMs;
-    if (diff < groupSoftDriftMinMs) {
-      if (_groupSoftStartedMonoMs > 0) {
-        await _endGroupSoft();
-        _groupSoftFailStreak = 0;
-      }
-      _setGroupHealth('ok');
-      return;
-    }
-    if (_groupSoftStartedMonoMs > 0) {
-      // 软对齐方向反转（已越过目标位置）：立刻恢复 1.0x 并按新方向重算，
-      // 不能继续沿旧方向降速/加速把偏差越拉越大。
-      final correctingSlower = _groupSoftRate < 1.0;
-      final overshot = correctingSlower ? signed < 0 : signed > 0;
-      if (overshot && softSupported && diff < hardThreshold) {
-        await _endGroupSoft();
-        _groupSoftFailStreak = 0;
-        _setGroupHealth('ok');
-        await _startGroupSoft(s, tl, signed, diff);
-        return;
-      }
-      final elapsed = _mono.elapsedMilliseconds - _groupSoftStartedMonoMs;
-      if (diff >= hardThreshold || elapsed >= groupSoftWindowMs) {
-        final previousRate = _groupSoftRate;
-        await _endGroupSoft();
-        _groupSoftFailStreak++;
-        _logInfo('[timing] ev=group.drift.soft_fail '
-            'session=${s.sessionId} v=${tl.version} '
-            'driftMs=$diff elapsedMs=$elapsed rate=$previousRate '
-            'streak=$_groupSoftFailStreak');
-        if (diff >= hardThreshold || _groupSoftFailStreak >= 2) {
-          _groupSoftFailStreak = 0;
-          _setGroupHealth('resync');
-          await _hardCorrectGroup(s, tl, dur, hardThreshold);
-        } else {
-          await _startGroupSoft(s, tl, signed, diff);
-        }
-      }
-      return;
-    }
     if (!softSupported) {
       if (diff >= hardThreshold) {
         _setGroupHealth('resync');
-        await _hardCorrectGroup(s, tl, dur, hardThreshold);
+        await _hardCorrectGroup(s, tl, dur, hardThreshold, reason: 'drift');
       } else {
         _setGroupHealth('ok');
       }
       return;
     }
+    // 起播/切歌后的第一次对齐：播放首帧延迟通常 100~300ms，纯倍率追平会
+    // 超出 1~2 秒收敛目标；用一次“按未来时间点补偿”的确认 seek 拉回，再交给
+    // 连续闭环微调。仅触发一次，且偏差在死区附近时不打扰播放。
+    if (_groupStartupAlignPending) {
+      final sinceStart = _mono.elapsedMilliseconds - _groupPlayStartedMonoMs;
+      if (diff <= groupStartupAlignThresholdMs) {
+        _groupStartupAlignPending = false;
+      } else if (sinceStart >= groupStartupAlignDelayMs) {
+        _groupStartupAlignAttempts++;
+        _setGroupHealth('resync');
+        await _hardCorrectGroup(s, tl, dur, hardThreshold,
+            reason: 'startup', bypassCooldown: true);
+        // 第一次 seek 还没有该设备的延迟样本（鸿蒙约 300~500ms）：首轮按
+        // 预测值重定位后若仍超阈值，用刚学到的延迟再校准一次，然后交给闭环。
+        if (_groupStartupAlignAttempts >= 2) {
+          _groupStartupAlignPending = false;
+        }
+        return;
+      } else {
+        return;
+      }
+    }
     if (diff >= hardThreshold) {
       _setGroupHealth('resync');
-      await _hardCorrectGroup(s, tl, dur, hardThreshold);
+      if (_groupSoftRate != 1.0) await _endGroupSoft();
+      await _hardCorrectGroup(s, tl, dur, hardThreshold, reason: 'drift');
       return;
     }
-    // 60ms~硬阈值之间：Windows/Linux/Android 用 setSpeed 短窗口软对齐。
-    _setGroupHealth('ok');
-    await _startGroupSoft(s, tl, signed, diff);
+    _groupDriftCheckInFlight = true;
+    try {
+      final nowMono = _mono.elapsedMilliseconds;
+      final last = _groupControlLastMonoMs;
+      final dt = last == 0 ? 0.25 : ((nowMono - last) / 1000.0);
+      _groupControlLastMonoMs = nowMono;
+      final previousRate = _groupSoftRate;
+      final rate = _groupSync.update(errorMs: signed.toDouble(), dtSeconds: dt);
+      if ((rate - previousRate).abs() >= 0.00005) {
+        final ok = await player.setPlaybackRate(rate);
+        if (!ok) {
+          _groupRateUnavailable = true;
+          _groupSync.reset();
+          if (previousRate != 1.0) {
+            await player.resetPlaybackRate();
+            _groupSoftRate = 1.0;
+          }
+          _setGroupHealth('ok');
+          if (diff >= groupHardDriftOhosMs) {
+            await _hardCorrectGroup(s, tl, dur, groupHardDriftOhosMs,
+                reason: 'fallback');
+          }
+          return;
+        }
+        _groupSoftRate = rate;
+        _logInfo('[timing] ev=group.drift.soft '
+            'session=${s.sessionId} v=${tl.version} driftMs=$diff '
+            'signed=$signed rate=${rate.toStringAsFixed(5)} '
+            'integral=${_groupSync.integral.toStringAsFixed(5)}');
+      }
+      _setGroupHealth('ok');
+    } finally {
+      _groupDriftCheckInFlight = false;
+    }
   }
 
   void _setGroupHealth(String health) {
-    if (_groupHealth == health) return;
+    if (_disposed || _groupHealth == health) return;
     _groupHealth = health;
     notifyListeners();
   }
 
-  Future<void> _startGroupSoft(
-      ControlSession s, ControlTimeline tl, int signedDiff, int diffMs) async {
-    final rate = groupSoftRateFor(
-      signedDiff,
-      targetWindowMs: groupSoftTargetWindowMs,
-      minRate: groupSoftMinRate,
-      maxRate: groupSoftMaxRate,
-    );
-    final ratio = (diffMs / groupSoftTargetWindowMs)
-        .clamp(groupSoftMinRate, groupSoftMaxRate)
-        .toDouble();
-    final ok = await player.setPlaybackRate(rate);
-    if (!ok) {
-      _setGroupHealth('resync');
-      await _hardCorrectGroup(
-        s,
-        tl,
-        s.queuePlan.items[tl.itemIndex.clamp(0, s.queuePlan.items.length - 1)]
-            .durationMs,
-        groupHardDriftMs,
-      );
-      return;
-    }
-    _groupSoftRate = rate;
-    _groupSoftStartedMonoMs = _mono.elapsedMilliseconds;
-    _logInfo('[timing] ev=group.drift.soft session=${s.sessionId} '
-        'v=${tl.version} driftMs=$diffMs signed=$signedDiff '
-        'rate=${rate.toStringAsFixed(4)} ratio=${ratio.toStringAsFixed(4)}');
-  }
-
   Future<void> _endGroupSoft() async {
     _groupSoftRate = 1.0;
-    _groupSoftStartedMonoMs = 0;
+    _groupControlLastMonoMs = 0;
+    _groupSync.reset();
     await player.resetPlaybackRate();
   }
 
   Future<void> _hardCorrectGroup(
-      ControlSession s, ControlTimeline tl, int dur, int thresholdMs) async {
+      ControlSession s, ControlTimeline tl, int dur, int thresholdMs,
+      {String reason = 'drift', bool bypassCooldown = false}) async {
+    if (_disposed || _groupCorrectionInFlight) return;
     final monoNow = _mono.elapsedMilliseconds;
-    if (monoNow - _lastGroupCorrectionMs < groupHardCooldownMs) return;
+    if (!bypassCooldown &&
+        monoNow - _lastGroupCorrectionMs < groupHardCooldownMs) {
+      return;
+    }
     _lastGroupCorrectionMs = monoNow;
     _groupCorrectionInFlight = true;
     final token = _groupApplyToken;
-    final expectedNow = tl.positionAt(serverNowMs, durationMs: dur);
+    final predictedMs =
+        _groupSeekLatencyEwmaMs.round().clamp(0, groupSeekLatencyMaxMs);
+    final targetHint =
+        tl.positionAt(serverNowMs + predictedMs, durationMs: dur);
     _logInfo('[timing] ev=group.drift.hard session=${s.sessionId} '
-        'v=${tl.version} expected=$expectedNow threshold=$thresholdMs');
+        'v=${tl.version} expected=$targetHint threshold=$thresholdMs '
+        'reason=$reason predictedLatencyMs=$predictedMs');
     try {
       await _dispatcher.submit(
-        PlaybackAction.seek(expectedNow),
+        PlaybackAction.seek(targetHint),
         ExecutionOrigin(
           kind: ExecutionKind.groupTimeline,
           sessionId: s.sessionId,
@@ -3487,23 +3618,41 @@ class PlaybackControlProvider extends ChangeNotifier
           receivedAtMs: serverNowMs,
         ),
         () async {
-          if (token != _groupApplyToken || _session?.sessionId != s.sessionId) {
+          if (_disposed ||
+              token != _groupApplyToken ||
+              _session?.sessionId != s.sessionId) {
             return;
           }
-          // 目标位置在执行时刻重新计算，补偿排队/调度耗时。
-          final exp = tl.positionAt(serverNowMs, durationMs: dur);
           await player.runWithoutIngress(() async {
-            final sw = Stopwatch()..start();
-            await player.seek(Duration(milliseconds: exp));
-            final seekCostMs = sw.elapsedMilliseconds;
-            // 远程 seek 可能耗时较长：按实际耗时补偿一次目标位置。
-            if (seekCostMs > 40) {
-              final latest = tl.positionAt(serverNowMs, durationMs: dur);
-              if ((player.position.inMilliseconds - latest).abs() > 80) {
-                await player.seek(Duration(milliseconds: latest));
-              }
+            if (_disposed ||
+                token != _groupApplyToken ||
+                _session?.sessionId != s.sessionId) {
+              return;
             }
-            if (!player.playing) await player.toggle();
+            // 目标位置按“执行时刻 + 预计原生 seek 耗时”重算：硬定位在
+            // seekDone 完成时正好落在时间线应在的位置，而不是发起时位置。
+            final target =
+                tl.positionAt(serverNowMs + predictedMs, durationMs: dur);
+            final res =
+                await player.seekForSync(Duration(milliseconds: target));
+            if (res.confirmed && res.elapsedMs > 0 && res.elapsedMs < 2000) {
+              _groupSeekLatencyEwmaMs = _groupSeekLatencyEwmaMs <= 0
+                  ? res.elapsedMs.toDouble()
+                  : _groupSeekLatencyEwmaMs * 0.6 + res.elapsedMs * 0.4;
+            }
+            if (!res.confirmed) {
+              _logErrorThrottled(
+                'group_seek_confirm',
+                'group seek unconfirmed session=${s.sessionId} v=${tl.version} '
+                    'target=$target elapsed=${res.elapsedMs}ms',
+              );
+              return;
+            }
+            if (token != _groupApplyToken ||
+                _session?.sessionId != s.sessionId) {
+              return;
+            }
+            if (!player.playing && tl.playing) await player.toggle();
           });
         },
       );
@@ -3512,6 +3661,7 @@ class PlaybackControlProvider extends ChangeNotifier
           'group drift correction failed session=${s.sessionId}: $e');
     } finally {
       _groupCorrectionInFlight = false;
+      _groupControlLastMonoMs = _mono.elapsedMilliseconds;
     }
   }
 
@@ -3663,8 +3813,15 @@ class PlaybackControlProvider extends ChangeNotifier
     _groupLoadedPlanSig = null;
     _groupActiveSessionId = null;
     _groupSoftRate = 1.0;
-    _groupSoftStartedMonoMs = 0;
-    _groupSoftFailStreak = 0;
+    _groupControlLastMonoMs = 0;
+    _groupStartupAlignPending = false;
+    _groupStartupAlignAttempts = 0;
+    _groupPlayStartedMonoMs = 0;
+    _groupRateUnavailable = false;
+    _groupSeekLatencyEwmaMs = 0;
+    _groupDriftSamples.clear();
+    _groupDriftWindowMonoMs = 0;
+    _groupSync.reset();
     unawaited(player.resetPlaybackRate());
     player.cancelPlaybackStages(prefix: 'group:');
     if (_groupPlannerSessionId == sid) _resetGroupPlanner();
@@ -4288,7 +4445,8 @@ class PlaybackControlProvider extends ChangeNotifier
     // 普通成员上报事件并等待控制端显式命令 / 新时间线。
     final s = _session;
     if (s == null || !s.isGroup) return;
-    final itemId = player.current == null ? '' : planItemIdOfSong(player.current!);
+    final itemId =
+        player.current == null ? '' : planItemIdOfSong(player.current!);
     unawaited(_sendTimelineAck(s));
     if (s.controllerDeviceId == _selfId) {
       _handleGroupTrackEvent(s, 'track_completed',
@@ -4304,7 +4462,8 @@ class PlaybackControlProvider extends ChangeNotifier
     notifyListeners();
     final s = _session;
     if (s == null || !s.isGroup) return;
-    final itemId = player.current == null ? '' : planItemIdOfSong(player.current!);
+    final itemId =
+        player.current == null ? '' : planItemIdOfSong(player.current!);
     unawaited(_sendTimelineAck(s));
     if (s.controllerDeviceId == _selfId) {
       _handleGroupTrackEvent(s, 'track_failed',

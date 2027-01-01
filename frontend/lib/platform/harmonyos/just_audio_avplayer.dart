@@ -135,11 +135,44 @@ class AvPlayerHandle extends AudioPlayerPlatform {
 
   /// 已发出但原生尚未回调 seekDone 的目标位置（null = 无未决 seek）。
   ///
-  /// just_audio 的 `seek()` Future 在消息送达 MethodChannel 后即完成，**不代
-  /// 表原生真的定位成功**。AVPlayer 对远程源的 seek 可能永久挂起且不报错，
-  /// 上层恢复阶梯需要这个信号来设定「等确认」的截止期。
+  /// just_audio 的 `seek()` 依赖平台 `seek` Future 的完成来表示命令结束；
+  /// 鸿蒙 AVPlayer 对远程源的 seek 可能永久挂起且不报错。这里让平台 seek
+  /// Future 等到原生 `seekDone` / 超时 / 被新请求取代才完成，上层（恢复阶梯
+  /// 与齐播闭环）才能真正把它当成“已定位到目标”使用。
   Duration? _pendingSeekTarget;
   DateTime? _pendingSeekAt;
+  Completer<void>? _pendingSeekCompleter;
+  Timer? _pendingSeekGuardTimer;
+
+  /// 与原生 seek 看门狗（3s）错开，作为事件丢失时的最后兜底。
+  static const Duration _seekFutureTimeout = Duration(milliseconds: 3500);
+
+  /// 当前适配层记录的播放倍率（用于跳过重复下发）。
+  double _speed = 1.0;
+
+  void _abortPendingSeek(PlatformException error) {
+    _pendingSeekGuardTimer?.cancel();
+    _pendingSeekGuardTimer = null;
+    final completer = _pendingSeekCompleter;
+    _pendingSeekCompleter = null;
+    _pendingSeekTarget = null;
+    _pendingSeekAt = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.completeError(error);
+    }
+  }
+
+  void _completePendingSeek() {
+    _pendingSeekGuardTimer?.cancel();
+    _pendingSeekGuardTimer = null;
+    final completer = _pendingSeekCompleter;
+    _pendingSeekCompleter = null;
+    _pendingSeekTarget = null;
+    _pendingSeekAt = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
 
   /// 当前未决 seek 的目标与已等待时长（null = 无未决 seek）。
   Duration? get pendingSeekTarget => _pendingSeekTarget;
@@ -168,8 +201,10 @@ class AvPlayerHandle extends AudioPlayerPlatform {
     _position = request.initialPosition ?? Duration.zero;
     _processingState = ProcessingStateMessage.loading;
     // 新装载会 reset 原生实例，上一个 seek 的 pending 状态随实例一起失效。
-    _pendingSeekTarget = null;
-    _pendingSeekAt = null;
+    _abortPendingSeek(PlatformException(
+      code: 'seekSuperseded',
+      message: '装载开始，旧 seek 不再等待',
+    ));
     _emit();
 
     String? filePath;
@@ -244,18 +279,56 @@ class AvPlayerHandle extends AudioPlayerPlatform {
     final pos = request.position ?? Duration.zero;
     debugPrint('[avplayer] seek id=$id target=${pos.inMilliseconds}ms '
         'before=${_position.inMilliseconds}ms');
-    _position = pos;
-    // 记录未确认的 seek：原生 seekDone 到达前，上层无法区分「还在 seek」和
-    // 「seek 死了」。真机曾出现 AVPlayer 对远程 FLAC 的 seek 永不回调
-    // （2026-12-03 07:05:54 → 07:06:10 挂了 16s），导致恢复流程误判为再次卡死
-    // 并触发第二次重载。这里把「已发出、等确认」暴露给 Provider 的恢复阶梯。
+    // 新的 seek 覆盖旧未决请求：旧 Future 必须显式失败，不能让它误以为到位。
+    final previous = _pendingSeekCompleter;
+    if (previous != null) {
+      _pendingSeekGuardTimer?.cancel();
+      _pendingSeekGuardTimer = null;
+      _pendingSeekCompleter = null;
+      _pendingSeekTarget = null;
+      _pendingSeekAt = null;
+      if (!previous.isCompleted) {
+        previous.completeError(PlatformException(
+          code: 'seekSuperseded',
+          message: 'seek 被新的请求取代',
+        ));
+      }
+    }
+    final completer = Completer<void>();
+    _pendingSeekCompleter = completer;
     _pendingSeekTarget = pos;
     _pendingSeekAt = DateTime.now();
-    _emit();
-    await _channel.invokeMethod<void>('seek', {
-      'playerId': id,
-      'positionMs': pos.inMilliseconds,
+    _pendingSeekGuardTimer = Timer(_seekFutureTimeout, () {
+      if (!identical(_pendingSeekCompleter, completer)) return;
+      _pendingSeekTarget = null;
+      _pendingSeekAt = null;
+      _pendingSeekCompleter = null;
+      _pendingSeekGuardTimer = null;
+      if (!completer.isCompleted) {
+        completer.completeError(PlatformException(
+          code: 'seekTimeout',
+          message: 'seek 未在预期时间内完成',
+        ));
+      }
     });
+    _position = pos;
+    _emit();
+    try {
+      await _channel.invokeMethod<void>('seek', {
+        'playerId': id,
+        'positionMs': pos.inMilliseconds,
+      });
+    } catch (e) {
+      if (identical(_pendingSeekCompleter, completer)) {
+        _pendingSeekGuardTimer?.cancel();
+        _pendingSeekGuardTimer = null;
+        _pendingSeekCompleter = null;
+        _pendingSeekTarget = null;
+        _pendingSeekAt = null;
+      }
+      rethrow;
+    }
+    await completer.future;
     return SeekResponse();
   }
 
@@ -277,8 +350,28 @@ class AvPlayerHandle extends AudioPlayerPlatform {
   // ---- 应用未使用的能力：保持 just_audio 内部调用不炸 ----
 
   @override
-  Future<SetSpeedResponse> setSpeed(SetSpeedRequest request) async =>
-      SetSpeedResponse();
+  Future<SetSpeedResponse> setSpeed(SetSpeedRequest request) async {
+    if (_released) return SetSpeedResponse();
+    final rate = request.speed;
+    if ((rate - _speed).abs() < 1e-9) return SetSpeedResponse();
+    try {
+      await _channel.invokeMethod<void>('setPlaybackRate', {
+        'playerId': id,
+        'rate': rate,
+      });
+      _speed = rate;
+      return SetSpeedResponse();
+    } on PlatformException catch (e) {
+      debugPrint('[avplayer] setPlaybackRate 失败 id=$id rate=$rate: '
+          '${e.code} ${e.message}');
+      rethrow;
+    } catch (e) {
+      throw PlatformException(
+        code: 'setPlaybackRate',
+        message: 'AVPlayer 不支持连续倍率: $e',
+      );
+    }
+  }
 
   @override
   Future<SetLoopModeResponse> setLoopMode(SetLoopModeRequest request) async =>
@@ -383,8 +476,7 @@ class AvPlayerHandle extends AudioPlayerPlatform {
           final target = _pendingSeekTarget;
           if (target == null ||
               (_position - target).abs() <= const Duration(seconds: 2)) {
-            _pendingSeekTarget = null;
-            _pendingSeekAt = null;
+            _completePendingSeek();
           }
           _emit();
         }
@@ -400,13 +492,21 @@ class AvPlayerHandle extends AudioPlayerPlatform {
         debugPrint('[avplayer] seekTimeout id=$id '
             'target=${target is num ? target.toInt() : -1}ms '
             'waited=${waited.inMilliseconds}ms');
-        _pendingSeekTarget = null;
-        _pendingSeekAt = null;
-        _events.addError(PlatformException(
+        final timeoutError = PlatformException(
           code: 'seekTimeout',
           message: '原生 seek 未在预期时间内完成'
               '${target is num ? '（目标 ${target.toInt()}ms）' : ''}',
-        ));
+        );
+        final pending = _pendingSeekCompleter;
+        _pendingSeekGuardTimer?.cancel();
+        _pendingSeekGuardTimer = null;
+        _pendingSeekCompleter = null;
+        _pendingSeekTarget = null;
+        _pendingSeekAt = null;
+        if (pending != null && !pending.isCompleted) {
+          pending.completeError(timeoutError);
+        }
+        _events.addError(timeoutError);
         break;
       case 'audioInterrupt':
         _onAudioInterrupt(event);
@@ -426,10 +526,12 @@ class AvPlayerHandle extends AudioPlayerPlatform {
         //
         // 这里不再改 idle：错误本身已足以让上层重新装载，而 idle 会触发平台
         // 停用、dispose 原生实例，把「可恢复的错误」变成「必须重建」。
-        _events.addError(PlatformException(
+        final err = PlatformException(
           code: '$code',
           message: message is String ? message : 'AVPlayer 错误',
-        ));
+        );
+        _abortPendingSeek(err);
+        _events.addError(err);
         break;
     }
   }
@@ -535,6 +637,10 @@ class AvPlayerHandle extends AudioPlayerPlatform {
   Future<void> release({bool notifyNative = true}) async {
     if (_released) return;
     _released = true;
+    _abortPendingSeek(PlatformException(
+      code: 'released',
+      message: '播放器已释放',
+    ));
     if (notifyNative) {
       try {
         await _channel.invokeMethod<void>('dispose', {'playerId': id});
