@@ -1043,16 +1043,16 @@ _RawShape _skipNextShape() {
 
 Path _playlistPlayPath() {
   final rows = Path()
-    ..moveTo(3.4, 6.6)
-    ..lineTo(13.4, 6.6)
-    ..moveTo(3.4, 12.0)
-    ..lineTo(13.4, 12.0)
-    ..moveTo(3.4, 17.4)
-    ..lineTo(13.4, 17.4);
+    ..moveTo(3.4, 5.0)
+    ..lineTo(14.5, 5.0)
+    ..moveTo(3.4, 10.4)
+    ..lineTo(14.5, 10.4)
+    ..moveTo(3.4, 15.8)
+    ..lineTo(9.6, 15.8);
   final play = Path()
-    ..moveTo(15.2, 7.6)
-    ..lineTo(20.6, 12.0)
-    ..lineTo(15.2, 16.4)
+    ..moveTo(14.4, 12.6)
+    ..lineTo(20.6, 15.8)
+    ..lineTo(14.4, 19.0)
     ..close();
   return _merge([rows, play]);
 }
