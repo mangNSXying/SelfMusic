@@ -56,7 +56,7 @@ const double _kWideCoverWidthFactor = 0.8;
 const double _kWideDialogChromeBudget = 220;
 
 /// 歌曲信息窗请求打开的详情目标。
-enum SongInfoDetailKind { artist, album }
+enum SongInfoDetailKind { artist, album, source, playStats, traffic }
 
 /// 跳转请求：携带发起跳转时的歌曲快照，避免弹窗打开期间切歌/刷新后跳错目标。
 class SongInfoJump {
@@ -522,12 +522,21 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     return discard == true;
   }
 
-  /// 从歌手/专辑字段的外链图标跳转详情：先关弹窗，由打开方按入口决定落点。
+  /// 从歌手/专辑字段或统计/流量/播放源入口跳转：先关弹窗，由打开方按入口
+  /// 决定落点。
   Future<void> _requestNavigate(SongInfoDetailKind kind) async {
     if (_saving) return;
     if (_unsaved && !await _confirmDiscard('跳转后当前修改不会保留。')) return;
     if (!mounted) return;
     Navigator.of(context).pop(SongInfoJump(kind, _cur));
+  }
+
+  Widget? _sectionDetailLink(String tooltip, SongInfoDetailKind kind) {
+    if (_saving) return null;
+    return _FieldDetailLink(
+      tooltip: tooltip,
+      onTap: () => _requestNavigate(kind),
+    );
   }
 
   /// 打开在线获取（手动，沿用原入口与默认歌词页）：保存后经 metaVersion 监听
@@ -957,8 +966,18 @@ class _SongInfoDialogState extends State<SongInfoDialog>
           _ro(metric.label, statText(metric)),
     ];
 
+    final sourceConfigured = direct.sourceByKey(song.sourceKey) != null;
     final source = <Widget>[
-      _ro('播放源', '${song.source}（${song.sourceKey}）'),
+      _ro(
+        '播放源',
+        '${song.source}（${song.sourceKey}）',
+        labelAction: sourceConfigured && !_saving
+            ? _FieldDetailLink(
+                tooltip: '查看播放源详情',
+                onTap: () => _requestNavigate(SongInfoDetailKind.source),
+              )
+            : null,
+      ),
       _ro(
         '路径',
         displayPath,
@@ -1015,8 +1034,12 @@ class _SongInfoDialogState extends State<SongInfoDialog>
                       _section(context, '基本信息', _basicTiles(), first: true),
                       _lyricsSection(context),
                       _section(context, '音频信息', audio),
-                      _section(context, '播放统计', stats),
-                      _section(context, '流量', _trafficWidgets()),
+                      _section(context, '播放统计', stats,
+                          labelAction: _sectionDetailLink(
+                              '查看播放数据', SongInfoDetailKind.playStats)),
+                      _section(context, '流量', _trafficWidgets(),
+                          labelAction: _sectionDetailLink(
+                              '查看流量统计', SongInfoDetailKind.traffic)),
                       _section(context, '来源', source),
                       _actionRow(context, canEmbed),
                     ],
@@ -1069,8 +1092,12 @@ class _SongInfoDialogState extends State<SongInfoDialog>
               children: [
                 _section(context, '基本信息', _basicTiles(), first: true),
                 _section(context, '音频信息', audio),
-                _section(context, '播放统计', stats),
-                _section(context, '流量', _trafficWidgets()),
+                _section(context, '播放统计', stats,
+                    labelAction: _sectionDetailLink(
+                        '查看播放数据', SongInfoDetailKind.playStats)),
+                _section(context, '流量', _trafficWidgets(),
+                    labelAction: _sectionDetailLink(
+                        '查看流量统计', SongInfoDetailKind.traffic)),
                 _section(context, '来源', source),
                 _actionRow(context, canEmbed),
               ],
@@ -1254,7 +1281,8 @@ class _SongInfoDialogState extends State<SongInfoDialog>
       {bool unread = false,
       bool mono = false,
       String copyMessage = '已复制',
-      VoidCallback? onDoubleTap}) {
+      VoidCallback? onDoubleTap,
+      Widget? labelAction}) {
     final f = _Field(label, value, unread: unread, mono: mono);
     return _FieldTile(
       field: f,
@@ -1263,6 +1291,7 @@ class _SongInfoDialogState extends State<SongInfoDialog>
           setState(() => _selected = _selected == f.key ? null : f.key),
       onDoubleTap: onDoubleTap,
       onCopy: () => _copy(context, value, message: copyMessage),
+      labelAction: labelAction,
     );
   }
 
@@ -1271,6 +1300,7 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     String label,
     List<Widget> children, {
     bool first = false,
+    Widget? labelAction,
   }) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
@@ -1281,7 +1311,7 @@ class _SongInfoDialogState extends State<SongInfoDialog>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _sectionLabel(context, label, cs),
+          _sectionLabel(context, label, cs, action: labelAction),
           Wrap(
             spacing: kSpace8,
             runSpacing: kSpace8,
@@ -1296,19 +1326,29 @@ class _SongInfoDialogState extends State<SongInfoDialog>
   Widget _sectionLabel(
     BuildContext context,
     String label,
-    ColorScheme cs,
-  ) {
+    ColorScheme cs, {
+    Widget? action,
+  }) {
     return Padding(
       // 歌词栏的标题与入口行之间留 8，与字段区一致。
       padding: const EdgeInsets.only(bottom: kSpace8),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.5,
-          color: cs.onSurface.withValues(alpha: 0.45),
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.5,
+              color: cs.onSurface.withValues(alpha: 0.45),
+            ),
+          ),
+          if (action != null) ...[
+            const SizedBox(width: 2),
+            action,
+          ],
+        ],
       ),
     );
   }

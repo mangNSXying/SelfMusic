@@ -792,10 +792,15 @@ class NavigationProvider extends ChangeNotifier {
   /// 五个子页（总览 / 元数据 / 歌手 / 格式 / 播放）完全平级：切页签只替换
   /// 栈顶，不把总览垫在明细下面；从任意页签返回都直接回下层内容。
   void openLibraryInfo(LibraryInfoPage page) {
+    final wasPlayerView = _playerView;
     _playerView = false;
     final top = contentTop;
     if (top is LibraryInfoRoute) {
-      if (top.page == page) return;
+      if (top.page == page) {
+        // 同页已在栈顶时不再压栈；但若此前停在播放页，仍需通知切回内容区。
+        if (wasPlayerView) _notifyContent();
+        return;
+      }
       _content[_content.length - 1] = LibraryInfoRoute(page);
       _notifyContent();
       return;

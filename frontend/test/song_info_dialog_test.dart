@@ -5,6 +5,8 @@ import 'package:flutter/gestures.dart'
     show kDoubleTapTimeout, PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/test/test_flutter_secure_storage_platform.dart';
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:provider/provider.dart';
@@ -1758,6 +1760,157 @@ void main() {
     final artistTop = nav.contentTop as ArtistDetailRoute;
     expect(artistTop.artist.name, '周杰伦');
     expect(nav.isPlayerDetail(nav.contentRoutes.length - 1), isFalse);
+
+    // 播放统计/流量：进普通资料统计页；同页已在栈顶时从播放页跳转也会切回。
+    await openSongInfoJump(
+      hostContext,
+      SongInfoJump(SongInfoDetailKind.playStats, song),
+      fromPlayer: true,
+    );
+    await tester.pump();
+    expect(nav.contentTop, isA<LibraryInfoRoute>());
+    expect((nav.contentTop as LibraryInfoRoute).page, LibraryInfoPage.play);
+    await openSongInfoJump(
+      hostContext,
+      SongInfoJump(SongInfoDetailKind.traffic, song),
+      fromPlayer: true,
+    );
+    await tester.pump();
+    expect((nav.contentTop as LibraryInfoRoute).page, LibraryInfoPage.traffic);
+    nav.openPlayer();
+    expect(nav.playerView, isTrue);
+    var notified = 0;
+    nav.addListener(() => notified++);
+    await openSongInfoJump(
+      hostContext,
+      SongInfoJump(SongInfoDetailKind.traffic, song),
+      fromPlayer: true,
+    );
+    await tester.pump();
+    expect(nav.playerView, isFalse);
+    expect(notified, greaterThan(0));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('播放源未配置时来源区不显示外链图标；统计/流量入口仍在', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_host(direct, _song()));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('查看播放数据'), findsOneWidget);
+    expect(find.byTooltip('查看流量统计'), findsOneWidget);
+    expect(find.byTooltip('查看播放源详情'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('统计/流量/播放源图标点击关窗并回传对应跳转请求', (tester) async {
+    late final DirectSourceManager direct;
+    late final Directory musicDir;
+    await tester.runAsync(() async {
+      FlutterSecureStoragePlatform.instance =
+          TestFlutterSecureStoragePlatform(<String, String>{});
+      direct = await _openDirect();
+      musicDir = Directory.systemTemp.createTempSync('selfmusic_info_src_');
+      await direct.addLocal(name: 'info', path: musicDir.path);
+    });
+    addTearDown(() {
+      direct.dispose();
+      try {
+        musicDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    SongInfoJump? result;
+    await tester
+        .pumpWidget(_resultDialogHost(direct, _song(), (r) => result = r));
+    await tester.tap(find.text('打开歌曲信息'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('查看播放数据'), findsOneWidget);
+    expect(find.byTooltip('查看流量统计'), findsOneWidget);
+    expect(find.byTooltip('查看播放源详情'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('查看播放数据'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SongInfoDialog), findsNothing);
+    expect(result?.kind, SongInfoDetailKind.playStats);
+    expect(result?.song.sourceRef, '/music/a.flac');
+
+    result = null;
+    await tester.tap(find.text('打开歌曲信息'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('查看流量统计'));
+    await tester.pumpAndSettle();
+    expect(result?.kind, SongInfoDetailKind.traffic);
+
+    result = null;
+    await tester.tap(find.text('打开歌曲信息'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byTooltip('查看播放源详情'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('查看播放源详情'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SongInfoDialog), findsNothing);
+    expect(result?.kind, SongInfoDetailKind.source);
+    expect(result?.song.sourceKey, 'local:info');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('播放源跳转进入该源详情页（普通内容栈）', (tester) async {
+    late final DirectSourceManager direct;
+    late final Directory musicDir;
+    await tester.runAsync(() async {
+      FlutterSecureStoragePlatform.instance =
+          TestFlutterSecureStoragePlatform(<String, String>{});
+      direct = await _openDirect();
+      musicDir = Directory.systemTemp.createTempSync('selfmusic_info_jump_');
+      await direct.addLocal(name: 'info', path: musicDir.path);
+    });
+    addTearDown(() {
+      direct.dispose();
+      try {
+        musicDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final nav = NavigationProvider();
+    addTearDown(nav.dispose);
+    late BuildContext hostContext;
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+        ChangeNotifierProvider<NavigationProvider>.value(value: nav),
+      ],
+      child: MaterialApp(
+        home: Builder(builder: (c) {
+          hostContext = c;
+          return const Scaffold(body: SizedBox.shrink());
+        }),
+      ),
+    ));
+
+    await openSongInfoJump(
+      hostContext,
+      SongInfoJump(SongInfoDetailKind.source, _song()),
+      fromPlayer: true,
+    );
+    await tester.pump();
+    final top = nav.contentTop as SourceBrowseRoute;
+    expect(top.sourceKey, 'local:info');
+    expect(top.dir, '');
+    expect(nav.playerView, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

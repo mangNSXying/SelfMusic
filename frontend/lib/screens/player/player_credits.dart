@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../layout/screen_metrics.dart';
 import '../../models/album.dart';
 import '../../models/artist.dart';
 import '../../models/song.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../providers/library_provider.dart';
+import '../../providers/navigation_provider.dart';
 import '../../services/artist_resolver.dart';
 import '../../services/haptics.dart';
 import '../../utils/zh_variant.dart';
@@ -76,9 +78,21 @@ Future<void> openPlayerSongInfo(BuildContext context, Song song) async {
   await openSongInfoJump(context, request, fromPlayer: true);
 }
 
+/// 打开指定播放源的详情页（源根目录，普通内容栈；不做播放页临时覆盖层）。
+/// 本机未配置该源时不做任何事。
+Future<void> openSourceDetail(BuildContext context, String sourceKey) async {
+  final nav = context.read<NavigationProvider?>();
+  final direct = context.read<DirectSourceManager?>();
+  if (nav == null || direct == null || direct.sourceByKey(sourceKey) == null) {
+    return;
+  }
+  nav.enterSource(sourceKey, keepSearch: splitDetailActive(context));
+}
+
 /// 歌曲信息窗返回的详情请求：弹窗已先关闭，这里按打开入口决定导航落点。
 ///
 /// 播放页入口走临时覆盖层（返回回播放页）；列表入口走普通内容栈/分栏规则。
+/// 播放源与统计页按普通内容页打开（返回回原内容页）。
 Future<void> openSongInfoJump(
   BuildContext context,
   SongInfoJump jump, {
@@ -92,6 +106,14 @@ Future<void> openSongInfoJump(
       final album = playerCredits(context, song).album;
       if (album == null || !album.interactive) return;
       await openCredit(context, song, album, fromPlayer: fromPlayer);
+    case SongInfoDetailKind.source:
+      await openSourceDetail(context, song.sourceKey);
+    case SongInfoDetailKind.playStats:
+      context.read<NavigationProvider?>()?.openLibraryInfo(LibraryInfoPage.play);
+    case SongInfoDetailKind.traffic:
+      context
+          .read<NavigationProvider?>()
+          ?.openLibraryInfo(LibraryInfoPage.traffic);
   }
 }
 

@@ -4,7 +4,6 @@ import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../layout/screen_metrics.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/navigation_provider.dart';
@@ -149,10 +148,7 @@ class PlayerInfoBar extends StatelessWidget {
         if (direct == null || nav == null) return null;
         if (direct.sourceByKey(song.sourceKey) == null) return null;
         return (ctx) async {
-          final n = ctx.read<NavigationProvider?>();
-          if (n == null) return;
-          // 普通内容栈打开，不做播放页临时覆盖层；返回回原内容页。
-          n.enterSource(song.sourceKey, keepSearch: splitDetailActive(ctx));
+          await openSourceDetail(ctx, song.sourceKey);
         };
       case PlayerInfoFields.idQuality:
         if (nav == null) return null;
