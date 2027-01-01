@@ -12,6 +12,7 @@ import '../../utils/zh_variant.dart';
 import '../../widgets/marquee_text.dart';
 import '../../widgets/single_choice_dialog.dart';
 import '../../widgets/song_display.dart';
+import '../../widgets/song_info_dialog.dart';
 import '../library/album_detail.dart';
 import '../library/artist_entries.dart';
 
@@ -37,26 +38,50 @@ Future<T?> _choose<T extends Object>(BuildContext context, String title,
       labelOf: (v) => label(v!));
 }
 
-Future<void> openPlayerArtists(BuildContext context, Song song) async {
+Future<void> openPlayerArtists(BuildContext context, Song song,
+    {bool fromPlayer = true}) async {
   final choices =
       playerCredits(context, song).artists.where((p) => p.interactive).toList();
   if (choices.isEmpty) return;
   final part = await _choose(context, '选择歌手', choices, (p) => p.text);
-  if (part != null && context.mounted) await openCredit(context, song, part);
+  if (part != null && context.mounted) {
+    await openCredit(context, song, part, fromPlayer: fromPlayer);
+  }
 }
 
-Future<void> openCredit(
-    BuildContext context, Song song, SongTextPart part) async {
+Future<void> openCredit(BuildContext context, Song song, SongTextPart part,
+    {bool fromPlayer = true}) async {
   if (part.album) {
     // 复用专辑页分组键。详情会用该键读取整张专辑的歌曲。
-    await openAlbum(context, Album.fromSongs([song]).single, fromPlayer: true);
+    await openAlbum(context, Album.fromSongs([song]).single,
+        fromPlayer: fromPlayer);
     return;
   }
   if (part.artists.isEmpty) return;
   final artist = await _choose<Artist>(
       context, '选择配音演员', part.artists, (a) => zhDisplay(a.name));
   if (artist == null || !context.mounted) return;
-  openArtist(context, artist, context.read<ArtistResolver>(), fromPlayer: true);
+  openArtist(context, artist, context.read<ArtistResolver>(),
+      fromPlayer: fromPlayer);
+}
+
+/// 歌曲信息窗返回的详情请求：弹窗已先关闭，这里按打开入口决定导航落点。
+///
+/// 播放页入口走临时覆盖层（返回回播放页）；列表入口走普通内容栈/分栏规则。
+Future<void> openSongInfoJump(
+  BuildContext context,
+  SongInfoJump jump, {
+  required bool fromPlayer,
+}) async {
+  final song = jump.song;
+  switch (jump.kind) {
+    case SongInfoDetailKind.artist:
+      await openPlayerArtists(context, song, fromPlayer: fromPlayer);
+    case SongInfoDetailKind.album:
+      final album = playerCredits(context, song).album;
+      if (album == null || !album.interactive) return;
+      await openCredit(context, song, album, fromPlayer: fromPlayer);
+  }
 }
 
 class PlayerCreditLine extends StatelessWidget {

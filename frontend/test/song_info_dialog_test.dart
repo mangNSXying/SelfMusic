@@ -1,7 +1,8 @@
 import 'dart:ffi' show DynamicLibrary;
 import 'dart:io';
 
-import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
+import 'package:flutter/gestures.dart'
+    show kDoubleTapTimeout, PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,9 +10,13 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:provider/provider.dart';
 import 'package:selfmusic/data/local/app_settings.dart';
 import 'package:selfmusic/data/local/local_index.dart';
+import 'package:selfmusic/models/album.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
+import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
+import 'package:selfmusic/screens/player/player_credits.dart';
+import 'package:selfmusic/services/artist_resolver.dart';
 import 'package:selfmusic/theme/app_metrics.dart';
 import 'package:selfmusic/widgets/app_icons.dart';
 import 'package:selfmusic/widgets/app_toast.dart';
@@ -120,6 +125,37 @@ Future<void> _openDialog(
   await tester.tap(find.text('打开歌曲信息'));
   await tester.pumpAndSettle();
 }
+
+/// 以路由方式打开弹窗并回传 `showDialog` 结果，验证窗内跳转请求。
+Widget _resultDialogHost(
+  DirectSourceManager direct,
+  Song song,
+  void Function(SongInfoJump? result) onResult,
+) =>
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+        ChangeNotifierProvider<PlayerProvider>(create: (_) => PlayerProvider()),
+      ],
+      child: MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (c) => Center(
+              child: TextButton(
+                onPressed: () async {
+                  final result = await showDialog<SongInfoJump>(
+                    context: c,
+                    builder: (_) => SongInfoDialog(song: song),
+                  );
+                  onResult(result);
+                },
+                child: const Text('打开歌曲信息'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
 
 /// 某个字段块的「值」文本组件（按可见文字定位其祖先 Text）。
 Text _valueTextOf(WidgetTester tester, String value) {
@@ -1222,6 +1258,490 @@ void main() {
     expect(btnRect.bottom, lessThanOrEqualTo(700));
     expect(tester.takeException(), isNull);
 
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏歌词区按三份歌词最长内容定高：长歌词更高，切换页签不改变高度', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics('local:info', '/music/a.flac',
+          List.generate(20, (i) => '[00:${i % 60}.00]第$i行歌词').join('\n'));
+      await direct.index
+          .setRomaji('local:info', '/music/a.flac', '[00:01.00]hai\n');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+    final leftView = find.byType(CustomScrollView);
+    expect(tester.takeException(), isNull);
+    final longHeight = tester.getRect(leftView).height;
+
+    // 切到只有 1 行的罗马音：高度按三份里最长的正文算，不缩、不跳。
+    await tester.tap(find.text('罗马音'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(leftView).height, closeTo(longHeight, 0.01));
+    expect(tester.getSize(editor).height, greaterThan(150));
+    expect(tester.takeException(), isNull);
+
+    // 同一窗口下只有 2 行歌词的歌曲明显更矮，但编辑框仍有保底可用高度。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]第一行\n[00:02.00]第二行\n');
+      await direct.index.setRomaji('local:info', '/music/a.flac', '');
+    });
+    await _openDialog(tester, direct, _song());
+    final shortHeight = tester.getRect(leftView).height;
+    expect(shortHeight, lessThan(longHeight - 20));
+    expect(tester.getSize(editor).height, greaterThan(150),
+        reason: '短歌词仍保底足够行高，不缩成小框');
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏歌词区：打字不实时变高；选择文件只增不减，重开按当前内容恢复', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]第一行\n[00:02.00]第二行\n');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    var picked = List.generate(20, (i) => '[00:${i % 60}.00]文件$i').join('\n');
+    await _openDialog(tester, direct, _song(),
+        pickLyricsFile: () async => picked);
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+    final leftView = find.byType(CustomScrollView);
+    final initialHeight = tester.getRect(leftView).height;
+
+    // 普通打字塞进 30 行：编辑框自己长高、左栏可滚，但弹窗外框高度不变。
+    await tester.enterText(
+        editor, List.generate(30, (i) => '[00:${i % 60}.00]手改$i').join('\n'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(leftView).height, closeTo(initialHeight, 0.01));
+    expect(find.text('歌曲信息 •未保存'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 选择本地 .lrc（显式换内容）且内容更长：弹窗长高。
+    await tester.tap(find.text('选择歌词'));
+    await tester.pumpAndSettle();
+    final grownHeight = tester.getRect(leftView).height;
+    expect(grownHeight, greaterThan(initialHeight + 10));
+    expect(tester.takeException(), isNull);
+
+    // 再换一份很短的：打开期间不收缩。
+    picked = '[00:01.00]短歌词\n';
+    await tester.tap(find.text('选择歌词'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(leftView).height, closeTo(grownHeight, 0.01));
+
+    // 关闭重开（库内仍是初始 2 行）：恢复按当前内容定高。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _openDialog(tester, direct, _song());
+    expect(tester.getRect(leftView).height, closeTo(initialHeight, 0.01));
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏歌词定高计入自动换行；封面保持完整尺寸由左栏滚动让位', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', List.filled(400, '长').join());
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    final leftView = find.byType(CustomScrollView);
+    final wrappedHeight = tester.getRect(leftView).height;
+
+    // 只有 1 个换行符但折成多行，应比保底 8 行更高。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]第一行\n[00:02.00]第二行\n');
+    });
+    await _openDialog(tester, direct, _song());
+    final shortHeight = tester.getRect(leftView).height;
+    expect(wrappedHeight, greaterThan(shortHeight + 10),
+        reason: '自动换行后的视觉行数要计入定高，不能只数换行符');
+
+    // 高度受限窗口封面保持完整尺寸（80% 左栏宽），由左栏整体滚动让出空间。
+    await tester.pumpWidget(const SizedBox.shrink());
+    tester.view.physicalSize = const Size(1180, 700);
+    await tester.runAsync(() async {
+      await direct.index.setLyrics('local:info', '/music/a.flac',
+          List.generate(40, (i) => '[00:${i % 60}.00]第$i行歌词').join('\n'));
+    });
+    await tester.pumpWidget(_host(direct, _song()));
+    await tester.pumpAndSettle();
+    final leftWidth = tester.getRect(find.byType(CustomScrollView)).width;
+    final coverWidth = tester.getSize(find.byTooltip('查看/更换封面')).width;
+    expect(coverWidth, closeTo(leftWidth * 0.8, 0.5),
+        reason: '宽屏封面占左栏宽度的 80%，不再为高度缩小');
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏左栏整体滚动：封面滚出、歌词操作区吸顶，滚轮在歌词上仍滚动左栏', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics('local:info', '/music/a.flac',
+          List.generate(40, (i) => '[00:${i % 60}.00]第$i行歌词').join('\n'));
+      await direct.index
+          .setRomaji('local:info', '/music/a.flac', '[00:01.00]hai\n');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    final left = find.byType(CustomScrollView);
+    expect(left, findsOneWidget);
+    ScrollPosition leftPosition() => tester
+        .state<ScrollableState>(
+            find.descendant(of: left, matching: find.byType(Scrollable)).first)
+        .position;
+    final leftRect = tester.getRect(left);
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+    final cover = find.byTooltip('查看/更换封面');
+    final coverTop0 = tester.getRect(cover).top;
+    final undo = find.byIcon(Icons.undo);
+    expect(coverTop0, greaterThanOrEqualTo(leftRect.top));
+
+    // 在歌词输入框可见区域滚轮：输入框没有内部滚动，应滚动左栏整体把封面移出。
+    final point = Offset(leftRect.center.dx, leftRect.bottom - 30);
+    final pointer = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(pointer.hover(point));
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 300)));
+    await tester.pumpAndSettle();
+    expect(leftPosition().pixels, greaterThan(220),
+        reason: '滚轮在歌词上也应滚动左栏，把封面带出窗口');
+
+    // 继续滚到吸顶：标题行 + 页签 + 工具栏固定在左栏顶部。
+    for (var i = 0; i < 4; i++) {
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, 300)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    final undoRect = tester.getRect(undo);
+    expect(undoRect.top, greaterThanOrEqualTo(leftRect.top));
+    expect(undoRect.bottom, lessThanOrEqualTo(leftRect.top + 160),
+        reason: '操作区滚到左栏顶部后吸顶，不再继续上移');
+    final pinnedY = undoRect.top;
+
+    // 吸顶后继续滚：操作区位置不动，歌词继续滚动直到末行贴到视口底部。
+    for (var i = 0; i < 10; i++) {
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, 600)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(leftPosition().pixels, closeTo(leftPosition().maxScrollExtent, 1));
+    expect(tester.getTopLeft(undo).dy, closeTo(pinnedY, 0.01),
+        reason: '吸顶后继续滚动，操作区保持固定');
+    final editorRect = tester.getRect(editor);
+    expect(editorRect.bottom, lessThanOrEqualTo(leftRect.bottom + 1.5),
+        reason: '继续滚动左栏可到达歌词末尾');
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏左栏：短歌词也可滚出封面，滚出后编辑框铺满吸顶头下方剩余区域', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]第一行\n[00:02.00]第二行\n');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1180, 700);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    final left = find.byType(CustomScrollView);
+    ScrollPosition leftPosition() => tester
+        .state<ScrollableState>(
+            find.descendant(of: left, matching: find.byType(Scrollable)).first)
+        .position;
+    final leftRect = tester.getRect(left);
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+    final cover = find.byTooltip('查看/更换封面');
+
+    // 在封面/空白区域向下滚，封面完整移出左栏（封面块 212 + 间距 8）。
+    final pointer = TestPointer(2, PointerDeviceKind.mouse);
+    final coverCenter = tester.getCenter(cover);
+    await tester.sendEventToBinding(pointer.hover(coverCenter));
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 500)));
+    await tester.pumpAndSettle();
+    expect(leftPosition().pixels, closeTo(leftPosition().maxScrollExtent, 1));
+    expect(leftPosition().pixels, greaterThanOrEqualTo(219.5),
+        reason: '即使歌词很短，封面也能完整从左栏滚出');
+
+    // 无页签时吸顶头高 104（标题 56 + 工具栏 40 + 留白 8）。
+    const headerExtent = 104.0;
+    final editorRect = tester.getRect(editor);
+    expect(
+        editorRect.top, greaterThanOrEqualTo(leftRect.top + headerExtent - 1));
+    expect(editorRect.bottom, lessThanOrEqualTo(leftRect.bottom + 1.5));
+    expect(editorRect.height,
+        greaterThanOrEqualTo(leftRect.height - headerExtent - 15),
+        reason: '滚出封面后编辑框铺满吸顶头下方的剩余高度');
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('宽屏左栏：输入到末尾时自动滚动让光标保持可见', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      await direct.index.setLyrics(
+          'local:info', '/music/a.flac', '[00:01.00]第一行\n[00:02.00]第二行\n');
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1180, 700);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _openDialog(tester, direct, _song());
+    final left = find.byType(CustomScrollView);
+    ScrollPosition leftPosition() => tester
+        .state<ScrollableState>(
+            find.descendant(of: left, matching: find.byType(Scrollable)).first)
+        .position;
+    final leftRect = tester.getRect(left);
+    final editor = find.byKey(const ValueKey('song-info-lyrics-editor'));
+    final cover = find.byTooltip('查看/更换封面');
+
+    // 先滚到编辑框可见（大封面时编辑框在首屏下方），再输入触发光标跟随。
+    final scrollPointer = TestPointer(3, PointerDeviceKind.mouse);
+    await tester
+        .sendEventToBinding(scrollPointer.hover(tester.getCenter(cover)));
+    await tester.sendEventToBinding(scrollPointer.scroll(const Offset(0, 500)));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+        editor, List.generate(30, (i) => '[00:${i % 60}.00]输入$i').join('\n'));
+    await tester.pumpAndSettle();
+
+    // 光标在末行超出视口时，左栏自动滚动跟随，字段底部/末行进入视口。
+    expect(leftPosition().pixels, greaterThan(50),
+        reason: '输入到末行超出可视区域时应滚动左栏跟随光标');
+    final editorRect = tester.getRect(editor);
+    expect(editorRect.bottom, lessThanOrEqualTo(leftRect.bottom + 12),
+        reason: '末行光标所在区域应滚入左栏可视范围');
+    final undoRect = tester.getRect(find.byIcon(Icons.undo));
+    expect(undoRect.top, greaterThanOrEqualTo(leftRect.top));
+    expect(undoRect.top, lessThanOrEqualTo(leftRect.top + 120),
+        reason: '跟随滚动后操作区仍吸顶可见');
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('歌手/专辑外链图标显示；点字段仍就地编辑，占位值无入口', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_host(direct, _song()));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('查看歌手详情'), findsOneWidget);
+    expect(find.byTooltip('查看专辑详情'), findsOneWidget);
+
+    // 点字段值仍进入就地编辑，编辑态隐藏该字段外链图标。
+    await tester.tap(find.text('周杰伦、费玉清'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.byTooltip('查看歌手详情'), findsNothing);
+    expect(find.byTooltip('查看专辑详情'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+
+    final unknown = Song(
+      id: 2,
+      sourceKey: 'local:info',
+      title: '未知歌',
+      artist: 'Unknown',
+      albumName: 'Unknown Album',
+      source: 'local',
+      sourceRef: '/music/b.flac',
+      fileSize: 1,
+    );
+    await tester.pumpWidget(_host(direct, unknown));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('查看歌手详情'), findsNothing);
+    expect(find.byTooltip('查看专辑详情'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('点击外链图标关窗并回传歌手/专辑跳转请求', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    SongInfoJump? result;
+    await tester
+        .pumpWidget(_resultDialogHost(direct, _song(), (r) => result = r));
+    await tester.tap(find.text('打开歌曲信息'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('查看歌手详情'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SongInfoDialog), findsNothing);
+    expect(result?.kind, SongInfoDetailKind.artist);
+    expect(result?.song.sourceRef, '/music/a.flac');
+
+    result = null;
+    await tester.tap(find.text('打开歌曲信息'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('查看专辑详情'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SongInfoDialog), findsNothing);
+    expect(result?.kind, SongInfoDetailKind.album);
+    expect(result?.song.albumName, '依然范特西');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('跳转遇未保存修改先确认；手改歌手字段时该字段外链图标隐藏', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    SongInfoJump? result;
+    await tester
+        .pumpWidget(_resultDialogHost(direct, _song(), (r) => result = r));
+    await tester.tap(find.text('打开歌曲信息'));
+    await tester.pumpAndSettle();
+
+    // 先改歌手字段：未保存时该字段不再显示指向旧值的跳转图标。
+    await tester.tap(find.text('周杰伦、费玉清'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '新歌手');
+    await tester.pumpAndSettle();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    expect(find.text('歌曲信息 •未保存'), findsOneWidget);
+    expect(find.byTooltip('查看歌手详情'), findsNothing);
+    expect(find.byTooltip('查看专辑详情'), findsOneWidget);
+
+    // 点专辑外链：先确认放弃修改，取消留在窗内。
+    await tester.tap(find.byTooltip('查看专辑详情'));
+    await tester.pumpAndSettle();
+    expect(find.text('放弃未保存的修改？'), findsOneWidget);
+    expect(find.text('跳转后当前修改不会保留。'), findsOneWidget);
+    await tester.tap(find.text('继续编辑'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SongInfoDialog), findsOneWidget);
+    expect(result, isNull);
+
+    // 确认放弃后关窗并返回跳转请求，快照仍是原曲目（未保存的新歌手不生效）。
+    await tester.tap(find.byTooltip('查看专辑详情'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('放弃'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SongInfoDialog), findsNothing);
+    expect(result?.kind, SongInfoDetailKind.album);
+    expect(result?.song.albumName, '依然范特西');
+    expect(result?.song.artist, '周杰伦、费玉清');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('歌曲信息跳转按入口决定落点：播放页临时覆盖 / 列表内容导航', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final nav = NavigationProvider();
+    final resolver = ArtistResolver(LocalIndex());
+    addTearDown(nav.dispose);
+    addTearDown(resolver.dispose);
+    final song = _song();
+    late BuildContext hostContext;
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+        ChangeNotifierProvider<NavigationProvider>.value(value: nav),
+        ChangeNotifierProvider<ArtistResolver>.value(value: resolver),
+        ChangeNotifierProvider<PlayerProvider>(create: (_) => PlayerProvider()),
+      ],
+      child: MaterialApp(
+        home: Builder(builder: (c) {
+          hostContext = c;
+          return const Scaffold(body: SizedBox.shrink());
+        }),
+      ),
+    ));
+
+    // 播放页入口：专辑详情进临时覆盖层，不替换底层内容。
+    await openSongInfoJump(
+      hostContext,
+      SongInfoJump(SongInfoDetailKind.album, song),
+      fromPlayer: true,
+    );
+    await tester.pump();
+    final albumTop = nav.contentTop as AlbumDetailRoute;
+    expect(albumTop.album.groupKey, Album.fromSongs([song]).single.groupKey);
+    expect(nav.isPlayerDetail(nav.contentRoutes.length - 1), isTrue);
+    expect(nav.playerView, isFalse);
+
+    nav.exitDetail();
+    await tester.pump();
+
+    // 列表入口：多歌手先走选择歌手，再进普通内容栈（不是播放页覆盖层）。
+    final pending = openSongInfoJump(
+      hostContext,
+      SongInfoJump(SongInfoDetailKind.artist, song),
+      fromPlayer: false,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('选择歌手'), findsOneWidget);
+    await tester.tap(find.widgetWithText(SimpleDialogOption, '周杰伦'));
+    await tester.pumpAndSettle();
+    await pending;
+    final artistTop = nav.contentTop as ArtistDetailRoute;
+    expect(artistTop.artist.name, '周杰伦');
+    expect(nav.isPlayerDetail(nav.contentRoutes.length - 1), isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

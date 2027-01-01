@@ -15,6 +15,10 @@ import 'app_icons.dart';
 import 'app_toast.dart';
 import 'lyric_section_tabs.dart';
 
+/// 歌词编辑框的字号与行高：面板渲染与歌曲信息宽屏自适应高度共用同一口径。
+const double kLyricsEditorFontSize = 15.5;
+const double kLyricsEditorLineHeight = 1.7;
+
 /// 选择本地 `.lrc` 歌词文件并读取文本（去 UTF-8 BOM）。
 ///
 /// 用户取消返回 null；读取失败由调用方统一 toast。
@@ -88,6 +92,9 @@ class LyricsEditorController extends ChangeNotifier {
   late List<LyricSection> _sections;
   int? _cursorLineMs;
 
+  /// 文本/选区变化时回调（供宿主在整栏滚动模式下让光标保持可见）。
+  VoidCallback? onCaretActivity;
+
   /// 程序化写文本/撤回时抑制监听器，避免误入栈或误置脏状态。
   bool _syncing = false;
 
@@ -130,6 +137,10 @@ class LyricsEditorController extends ChangeNotifier {
 
   TextEditingController get contentController => _content;
   String get contentText => _content.text;
+
+  /// 三份歌词当前文本（正文 / 罗马音 / 逐字）；空分组按空串返回。
+  List<String> get allTexts =>
+      [_content.text, _romaji?.text ?? '', _tokens?.text ?? ''];
 
   TabController get tabs => _tabs;
   List<LyricSection> get sections => _sections;
@@ -180,6 +191,7 @@ class LyricsEditorController extends ChangeNotifier {
 
   void _onSectionChanged(LyricSection section, TextEditingController c) {
     if (_syncing) return;
+    onCaretActivity?.call();
     final last = _last[section] ?? '';
     if (c.text != last) {
       final undo = _undo[section]!;
@@ -239,6 +251,7 @@ class LyricsEditorController extends ChangeNotifier {
     _last[section] = value;
     _cursorLineMs = _lineAtCursor();
     notifyListeners();
+    onCaretActivity?.call();
   }
 
   void undo() {
@@ -517,19 +530,23 @@ class LyricsPickFileButton extends StatelessWidget {
   }
 }
 
-/// 歌词编辑主体：分组页签 + 时间轴/撤回工具行 + 输入框。
+/// 跨组未保存提示行的占位高度：提示与吸顶头高度计算共用，缩放字号时同步。
+double lyricsEditorHintHeight(BuildContext context) {
+  final scaler = MediaQuery.textScalerOf(context);
+  return kSpace4 + scaler.scale(12) * 1.5;
+}
+
+/// 歌词编辑头：分组页签 + 时间轴/撤回工具行 + 跨组未保存提示。
 ///
-/// 调用方负责给有界高度（Expanded/SizedBox）并自行放保存与「选择歌词」入口。
-class LyricsEditorPanel extends StatelessWidget {
+/// 有界面板 [LyricsEditorPanel] 与歌曲信息宽屏吸顶头共用同一实现。
+class LyricsEditorHeader extends StatelessWidget {
   final LyricsEditorController controller;
   final bool enabled;
-  final Key? editorKey;
 
-  const LyricsEditorPanel({
+  const LyricsEditorHeader({
     super.key,
     required this.controller,
     this.enabled = true,
-    this.editorKey,
   });
 
   @override
@@ -539,7 +556,6 @@ class LyricsEditorPanel extends StatelessWidget {
       builder: (context, _) {
         final cs = Theme.of(context).colorScheme;
         final section = controller.currentSection;
-        final ctrl = controller.currentController;
         final dirty = controller.sectionDirty(section);
         final cursor = controller.cursorLineMs;
         final step = controller.shiftStepMs;
@@ -547,6 +563,7 @@ class LyricsEditorPanel extends StatelessWidget {
         final canUndo = controller.canUndo;
         final canRedo = controller.canRedo;
         return Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             // 分组页签：与网络歌词浏览窗口共用同一份定义与外观。
             LyricSectionTabs(
@@ -605,54 +622,124 @@ class LyricsEditorPanel extends StatelessWidget {
             ),
             // 别的分组有未保存改动时提示（当前页看不到它）。
             if (controller.sections.length > 1 && !dirty && controller.anyDirty)
-              Padding(
-                padding: const EdgeInsets.only(top: kSpace4),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    '其他分组也有未保存改动',
-                    style: TextStyle(
-                        fontSize: 12, color: cs.primary.withValues(alpha: 0.8)),
+              SizedBox(
+                height: lyricsEditorHintHeight(context),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: kSpace4),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '其他分组也有未保存改动',
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: cs.primary.withValues(alpha: 0.8)),
+                    ),
                   ),
                 ),
               ),
-            const SizedBox(height: kSpace8),
-            Expanded(
-              child: ctrl == null
-                  ? const SizedBox.shrink()
-                  : TextField(
-                      key: editorKey,
-                      controller: ctrl,
-                      enabled: enabled,
-                      maxLines: null,
-                      expands: true,
-                      textAlignVertical: TextAlignVertical.top,
-                      style: TextStyle(
-                          fontSize: 15.5, height: 1.7, color: cs.onSurface),
-                      cursorColor: cs.primary,
-                      decoration: InputDecoration(
-                        hintText: switch (section) {
-                          LyricSection.lyrics => '暂无歌词，可粘贴、选择文件或在线获取',
-                          LyricSection.romaji => '罗马音（标准 LRC，可空）',
-                          LyricSection.tokens =>
-                            '逐字歌词（Enhanced LRC）：[mm:ss.xx]<mm:ss.xx>字…',
-                        },
-                        border: const OutlineInputBorder(),
-                        filled: dirty,
-                        fillColor:
-                            dirty ? cs.primary.withValues(alpha: 0.04) : null,
-                        helperText: section == LyricSection.lyrics &&
-                                controller.hasTokens &&
-                                controller.contentEdited
-                            ? '改动正文会清理不匹配的逐字歌词（行文本对不上的丢弃）'
-                            : null,
-                        helperMaxLines: 2,
-                      ),
-                    ),
-            ),
           ],
         );
       },
+    );
+  }
+}
+
+/// 歌词输入框：默认在有界编辑窗内展开填满；[autoGrow] 为 true 时随内容自然
+/// 增高（供歌曲信息宽屏把歌词放进左栏整体滚动，不保留输入框内部滚动）。
+class LyricsEditorField extends StatelessWidget {
+  final LyricsEditorController controller;
+  final bool enabled;
+  final Key? editorKey;
+  final bool autoGrow;
+  final int minLines;
+  final FocusNode? focusNode;
+
+  const LyricsEditorField({
+    super.key,
+    required this.controller,
+    this.enabled = true,
+    this.editorKey,
+    this.autoGrow = false,
+    this.minLines = 1,
+    this.focusNode,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final cs = Theme.of(context).colorScheme;
+        final section = controller.currentSection;
+        final ctrl = controller.currentController;
+        final dirty = controller.sectionDirty(section);
+        if (ctrl == null) return const SizedBox.shrink();
+        return TextField(
+          key: editorKey,
+          controller: ctrl,
+          focusNode: focusNode,
+          enabled: enabled,
+          maxLines: null,
+          expands: !autoGrow,
+          minLines: autoGrow ? (minLines < 1 ? 1 : minLines) : null,
+          textAlignVertical: TextAlignVertical.top,
+          style: TextStyle(
+              fontSize: kLyricsEditorFontSize,
+              height: kLyricsEditorLineHeight,
+              color: cs.onSurface),
+          cursorColor: cs.primary,
+          decoration: InputDecoration(
+            hintText: switch (section) {
+              LyricSection.lyrics => '暂无歌词，可粘贴、选择文件或在线获取',
+              LyricSection.romaji => '罗马音（标准 LRC，可空）',
+              LyricSection.tokens =>
+                '逐字歌词（Enhanced LRC）：[mm:ss.xx]<mm:ss.xx>字…',
+            },
+            border: const OutlineInputBorder(),
+            filled: dirty,
+            fillColor: dirty ? cs.primary.withValues(alpha: 0.04) : null,
+            helperText: section == LyricSection.lyrics &&
+                    controller.hasTokens &&
+                    controller.contentEdited
+                ? '改动正文会清理不匹配的逐字歌词（行文本对不上的丢弃）'
+                : null,
+            helperMaxLines: 2,
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 歌词编辑主体：分组页签 + 时间轴/撤回工具行 + 输入框。
+///
+/// 调用方负责给有界高度（Expanded/SizedBox）并自行放保存与「选择歌词」入口。
+class LyricsEditorPanel extends StatelessWidget {
+  final LyricsEditorController controller;
+  final bool enabled;
+  final Key? editorKey;
+
+  const LyricsEditorPanel({
+    super.key,
+    required this.controller,
+    this.enabled = true,
+    this.editorKey,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        LyricsEditorHeader(controller: controller, enabled: enabled),
+        const SizedBox(height: kSpace8),
+        Expanded(
+          child: LyricsEditorField(
+            controller: controller,
+            enabled: enabled,
+            editorKey: editorKey,
+          ),
+        ),
+      ],
     );
   }
 }

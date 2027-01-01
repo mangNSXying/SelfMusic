@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import '../data/local/local_index.dart';
 import '../models/play_stat_metric.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
+import '../providers/library_provider.dart';
 import '../providers/player_provider.dart';
 import '../services/online_meta/online_meta_service.dart';
 import '../services/tag_embed_service.dart';
@@ -20,6 +22,7 @@ import '../utils/cover_thumb.dart';
 import '../utils/duration_format.dart';
 import '../utils/format_bytes.dart';
 import '../utils/song_key.dart';
+import '../utils/song_display.dart';
 import '../utils/play_progress.dart';
 import '../utils/play_stats.dart';
 import '../utils/url_display.dart';
@@ -33,6 +36,35 @@ import 'online_meta_dialog.dart';
 import 'song_media_edit_dialog.dart';
 import 'song_row_view.dart';
 import '../theme/app_spacing.dart';
+
+/// 宽屏左栏歌词区自适应高度的口径。
+///
+/// 高度按「打开时三份歌词中视觉行数最多的一份」估算，限制在 [最小行数,
+/// 窗口可用高度] 之间；弹窗打开后只在显式载入内容且目标变高时增长，
+/// 打字/删行/切换页签不改变弹窗高度，避免工具栏和光标随输入跳动。
+const int _kMinLyricLines = 8;
+const double _kLyricTabsHeight = 48;
+const double _kLyricToolbarHeight = 40;
+const double _kLyricInputChromeHeight = 32;
+const double _kWideLyricsHeaderHeight = 56;
+const double _kLyricTextTopPadding = 20;
+
+/// 宽屏封面宽度占左栏内容宽度的比例（左栏可整体滚动，封面可做得更大）。
+const double _kWideCoverWidthFactor = 0.8;
+
+/// 宽屏 AlertDialog 标题 + 动作条 + 上下 insetPadding 的保守高度预算。
+const double _kWideDialogChromeBudget = 220;
+
+/// 歌曲信息窗请求打开的详情目标。
+enum SongInfoDetailKind { artist, album }
+
+/// 跳转请求：携带发起跳转时的歌曲快照，避免弹窗打开期间切歌/刷新后跳错目标。
+class SongInfoJump {
+  final SongInfoDetailKind kind;
+  final Song song;
+
+  const SongInfoJump(this.kind, this.song);
+}
 
 /// 歌曲信息弹窗（唯一入口，全源）：封面 + 基本信息 / 歌词 / 音频信息 /
 /// 播放统计 / 来源。
@@ -74,6 +106,25 @@ class _SongInfoDialogState extends State<SongInfoDialog>
   /// 宽屏左栏歌词编辑控制器：与歌词编辑窗共用同一套实现（三份歌词、分组
   /// 页签、撤回栈、时间轴工具、保存口径）。窄屏不渲染它，仍走歌词子窗。
   late final LyricsEditorController _lyricEditor;
+
+  /// 宽屏歌词区定高使用的文本快照：打开时取当时三份歌词；打开期间仅显式
+  /// 载入且视觉行数变多时更新（只增不减，删减内容不立即缩小弹窗）。
+  late List<String> _lyricFitTexts;
+
+  // 文本快照的视觉行数缓存：打字引起重建时不重复排版三份长歌词。
+  List<String>? _lyricMeasureSnapshot;
+  double? _lyricMeasureWidth;
+  double? _lyricMeasureScaledFont;
+  int _lyricMeasureLines = 1;
+
+  /// 宽屏左栏整体滚动控制器与光标跟随用的渲染盒。
+  final ScrollController _leftScrollCtrl = ScrollController();
+  final GlobalKey _leftViewportKey = GlobalKey();
+  final GlobalKey _leftFieldKey = GlobalKey();
+  bool _leftRevealScheduled = false;
+
+  /// 跨组未保存提示当前是否显示：决定宽屏吸顶头高度。
+  bool _lyricsHintVisible = false;
 
   /// 正在读取所选歌词文件（禁用按钮，防重复弹选择器）。
   bool _pickingLyrics = false;
@@ -150,12 +201,25 @@ class _SongInfoDialogState extends State<SongInfoDialog>
       shiftStepMs: _direct.settings.lyricShiftStepMs,
     );
     _lyricEditor.addListener(_onLyricEditorChanged);
+    _lyricEditor.onCaretActivity = _scheduleRevealLyricsCaret;
+    _lyricFitTexts = _lyricEditor.allTexts;
     _lyricSummary = _summarize(initialLyrics);
     _trafficScenes = _trafficOf(_cur);
     unawaited(_refreshPendingEmbed());
   }
 
-  void _onLyricEditorChanged() => _recomputeDirty();
+  bool get _lyricsHintVisibleNow =>
+      _lyricEditor.sections.length > 1 &&
+      !_lyricEditor.sectionDirty(_lyricEditor.currentSection) &&
+      _lyricEditor.anyDirty;
+
+  void _onLyricEditorChanged() {
+    final hint = _lyricsHintVisibleNow;
+    if (hint != _lyricsHintVisible) {
+      setState(() => _lyricsHintVisible = hint);
+    }
+    _recomputeDirty();
+  }
 
   List<TrafficSongSceneRow> _trafficOf(Song s) {
     try {
@@ -174,7 +238,9 @@ class _SongInfoDialogState extends State<SongInfoDialog>
       c.dispose();
     }
     _lyricEditor.removeListener(_onLyricEditorChanged);
+    _lyricEditor.onCaretActivity = null;
     _lyricEditor.dispose();
+    _leftScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -254,13 +320,17 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     final freshRomaji = _direct.index.romajiOf(f.sourceKey, f.sourceRef) ?? '';
     final freshTokens = _direct.index.tokensOf(f.sourceKey, f.sourceRef) ?? '';
     // 有任一份未保存歌词编辑就整体保留草稿（与歌词编辑窗的在线回填口径一致）。
+    var lyricsSynced = false;
     if (!_lyricEditor.anyDirty) {
       _lyricEditor.syncFromIndex(
         content: freshLyrics,
         romaji: freshRomaji,
         tokens: freshTokens,
       );
+      lyricsSynced = true;
     }
+    // 在线回填/子窗编辑/后台补读属于换内容，允许把宽屏歌词区撑高（只增不减）。
+    if (lyricsSynced) _maybeGrowLyricsFit(MediaQuery.sizeOf(context));
     final traffic = _trafficOf(f);
     setState(() {
       _cur = f;
@@ -427,15 +497,18 @@ class _SongInfoDialogState extends State<SongInfoDialog>
   /// 统一关闭通道：有未保存修改时二次确认（[PopScope] 与取消键共用）。
   Future<void> _requestClose() async {
     if (_saving) return;
-    if (!_unsaved) {
-      Navigator.of(context).pop();
-      return;
-    }
+    if (_unsaved && !await _confirmDiscard('关闭后当前修改不会保留。')) return;
+    if (!mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  /// 放弃未保存修改的统一确认。返回 true 表示可以继续关闭/跳转。
+  Future<bool> _confirmDiscard(String message) async {
     final discard = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('放弃未保存的修改？'),
-        content: const Text('关闭后当前修改不会保留。'),
+        content: Text(message),
         actions: appDialogActions(
           c,
           cancelLabel: '继续编辑',
@@ -446,7 +519,15 @@ class _SongInfoDialogState extends State<SongInfoDialog>
         ),
       ),
     );
-    if (discard == true && mounted) Navigator.of(context).pop();
+    return discard == true;
+  }
+
+  /// 从歌手/专辑字段的外链图标跳转详情：先关弹窗，由打开方按入口决定落点。
+  Future<void> _requestNavigate(SongInfoDetailKind kind) async {
+    if (_saving) return;
+    if (_unsaved && !await _confirmDiscard('跳转后当前修改不会保留。')) return;
+    if (!mounted) return;
+    Navigator.of(context).pop(SongInfoJump(kind, _cur));
   }
 
   /// 打开在线获取（手动，沿用原入口与默认歌词页）：保存后经 metaVersion 监听
@@ -493,6 +574,8 @@ class _SongInfoDialogState extends State<SongInfoDialog>
         return;
       }
       _lyricEditor.replaceContentFromFile(text);
+      // 选文件属于显式换内容：歌词变多时把宽屏歌词区撑高，变少不收缩。
+      _maybeGrowLyricsFit(MediaQuery.sizeOf(context));
     } catch (e) {
       if (mounted) AppToast.error(e, '读取歌词文件失败');
     } finally {
@@ -614,6 +697,202 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     if (pending != _pendingEmbed) setState(() => _pendingEmbed = pending);
   }
 
+  /// 宽屏内容区宽度（与 [build] 中 `contentWidth` 同一口径）。
+  double _wideContentWidthFor(Size mediaSize) =>
+      (mediaSize.width - 96).clamp(900.0, 1120.0).toDouble();
+
+  /// 宽屏左栏歌词文本框的可用文本宽度（扣掉左右栏 flex、边距与输入框内边距）。
+  double _lyricTextWidthFor(Size mediaSize) {
+    final contentWidth = _wideContentWidthFor(mediaSize);
+    final leftWidth = (contentWidth - 1) * 45 / 100;
+    return (leftWidth - kSpace8 - kSpace16 - 44)
+        .clamp(80.0, double.infinity)
+        .toDouble();
+  }
+
+  /// 宽屏封面边长：占左栏内容宽度的 [_kWideCoverWidthFactor]。
+  double _wideCoverSizeFor(Size mediaSize) {
+    final contentWidth = _wideContentWidthFor(mediaSize);
+    final leftPaneWidth =
+        (contentWidth - 1) * 45 / 100 - kSpace8 - kSpace16;
+    return leftPaneWidth * _kWideCoverWidthFactor;
+  }
+
+  /// 歌词输入框实际行高（与 EditableText 的 preferredLineHeight 同口径，
+  /// 不能简单用 fontSize * height，引擎会做取整）。
+  double _lyricLineHeight(BuildContext context) {
+    const style = TextStyle(
+      fontSize: kLyricsEditorFontSize,
+      height: kLyricsEditorLineHeight,
+    );
+    final painter = TextPainter(
+      text: const TextSpan(text: ' ', style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      locale: Localizations.maybeLocaleOf(context),
+    )..layout();
+    final height = painter.preferredLineHeight;
+    painter.dispose();
+    return height;
+  }
+
+  /// 显式换歌词后更新定高快照：只有视觉行数变多才接受（打开期间只增不减）。
+  void _maybeGrowLyricsFit(Size mediaSize) {
+    if (!mounted) return;
+    final next = _lyricEditor.allTexts;
+    final nextLines = _maxVisualLinesFor(context, next, mediaSize);
+    final currentLines = _maxVisualLinesFor(context, _lyricFitTexts, mediaSize);
+    if (nextLines > currentLines) {
+      _lyricFitTexts = next;
+      _lyricMeasureSnapshot = null;
+    }
+  }
+
+  /// 当前快照在窗口宽度/字号下的最大视觉行数（带缓存，打字重建不重复排版）。
+  int _snapshotVisualLines(BuildContext context, Size mediaSize) {
+    final width = _lyricTextWidthFor(mediaSize);
+    final scaledFont =
+        MediaQuery.textScalerOf(context).scale(kLyricsEditorFontSize);
+    if (identical(_lyricMeasureSnapshot, _lyricFitTexts) &&
+        _lyricMeasureWidth == width &&
+        _lyricMeasureScaledFont == scaledFont) {
+      return _lyricMeasureLines;
+    }
+    final lines = _maxVisualLinesFor(context, _lyricFitTexts, mediaSize);
+    _lyricMeasureSnapshot = _lyricFitTexts;
+    _lyricMeasureWidth = width;
+    _lyricMeasureScaledFont = scaledFont;
+    _lyricMeasureLines = lines;
+    return lines;
+  }
+
+  int _maxVisualLinesFor(
+    BuildContext context,
+    List<String> texts,
+    Size mediaSize,
+  ) {
+    final width = _lyricTextWidthFor(mediaSize);
+    final scaler = MediaQuery.textScalerOf(context);
+    const style = TextStyle(
+      fontSize: kLyricsEditorFontSize,
+      height: kLyricsEditorLineHeight,
+    );
+    var maxLines = 1;
+    for (final text in texts) {
+      if (text.isEmpty) continue;
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: scaler,
+        locale: Localizations.maybeLocaleOf(context),
+      )..layout(maxWidth: width);
+      final lines = painter.computeLineMetrics().length;
+      painter.dispose();
+      if (lines > maxLines) maxLines = lines;
+    }
+    return maxLines;
+  }
+
+  /// 宽屏弹窗内容高度：按歌词视觉行数定高（最小 8 行，最大窗口可用高度）。
+  /// 左栏改为整体滚动后封面不再缩小让位，超出部分交给左栏滚动。
+  double _wideMetrics(BuildContext context, Size size) {
+    final lines = _snapshotVisualLines(context, size);
+    final lineHeight = _lyricLineHeight(context);
+    final tabsHeight =
+        _lyricEditor.sections.length > 1 ? _kLyricTabsHeight : 0.0;
+    final editorDesired = tabsHeight +
+        _kLyricToolbarHeight +
+        kSpace8 +
+        _kLyricInputChromeHeight +
+        math.max(lines, _kMinLyricLines) * lineHeight;
+    final cover = _wideCoverSizeFor(size);
+    final maxContent = math.max(360.0, size.height - _kWideDialogChromeBudget);
+    // 封面块含自身上下 padding 12，与左栏 gap 8、歌词标题行 56 一起构成
+    // 歌词编辑面板之前的固定占用。
+    final desired =
+        cover + 12 + kSpace8 + _kWideLyricsHeaderHeight + editorDesired;
+    return math.min(desired, maxContent);
+  }
+
+  /// 宽屏吸顶头高度：标题/选择歌词行 + 页签 + 工具栏 + 可选提示 + 底部留白。
+  double _wideLyricsHeaderExtent(BuildContext context) {
+    final tabsHeight =
+        _lyricEditor.sections.length > 1 ? _kLyricTabsHeight : 0.0;
+    final hintHeight =
+        _lyricsHintVisible ? lyricsEditorHintHeight(context) : 0.0;
+    return _kWideLyricsHeaderHeight +
+        tabsHeight +
+        _kLyricToolbarHeight +
+        hintHeight +
+        kSpace8;
+  }
+
+  void _scheduleRevealLyricsCaret() {
+    if (!mounted || _pickingLyrics || _leftRevealScheduled) return;
+    if (!_leftScrollCtrl.hasClients) return;
+    _leftRevealScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _leftRevealScheduled = false;
+      if (!mounted) return;
+      _revealLyricsCaret();
+    });
+  }
+
+  /// 左栏不再让输入框自己滚动：光标可能移出视口时，滚左栏把光标带回
+  /// 吸顶头下方的可见区域。
+  void _revealLyricsCaret() {
+    if (!_leftScrollCtrl.hasClients) return;
+    final viewportBox =
+        _leftViewportKey.currentContext?.findRenderObject() as RenderBox?;
+    final fieldBox =
+        _leftFieldKey.currentContext?.findRenderObject() as RenderBox?;
+    if (viewportBox == null || fieldBox == null) return;
+    if (!viewportBox.hasSize || !fieldBox.hasSize) return;
+    final ctrl = _lyricEditor.currentController;
+    final selection = ctrl?.selection;
+    final text = ctrl?.text ?? '';
+    if (selection == null || !selection.isValid || selection.baseOffset < 0) {
+      return;
+    }
+    final offset =
+        selection.baseOffset > text.length ? text.length : selection.baseOffset;
+    final scaler = MediaQuery.textScalerOf(context);
+    const style = TextStyle(
+      fontSize: kLyricsEditorFontSize,
+      height: kLyricsEditorLineHeight,
+    );
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: scaler,
+      locale: Localizations.maybeLocaleOf(context),
+    )..layout(maxWidth: math.max(80.0, fieldBox.size.width - 26));
+    final caret =
+        painter.getOffsetForCaret(TextPosition(offset: offset), Rect.zero);
+    final lineHeight = painter.preferredLineHeight;
+    painter.dispose();
+    final viewportTop = viewportBox.localToGlobal(Offset.zero).dy;
+    final fieldTop = fieldBox.localToGlobal(Offset.zero).dy;
+    final headerExtent = _wideLyricsHeaderExtent(context);
+    final visibleTop = viewportTop + headerExtent + 8;
+    final visibleBottom = viewportTop + viewportBox.size.height - 8;
+    final caretTop = fieldTop + _kLyricTextTopPadding + caret.dy;
+    final caretBottom = caretTop + lineHeight;
+    final position = _leftScrollCtrl.position;
+    var target = position.pixels;
+    if (caretBottom > visibleBottom) {
+      target = position.pixels + (caretBottom - visibleBottom);
+    } else if (caretTop < visibleTop) {
+      target = position.pixels - (visibleTop - caretTop);
+    }
+    final clamped = target
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+    if ((clamped - position.pixels).abs() > 0.5) {
+      _leftScrollCtrl.jumpTo(clamped);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final direct = context.watch<DirectSourceManager>();
@@ -690,10 +969,10 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     ];
 
     final unsaved = _unsaved;
-    final contentWidth =
-        wide ? (size.width - 96).clamp(900.0, 1120.0).toDouble() : 460.0;
-    final contentHeight =
-        wide ? (size.height - 220).clamp(460.0, 650.0).toDouble() : null;
+    final contentWidth = wide ? _wideContentWidthFor(size) : 460.0;
+    // 宽屏内容高度仍按歌词内容定高（最小 8 行，最大窗口可用高度；只增不减
+    // 见 `_lyricFitTexts`）；左栏内部整体滚动，封面可滚出、歌词操作区吸顶。
+    final contentHeight = wide ? _wideMetrics(context, size) : null;
 
     return PopScope(
       canPop: !unsaved,
@@ -804,37 +1083,93 @@ class _SongInfoDialogState extends State<SongInfoDialog>
 
   Widget _wideLeftPane(BuildContext context, List<String> states) {
     final cs = Theme.of(context).colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _CoverHead(
-          song: song,
-          states: states,
-          cs: cs,
-          onTap: _openCover,
-        ),
-        const SizedBox(height: kSpace8),
-        Row(
-          children: [
-            Expanded(child: _sectionLabel(context, '歌词', cs)),
-            Padding(
-              padding: const EdgeInsets.only(bottom: kSpace8),
-              // 与歌词编辑窗共用同一个「选择歌词」按钮控件。
-              child: LyricsPickFileButton(
-                onPressed: (_saving || _pickingLyrics) ? null : _pickLyricsFile,
+    final headerExtent = _wideLyricsHeaderExtent(context);
+    final dialogBg =
+        DialogTheme.of(context).backgroundColor ?? cs.surfaceContainerHigh;
+    final dividerColor = Theme.of(context).dividerColor;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final viewportHeight = constraints.maxHeight;
+        final lineHeight = _lyricLineHeight(context);
+        final fieldViewport = math.max(120.0, viewportHeight - headerExtent);
+        final rawLines =
+            (fieldViewport - _kLyricInputChromeHeight) / lineHeight;
+        final minLines = math.max(_kMinLyricLines, rawLines.round());
+        final minFieldHeight = minLines * lineHeight + _kLyricInputChromeHeight;
+        // 行高取整后补齐底部差额，保证短歌词也能把封面完整滚出左栏，
+        // 同时滚到底时编辑框顶部不会被吸顶头遮住。
+        final bottomSpacer = math.max(0.0, fieldViewport - minFieldHeight);
+        return SizedBox.expand(
+          key: _leftViewportKey,
+          child: CustomScrollView(
+            controller: _leftScrollCtrl,
+            slivers: [
+              SliverToBoxAdapter(
+                child: _CoverHead(
+                  song: song,
+                  states: states,
+                  cs: cs,
+                  onTap: _openCover,
+                  coverSize: constraints.maxWidth * _kWideCoverWidthFactor,
+                ),
               ),
-            ),
-          ],
-        ),
-        // 与歌词编辑窗共用同一个编辑面板：分组页签、工具行、输入框全复用。
-        Expanded(
-          child: LyricsEditorPanel(
-            controller: _lyricEditor,
-            enabled: !_saving,
-            editorKey: const ValueKey('song-info-lyrics-editor'),
+              const SliverToBoxAdapter(child: SizedBox(height: kSpace8)),
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: _WideLyricsHeaderDelegate(
+                  extent: headerExtent,
+                  backgroundColor: dialogBg,
+                  borderColor: dividerColor,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(
+                        height: _kWideLyricsHeaderHeight,
+                        child: Row(
+                          children: [
+                            Expanded(child: _sectionLabel(context, '歌词', cs)),
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: kSpace8),
+                              // 与歌词编辑窗共用同一个「选择歌词」按钮控件。
+                              child: LyricsPickFileButton(
+                                onPressed: (_saving || _pickingLyrics)
+                                    ? null
+                                    : _pickLyricsFile,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      LyricsEditorHeader(
+                        controller: _lyricEditor,
+                        enabled: !_saving,
+                      ),
+                      const SizedBox(height: kSpace8),
+                    ],
+                  ),
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  key: _leftFieldKey,
+                  width: double.infinity,
+                  child: LyricsEditorField(
+                    controller: _lyricEditor,
+                    enabled: !_saving,
+                    editorKey: const ValueKey('song-info-lyrics-editor'),
+                    autoGrow: true,
+                    minLines: minLines,
+                  ),
+                ),
+              ),
+              if (bottomSpacer > 0)
+                SliverToBoxAdapter(
+                  child: SizedBox(height: bottomSpacer),
+                ),
+            ],
           ),
-        ),
-      ],
+        );
+      },
     );
   }
 
@@ -855,13 +1190,35 @@ class _SongInfoDialogState extends State<SongInfoDialog>
 
   /// 基本信息栏：字段始终可就地编辑（未读取时输入框为空，可先手填）；
   /// 流派只读，未读取完成前不展示。
+  ///
+  /// 「歌手」「专辑」在查看态额外提供外链图标跳详情：只在已保存值有效且字段
+  /// 未被手改时出现，避免和就地编辑/未保存草稿冲突。
   List<Widget> _basicTiles() {
     final genre = song.genre;
     final unread = song.metaUnread;
+    final display = (
+      format: _direct.settings.songArtistFormat,
+      mode: _direct.settings.artistDisplayMode,
+      directory: context.read<LibraryProvider?>()?.directory ??
+          defaultSongDisplay.directory,
+    );
+    final credits = SongCredits(_cur, display);
+    final artistUnchanged = _artist.text.trim() == (_cur.artist ?? '').trim();
+    final albumUnchanged = _album.text.trim() == (_cur.albumName ?? '').trim();
+    final openArtist =
+        credits.artists.any((p) => p.interactive) && artistUnchanged && !_saving
+            ? () => _requestNavigate(SongInfoDetailKind.artist)
+            : null;
+    final openAlbum =
+        (credits.album?.interactive ?? false) && albumUnchanged && !_saving
+            ? () => _requestNavigate(SongInfoDetailKind.album)
+            : null;
     return [
       _edit('标题', _title, hint: '必填'),
-      _edit('歌手', _artist, unread: unread),
-      _edit('专辑', _album, unread: unread),
+      _edit('歌手', _artist,
+          unread: unread, onOpenDetail: openArtist, detailTooltip: '查看歌手详情'),
+      _edit('专辑', _album,
+          unread: unread, onOpenDetail: openAlbum, detailTooltip: '查看专辑详情'),
       _edit('专辑歌手', _albumArtist, unread: unread),
       if (!unread && genre != null && genre.isNotEmpty)
         _ro('流派', zhDisplay(genre)),
@@ -875,6 +1232,8 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     bool digitsOnly = false,
     String hint = '留空为未知',
     bool unread = false,
+    VoidCallback? onOpenDetail,
+    String? detailTooltip,
   }) {
     return _EditableFieldTile(
       label: label,
@@ -886,6 +1245,8 @@ class _SongInfoDialogState extends State<SongInfoDialog>
       onStartEdit: () => setState(() => _editingField = label),
       onEndEdit: () => setState(() => _editingField = null),
       onCopy: () => _copy(context, c.text),
+      onOpenDetail: onOpenDetail,
+      detailTooltip: detailTooltip,
     );
   }
 
@@ -1058,6 +1419,57 @@ class _Field {
   String get key => '$label\u0000$value';
 }
 
+/// 宽屏左栏歌词吸顶头：固定高度，背景盖住下方滚动内容，吸顶后加分隔/阴影。
+class _WideLyricsHeaderDelegate extends SliverPersistentHeaderDelegate {
+  final double extent;
+  final Color backgroundColor;
+  final Color borderColor;
+  final Widget child;
+
+  const _WideLyricsHeaderDelegate({
+    required this.extent,
+    required this.backgroundColor,
+    required this.borderColor,
+    required this.child,
+  });
+
+  @override
+  double get minExtent => extent;
+
+  @override
+  double get maxExtent => extent;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    return Material(
+      color: backgroundColor,
+      elevation: overlapsContent ? 1 : 0,
+      shadowColor: Colors.black26,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: overlapsContent ? borderColor : Colors.transparent,
+            ),
+          ),
+        ),
+        child: SizedBox(height: extent, width: double.infinity, child: child),
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _WideLyricsHeaderDelegate oldDelegate) =>
+      oldDelegate.extent != extent ||
+      oldDelegate.backgroundColor != backgroundColor ||
+      oldDelegate.borderColor != borderColor ||
+      oldDelegate.child != child;
+}
+
 /// 封面区：置顶居中、随窗口放大；喜欢/不喜欢作为角标；点击进封面子窗。
 class _CoverHead extends StatelessWidget {
   final Song song;
@@ -1065,17 +1477,24 @@ class _CoverHead extends StatelessWidget {
   final ColorScheme cs;
   final VoidCallback onTap;
 
+  /// 宽屏由左栏宽度算好的封面边长；窄屏不传，保持原宽度比例公式。
+  final double? coverSize;
+
   const _CoverHead({
     required this.song,
     required this.states,
     required this.cs,
     required this.onTap,
+    this.coverSize,
   });
 
   @override
   Widget build(BuildContext context) {
     final path = song.coverPath;
-    final size = (MediaQuery.sizeOf(context).width * 0.34).clamp(116.0, 200.0);
+    final size = coverSize ??
+        (MediaQuery.sizeOf(context).width * 0.34)
+            .clamp(116.0, 200.0)
+            .toDouble();
     final showCover = path != null && path.isNotEmpty;
 
     Widget image;
@@ -1202,6 +1621,10 @@ class _EditableFieldTile extends StatefulWidget {
   final VoidCallback onEndEdit;
   final VoidCallback onCopy;
 
+  /// 查看态标签旁的外链图标（跳转详情）；null=不显示。
+  final VoidCallback? onOpenDetail;
+  final String? detailTooltip;
+
   const _EditableFieldTile({
     required this.label,
     required this.controller,
@@ -1210,6 +1633,8 @@ class _EditableFieldTile extends StatefulWidget {
     required this.onStartEdit,
     required this.onEndEdit,
     required this.onCopy,
+    this.onOpenDetail,
+    this.detailTooltip,
     this.digitsOnly = false,
     this.unread = false,
   });
@@ -1267,6 +1692,12 @@ class _EditableFieldTileState extends State<_EditableFieldTile> {
         selected: false,
         onTap: widget.onStartEdit,
         onCopy: widget.onCopy,
+        labelAction: widget.onOpenDetail == null
+            ? null
+            : _FieldDetailLink(
+                tooltip: widget.detailTooltip ?? '查看详情',
+                onTap: widget.onOpenDetail!,
+              ),
       );
     }
 
@@ -1355,6 +1786,45 @@ class _EditableFieldTileState extends State<_EditableFieldTile> {
   }
 }
 
+/// 字段标签旁的详情外链图标：独立点击区，不抢字段本身的「点击编辑」。
+class _FieldDetailLink extends StatefulWidget {
+  const _FieldDetailLink({required this.tooltip, required this.onTap});
+
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  State<_FieldDetailLink> createState() => _FieldDetailLinkState();
+}
+
+class _FieldDetailLinkState extends State<_FieldDetailLink> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final color = _hover ? cs.primary : cs.primary.withValues(alpha: 0.65);
+    return Tooltip(
+      message: widget.tooltip,
+      child: InkWell(
+        onTap: widget.onTap,
+        onHover: (v) {
+          if (v != _hover) setState(() => _hover = v);
+        },
+        borderRadius: BorderRadius.circular(kRadius4),
+        child: Padding(
+          padding: const EdgeInsets.all(2),
+          child: AppIcon(
+            icon: AppIconData.openInNew,
+            size: 13,
+            color: color,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 字段块：小标签在上、值在下；按内容宽度排布，值只换行、不截断。
 ///
 /// 无填充底色；点击/悬停时底部浮现 3px 圆角强调色下划线（内容页 tab 选中态
@@ -1367,12 +1837,16 @@ class _FieldTile extends StatefulWidget {
   final VoidCallback? onDoubleTap;
   final VoidCallback? onCopy;
 
+  /// 标签行右侧的附加控件（如详情外链图标）；不参与整块点击。
+  final Widget? labelAction;
+
   const _FieldTile({
     required this.field,
     required this.selected,
     this.onTap,
     this.onDoubleTap,
     this.onCopy,
+    this.labelAction,
   });
 
   @override
@@ -1448,14 +1922,23 @@ class _FieldTileState extends State<_FieldTile> {
                 children: [
                   Padding(
                     padding: const EdgeInsets.only(bottom: 1),
-                    child: Text(
-                      f.label,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        height: 1.4,
-                        letterSpacing: 0.3,
-                        color: labelColor,
-                      ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          f.label,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            height: 1.4,
+                            letterSpacing: 0.3,
+                            color: labelColor,
+                          ),
+                        ),
+                        if (widget.labelAction != null) ...[
+                          const SizedBox(width: 2),
+                          widget.labelAction!,
+                        ],
+                      ],
                     ),
                   ),
                   ConstrainedBox(

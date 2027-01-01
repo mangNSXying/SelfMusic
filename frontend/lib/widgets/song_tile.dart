@@ -9,6 +9,7 @@ import '../data/sources/music_source.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
+import '../screens/player/player_credits.dart';
 import '../services/haptics.dart';
 import '../utils/cover_thumb.dart';
 import '../utils/duration_format.dart';
@@ -346,6 +347,16 @@ class SongTile extends StatelessWidget {
     ];
   }
 
+  /// 打开歌曲信息窗；窗内点歌手/专辑外链后先关窗，再按列表入口跳详情。
+  Future<void> _openInfoDialog(BuildContext context, Song target) async {
+    final request = await showDialog<SongInfoJump>(
+      context: context,
+      builder: (_) => SongInfoDialog(song: target),
+    );
+    if (request == null || !context.mounted) return;
+    await openSongInfoJump(context, request, fromPlayer: false);
+  }
+
   /// 菜单选中回调（三点按钮与右键菜单共用）。
   void _handleMenuValue(BuildContext context, DirectSourceManager direct,
       bool favorite, bool disliked, String v) {
@@ -373,10 +384,7 @@ class SongTile extends StatelessWidget {
       case 'play_to_device':
         unawaited(showPlayToDeviceSheet(context, songs: [song]));
       case 'info':
-        showDialog<void>(
-          context: context,
-          builder: (_) => SongInfoDialog(song: song),
-        );
+        unawaited(_openInfoDialog(context, song));
       default:
         onExtraMenu?.call(v);
     }

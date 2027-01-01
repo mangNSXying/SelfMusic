@@ -177,12 +177,18 @@ class Cover extends StatelessWidget {
     if (picked != null && context.mounted) _onSelected(context, picked);
   }
 
+  Future<void> _openInfo(BuildContext context, Song song) async {
+    final request = await showDialog<SongInfoJump>(
+      context: context,
+      builder: (_) => SongInfoDialog(song: song),
+    );
+    if (request == null || !context.mounted) return;
+    await openSongInfoJump(context, request, fromPlayer: true);
+  }
+
   void _onSelected(BuildContext context, String v) {
     if (v == 'info') {
-      showDialog<void>(
-        context: context,
-        builder: (_) => SongInfoDialog(song: song),
-      );
+      unawaited(_openInfo(context, song));
     } else if (v == 'artist') {
       openPlayerArtists(context, song);
     } else if (v == 'album') {
