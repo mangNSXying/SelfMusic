@@ -758,13 +758,18 @@ class NavigationProvider extends ChangeNotifier {
   /// [scrollToSection] 给搜索跳转用：那里由行级锚点负责滚动，再发分区定位
   /// 会和锚点的 `ensureVisible` 抢动画。
   void openSettings(SettingsItem item, {bool scrollToSection = true}) {
+    final wasPlayerView = _playerView;
     _playerView = false;
     if (scrollToSection) {
       settingsScrollRequest.value = (++_settingsScrollTick, item);
     }
     final top = contentTop;
     if (top is SettingsRoute) {
-      if (top.item == item) return;
+      if (top.item == item) {
+        // 同分区已在栈顶时不再压栈；但若此前停在播放页，仍需通知切回内容区。
+        if (wasPlayerView) _notifyContent();
+        return;
+      }
       _content[_content.length - 1] = SettingsRoute(item);
       _notifyContent();
       return;

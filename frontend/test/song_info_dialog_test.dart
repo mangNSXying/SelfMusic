@@ -10,12 +10,14 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:provider/provider.dart';
 import 'package:selfmusic/data/local/app_settings.dart';
 import 'package:selfmusic/data/local/local_index.dart';
+import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/models/album.dart';
 import 'package:selfmusic/models/song.dart';
 import 'package:selfmusic/providers/direct_source_manager.dart';
 import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/screens/player/player_credits.dart';
+import 'package:selfmusic/screens/player/player_now_playing.dart';
 import 'package:selfmusic/services/artist_resolver.dart';
 import 'package:selfmusic/theme/app_metrics.dart';
 import 'package:selfmusic/widgets/app_icons.dart';
@@ -46,6 +48,20 @@ class _FakePathProvider extends PathProviderPlatform {
   Future<String> getApplicationSupportPath() async => dir;
   @override
   Future<String> getApplicationCachePath() async => dir;
+}
+
+class _TitleFakeSource extends MusicSource {
+  @override
+  String get key => 'local:info';
+  @override
+  String get name => '本地';
+  @override
+  SourceKind get kind => SourceKind.local;
+  @override
+  bool get supportsDirect => true;
+  @override
+  DirectStream? directStream(Song song) =>
+      const DirectStream('https://example.com/a.flac');
 }
 
 const _longTitle =
@@ -1742,6 +1758,54 @@ void main() {
     final artistTop = nav.contentTop as ArtistDetailRoute;
     expect(artistTop.artist.name, '周杰伦');
     expect(nav.isPlayerDetail(nav.contentRoutes.length - 1), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('播放页标题双击打开歌曲信息窗，单击不打开', (tester) async {
+    late final DirectSourceManager direct;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+    });
+    addTearDown(direct.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final song = _song();
+    late final PlayerProvider player;
+    await tester.runAsync(() async {
+      player = PlayerProvider();
+      player.loadOverride = (s, src) async {};
+      await player.playQueue([song], source: _TitleFakeSource());
+    });
+    addTearDown(player.dispose);
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+        ChangeNotifierProvider<PlayerProvider>.value(value: player),
+      ],
+      child: MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) =>
+                Center(child: TitleBlock(player: player, direct: direct)),
+          ),
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(find.text('千里之外'), findsOneWidget);
+
+    await tester.tap(find.text('千里之外'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(SongInfoDialog), findsNothing);
+
+    await tester.tap(find.text('千里之外'));
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tap(find.text('千里之外'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SongInfoDialog), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

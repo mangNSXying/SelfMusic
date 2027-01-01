@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -176,5 +177,198 @@ void main() {
     expect(x(), lessThan(paused));
     await tester.longPressAt(tester.getCenter(find.byType(MarqueeText)));
     expect(opened, [credits.album!.text]);
+  });
+
+  testWidgets('标题行：双击/长按打开歌曲信息，单击不触发；歌手仍双击/长按跳转',
+      (tester) async {
+    final credits = _credits('甲', album: '专辑');
+    final opened = <String>[];
+    var titleOpens = 0;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: PlayerCreditLine(
+      parts: credits.title(SongTitleFormat.titleArtist),
+      style: const TextStyle(fontSize: 14),
+      onOpen: (p) => opened.add(p.album ? 'album' : p.text),
+      onOpenInfo: () => titleOpens++,
+    ))));
+    await tester.tap(find.text('歌名'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(titleOpens, 0);
+    expect(opened, isEmpty);
+
+    await tester.tap(find.text('歌名'));
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tap(find.text('歌名'));
+    await tester.pump();
+    expect(titleOpens, 1);
+    await tester.longPress(find.text('歌名'));
+    await tester.pump();
+    expect(titleOpens, 2);
+
+    // 歌手链接仍按原有双击/长按打开详情，不触发标题打开。
+    await tester.tap(find.text('甲'));
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tap(find.text('甲'));
+    await tester.pump();
+    expect(opened, ['甲']);
+    expect(titleOpens, 2);
+    await tester.longPress(find.text('甲'));
+    await tester.pump();
+    expect(opened, ['甲', '甲']);
+    expect(titleOpens, 2);
+
+    // 无任何链接段时整段标题同样双击/长按打开，单击不触发。
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: PlayerCreditLine(
+      parts: credits.title(SongTitleFormat.fileName),
+      style: const TextStyle(fontSize: 14),
+      onOpen: (_) => opened.add('unexpected'),
+      onOpenInfo: () => titleOpens++,
+    ))));
+    final plain =
+        _credits('甲', album: '专辑').title(SongTitleFormat.fileName).plain;
+    await tester.tap(find.text(plain));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(titleOpens, 2);
+    await tester.tap(find.text(plain));
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tap(find.text(plain));
+    await tester.pump();
+    expect(titleOpens, 3);
+    await tester.longPress(find.text(plain));
+    await tester.pump();
+    expect(titleOpens, 4);
+    expect(opened, ['甲', '甲']);
+  });
+
+  testWidgets('标题可点击态对齐署名链接：悬停主色下划线、按下主色', (tester) async {
+    final credits = _credits('甲', album: '专辑');
+    var opens = 0;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: Center(
+                child: PlayerCreditLine(
+      parts: credits.title(SongTitleFormat.titleArtist),
+      style: const TextStyle(fontSize: 20, color: Colors.black87),
+      onOpen: (_) {},
+      onOpenInfo: () => opens++,
+    )))));
+    final title = find.text('歌名');
+    final cs = Theme.of(tester.element(title)).colorScheme;
+    expect(tester.widget<Text>(title).style?.color, Colors.black87);
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(title));
+    await tester.pump();
+    expect(tester.widget<Text>(title).style?.color, cs.primary);
+    expect(tester.widget<Text>(title).style?.decoration,
+        TextDecoration.underline);
+
+    await mouse.moveTo(const Offset(400, 500));
+    await tester.pump();
+    expect(tester.widget<Text>(title).style?.color, Colors.black87);
+    expect(tester.widget<Text>(title).style?.decoration,
+        isNot(TextDecoration.underline));
+
+    // 按下只变主色不加下划线；按住到长按时长触发打开。
+    final gesture = await tester.startGesture(tester.getCenter(title));
+    await tester.pump();
+    expect(tester.widget<Text>(title).style?.color, cs.primary);
+    expect(tester.widget<Text>(title).style?.decoration,
+        isNot(TextDecoration.underline));
+    await tester.pump(const Duration(milliseconds: 600));
+    await gesture.up();
+    await tester.pump();
+    expect(opens, 1);
+  });
+
+  testWidgets('超长标题双击/长按打开歌曲信息，单击仍暂停跑马灯', (tester) async {
+    const longTitle = '这是一个非常非常长的歌曲标题需要跑马灯滚动才能完整显示';
+    final song = Song(
+        id: 2,
+        sourceKey: 'local',
+        sourceRef: '/track.flac',
+        source: 'local',
+        fileSize: 42,
+        artist: '甲',
+        title: longTitle);
+    final credits = SongCredits(song,
+        (format: SongArtistFormat.artistAlbum, mode: ArtistDisplayMode.smart, directory: _directory));
+
+    // 整段标题无链接：单击仍由跑马灯消费（暂停/继续），双击/长按才打开。
+    var opens = 0;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: Center(
+                child: TickerMode(
+      enabled: false,
+      child: SizedBox(
+        width: 120,
+        child: PlayerCreditLine(
+          parts: credits.title(SongTitleFormat.titleOnly),
+          style: const TextStyle(fontSize: 18),
+          onOpen: (_) {},
+          onOpenInfo: () => opens++,
+        ),
+      ),
+    )))));
+    final marquee = find.byType(MarqueeText);
+    await tester.tapAt(tester.getCenter(marquee));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(opens, 0);
+    await tester.tapAt(tester.getCenter(marquee));
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tapAt(tester.getCenter(marquee));
+    await tester.pump();
+    expect(opens, 1);
+    await tester.longPressAt(tester.getCenter(marquee));
+    await tester.pump();
+    expect(opens, 2);
+    final cs = Theme.of(tester.element(marquee)).colorScheme;
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(marquee));
+    await tester.pump();
+    final hovered = tester.widget<MarqueeText>(marquee);
+    expect(hovered.style?.color, cs.primary);
+    expect(hovered.style?.decoration, TextDecoration.underline);
+
+    // 含歌手链接分段：单击歌名文字不打开；双击/长按歌名才打开。
+    final opened = <String>[];
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: Center(
+                child: TickerMode(
+      enabled: false,
+      child: SizedBox(
+        width: 120,
+        child: PlayerCreditLine(
+          parts: credits.title(SongTitleFormat.titleArtist),
+          style: const TextStyle(fontSize: 18),
+          onOpen: (p) => opened.add(p.text),
+          onOpenInfo: () => opens++,
+        ),
+      ),
+    )))));
+    final titlePos =
+        tester.getTopLeft(find.text(longTitle)) + const Offset(8, 8);
+    await tester.tapAt(titlePos);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(opens, 2);
+    expect(opened, isEmpty);
+    await tester.tapAt(titlePos);
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tapAt(titlePos);
+    await tester.pump();
+    expect(opens, 3);
+    await tester.longPressAt(titlePos);
+    await tester.pump();
+    expect(opens, 4);
+    expect(opened, isEmpty);
   });
 }

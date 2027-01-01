@@ -3,6 +3,8 @@ import 'dart:ffi' hide Size;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/test/test_flutter_secure_storage_platform.dart';
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:provider/provider.dart';
@@ -15,6 +17,7 @@ import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:selfmusic/screens/player/player_now_playing.dart';
 import 'package:selfmusic/screens/settings/appearance_section.dart';
+import 'package:selfmusic/screens/settings/settings_focus.dart';
 import 'package:selfmusic/theme/app_theme.dart' show SettingsItem;
 import 'package:selfmusic/theme/theme_provider.dart';
 import 'package:selfmusic/utils/player_info_fields.dart';
@@ -596,6 +599,416 @@ void main() {
             .cast<String>(),
         settings.playerInfoBarItems,
       );
+    });
+  });
+
+  group('信息栏双击/长按动作', () {
+    setUp(() {
+      FlutterSecureStoragePlatform.instance =
+          TestFlutterSecureStoragePlatform(<String, String>{});
+    });
+
+    Future<DirectSourceManager> openDirectForBar(String prefix) async {
+      open.overrideFor(OperatingSystem.linux, () => _openOnLinux());
+      final dir = await Directory.systemTemp.createTemp(prefix);
+      PathProviderPlatform.instance = _FakePathProvider(dir.path);
+      final direct = DirectSourceManager();
+      await direct.init();
+      return direct;
+    }
+
+    Future<void> pumpActionBar(
+      WidgetTester tester, {
+      required NavigationProvider nav,
+      required List<String> items,
+      required PlayerInfoBarContext data,
+      DirectSourceManager? direct,
+      SettingsFocusController? focus,
+    }) async {
+      Widget app = MultiProvider(
+        providers: [
+          ChangeNotifierProvider<NavigationProvider>.value(value: nav),
+          if (direct != null)
+            ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+        ],
+        child: MaterialApp(
+          navigatorKey: appNavigatorKey,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: PlayerInfoBar(
+                  items: items,
+                  data: data,
+                  cs: Theme.of(context).colorScheme,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      if (focus != null) {
+        app = SettingsFocusScope(controller: focus, child: app);
+      }
+      await tester.pumpWidget(app);
+      await tester.pump();
+    }
+
+    testWidgets('音质：单击即时 toast；双击进入设置并锚定音质', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final nav = NavigationProvider();
+      final focus = SettingsFocusController();
+      addTearDown(nav.dispose);
+      addTearDown(focus.dispose);
+      addTearDown(focus.clear);
+      final token = find.byKey(const ValueKey('player-info-token-quality'));
+      const toast = '当前歌曲的音质为 192k';
+      await pumpActionBar(
+        tester,
+        nav: nav,
+        focus: focus,
+        items: const ['quality'],
+        data: _ctx(
+          _song(),
+          transcode: PlaybackTranscodeSnapshot.transcoding(
+              bitrate: 192, loudnorm: 'off'),
+        ),
+      );
+
+      // 单击即时弹 toast，不等待双击时限，也不切页。
+      await tester.tap(token);
+      await tester.pump();
+      expect(find.text(toast), findsOneWidget);
+      expect(nav.contentRoutes, isEmpty);
+      expect(focus.pending.value, isNull);
+      await tester.pump(const Duration(seconds: 3));
+      expect(nav.contentRoutes, isEmpty);
+
+      // 手动双击：第一次点击先弹 toast，时限内第二次点击触发设置定位。
+      await tester.tap(token);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(token);
+      await tester.pump();
+      final route = nav.contentTop;
+      expect(route, isA<SettingsRoute>());
+      expect((route as SettingsRoute).item, SettingsItem.network);
+      expect(
+        focus.pending.value,
+        settingsAnchorId(SettingsItem.network, '音质'),
+      );
+      await tester.pump(const Duration(seconds: 3));
+      focus.clear();
+    });
+
+    testWidgets('间隔超过双击时限的两次单击只弹 toast，不跳转', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final nav = NavigationProvider();
+      final focus = SettingsFocusController();
+      addTearDown(nav.dispose);
+      addTearDown(focus.dispose);
+      addTearDown(focus.clear);
+      await pumpActionBar(
+        tester,
+        nav: nav,
+        focus: focus,
+        items: const ['quality'],
+        data: _ctx(
+          _song(),
+          transcode: PlaybackTranscodeSnapshot.transcoding(
+              bitrate: 192, loudnorm: 'off'),
+        ),
+      );
+      final token = find.byKey(const ValueKey('player-info-token-quality'));
+      await tester.tap(token);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(token);
+      await tester.pump();
+      expect(nav.contentRoutes, isEmpty);
+      expect(focus.pending.value, isNull);
+      expect(find.text('当前歌曲的音质为 192k'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+    });
+
+    testWidgets('音质：同分区设置已在栈顶时从播放页双击仍会切回设置', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final nav = NavigationProvider()
+        ..openSettings(SettingsItem.network)
+        ..openPlayer();
+      final focus = SettingsFocusController();
+      addTearDown(nav.dispose);
+      addTearDown(focus.dispose);
+      addTearDown(focus.clear);
+      await pumpActionBar(
+        tester,
+        nav: nav,
+        focus: focus,
+        items: const ['quality'],
+        data: _ctx(
+          _song(),
+          transcode: PlaybackTranscodeSnapshot.transcoding(
+              bitrate: 192, loudnorm: 'off'),
+        ),
+      );
+      expect(nav.playerView, isTrue);
+      var notified = 0;
+      nav.addListener(() => notified++);
+      final token = find.byKey(const ValueKey('player-info-token-quality'));
+      await tester.tap(token);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(token);
+      await tester.pump();
+      expect(nav.playerView, isFalse);
+      expect(notified, greaterThan(0));
+      expect(
+        focus.pending.value,
+        settingsAnchorId(SettingsItem.network, '音质'),
+      );
+      await tester.pump(const Duration(seconds: 3));
+      focus.clear();
+    });
+
+    testWidgets('音质：长按直接进设置且不先弹 toast', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final nav = NavigationProvider();
+      final focus = SettingsFocusController();
+      addTearDown(nav.dispose);
+      addTearDown(focus.dispose);
+      addTearDown(focus.clear);
+      await pumpActionBar(
+        tester,
+        nav: nav,
+        focus: focus,
+        items: const ['quality'],
+        data: _ctx(
+          _song(),
+          transcode: PlaybackTranscodeSnapshot.transcoding(
+              bitrate: 192, loudnorm: 'off'),
+        ),
+      );
+
+      await tester
+          .longPress(find.byKey(const ValueKey('player-info-token-quality')));
+      await tester.pump();
+      expect(nav.contentTop, isA<SettingsRoute>());
+      expect((nav.contentTop as SettingsRoute).item, SettingsItem.network);
+      expect(
+        focus.pending.value,
+        settingsAnchorId(SettingsItem.network, '音质'),
+      );
+      expect(find.text('当前歌曲的音质为 192k'), findsNothing);
+      focus.clear();
+    });
+
+    testWidgets('队列位置：长按打开播放队列', (tester) async {
+      final nav = NavigationProvider();
+      addTearDown(nav.dispose);
+      await pumpActionBar(
+        tester,
+        nav: nav,
+        items: const ['queuePosition'],
+        data: _ctx(_song(), queueIndex: 0, queueLength: 2),
+      );
+      expect(nav.queueOpen, isFalse);
+      await tester
+          .longPress(find.byKey(const ValueKey('player-info-token-queuePosition')));
+      await tester.pump();
+      expect(nav.queueOpen, isTrue);
+    });
+
+    testWidgets('播放源未配置时双击/长按不跳转，单击 toast 保留', (tester) async {
+      final nav = NavigationProvider();
+      addTearDown(nav.dispose);
+      await pumpActionBar(
+        tester,
+        nav: nav,
+        items: const ['sourceName'],
+        data: _ctx(_song(), sourceName: '未配置源'),
+      );
+      final token = find.byKey(const ValueKey('player-info-token-sourceName'));
+      await tester.longPress(token);
+      await tester.pump();
+      expect(nav.contentRoutes, isEmpty);
+      await tester.tap(token);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(token);
+      await tester.pump();
+      expect(nav.contentRoutes, isEmpty);
+      expect(find.text('当前歌曲的播放源为 未配置源'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+    });
+
+    testWidgets('播放源：长按进入该源详情页（普通内容栈，离开播放页）', (tester) async {
+      late final DirectSourceManager direct;
+      late final Directory musicDir;
+      await tester.runAsync(() async {
+        direct = await openDirectForBar('selfmusic_bar_src_');
+        musicDir = Directory.systemTemp.createTempSync('selfmusic_bar_src_audio_');
+        await direct.addLocal(name: '导航源', path: musicDir.path);
+      });
+      addTearDown(() {
+        direct.dispose();
+        try {
+          musicDir.deleteSync(recursive: true);
+        } catch (_) {}
+      });
+      final sourceKey = direct.sources.single.key;
+      final song = Song(
+        id: 2,
+        sourceKey: sourceKey,
+        title: '本地曲',
+        source: 'local',
+        sourceRef: 'a.flac',
+        fileSize: 1,
+      );
+      final nav = NavigationProvider();
+      addTearDown(nav.dispose);
+      nav.openPlayer();
+      await pumpActionBar(
+        tester,
+        nav: nav,
+        direct: direct,
+        items: const ['sourceName'],
+        data: _ctx(song, sourceName: '导航源'),
+      );
+      await tester
+          .longPress(find.byKey(const ValueKey('player-info-token-sourceName')));
+      await tester.pump();
+      expect(nav.playerView, isFalse);
+      final top = nav.contentTop;
+      expect(top, isA<SourceBrowseRoute>());
+      expect((top as SourceBrowseRoute).sourceKey, sourceKey);
+      expect(top.dir, '');
+    });
+
+    testWidgets('线路：长按弹出独立线路菜单并切到主用', (tester) async {
+      late final DirectSourceManager direct;
+      late final Directory musicDir;
+      await tester.runAsync(() async {
+        direct = await openDirectForBar('selfmusic_bar_line_');
+        musicDir = Directory.systemTemp.createTempSync('selfmusic_bar_line_audio_');
+        await direct.addLocal(name: '线路源', path: musicDir.path);
+        final sourceKey = direct.sources.single.key;
+        final row = direct.index.getSource(sourceKey)!;
+        final cfg = jsonDecode(row.config) as Map<String, dynamic>;
+        cfg['fallbacks'] = [
+          {
+            'kind': 'webdav',
+            'baseUrl': 'https://fb.example.com',
+            'username': 'u',
+          }
+        ];
+        await direct.index.upsertSource(
+            sourceKey, row.kind, row.name, jsonEncode(cfg));
+      });
+      addTearDown(() {
+        direct.dispose();
+        try {
+          musicDir.deleteSync(recursive: true);
+        } catch (_) {}
+      });
+      final sourceKey = direct.sources.single.key;
+      expect(direct.fallbackCountOf(sourceKey), 1);
+      final song = Song(
+        id: 3,
+        sourceKey: sourceKey,
+        title: '线路曲',
+        source: 'local',
+        sourceRef: 'a.flac',
+        fileSize: 1,
+      );
+      final nav = NavigationProvider();
+      addTearDown(nav.dispose);
+      await pumpActionBar(
+        tester,
+        nav: nav,
+        direct: direct,
+        items: const ['line'],
+        data: _ctx(song, sourceName: '线路源', hasFallbackLine: true),
+      );
+
+      await tester
+          .longPress(find.byKey(const ValueKey('player-info-token-line')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('线路：自动'), findsOneWidget);
+      expect(find.textContaining('线路：主用'), findsOneWidget);
+      expect(find.textContaining('线路：备用1'), findsOneWidget);
+      expect(find.textContaining('线路：备用2'), findsNothing);
+      await tester.tap(find.textContaining('线路：主用'));
+      await tester.pumpAndSettle();
+      expect(direct.linePrefOf(sourceKey), SourceLine.primary);
+      expect(nav.contentRoutes, isEmpty);
+      await tester.pump(const Duration(seconds: 3));
+    });
+
+    testWidgets('专辑：长按进入专辑详情，播放页入口进临时覆盖层', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      late final DirectSourceManager direct;
+      await tester.runAsync(() async {
+        direct = await openDirectForBar('selfmusic_bar_album_');
+      });
+      addTearDown(direct.dispose);
+      final nav = NavigationProvider();
+      addTearDown(nav.dispose);
+      await pumpActionBar(
+        tester,
+        nav: nav,
+        direct: direct,
+        items: const ['album'],
+        data: _ctx(_song()),
+      );
+      await tester
+          .longPress(find.byKey(const ValueKey('player-info-token-album')));
+      await tester.pumpAndSettle();
+      expect(nav.contentTop, isA<AlbumDetailRoute>());
+      expect((nav.contentTop as AlbumDetailRoute).album.album, '测试专辑');
+      expect(nav.playerView, isFalse);
+      expect(nav.isPlayerDetail(nav.contentRoutes.length - 1), isTrue);
+    });
+
+    testWidgets('设置页预览关闭动作：双击/长按不跳转，单击仍 toast', (tester) async {
+      final nav = NavigationProvider();
+      addTearDown(nav.dispose);
+      await tester.pumpWidget(MultiProvider(
+        providers: [
+          ChangeNotifierProvider<NavigationProvider>.value(value: nav),
+        ],
+        child: MaterialApp(
+          navigatorKey: appNavigatorKey,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: PlayerInfoBar(
+                  items: const ['quality'],
+                  data: _ctx(
+                    _song(),
+                    transcode: PlaybackTranscodeSnapshot.transcoding(
+                        bitrate: 192, loudnorm: 'off'),
+                  ),
+                  cs: Theme.of(context).colorScheme,
+                  enableActions: false,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ));
+      final token = find.byKey(const ValueKey('player-info-token-quality'));
+      await tester.longPress(token);
+      await tester.pump();
+      expect(nav.contentRoutes, isEmpty);
+      await tester.tap(token);
+      await tester.pump();
+      expect(find.text('当前歌曲的音质为 192k'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
     });
   });
 }

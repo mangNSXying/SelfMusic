@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 
 /// 单行文本，超长时自动横向滚动（marquee）替代折行/省略：
@@ -19,6 +22,12 @@ class MarqueeText extends StatefulWidget {
   /// 短文本（无需滚动）时的对齐方式；为空时保持原组件尺寸不变。
   final AlignmentGeometry? alignment;
 
+  /// 双击回调；超长文本仍保留单击暂停/继续（手动判双击，不拖慢单击）。
+  final VoidCallback? onDoubleTap;
+
+  /// 长按回调；为空时保持原行为（点击暂停/继续、长按不处理）。
+  final VoidCallback? onLongPress;
+
   const MarqueeText(
     this.text, {
     super.key,
@@ -28,6 +37,8 @@ class MarqueeText extends StatefulWidget {
     this.textAlign = TextAlign.center,
     this.baseDuration = const Duration(milliseconds: 6000),
     this.alignment,
+    this.onDoubleTap,
+    this.onLongPress,
   });
 
   @override
@@ -51,10 +62,16 @@ class _MarqueeTextState extends State<MarqueeText>
     _ctrl = AnimationController(vsync: this, duration: widget.baseDuration);
   }
 
+  Timer? _doubleTapTimer;
+  bool? _runningBeforeDoubleTap;
+
   @override
   void didUpdateWidget(covariant MarqueeText old) {
     super.didUpdateWidget(old);
     if (widget.text != old.text) {
+      _doubleTapTimer?.cancel();
+      _doubleTapTimer = null;
+      _runningBeforeDoubleTap = null;
       _pressed = false;
       _running = true;
       _ctrl
@@ -65,6 +82,7 @@ class _MarqueeTextState extends State<MarqueeText>
 
   @override
   void dispose() {
+    _doubleTapTimer?.cancel();
     _ctrl.dispose();
     super.dispose();
   }
@@ -113,9 +131,18 @@ class _MarqueeTextState extends State<MarqueeText>
               textAlign: widget.textAlign,
             );
         final alignment = widget.alignment;
-        return alignment == null
+        final aligned = alignment == null
             ? shortChild
             : Align(alignment: alignment, child: shortChild);
+        final onDoubleTap = widget.onDoubleTap;
+        final onLongPress = widget.onLongPress;
+        if (onDoubleTap == null && onLongPress == null) return aligned;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onDoubleTap: onDoubleTap,
+          onLongPress: onLongPress,
+          child: aligned,
+        );
       }
 
       if (tickerEnabled) {
@@ -135,6 +162,32 @@ class _MarqueeTextState extends State<MarqueeText>
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTap: () {
+                final onDoubleTap = widget.onDoubleTap;
+                if (onDoubleTap != null) {
+                  if (_doubleTapTimer?.isActive ?? false) {
+                    _doubleTapTimer!.cancel();
+                    _doubleTapTimer = null;
+                    final restore = _runningBeforeDoubleTap;
+                    _runningBeforeDoubleTap = null;
+                    if (restore != null) {
+                      setState(() {
+                        _running = restore;
+                        if (_running) {
+                          _startIfNeeded(overflow);
+                        } else {
+                          _ctrl.stop();
+                        }
+                      });
+                    }
+                    onDoubleTap();
+                    return;
+                  }
+                  _runningBeforeDoubleTap = _running;
+                  _doubleTapTimer = Timer(kDoubleTapTimeout, () {
+                    _doubleTapTimer = null;
+                    _runningBeforeDoubleTap = null;
+                  });
+                }
                 setState(() {
                   _running = !_running;
                   if (_running) {
@@ -144,6 +197,7 @@ class _MarqueeTextState extends State<MarqueeText>
                   }
                 });
               },
+              onLongPress: widget.onLongPress,
               child: AnimatedBuilder(
                 animation: _ctrl,
                 child: widget.content ??

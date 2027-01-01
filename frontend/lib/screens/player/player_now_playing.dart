@@ -285,6 +285,7 @@ class TitleBlock extends StatelessWidget {
         PlayerCreditLine(
           parts: credits.title(direct.settings.songTitleFormat),
           onOpen: open,
+          onOpenInfo: () => unawaited(openPlayerSongInfo(context, s)),
           style: titleStyle,
         ),
         SizedBox(height: (dense ? 2 : (compact ? 4 : 6)) * scale),

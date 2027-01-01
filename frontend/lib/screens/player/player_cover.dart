@@ -11,7 +11,6 @@ import '../../providers/direct_source_manager.dart';
 import '../../widgets/app_icons.dart';
 import '../../widgets/source_line_menu.dart';
 import '../../widgets/context_menu.dart';
-import '../../widgets/song_info_dialog.dart';
 
 import 'player_now_playing.dart';
 import 'player_credits.dart';
@@ -177,14 +176,8 @@ class Cover extends StatelessWidget {
     if (picked != null && context.mounted) _onSelected(context, picked);
   }
 
-  Future<void> _openInfo(BuildContext context, Song song) async {
-    final request = await showDialog<SongInfoJump>(
-      context: context,
-      builder: (_) => SongInfoDialog(song: song),
-    );
-    if (request == null || !context.mounted) return;
-    await openSongInfoJump(context, request, fromPlayer: true);
-  }
+  Future<void> _openInfo(BuildContext context, Song song) =>
+      openPlayerSongInfo(context, song);
 
   void _onSelected(BuildContext context, String v) {
     if (v == 'info') {

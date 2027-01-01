@@ -11,8 +11,11 @@ import 'app_toast.dart';
 /// 播放源线路切换菜单项（源卡片与播放页共用）。
 ///
 /// 仅当该源配置了备用线路时返回内容；文案与选中态在各入口保持一致。
+/// [leadingDivider] 为 false 时用于独立弹出的线路菜单（播放页信息栏），
+/// 不生成开头分隔线；嵌在其它菜单末尾时保持 true 分隔前面的项。
 List<PopupMenuEntry<String>> buildSourceLineMenuItems(
-    DirectSourceManager direct, String sourceKey) {
+    DirectSourceManager direct, String sourceKey,
+    {bool leadingDivider = true}) {
   final fbCount = direct.fallbackCountOf(sourceKey);
   if (fbCount == 0) return const [];
   final linePref = direct.linePrefOf(sourceKey);
@@ -27,7 +30,7 @@ List<PopupMenuEntry<String>> buildSourceLineMenuItems(
   }
 
   return [
-    const PopupMenuDivider(),
+    if (leadingDivider) const PopupMenuDivider(),
     PopupMenuItem(value: 'line_auto', child: Text(label(SourceLine.auto))),
     PopupMenuItem(
         value: 'line_primary', child: Text(label(SourceLine.primary))),

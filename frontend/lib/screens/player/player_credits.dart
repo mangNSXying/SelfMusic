@@ -65,6 +65,17 @@ Future<void> openCredit(BuildContext context, Song song, SongTextPart part,
       fromPlayer: fromPlayer);
 }
 
+/// 播放页入口打开歌曲信息窗：窗内选择详情后仍按播放页规则跳转
+/// （专辑/歌手进临时覆盖层，返回回播放页）。
+Future<void> openPlayerSongInfo(BuildContext context, Song song) async {
+  final request = await showDialog<SongInfoJump>(
+    context: context,
+    builder: (_) => SongInfoDialog(song: song),
+  );
+  if (request == null || !context.mounted) return;
+  await openSongInfoJump(context, request, fromPlayer: true);
+}
+
 /// 歌曲信息窗返回的详情请求：弹窗已先关闭，这里按打开入口决定导航落点。
 ///
 /// 播放页入口走临时覆盖层（返回回播放页）；列表入口走普通内容栈/分栏规则。
@@ -89,15 +100,23 @@ class PlayerCreditLine extends StatelessWidget {
       {super.key,
       required this.parts,
       required this.style,
-      required this.onOpen});
+      required this.onOpen,
+      this.onOpenInfo});
   final List<SongTextPart> parts;
   final TextStyle? style;
   final ValueChanged<SongTextPart> onOpen;
 
+  /// 非链接文字（如播放页标题块的歌名）双击或长按打开歌曲信息的回调；
+  /// null 时保持普通文本。单击不触发（超长跑马灯仍单击暂停/继续）。
+  final VoidCallback? onOpenInfo;
+
   @override
   Widget build(BuildContext context) {
+    final onOpenInfo = this.onOpenInfo;
     if (!parts.any((part) => part.interactive)) {
-      return MarqueeText(parts.plain, style: style);
+      if (onOpenInfo == null) return MarqueeText(parts.plain, style: style);
+      return _TitleOpenMarquee(
+          text: parts.plain, style: style, onOpen: onOpenInfo);
     }
     final styles = [
       for (final part in parts) creditStyle(context, style, part)
@@ -120,9 +139,135 @@ class PlayerCreditLine extends StatelessWidget {
                   part: p,
                   style: styles[i],
                   onOpen: () => onOpen(p))
+            else if (onOpenInfo == null)
+              Text(p.text,
+                  style: styles[i], maxLines: 1, softWrap: false)
             else
-              Text(p.text, style: styles[i], maxLines: 1, softWrap: false),
+              _TitleOpenText(
+                  text: p.text, style: styles[i], onOpen: onOpenInfo),
         ],
+      ),
+    );
+  }
+}
+
+/// 可点击文字的统一激活样式：与署名链接的悬停/按下态保持一致。
+TextStyle _tapActiveStyle(BuildContext context, TextStyle style,
+        {required bool hover, required bool down}) =>
+    hover || down
+        ? style.copyWith(
+            color: Theme.of(context).colorScheme.primary,
+            decoration: hover ? TextDecoration.underline : null,
+          )
+        : style;
+
+/// 标题行中非链接歌名（已含交互分段时）：双击/长按打开歌曲信息，
+/// 手势与悬停/按下样式对齐署名链接。
+class _TitleOpenText extends StatefulWidget {
+  const _TitleOpenText({
+    required this.text,
+    required this.style,
+    required this.onOpen,
+  });
+
+  final String text;
+  final TextStyle style;
+  final VoidCallback onOpen;
+
+  @override
+  State<_TitleOpenText> createState() => _TitleOpenTextState();
+}
+
+class _TitleOpenTextState extends State<_TitleOpenText> {
+  bool _hover = false;
+  bool _down = false;
+
+  void _longPress() {
+    Haptics.fire(HapticStrength.confirm);
+    widget.onOpen();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      onTap: widget.onOpen,
+      hint: '打开歌曲信息',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          excludeFromSemantics: true,
+          onDoubleTap: widget.onOpen,
+          onLongPressDown: (_) => setState(() => _down = true),
+          onLongPressCancel: () => setState(() => _down = false),
+          onLongPressEnd: (_) => setState(() => _down = false),
+          onLongPress: _longPress,
+          child: Text(
+            widget.text,
+            maxLines: 1,
+            softWrap: false,
+            style: _tapActiveStyle(context, widget.style,
+                hover: _hover, down: _down),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 标题行整段可双击/长按（无链接分段）：保留跑马灯，单击仍暂停/继续，
+/// 悬停/按下样式对齐署名链接。
+class _TitleOpenMarquee extends StatefulWidget {
+  const _TitleOpenMarquee({
+    required this.text,
+    required this.style,
+    required this.onOpen,
+  });
+
+  final String text;
+  final TextStyle? style;
+  final VoidCallback onOpen;
+
+  @override
+  State<_TitleOpenMarquee> createState() => _TitleOpenMarqueeState();
+}
+
+class _TitleOpenMarqueeState extends State<_TitleOpenMarquee> {
+  bool _hover = false;
+  bool _down = false;
+
+  void _longPress() {
+    Haptics.fire(HapticStrength.confirm);
+    widget.onOpen();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = widget.style;
+    return Semantics(
+      button: true,
+      onTap: widget.onOpen,
+      hint: '打开歌曲信息',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: Listener(
+          onPointerDown: (_) => setState(() => _down = true),
+          onPointerUp: (_) => setState(() => _down = false),
+          onPointerCancel: (_) => setState(() => _down = false),
+          child: MarqueeText(
+            widget.text,
+            style: style == null
+                ? null
+                : _tapActiveStyle(context, style,
+                    hover: _hover, down: _down),
+            onDoubleTap: widget.onOpen,
+            onLongPress: _longPress,
+          ),
+        ),
       ),
     );
   }
@@ -179,11 +324,8 @@ class _CreditLinkState extends State<_CreditLink> {
             child: Text(p.text,
                 maxLines: 1,
                 softWrap: false,
-                style: _hover || _down
-                    ? widget.style.copyWith(
-                        color: Theme.of(context).colorScheme.primary,
-                        decoration: _hover ? TextDecoration.underline : null)
-                    : widget.style),
+                style: _tapActiveStyle(context, widget.style,
+                    hover: _hover, down: _down)),
           ),
         ),
       ),

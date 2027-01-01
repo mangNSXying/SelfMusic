@@ -834,6 +834,7 @@ class _PlayerInfoBarDialogState extends State<_PlayerInfoBarDialog> {
                                 player: player,
                               ),
                               cs: cs,
+                              enableActions: false,
                             ),
                           ),
                         ],
