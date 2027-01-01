@@ -99,13 +99,13 @@ class _SongInfoDialogState extends State<SongInfoDialog>
 
   bool _dirty = false;
 
-  /// 缓存里的歌词/封面已被本窗的外部入口更新、但还没写回音频文件。
+  /// 缓存里的歌词/封面/文本元数据尚未与音频文件一致（内嵌模式待写入）。
   ///
-  /// 只在内嵌模式（保存方式＝内嵌到歌曲）下有意义：其它模式里在线获取
-  /// 写的缓存就是最终结果，不存在「还要再点一次保存」。内嵌模式则相反——
-  /// 在线获取只写缓存，**写进音频文件只在点保存时发生**，所以必须让保存
-  /// 按钮出现，否则这条路走不通。
+  /// 依据 DB 快照与文件实际内容比较得出，而非只在子窗返回时置一次标记，
+  /// 因此重开本窗、外部入口保存后都能正确提示「保存」。其它保存模式下
+  /// 缓存即最终结果，不存在待写入状态。
   bool _pendingEmbed = false;
+  int _pendingGen = 0;
 
   /// 标题是否非空。保存按钮可用性依赖它，所以要在标题变化时一起 setState。
   bool _titleFilled = true;
@@ -152,6 +152,7 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     _lyricEditor.addListener(_onLyricEditorChanged);
     _lyricSummary = _summarize(initialLyrics);
     _trafficScenes = _trafficOf(_cur);
+    unawaited(_refreshPendingEmbed());
   }
 
   void _onLyricEditorChanged() => _recomputeDirty();
@@ -227,6 +228,7 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     if (v == _seenMetaVersion) return;
     _seenMetaVersion = v;
     _refreshFromIndex();
+    unawaited(_refreshPendingEmbed());
   }
 
   /// 用索引最新行回填：用户手改过的字段保留，未手改字段跟随最新行。
@@ -474,7 +476,8 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     if (lyricChanged && _lyricEditor.anyDirty) {
       AppToast.show('已保留当前歌词编辑（在线结果未自动覆盖）', isError: false);
     }
-    await _markPendingEmbedIfChanged(before);
+    await _refreshPendingEmbed(
+        assumePendingIfUnverifiable: _mediaChanged(before));
   }
 
   /// 宽屏左栏「选择歌词」：复用歌词编辑窗的本地 .lrc 选择入口，把文件内容
@@ -505,12 +508,17 @@ class _SongInfoDialogState extends State<SongInfoDialog>
       builder: (_) => EmbedProgressDialog(song: _cur),
     );
     if (!mounted) return;
+    if (!mounted) return;
     if (result?.status == EmbedOutcomeStatus.embedded ||
         result?.status == EmbedOutcomeStatus.upToDate) {
       // 内容已写进音频文件或文件已是最新，无需再保存一次。
       setState(() => _pendingEmbed = false);
     }
     _refreshFromIndex();
+    if (result?.status != EmbedOutcomeStatus.embedded &&
+        result?.status != EmbedOutcomeStatus.upToDate) {
+      await _refreshPendingEmbed(assumePendingIfUnverifiable: _pendingEmbed);
+    }
   }
 
   Future<void> _openCover() async {
@@ -521,7 +529,8 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     );
     if (!mounted) return;
     _refreshFromIndex();
-    await _markPendingEmbedIfChanged(before);
+    await _refreshPendingEmbed(
+        assumePendingIfUnverifiable: _mediaChanged(before));
   }
 
   Future<void> _openLyrics() async {
@@ -532,7 +541,8 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     );
     if (!mounted) return;
     _refreshFromIndex();
-    await _markPendingEmbedIfChanged(before);
+    await _refreshPendingEmbed(
+        assumePendingIfUnverifiable: _mediaChanged(before));
   }
 
   /// 歌词三轨与封面内容（路径+大小+mtime）的当前快照。
@@ -560,20 +570,29 @@ class _SongInfoDialogState extends State<SongInfoDialog>
     );
   }
 
-  /// 子窗/在线窗回来后，若歌词三轨或封面确有变化且当前是内嵌模式，
-  /// 且文件尚未与缓存一致，则标记「待写入文件」，让保存按钮出现。
-  Future<void> _markPendingEmbedIfChanged(
-      ({String? lyrics, String? romaji, String? tokens, String? cover}) before) async {
-    if (!_embedMode) return;
+  bool _mediaChanged(
+      ({String? lyrics, String? romaji, String? tokens, String? cover}) before) {
     final now = _mediaStamp();
-    if (now.lyrics == before.lyrics &&
-        now.romaji == before.romaji &&
-        now.tokens == before.tokens &&
-        now.cover == before.cover) {
+    return now.lyrics != before.lyrics ||
+        now.romaji != before.romaji ||
+        now.tokens != before.tokens ||
+        now.cover != before.cover;
+  }
+
+  /// 内嵌模式下比较 DB 快照与音频文件实际内容，刷新待写入状态。
+  /// 文件不可校验（源缺失/格式不支持）时，仅在同一次操作确实改过缓存时
+  /// 保留待写入提示，避免打开不支持格式的歌曲就常驻保存按钮。
+  Future<void> _refreshPendingEmbed({bool assumePendingIfUnverifiable = false}) async {
+    final gen = ++_pendingGen;
+    if (!mounted) return;
+    if (!_embedMode) {
+      if (_pendingEmbed) setState(() => _pendingEmbed = false);
       return;
     }
-    final fresh = _direct.index.songByRef(_cur.sourceKey, _cur.sourceRef) ?? _cur;
+    final fresh =
+        _direct.index.songByRef(_cur.sourceKey, _cur.sourceRef) ?? _cur;
     final src = _direct.sourceByKey(fresh.sourceKey);
+    var pending = false;
     if (fresh.isDirect &&
         src != null &&
         src.supportsWrite &&
@@ -584,11 +603,15 @@ class _SongInfoDialogState extends State<SongInfoDialog>
             settings: _direct.settings,
             api: _direct.api,
             cache: _direct.cache);
-        if (await svc.isFileUpToDate(fresh, src)) return;
-      } catch (_) {}
+        pending = !(await svc.isFileUpToDate(fresh, src));
+      } catch (_) {
+        pending = assumePendingIfUnverifiable;
+      }
+    } else if (assumePendingIfUnverifiable) {
+      pending = true;
     }
-    if (!mounted) return;
-    setState(() => _pendingEmbed = true);
+    if (!mounted || gen != _pendingGen) return;
+    if (pending != _pendingEmbed) setState(() => _pendingEmbed = pending);
   }
 
   @override

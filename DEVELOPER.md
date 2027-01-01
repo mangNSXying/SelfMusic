@@ -833,19 +833,19 @@ abstract class MusicSource {
 |---|---|---|---|
 | `appCache` | 必写 | 不触碰 | 不写 sidecar、不内嵌、不发 `file_rev` |
 | `sidecar` | 必写 | 写对应独立文件；文本元数据记入跳过并提示“未写回源文件”；不触碰音频 | 非本地源成功后复用现有 `_notifyFileChanged` 发 `file_rev` |
-| `embed` | 必写 | 写音频标签（本地临时文件→全字段精确校验→原子替换；远端/服务端成功后复验再覆盖）；不写 sidecar | 成功后清理三份 `.lrc` + 匹配封面，再更新指纹/缓存并复用现有 `file_rev`；清理失败不撤销已完成的音频内嵌，逐项提示 |
+| `embed` | 必写（子窗/在线窗保存只写这里并提示待写入） | 不立即写；父窗口（歌曲信息/修改信息）点击保存或手动嵌入时，一次差异 patch 写入全部缓存改动（本地临时文件→全字段精确校验→原子替换；远端/服务端成功后复验再覆盖）；不写 sidecar | 成功后清理三份 `.lrc` + 匹配封面，再更新指纹/缓存并复用现有 `file_rev`；清理失败不撤销已完成的音频内嵌，逐项提示 |
 
 **保存入口行为矩阵**
 
 | 入口 | sidecar 模式 | embed 模式 |
 |---|---|---|
-| 歌曲信息窗「保存」 | 文本只存本地并提示；歌词改动写对应 `.lrc` 轨；封面改动写 `cover.*` | 写文本 + 歌词三轨 + 封面；逐项报告成功/未成功 |
-| 修改信息窗「保存」 | 文本只存本地并提示（无 sidecar 载体） | 内嵌文本 5 字段，并同步当前歌词/封面差异，仅写差异字段 |
-| 歌词编辑子窗「保存」 | 按改动写 `<stem>.lrc` / `.romaji.lrc` / `.tokens.lrc`，未改轨不触碰 | 立即内嵌歌词三轨 |
-| 封面子窗「保存」 | 写正确扩展名 `cover.*` | 立即内嵌封面 |
-| 在线获取→保存歌词 | 写对应独立 `.lrc` 轨 | 立即内嵌歌词三轨 |
-| 在线获取→保存封面 | 写 `cover.*` | 立即内嵌封面 |
-| 在线获取→标签回填 | 文本只存本地并提示 | 内嵌文本字段 |
+| 歌曲信息窗「保存」 | 文本只存本地并提示；歌词改动写对应 `.lrc` 轨；封面改动写 `cover.*` | 保存字段/歌词编辑，并一次性内嵌当前缓存全部差异（文本 5 字段 + 歌词三轨 + 封面）；逐项报告成功/未成功 |
+| 修改信息窗「保存」 | 文本只存本地并提示（无 sidecar 载体） | 保存字段并一次性内嵌当前缓存全部差异（文本 + 歌词/封面），未改字段不写库 |
+| 歌词编辑子窗「保存」 | 按改动写 `<stem>.lrc` / `.romaji.lrc` / `.tokens.lrc`，未改轨不触碰 | **只写应用缓存**，toast 提示待写入音频文件；不立即内嵌 |
+| 封面子窗「保存」 | 写正确扩展名 `cover.*` | **只写应用缓存**，toast 提示待写入音频文件；不立即内嵌 |
+| 在线获取→保存歌词 | 写对应独立 `.lrc` 轨 | **只写应用缓存**，toast 提示待写入音频文件；不立即内嵌 |
+| 在线获取→保存封面 | 写 `cover.*` | **只写应用缓存**，toast 提示待写入音频文件；不立即内嵌 |
+| 在线获取→标签回填 | 文本只存本地并提示 | **只写应用缓存**，toast 提示待写入音频文件；不立即内嵌 |
 | 歌曲信息窗「嵌入文件」手动 | — | 对比当前 DB 全部可嵌内容生成差异 patch 并内嵌；不支持的格式在弹窗内直接拒绝 |
 | 切歌时间轴平移写回 | 三份 `.lrc` 分别独立平移写回 | 内嵌三轨 |
 
@@ -854,12 +854,14 @@ abstract class MusicSource {
 - `file_rev` 快照更新把 `meta_read=0`、`lyrics_stale=1`；后台补读/手动重读用 sidecar 集合或音频字段**整体替换三轨**（缺失即清空旧值）后清除 stale。
 - 任意歌词写入（含本地编辑/sidecar 写回/文件重读）由 DB trigger 自动清 `lyrics_stale`，避免后台强制重读覆盖本地编辑。
 - 播放懒加载：`content` 为 null/空（含旧“显式无歌词”标记）或 `lyrics_stale=1` 时，直连源读取 sidecar 三轨并写回 DB，不再被 `markLyricsMissing` 永久挡住。
+- 内嵌模式待写入状态由 DB 快照与音频文件实际内容比较得出（`TagEmbedService.isFileUpToDate`），不是窗口内一次性标记；子窗/在线窗只累积缓存，父窗口保存时合并为一次差异 patch，重开窗口或重启后仍能识别未写入的改动。
 - 内嵌 no-op 判定比较全部目标字段（标准歌词、罗马音、逐字、文本 5 字段、封面字节）；全部一致时返回 `noOp`，不清 sidecar、不发 `file_rev`，提示“文件已包含当前内容，无需重复写入”。
 - 服务端内嵌请求携带 `lyrics/romaji/tokens/metadata/cover`；服务端按请求元数据精确回读校验，失败信息点名具体项；客户端先做本地格式/大小预检，服务端不支持或失败时按既有策略回落本机或报告未成功项。
 
 **结果与 Toast 规则**
 
 - 全部成功保持各入口既有成功 toast 文案；部分失败/跳过在原主文案后追加“未成功/未写入/未写回源文件：项（原因）”；完全失败沿用错误 toast 并列出失败项与原因。
+- 内嵌模式下子窗/在线窗保存 toast 明确提示“已保存到应用缓存（待写入音频文件）”，不谎称已内嵌；按钮文字不变（歌词/封面/标签保存仍沿用原名）。
 - 清理失败提示 `内嵌成功；sidecar 未清理：<文件名>（原因）`；封面 sidecar 被更高优先级封面遮蔽时提示“已写入 cover.*，但当前内嵌封面/同名图片优先”。
 - 内嵌确认页逐项展示文本元数据、标准歌词、罗马音、逐字歌词、封面；不存在项显示“不写入”；服务端确认文案不谎称清理 sidecar。
 
@@ -872,7 +874,7 @@ abstract class MusicSource {
 | 内嵌编排：本地/远端三轨、差异 patch、noOp、服务端请求字段、远端 sidecar 清理（字节匹配）、清理失败、格式预检 | `frontend/test/tag_embed_service_test.dart` |
 | sidecar 三独立 `.lrc`、自定义目录、远端上传/删除失败逐项返回、`file_rev` 入 outbox、封面扩展名/遮蔽提示 | `frontend/test/lyric_extra_track_test.dart` |
 | sidecar 集合优先、`file_rev` 强制替换与清空缺失轨、`lyrics_stale` 自动清除、播放懒加载恢复 | `frontend/test/meta_enrich_test.dart`、`embed_convergence_test.dart`、`lyrics_sidecar_load_test.dart` |
-| UI 保存入口（歌词/封面子窗、在线歌词/封面/标签、修改信息窗）、成功 toast 保持、部分失败列表、未写回提示、确认页逐项状态、不支持格式拒绝 | `frontend/test/metadata_save_ui_test.dart`、`song_info_dialog_test.dart`、`online_meta_dialog_test.dart`、`online_meta_sidecar_test.dart` |
+| UI 保存入口（歌词/封面子窗、在线歌词/封面/标签、修改信息窗）、embed 子窗仅缓存/待写入 toast、父窗一次批量内嵌、重开识别待内嵌、成功 toast 保持、部分失败列表、未写回提示、确认页逐项状态、不支持格式拒绝 | `frontend/test/metadata_save_ui_test.dart`、`song_info_dialog_test.dart`、`online_meta_dialog_test.dart`、`online_meta_sidecar_test.dart` |
 
 ### 歌词与后台播放
 

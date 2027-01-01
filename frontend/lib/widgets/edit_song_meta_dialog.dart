@@ -156,21 +156,35 @@ class _EditSongMetaDialogState extends State<EditSongMetaDialog> {
       }
     }
 
+    final titleDelta = delta(title, widget.song.title);
+    final artistDelta = delta(_artist.text, widget.song.artist);
+    final albumArtistDelta =
+        delta(_albumArtist.text, widget.song.albumArtist);
+    final albumDelta = delta(_album.text, widget.song.albumName);
+    final hasFieldEdit = titleDelta != null ||
+        artistDelta != null ||
+        albumArtistDelta != null ||
+        albumDelta != null ||
+        year != null ||
+        clearYear;
     _saving = true;
     try {
       final direct = context.read<DirectSourceManager>();
-      final updated = await direct.updateSongMeta(
-        widget.song,
-        title: delta(title, widget.song.title),
-        artist: delta(_artist.text, widget.song.artist),
-        albumArtist: delta(_albumArtist.text, widget.song.albumArtist),
-        album: delta(_album.text, widget.song.albumName),
-        year: year,
-        clearYear: clearYear,
-      );
-      if (!mounted) return;
-      if (updated != null) {
-        context.read<PlayerProvider>().refreshSongMeta(updated);
+      Song? updated;
+      if (hasFieldEdit) {
+        updated = await direct.updateSongMeta(
+          widget.song,
+          title: titleDelta,
+          artist: artistDelta,
+          albumArtist: albumArtistDelta,
+          album: albumDelta,
+          year: year,
+          clearYear: clearYear,
+        );
+        if (!mounted) return;
+        if (updated != null) {
+          context.read<PlayerProvider>().refreshSongMeta(updated);
+        }
       }
       final embed =
           await embedAfterSaveIfEnabled(context, updated ?? widget.song);

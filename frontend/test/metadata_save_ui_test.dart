@@ -20,6 +20,7 @@ import 'package:selfmusic/widgets/app_toast.dart';
 import 'package:selfmusic/widgets/edit_song_meta_dialog.dart';
 import 'package:selfmusic/widgets/embed_progress_dialog.dart';
 import 'package:selfmusic/widgets/online_meta_dialog.dart';
+import 'package:selfmusic/widgets/song_info_dialog.dart';
 import 'package:selfmusic/widgets/song_media_edit_dialog.dart';
 import 'package:sqlite3/open.dart';
 
@@ -253,34 +254,25 @@ void main() {
     await _drainToast(tester);
   });
 
-  testWidgets('歌词子窗 embed 保存：三轨真实内嵌并触发 toast', (tester) async {
+  testWidgets('歌词子窗 embed 保存：只写应用缓存并提示待写入', (tester) async {
     late _Env env;
     late Song song;
     await tester.runAsync(() async {
       env = await _Env.create();
       env.direct.settings.onlineMetaSaveMode = OnlineMetaSaveMode.embed;
-      final idx = env.direct.index;
-      await idx.setLyrics('local:t', 's.flac', '[00:01.00]标准');
-      await idx.setRomaji('local:t', 's.flac', '[00:01.00]romaji');
-      await idx.setTokens('local:t', 's.flac',
-          '[00:01.00]<00:01.00>标<00:01.20>准');
-      song = idx.songByRef('local:t', 's.flac')!;
+      song = env.direct.index.songByRef('local:t', 's.flac')!;
     });
     addTearDown(env.dispose);
     await _pumpDialog(tester, env.direct, (_) => LyricsEditWindow(song: song));
+    await tester.enterText(find.byType(TextField).first, '[00:01.00]标准\n');
     await tester.tap(find.widgetWithText(FilledButton, '保存'));
-    await _settle(tester, rounds: 120);
+    await _settle(tester, rounds: 25);
     final meta = await tester.runAsync(
         () => _readBack('${env.root.path}/s.flac', 'flac'));
-    expect(meta, isNotNull);
-    expect(meta!.lyrics, contains('标准'));
-    expect(meta.romaji, '[00:01.00]romaji');
-    expect(meta.tokens, contains('<00:01.00>标'));
-    expect(find.textContaining('歌词已保存'), findsOneWidget);
+    expect(meta?.lyrics, isNull, reason: '子窗保存只写缓存，不改音频文件');
+    expect(env.direct.index.lyricsOf('local:t', 's.flac'), contains('标准'));
+    expect(find.textContaining('待写入音频文件'), findsOneWidget);
     await _drainToast(tester);
-    // 等本地目录 watcher 去抖后的自动扫描完成，避免 dispose 后异步通知。
-    await tester.runAsync(
-        () => Future<void>.delayed(const Duration(seconds: 3)));
   });
 
   testWidgets('歌词子窗 sidecar 部分失败：toast 明确列出未成功项', (tester) async {
@@ -383,7 +375,7 @@ void main() {
     await _drainToast(tester);
   });
 
-  testWidgets('在线歌词页 embed 保存：三轨内嵌并成功 toast', (tester) async {
+  testWidgets('在线歌词页 embed 保存：只写应用缓存并提示待写入', (tester) async {
     late _Env env;
     late Song song;
     await tester.runAsync(() async {
@@ -403,17 +395,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, '保存歌词'));
-    await _settle(tester, rounds: 140);
+    await _settle(tester, rounds: 30);
     final meta = await tester.runAsync(
         () => _readBack('${env.root.path}/s.flac', 'flac'));
-    expect(meta, isNotNull);
-    expect(meta!.lyrics, contains('标准'));
-    expect(meta.romaji, contains('romaji'));
-    expect(meta.tokens, contains('标'));
-    expect(find.textContaining('歌词已保存'), findsOneWidget);
+    expect(meta?.lyrics, isNull, reason: '在线保存只写缓存，不立即内嵌三轨');
+    final idx = env.direct.index;
+    expect(idx.lyricsOf('local:t', 's.flac'), contains('标准'));
+    expect(idx.romajiOf('local:t', 's.flac'), contains('romaji'));
+    expect(idx.tokensOf('local:t', 's.flac'), contains('标'));
+    expect(find.textContaining('待写入音频文件'), findsOneWidget);
     await _drainToast(tester);
-    await tester.runAsync(
-        () => Future<void>.delayed(const Duration(seconds: 3)));
   });
 
   testWidgets('在线封面目 sidecar 保存：cover.png 与成功 toast', (tester) async {
@@ -491,7 +482,7 @@ void main() {
     await _drainToast(tester);
   });
 
-  testWidgets('封面子窗 embed 保存：真实内嵌封面并触发成功 toast', (tester) async {
+  testWidgets('封面子窗 embed 保存：只写应用缓存并提示待写入', (tester) async {
     late _Env env;
     late Song song;
     await tester.runAsync(() async {
@@ -509,15 +500,14 @@ void main() {
     await tester.tap(find.text('选择封面'));
     await _settle(tester, rounds: 6);
     await tester.tap(find.widgetWithText(FilledButton, '保存'));
-    await _settle(tester, rounds: 120);
+    await _settle(tester, rounds: 30);
     final meta = await tester.runAsync(
         () => _readBack('${env.root.path}/s.flac', 'flac'));
-    expect(meta?.cover, isNotNull);
-    expect(meta!.cover!.length, _k1x1Png.length);
-    expect(find.textContaining('封面已保存'), findsOneWidget);
+    expect(meta?.cover, isNull, reason: '子窗保存只写缓存，不立即内嵌封面');
+    final row = env.direct.index.songByRef('local:t', 's.flac')!;
+    expect(row.coverPath, isNotNull);
+    expect(find.textContaining('待写入音频文件'), findsOneWidget);
     await _drainToast(tester);
-    await tester.runAsync(
-        () => Future<void>.delayed(const Duration(seconds: 3)));
   });
 
   testWidgets('修改信息窗 sidecar 保存：文本元数据明确提示未写回源文件', (tester) async {
@@ -585,5 +575,148 @@ void main() {
     await _settle(tester, rounds: 30);
     expect(find.textContaining('同名图片优先'), findsOneWidget);
     await _drainToast(tester);
+  });
+
+  testWidgets('在线封面 embed 保存：只写应用缓存并提示待写入', (tester) async {
+    late _Env env;
+    late Song song;
+    await tester.runAsync(() async {
+      env = await _Env.create();
+      env.direct.settings.onlineMetaSaveMode = OnlineMetaSaveMode.embed;
+      song = env.direct.index.songByRef('local:t', 's.flac')!;
+    });
+    addTearDown(env.dispose);
+    final svc = _StubMetaService(
+        index: env.direct.index, settings: env.direct.settings);
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await _pumpDialog(tester, env.direct,
+        (_) => OnlineMetaDialog(song: song, initialTab: 1, service: svc));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '保存封面'));
+    await _settle(tester, rounds: 30);
+    final meta = await tester.runAsync(
+        () => _readBack('${env.root.path}/s.flac', 'flac'));
+    expect(meta?.cover, isNull);
+    expect(env.direct.index.songByRef('local:t', 's.flac')!.coverPath,
+        isNotNull);
+    expect(find.textContaining('待写入音频文件'), findsOneWidget);
+    await _drainToast(tester);
+  });
+
+  testWidgets('在线标签 embed 回填：只写应用缓存并提示待写入', (tester) async {
+    late _Env env;
+    late Song song;
+    await tester.runAsync(() async {
+      env = await _Env.create();
+      env.direct.settings.onlineMetaSaveMode = OnlineMetaSaveMode.embed;
+      song = env.direct.index.songByRef('local:t', 's.flac')!;
+    });
+    addTearDown(env.dispose);
+    final svc = _StubMetaService(
+        index: env.direct.index, settings: env.direct.settings);
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await _pumpDialog(tester, env.direct,
+        (_) => OnlineMetaDialog(song: song, initialTab: 2, service: svc));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '保存标签'));
+    await _settle(tester, rounds: 30);
+    final meta = await tester.runAsync(
+        () => _readBack('${env.root.path}/s.flac', 'flac'));
+    expect(meta?.title, isNot('候选歌曲'));
+    expect(env.direct.index.songByRef('local:t', 's.flac')!.title,
+        '候选歌曲');
+    expect(find.textContaining('待写入音频文件'), findsOneWidget);
+    await _drainToast(tester);
+  });
+
+  testWidgets('修改信息窗 embed：子窗歌词先缓存，保存时一次内嵌歌词与元数据',
+      (tester) async {
+    late _Env env;
+    late Song song;
+    await tester.runAsync(() async {
+      env = await _Env.create();
+      env.direct.settings.onlineMetaSaveMode = OnlineMetaSaveMode.embed;
+      song = env.direct.index.songByRef('local:t', 's.flac')!;
+    });
+    addTearDown(env.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await _pumpDialog(tester, env.direct,
+        (_) => EditSongMetaDialog(song: song));
+
+    // 先进歌词子窗保存：只缓存，不改音频。
+    await tester.ensureVisible(find.text('歌词').last);
+    await tester.tap(find.text('歌词').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find
+            .descendant(
+                of: find.byType(LyricsEditWindow),
+                matching: find.byType(TextField))
+            .first,
+        '[00:01.00]第一行\n');
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(
+        of: find.byType(LyricsEditWindow),
+        matching: find.widgetWithText(FilledButton, '保存')));
+    await _settle(tester, rounds: 25);
+    final before = await tester.runAsync(
+        () => _readBack('${env.root.path}/s.flac', 'flac'));
+    expect(before?.lyrics, isNull);
+    expect(before?.title, isNot('新标题'));
+
+    // 回到修改信息窗改标题，再点保存：一次内嵌歌词 + 文本元数据。
+    await tester.enterText(find.byType(TextField).first, '新标题');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await _settle(tester, rounds: 220);
+    final after = await tester.runAsync(
+        () => _readBack('${env.root.path}/s.flac', 'flac'));
+    expect(after?.title, '新标题');
+    expect(after?.lyrics, contains('第一行'));
+    expect(find.textContaining('并已将修改的元数据内嵌'), findsOneWidget);
+    await _drainToast(tester);
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(seconds: 3)));
+  });
+
+  testWidgets('歌曲信息窗：重开后仍识别待内嵌，保存一次写入全部缓存改动',
+      (tester) async {
+    late _Env env;
+    late Song song;
+    await tester.runAsync(() async {
+      env = await _Env.create();
+      env.direct.settings.onlineMetaSaveMode = OnlineMetaSaveMode.embed;
+      final idx = env.direct.index;
+      await idx.setLyrics('local:t', 's.flac', '[00:01.00]缓存歌词');
+      await idx.updateSongUserMeta('local:t', 's.flac', title: '缓存标题');
+      song = idx.songByRef('local:t', 's.flac')!;
+    });
+    addTearDown(env.dispose);
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await _pumpDialog(tester, env.direct, (_) => SongInfoDialog(song: song));
+    await _settle(tester, rounds: 20);
+    expect(find.widgetWithText(FilledButton, '保存'), findsOneWidget,
+        reason: '缓存与文件不一致，重开后应仍提示待写入');
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await _settle(tester, rounds: 220);
+    final meta = await tester.runAsync(
+        () => _readBack('${env.root.path}/s.flac', 'flac'));
+    expect(meta?.title, '缓存标题');
+    expect(meta?.lyrics, contains('缓存歌词'));
+    await _drainToast(tester);
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(seconds: 3)));
   });
 }
