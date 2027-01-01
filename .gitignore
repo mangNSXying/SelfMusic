@@ -20,9 +20,6 @@ articals/
 svg_icons/
 
 # 泛匹配
-# 注：曾用 *.md / *.txt / *test* 全局忽略，会静默吞掉 vendored 副本与
-# 模板文件（如 third_party/fvp/CHANGELOG.md、cmake/tests、ohosTest），
-# 已收窄为文件头的显式条目。
 *.log
 *.class
 *.pyc
