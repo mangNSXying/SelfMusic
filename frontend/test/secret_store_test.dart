@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:selfmusic/platform/harmonyos/secure_storage_ohos.dart';
 import 'package:selfmusic/services/secret_store.dart';
 
 /// 内存版 fake：替换平台通道，覆盖 read/write/delete 即可（其余命名参数忽略）。
@@ -196,4 +199,55 @@ void main() {
     expect(await store.smbPassword('smb:NAS'), isNull);
     expect(fake.readCount, 2, reason: '缓存不可用时每次读回退单 key');
   });
+
+  test('SecretStore：readAll 超时后按无凭据继续，不再逐 key 重试', () async {
+    final fake = _HangingStorage();
+    final store = SecretStore(
+      storage: TimeoutFlutterSecureStorage(
+        fake,
+        readTimeout: const Duration(milliseconds: 10),
+        writeTimeout: const Duration(milliseconds: 10),
+      ),
+    );
+
+    await store.primeAll();
+    expect(await store.webdavPassword('webdav:NAS'), isNull);
+    expect(fake.readCount, 0, reason: '超时表示 keyring 不可用，不再逐 key 等超时');
+  });
+
+  test('TimeoutFlutterSecureStorage：读取超时抛 TimeoutException', () async {
+    final storage = TimeoutFlutterSecureStorage(
+      _HangingStorage(),
+      readTimeout: const Duration(milliseconds: 10),
+      writeTimeout: const Duration(milliseconds: 10),
+    );
+    await expectLater(
+      storage.read(key: 'k'),
+      throwsA(isA<TimeoutException>()),
+    );
+  });
+}
+
+/// 永不回包的底层存储（模拟 libsecret 等待解锁 keyring）。
+class _HangingStorage extends _FakeStorage {
+  @override
+  Future<String?> read({
+    required String key,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) => Completer<String?>().future;
+
+  @override
+  Future<Map<String, String>> readAll({
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) => Completer<Map<String, String>>().future;
 }

@@ -527,7 +527,7 @@ void desktop_lyrics_plugin_register_with_registrar(FlPluginRegistrar* registrar)
                                    fl_value_new_string(action_id.c_str()));
           fl_value_set_string_take(args, "t", fl_value_new_int(epoch_us));
           fl_method_channel_invoke_method(channel, "toolbarAction", args,
-                                          nullptr, nullptr);
+                                          nullptr, nullptr, nullptr);
         });
     // 悬停/离开/超时：显隐由 Dart 决定（样式与命中矩形都在那边）。
     plugin->overlay->SetToolbarVisibilityHandler(
@@ -539,7 +539,7 @@ void desktop_lyrics_plugin_register_with_registrar(FlPluginRegistrar* registrar)
           fl_value_set_string_take(args, "visible", fl_value_new_bool(visible));
           fl_value_set_string_take(args, "t", fl_value_new_int(epoch_us));
           fl_method_channel_invoke_method(channel, "toolbarVisibilityRequest",
-                                          args, nullptr, nullptr);
+                                          args, nullptr, nullptr, nullptr);
         });
     // 原生窗口内部状态（点击命中、锁定悬停）也纳入同一份埋点。
     plugin->overlay->SetTraceHandler(
@@ -553,12 +553,12 @@ void desktop_lyrics_plugin_register_with_registrar(FlPluginRegistrar* registrar)
           fl_value_set_string_take(args, "y", fl_value_new_int(y));
           fl_value_set_string_take(args, "width", fl_value_new_int(width));
           fl_method_channel_invoke_method(channel, "boundsChanged", args,
-                                          nullptr, nullptr);
+                                          nullptr, nullptr, nullptr);
         });
     // 双击复位默认位置：通知 Dart 清掉本地保存的坐标。
     plugin->overlay->SetBoundsResetCallback([channel] {
       fl_method_channel_invoke_method(channel, "boundsReset", nullptr, nullptr,
-                                      nullptr);
+                                      nullptr, nullptr);
     });
   }
 

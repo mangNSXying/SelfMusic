@@ -85,6 +85,10 @@ void overlayMain() => runOverlayApp();
 Future<void> main() async {
   // 初始化应用内日志缓冲（先于其他初始化，确保能捕获全部启动日志）。
   LogBuffer.instance.init();
+  // 首帧前未捕获异常/启动卡死时必须退出进程：GTK 主循环会继续存活但窗口
+  // 永不显示，形成隐形僵尸进程（每次启动再新建一个，PID 越积越多）。
+  var bootReady = false;
+  Timer? bootWatchdog;
   // 流量统计聚合输出：每 30s 把新增字节按分类写一行日志（同步/播放等
   // 关键节点另有事件驱动 flush）。
   Timer.periodic(
@@ -92,6 +96,16 @@ Future<void> main() async {
   runZonedGuarded(() async {
     // 临时诊断：主线程停滞探针（必须最先起，见 main_thread_probe）。
     startMainThreadStallProbe();
+    // 启动看门狗：首帧未出前若 main 链卡死（如平台通道永不回包），有界退出，
+    // 避免留下无窗口进程。原生工作线程 + Dart 超时已经处理了已知的 keyring
+    // 阻塞；这里是任意未来阻塞的最后兜底。
+    bootWatchdog = Timer(const Duration(seconds: 15), () {
+      if (bootReady) return;
+      const msg = '[boot] watchdog: 首帧 15s 未完成，退出进程避免僵尸实例';
+      LogBuffer.instance.append('ERROR', msg);
+      debugPrint(msg);
+      exit(2);
+    });
     // 冷启动定位：首个 perf 点同时是相对时间零点（见 perf_log），必须在最前。
     perfLog('boot.entry');
     WidgetsFlutterBinding.ensureInitialized();
@@ -365,6 +379,10 @@ Future<void> main() async {
     // 与首帧渲染抢事件循环（启动期掉帧的根因之一）。Root 只 `awaitFirstPull`
     // 等在飞行的首轮收尾，不会重复发起新一轮。
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      // 首帧已出：启动看门狗解除，此后运行期异步异常只记日志不退出进程。
+      bootReady = true;
+      bootWatchdog?.cancel();
+      bootWatchdog = null;
       perfLog('boot.postFrame start');
       // Windows 冷启动恢复最大化：必须等首帧（详见 DesktopWindowState.restore）。
       unawaited(DesktopWindowState.instance.applyDeferredMaximize());
@@ -385,6 +403,12 @@ Future<void> main() async {
   }, (Object error, StackTrace stack) {
     LogBuffer.instance.recordError(error, stack);
     debugPrint('Uncaught zone error: $error\n$stack');
+    // 首帧前异常 = 启动失败：退出进程，不留下「进程活着但没窗口」的实例。
+    // 首帧后的异常保持原有容错语义（后台任务偶发错误不应中断播放）。
+    if (!bootReady) {
+      bootWatchdog?.cancel();
+      exit(1);
+    }
   });
 }
 

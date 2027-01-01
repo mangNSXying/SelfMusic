@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 
 import 'lyrics_frame.dart';
@@ -15,15 +17,23 @@ import 'render/lyrics_render.dart';
 /// 平台差异仅下限在位图层。
 ///
 /// 已知限制（插件上游）：
-/// - Wayland 下点击穿透可能无效（`gdk_window_set_pass_through` 在部分
-///   合成器上不生效）；同理 hover 事件可能不稳，降级为「单击出工具栏」；
+/// - Wayland 下点击穿透/置顶不可用：`gtk_window_set_keep_above` 无对应协议，
+///   `gdk_window_set_pass_through` 在部分合成器上也无效。Linux runner 会在
+///   Wayland+XWayland 会话默认切到 `GDK_BACKEND=x11`（见 `linux/runner/main.cc`）；
+///   若最终仍运行在 Wayland（无 XWayland 或用户显式指定 wayland），这里直接
+///   禁用悬浮歌词，避免透明窗口挡住主界面/吞掉鼠标事件；
 /// - 窗口不跟随系统缩放/分辨率变化（本层已按 `scaleFactor` 出图，
 ///   但窗口移动仍需原生配合）。
 class LinuxLyricsPlatform
     implements DesktopLyricsPlatform, DesktopLyricsPositioning {
   static const _channel = MethodChannel('desktop_lyrics');
 
-  LinuxLyricsPlatform() {
+  LinuxLyricsPlatform() : _supported = !_waylandUnsupported {
+    if (!_supported) {
+      debugPrint(
+          '[desktop-lyrics] 当前 Wayland 会话缺少可用的 X11 窗口语义，桌面歌词已禁用；'
+          '可设置 GDK_BACKEND=x11 使用 XWayland 启用');
+    }
     _channel.setMethodCallHandler(_onNativeCall);
     _pipeline = DesktopLyricsBitmapPipeline(
       present: _presentBitmap,
@@ -41,6 +51,25 @@ class LinuxLyricsPlatform
       showPositionButton: true,
     );
   }
+
+  /// 是否处于「Wayland 且没有切到 X11 后端」的降级环境。
+  ///
+  /// runner 在 Wayland + XWayland 会话会提前写入 GDK_BACKEND=x11，因此正常情况下
+  /// 这里为 false；用户显式 GDK_BACKEND=wayland 或无 XWayland 时才是 true。
+  static bool get _waylandUnsupported {
+    if (!Platform.isLinux) return false;
+    final env = Platform.environment;
+    final wayland = env['WAYLAND_DISPLAY'] ?? '';
+    if (wayland.isEmpty) return false;
+    final backend = (env['GDK_BACKEND'] ?? '').toLowerCase();
+    if (backend.contains('x11')) return false;
+    if (backend.contains('wayland')) return true;
+    // 未显式指定 GDK_BACKEND 时：有 DISPLAY（XWayland）说明 runner 会自动切
+    // X11；只有连 DISPLAY 都没有（无 XWayland）才真正降级禁用。
+    return (env['DISPLAY'] ?? '').isEmpty;
+  }
+
+  final bool _supported;
 
   /// 「窗口位置」第二行是否展开。只属于运行时状态，不持久化。
   bool _positionMenuOpen = false;
@@ -101,10 +130,11 @@ class LinuxLyricsPlatform
   List<Map<String, Object?>> _lastHitTest = const [];
 
   @override
-  bool get isSupported => true;
+  bool get isSupported => _supported;
 
   @override
-  LyricsCapabilities get capabilities => LyricsCapabilities.selfDrawnScroll;
+  LyricsCapabilities get capabilities =>
+      _supported ? LyricsCapabilities.selfDrawnScroll : LyricsCapabilities.none;
 
   @override
   Future<bool> hasPermission() async => true;
@@ -120,6 +150,7 @@ class LinuxLyricsPlatform
     required LyricsStyle style,
     bool paused = false,
   }) async {
+    if (!_supported) return;
     // 窗口级平台：暂停隐藏与用户隐藏都是隐藏窗口，语义无差别。
     if (!enabled || !visible) {
       _positionMenuOpen = false;
@@ -178,6 +209,7 @@ class LinuxLyricsPlatform
 
   @override
   Future<void> renderFrame(LyricsFrame frame) async {
+    if (!_supported) return;
     _lastFrame = frame;
     // 播放/暂停图标在工具栏图层里；歌词内容与播放态无关，不需要重绘内容图。
     if (_lastPlaying != frame.playing) {
@@ -198,7 +230,7 @@ class LinuxLyricsPlatform
 
   @override
   Future<void> togglePositionMenu() async {
-    if (!_toolbarVisible) return;
+    if (!_supported || !_toolbarVisible) return;
     _positionMenuOpen = !_positionMenuOpen;
     // 展开期间暂停原生自动隐藏；收起后重新开始计时。
     await _invoke('setToolbarMenuOpen', {'open': _positionMenuOpen});
@@ -219,11 +251,12 @@ class LinuxLyricsPlatform
 
   @override
   Future<void> align(LyricsWindowAlign align) async {
+    if (!_supported) return;
     await _invoke('alignWindow', {'anchor': align.index});
   }
 
   Future<void> _setToolbarVisible(bool visible) async {
-    if (_toolbarVisible == visible) return;
+    if (!_supported || _toolbarVisible == visible) return;
     final startUs = LyricsTrace.nowUs();
     _toolbarVisible = visible;
     // 鼠标离开/自动收起时第二行一并收起，下次悬停从单行开始。
@@ -255,14 +288,17 @@ class LinuxLyricsPlatform
   }
 
   /// 只刷新工具栏窄带（显隐 / 锁定 / 播放图标）。
-  Future<void> _refreshToolbar() => _pipeline.submitToolbar(
-        style: _lastStyle,
-        playing: _lastPlaying ?? false,
-        actions: _lastStyle.toolbarActions,
-        locked: _lastLocked,
-        visible: _toolbarVisible,
-        positionMenuOpen: _positionMenuOpen,
-      );
+  Future<void> _refreshToolbar() {
+    if (!_supported) return Future<void>.value();
+    return _pipeline.submitToolbar(
+      style: _lastStyle,
+      playing: _lastPlaying ?? false,
+      actions: _lastStyle.toolbarActions,
+      locked: _lastLocked,
+      visible: _toolbarVisible,
+      positionMenuOpen: _positionMenuOpen,
+    );
+  }
 
   Future<void> _presentBitmap(Uint8List rgba, int width, int height) async {
     await _invoke('presentBitmap', {
@@ -351,6 +387,7 @@ class LinuxLyricsPlatform
 
   /// 把工具栏按钮命中矩形同步给原生（逻辑像素）。
   void _syncToolbarHitTest(LyricsLayout layout) {
+    if (!_supported) return;
     final rects = <Map<String, Object?>>[
       for (final button in layout.buttons)
         {
@@ -428,7 +465,7 @@ class LinuxLyricsPlatform
 
   @override
   Future<void> setPosition(double? x, double? y) async {
-    if (x == null || y == null) return;
+    if (!_supported || x == null || y == null) return;
     await _invoke('setPosition', {'x': x.round(), 'y': y.round()});
   }
 
@@ -444,6 +481,7 @@ class LinuxLyricsPlatform
   }
 
   Future<void> _invoke(String method, [Object? args]) async {
+    if (!_supported) return;
     final startUs = LyricsTrace.enabled ? LyricsTrace.nowUs() : 0;
     try {
       await _channel.invokeMethod<void>(method, args);

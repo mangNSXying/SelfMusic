@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../platform/harmonyos/secure_storage_ohos.dart'
@@ -148,16 +149,25 @@ class ApiClient {
     }
     final inflight = _tokenLoading[key];
     if (inflight != null) return inflight;
-    final f = storage.read(key: key).then((v) {
-      _tokenCache[key] = v;
-      return v;
-    }).whenComplete(() {
-      // 块体！箭头体会把 remove 的返回值（就是 f 本身）当 Future 返回，
-      // whenComplete 会等它 → 自引用死锁，首读永不完成（启动转圈根因）。
-      _tokenLoading.remove(key);
-    });
+    final f = _loadToken(key);
     _tokenLoading[key] = f;
     return f;
+  }
+
+  /// 读取单个凭据。任何异常（keyring 未解锁/超时/平台异常）都按「未配对」
+  /// 降级为 null 并缓存，不能让预热或 runApp 前的 await 把启动链打断。
+  Future<String?> _loadToken(String key) async {
+    try {
+      final v = await storage.read(key: key);
+      _tokenCache[key] = v;
+      return v;
+    } catch (e) {
+      debugPrint('[api] 读取凭据失败（按未配对继续）: $e');
+      _tokenCache[key] = null;
+      return null;
+    } finally {
+      _tokenLoading.remove(key);
+    }
   }
 
   Future<String?> getAccessToken() => _readToken(kAccess);

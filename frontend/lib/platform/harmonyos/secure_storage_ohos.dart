@@ -234,14 +234,111 @@ class OhosFlutterSecureStorage extends FlutterSecureStorage {
       FlutterSecureStoragePlatform.instance.deleteAll(options: _noOptions);
 }
 
+/// 给安全存储平台调用加超时：Linux 上 libsecret / keyring 解锁可能长时间
+/// 等待（gcr-prompter 弹窗），不能让启动链无限期 await。底层原生插件已改成
+/// 工作线程执行，超时后 GTK 平台线程仍然可用，后台线程的迟到回包会被丢弃。
+class TimeoutFlutterSecureStorage extends FlutterSecureStorage {
+  const TimeoutFlutterSecureStorage(
+    this._delegate, {
+    this.readTimeout = const Duration(milliseconds: 1500),
+    this.writeTimeout = const Duration(seconds: 15),
+  });
+
+  final FlutterSecureStorage _delegate;
+  final Duration readTimeout;
+  final Duration writeTimeout;
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) =>
+      _delegate.write(key: key, value: value).timeout(writeTimeout);
+
+  @override
+  Future<String?> read({
+    required String key,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) =>
+      _delegate.read(key: key).timeout(readTimeout);
+
+  @override
+  Future<bool> containsKey({
+    required String key,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) =>
+      _delegate.containsKey(key: key).timeout(readTimeout);
+
+  @override
+  Future<void> delete({
+    required String key,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) =>
+      _delegate.delete(key: key).timeout(writeTimeout);
+
+  @override
+  Future<Map<String, String>> readAll({
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) =>
+      _delegate.readAll().timeout(readTimeout);
+
+  @override
+  Future<void> deleteAll({
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) =>
+      _delegate.deleteAll().timeout(writeTimeout);
+}
+
 /// 默认 [FlutterSecureStorage] 实例的统一入口（三处默认构造点共用：
 /// SecretStore / ApiClient / ThemeProvider）：
 /// - ohos：[OhosFlutterSecureStorage]，绕过包前端平台分支（见文件头 2）；
+/// - Linux：包一层超时，配合 vendored `flutter_secure_storage_linux` 的
+///   工作线程实现，避免 keyring 解锁阻塞 GTK 主线程或启动链；
 /// - 其它平台：包原生行为，零变化。
 ///
 /// 平台判定用字符串比较（同 ohos_bootstrap 的 isOhos；不 import 后者
 /// 以免环依赖）。
-FlutterSecureStorage createSecureStorage() =>
-    !kIsWeb && Platform.operatingSystem == 'ohos'
-        ? const OhosFlutterSecureStorage()
-        : const FlutterSecureStorage();
+FlutterSecureStorage createSecureStorage() {
+  if (!kIsWeb && Platform.operatingSystem == 'ohos') {
+    return const OhosFlutterSecureStorage();
+  }
+  if (!kIsWeb && Platform.operatingSystem == 'linux') {
+    return const TimeoutFlutterSecureStorage(
+      FlutterSecureStorage(),
+      readTimeout: Duration(milliseconds: 1500),
+      writeTimeout: Duration(seconds: 15),
+    );
+  }
+  return const FlutterSecureStorage();
+}

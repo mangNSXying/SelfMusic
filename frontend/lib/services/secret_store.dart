@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../platform/harmonyos/secure_storage_ohos.dart'
@@ -44,6 +47,10 @@ class SecretStore {
   Future<Map<String, String>>? _loading;
   bool _primeFailed = false;
 
+  /// readAll 超时（键盘解锁弹窗/系统 keyring 不可用）后本会话不再逐 key 重试：
+  /// 否则每个源都会再等一个超时，启动链会被 N 个超时叠加拖慢。
+  bool _readUnavailable = false;
+
   /// 一次性读全部凭据填满缓存。并发调用共享同一次 readAll（单飞）。
   ///
   /// 失败只记 `_primeFailed`，不抛出——由 [_read] 回退单 key 读取。
@@ -58,8 +65,10 @@ class SecretStore {
     _loading = f;
     try {
       _cache = Map<String, String?>.of(await f);
-    } catch (_) {
+    } catch (e) {
       _primeFailed = true;
+      if (e is TimeoutException) _readUnavailable = true;
+      debugPrint('[secret-store] 凭据预热失败，按无凭据继续: $e');
     } finally {
       // 块体：箭头体会把 setter 返回值当 Future 链进去（见 api_client 同类注释）。
       _loading = null;
@@ -70,10 +79,18 @@ class SecretStore {
   Future<String?> _read(String key) async {
     final cached = _cache;
     if (cached != null) return cached[key];
+    if (_readUnavailable) return null;
     await primeAll();
     final after = _cache;
     if (after != null) return after[key];
-    return storage.read(key: key);
+    if (_readUnavailable) return null;
+    try {
+      return await storage.read(key: key);
+    } catch (e) {
+      if (e is TimeoutException) _readUnavailable = true;
+      debugPrint('[secret-store] 读取凭据失败，按缺失处理: $e');
+      return null;
+    }
   }
 
   void _cachePut(String key, String? value) => _cache?[key] = value;

@@ -99,6 +99,10 @@ dependency_overrides:
     path: third_party/audio_service
   just_audio_media_kit:
     path: third_party/just_audio_media_kit
+  # Linux 安全存储 fork：libsecret 调用下沉到工作线程，避免 keyring 解锁弹窗
+  # 阻塞 GTK 主线程（见 third_party/flutter_secure_storage_linux/PATCHES.md）。
+  flutter_secure_storage_linux:
+    path: third_party/flutter_secure_storage_linux
 
 flutter:
   uses-material-design: true
