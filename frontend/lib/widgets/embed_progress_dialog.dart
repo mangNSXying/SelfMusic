@@ -397,8 +397,8 @@ class _EmbedProgressDialogState extends State<EmbedProgressDialog> {
   }
 }
 
-/// “歌曲信息”窗口点击保存后按设置自动内嵌（设置→歌曲→在线元数据＝内嵌到
-/// 歌曲）；其它保存入口（在线获取/封面/歌词子窗）不调用，只存缓存。
+/// 父窗口（“歌曲信息”/“修改信息”）点击保存后按设置自动内嵌（设置→歌曲→
+/// 在线元数据＝内嵌到歌曲）；子窗/在线获取保存只写缓存，不调用本函数。
 ///
 /// 返回 null 表示当前不是内嵌模式（调用方沿用缓存/sidecar 口径提示）；
 /// 否则返回执行结果——[EmbedOutcomeStatus.skipped] 为条件不满足未执行
@@ -421,6 +421,17 @@ Future<EmbedOutcome?> embedAfterSaveIfEnabled(
     return EmbedOutcome(EmbedOutcomeStatus.skipped,
         '${fmt.isEmpty ? '该格式' : fmt.toUpperCase()} 暂不支持内嵌');
   }
+  try {
+    final svc = TagEmbedService(
+        index: direct.index,
+        settings: direct.settings,
+        api: direct.api,
+        cache: direct.cache);
+    final content = await svc.embeddableContent(song);
+    final text = svc.editableText(song);
+    if (content == null && text == null) return null;
+  } catch (_) {}
+  if (!context.mounted) return null;
   final r = await showDialog<EmbedOutcome>(
     context: context,
     // 执行中含“整传后还原”等收尾逻辑，禁止点外部误关（取消走弹窗按钮）。

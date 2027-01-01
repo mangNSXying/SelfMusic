@@ -5,13 +5,13 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../data/local/app_settings.dart';
 import '../data/local/audio_metadata.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
 import '../services/online_meta/online_meta_service.dart';
 import 'app_dialog_actions.dart';
-import 'embed_progress_dialog.dart';
 import 'app_icons.dart';
 import 'app_toast.dart';
 import 'lyrics_editor.dart';
@@ -101,36 +101,20 @@ class _CoverEditWindowState extends State<CoverEditWindow> {
         player.refreshSongMeta(updated, forceMedia: true);
       }
       if (!mounted) return;
-      final embed = await embedAfterSaveIfEnabled(context, updated ?? widget.song);
-      if (!mounted) return;
       Navigator.of(context).pop(true);
-      var base = r.sidecarPath != null ? '封面已保存并覆盖 ${r.sidecarPath}' : '封面已保存';
+      final embedMode =
+          direct.settings.onlineMetaSaveMode == OnlineMetaSaveMode.embed;
+      final base = r.sidecarPath != null
+          ? '封面已保存并覆盖 ${r.sidecarPath}'
+          : embedMode
+              ? '封面已保存到应用缓存（待写入音频文件）'
+              : '封面已保存';
       final problems = formatSidecarProblems(
           skipped: r.skipped, failed: r.failed);
-      var error = problems.isNotEmpty;
-      String suffix = problems;
+      final error = problems.isNotEmpty;
+      var suffix = problems;
       if (r.warning != null && r.warning!.isNotEmpty) {
         suffix = '$suffix；${r.warning}';
-      }
-      if (embed != null) {
-        switch (embed.status) {
-          case EmbedOutcomeStatus.embedded:
-            if (embed.detail != null && embed.detail!.isNotEmpty) {
-              suffix = '$suffix；${embed.detail}';
-              error = true;
-            }
-          case EmbedOutcomeStatus.upToDate:
-            break;
-          case EmbedOutcomeStatus.cancelled:
-            suffix = '$suffix；未内嵌：已取消（源文件未动）';
-            error = true;
-          case EmbedOutcomeStatus.failed:
-            suffix = '$suffix；未内嵌：${embed.detail}';
-            error = true;
-          case EmbedOutcomeStatus.skipped:
-            suffix = '$suffix；未内嵌：${embed.detail}';
-            error = true;
-        }
       }
       AppToast.show('$base$suffix', isError: error);
     } catch (e) {
@@ -335,39 +319,19 @@ class _LyricsEditWindowState extends State<LyricsEditWindow>
       // 先通知再判 mounted：保存后立刻关窗也不能丢掉全局刷新信号。
       direct.notifySongMetaChanged();
       player.reloadLyricsIfCurrent(widget.song);
-      final fresh = direct.index.songByRef(
-              widget.song.sourceKey, widget.song.sourceRef) ??
-          widget.song;
-      final embed = await embedAfterSaveIfEnabled(context, fresh);
       if (!mounted) return;
       Navigator.of(context).pop(true);
-      var base = r.sidecarPath != null
+      final embedMode =
+          direct.settings.onlineMetaSaveMode == OnlineMetaSaveMode.embed;
+      final base = r.sidecarPath != null
           ? '歌词已保存并覆盖 ${r.sidecarPath}'
-          : '歌词已保存';
+          : embedMode
+              ? '歌词已保存到应用缓存（待写入音频文件）'
+              : '歌词已保存';
       final problems = formatSidecarProblems(
           skipped: r.skipped, failed: r.failed);
-      var error = problems.isNotEmpty;
-      var suffix = problems;
-      if (embed != null) {
-        switch (embed.status) {
-          case EmbedOutcomeStatus.embedded:
-            if (embed.detail != null && embed.detail!.isNotEmpty) {
-              suffix = '$suffix；${embed.detail}';
-              error = true;
-            }
-          case EmbedOutcomeStatus.upToDate:
-            break;
-          case EmbedOutcomeStatus.cancelled:
-            suffix = '$suffix；未内嵌：已取消（源文件未动）';
-            error = true;
-          case EmbedOutcomeStatus.failed:
-            suffix = '$suffix；未内嵌：${embed.detail}';
-            error = true;
-          case EmbedOutcomeStatus.skipped:
-            suffix = '$suffix；未内嵌：${embed.detail}';
-            error = true;
-        }
-      }
+      final error = problems.isNotEmpty;
+      final suffix = problems;
       AppToast.show('$base$suffix', isError: error);
     } catch (e) {
       if (mounted) AppToast.error(e, '保存歌词失败');
