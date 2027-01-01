@@ -409,7 +409,55 @@ class _DevicesScreenState extends State<DevicesScreen> {
     }
 
     final scheme = Theme.of(context).colorScheme;
-    watchPlaybackControl(context);
+    // 设备页只订阅可见摘要和本机控制状态；presence 心跳的 volatile 字段被过滤。
+    selectPlaybackControl<
+        ({
+          String devices,
+          bool allowRemote,
+          bool remoteTarget,
+          bool remoteController,
+          bool group,
+          int groupCount,
+          String controllerName,
+          String activeTargetName,
+          String? activeTargetId,
+          bool displayPlaying,
+          bool portablePlan,
+          bool localHandoff,
+        })>(
+      context,
+      (c) => (
+        devices: c.devicesUiSignature,
+        allowRemote: c.allowRemote,
+        remoteTarget: c.isRemoteTarget,
+        remoteController: c.isRemoteController,
+        group: c.isGroup,
+        groupCount: c.session?.outputs.length ?? 1,
+        controllerName: c.controllerName,
+        activeTargetName: c.activeTargetName,
+        activeTargetId: c.activeTargetId,
+        displayPlaying: c.displayPlaying,
+        portablePlan: c.session?.queuePlan.portable == true,
+        localHandoff: c.isLocal &&
+            c.player.hasCurrent &&
+            c.player.queue.isNotEmpty &&
+            c.buildPlanForCurrentLocal().portable,
+      ),
+      fallback: (
+        devices: '',
+        allowRemote: false,
+        remoteTarget: false,
+        remoteController: false,
+        group: false,
+        groupCount: 1,
+        controllerName: '',
+        activeTargetName: '',
+        activeTargetId: null,
+        displayPlaying: false,
+        portablePlan: false,
+        localHandoff: false,
+      ),
+    );
     final selfDevices = _group(revoked: false, self: true);
     final activeDevices = _group(revoked: false);
     final revokedDevices = _group(revoked: true);
@@ -491,7 +539,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
   Widget _buildSelfPanel(Map<String, dynamic> d) {
     final scheme = Theme.of(context).colorScheme;
-    final control = watchPlaybackControl(context);
+    final control = readPlaybackControl(context);
     final controllerName = control?.controllerName ?? '';
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
@@ -733,7 +781,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     final scheme = Theme.of(context).colorScheme;
     final revoked = d['revoked'] == true;
     final isSelf = _isSelf(d);
-    final control = watchPlaybackControl(context);
+    final control = readPlaybackControl(context);
     final dev = control?.deviceById(d['clientId'] as String?);
     final foreground =
         revoked ? scheme.onSurface.withValues(alpha: 0.55) : scheme.onSurface;

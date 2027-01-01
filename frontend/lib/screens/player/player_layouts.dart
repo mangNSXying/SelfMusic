@@ -89,13 +89,20 @@ Widget _withPlayerDrag({
 
 /// 当前应展示的歌曲：本机/被控端用 PlayerProvider；遥控/齐播用会话内容。
 Song? _displaySongFor(BuildContext context, PlayerProvider player) {
-  final control = watchPlaybackControl(context);
-  if (control?.isControllerView == true) return control!.displaySong;
-  return player.current;
+  final state = selectPlaybackControl<(bool, Object?)>(
+    context,
+    (c) => (c.isControllerView, c.displaySongKey),
+    fallback: (false, null),
+  );
+  if (!state.$1) return player.current;
+  return readPlaybackControl(context)?.displaySong;
 }
 
-bool _isControllerView(BuildContext context) =>
-    watchPlaybackControl(context)?.isControllerView == true;
+bool _isControllerView(BuildContext context) => selectPlaybackControl<bool>(
+      context,
+      (c) => c.isControllerView,
+      fallback: false,
+    );
 
 class _RemoteLyricsPlaceholder extends StatelessWidget {
   const _RemoteLyricsPlaceholder();
@@ -486,7 +493,11 @@ class DesktopPlayerColumn extends StatelessWidget {
     final scale = metrics.uiScale;
     final horizontal = metrics.columnPadding;
     final vertical = kSpace16 * scale;
-    final standby = watchPlaybackControl(context)?.isStandby == true;
+    final standby = selectPlaybackControl<bool>(
+      context,
+      (c) => c.isStandby,
+      fallback: false,
+    );
     return SizedBox(
       width: width,
       child: LayoutBuilder(

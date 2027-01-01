@@ -34,10 +34,15 @@ class ModeButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
-    final controllerView = control?.isControllerView == true;
+    final controlState = selectPlaybackControl<(bool, String)>(
+      context,
+      (c) => (c.isControllerView, c.displayPlayModeName),
+      fallback: (false, ''),
+    );
+    final control = readPlaybackControl(context);
+    final controllerView = controlState.$1;
     final m = controllerView
-        ? playModeFromName(control!.displayPlayModeName)
+        ? playModeFromName(controlState.$2)
         : player.mode;
     final active = m != PlayMode.sequence;
     return IconButton(
@@ -149,13 +154,20 @@ class PlayPauseButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
+    final controlState = selectPlaybackControl<(bool, bool?)>(
+      context,
+      (c) => (
+        c.isControllerView,
+        c.isControllerView ? c.displayPlaying : null,
+      ),
+      fallback: (false, null),
+    );
     return ListenableBuilder(
-      listenable: Listenable.merge([player, if (control != null) control]),
+      listenable: player,
       builder: (c, _) {
         // 控制端显示会话播放态；本地/被控端显示本机 PlayerProvider 目标态。
-        final playing = control?.isControllerView == true
-            ? control!.displayPlaying
+        final playing = controlState.$1
+            ? (controlState.$2 ?? false)
             : player.playing;
         return Pressable(
           onPressed: player.toggle,
@@ -179,10 +191,42 @@ class _PlayerSeekState extends State<PlayerSeek> {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
-    if (control?.isControllerView == true) {
+    final state = selectPlaybackControl<
+        ({
+          bool controllerView,
+          Duration position,
+          Duration duration,
+          bool reconnecting,
+        })>(
+      context,
+      (c) {
+        if (!c.isControllerView) {
+          return (
+            controllerView: false,
+            position: Duration.zero,
+            duration: Duration.zero,
+            reconnecting: false,
+          );
+        }
+        return (
+          controllerView: true,
+          position: c.displayPosition,
+          duration: c.displayDuration ?? Duration.zero,
+          reconnecting: c.reconnecting,
+        );
+      },
+      fallback: (
+        controllerView: false,
+        position: Duration.zero,
+        duration: Duration.zero,
+        reconnecting: false,
+      ),
+    );
+    if (state.controllerView) {
+      final control = readPlaybackControl(context);
+      if (control == null) return const SizedBox.shrink();
       return ListenableBuilder(
-        listenable: Listenable.merge([control!, control.remotePosition]),
+        listenable: control.remotePosition,
         builder: (c, _) {
           final pos = control.displayPosition;
           final dur = control.displayDuration ?? Duration.zero;

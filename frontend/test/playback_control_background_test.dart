@@ -6,10 +6,22 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
-import 'package:flutter/widgets.dart' show AppLifecycleState;
+import 'package:flutter/widgets.dart'
+    show
+        AppLifecycleState,
+        BuildContext,
+        Directionality,
+        SizedBox,
+        StatelessWidget,
+        Text,
+        TextDirection,
+        VoidCallback,
+        Widget;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:provider/provider.dart';
+import 'package:selfmusic/control/control_context.dart';
 import 'package:selfmusic/control/control_models.dart';
 import 'package:selfmusic/control/playback_ingress_gate.dart';
 import 'package:selfmusic/control/playback_control_provider.dart';
@@ -341,6 +353,22 @@ void _testControlWidgets(
       debugPrint = originalDebugPrint;
     }
   });
+}
+
+class _ControlSubscriptionProbe extends StatelessWidget {
+  const _ControlSubscriptionProbe({required this.onBuild});
+  final VoidCallback onBuild;
+
+  @override
+  Widget build(BuildContext context) {
+    onBuild();
+    final state = selectPlaybackControl<(bool, bool)>(
+      context,
+      (c) => (c.isControllerView, c.isStandby),
+      fallback: (false, false),
+    );
+    return Text('probe-${state.$1}-${state.$2}');
+  }
 }
 
 void main() {
@@ -1294,8 +1322,18 @@ void main() {
           r.startsWith('POST /api/v1/control/sessions/g-plan/commands') &&
           r.contains('PREPARE_ITEM') &&
           r.contains('index: 1')),
+      isFalse,
+      reason: '起播关键窗口内暂不预载下一首，避免和起播抢资源',
+    );
+    // 稳定播放约 2 秒后再下发预载。
+    await tester.pump(const Duration(milliseconds: 2200));
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/g-plan/commands') &&
+          r.contains('PREPARE_ITEM') &&
+          r.contains('index: 1')),
       isTrue,
-      reason: '齐播控制端同样按普通逻辑提前计算并指令预载下一首',
+      reason: '起播关键窗口结束后控制端计算并指令预载下一首',
     );
 
     h.adapter.requests.clear();
@@ -1438,6 +1476,325 @@ void main() {
       isTrue,
     );
 
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('齐播成员同步只触发成员状态通知，不触发全局 UI 通知',
+      (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+    final plan = _planWithPlaylist('pl-sync', withSecond: true);
+    h.api.emit('session.snapshot', {
+      'sessionId': 'g-sync',
+      'kind': 'group',
+      'state': 'active',
+      'revision': 1,
+      'stateVersion': 1,
+      'queuePlan': plan.toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': false,
+        'rate': 1.0,
+        'version': 1,
+        'authority': 'coordinator',
+        'itemIndex': 0,
+        'itemId': plan.items.first.id,
+        'itemCount': 2,
+      },
+      'playback': {'playing': false, 'positionMs': 0},
+      'outputs': [
+        {'deviceId': 'other', 'role': 'active', 'online': true},
+      ],
+      'controller': {'deviceId': 'self', 'name': '我的电脑', 'leaseEpoch': 1},
+      'transfer': null,
+      'group': {'active': true, 'playMode': 'sequence'},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(h.control.mode, PlaybackControlMode.group);
+
+    var globalNotifies = 0;
+    var memberNotifies = 0;
+    void onGlobal() => globalNotifies++;
+    void onMember() => memberNotifies++;
+    h.control.addListener(onGlobal);
+    h.control.groupMemberRevision.addListener(onMember);
+
+    Map<String, dynamic> sync({
+      required double driftMs,
+      String health = 'ok',
+      int version = 1,
+    }) =>
+        {
+          'sessionId': 'g-sync',
+          'deviceId': 'other',
+          'timelineVersion': version,
+          'driftMs': driftMs,
+          'health': health,
+          'serverTime': 2000,
+        };
+
+    h.api.emit('member.sync', sync(driftMs: 12.5, health: 'resync'));
+    await _flushEvents(tester);
+    expect(memberNotifies, 1);
+    expect(globalNotifies, 0, reason: '成员 ack 不应触发播放页等全局 UI 通知');
+    final out = h.control.session!.outputOf('other')!;
+    expect(out.driftMs, 12.5);
+    expect(out.health, 'resync');
+
+    // 相同 ack 重发不产生任何通知。
+    h.api.emit('member.sync', sync(driftMs: 12.5, health: 'resync'));
+    await _flushEvents(tester);
+    expect(memberNotifies, 1);
+    expect(globalNotifies, 0);
+
+    // 仅漂移量变化仍只走成员状态通知。
+    h.api.emit('member.sync', sync(driftMs: 20.0, health: 'resync'));
+    await _flushEvents(tester);
+    expect(memberNotifies, 2);
+    expect(globalNotifies, 0);
+    expect(h.control.session!.outputOf('other')!.driftMs, 20.0);
+
+    h.control.removeListener(onGlobal);
+    h.control.groupMemberRevision.removeListener(onMember);
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('设备 presence 仅摘要易变字段变化不触发全局通知', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+
+    Map<String, dynamic> device({
+      required int positionMs,
+      required int updatedAt,
+      String title = '歌曲A',
+      bool online = true,
+    }) =>
+        {
+          'clientId': 'b',
+          'name': '客厅音箱',
+          'platform': 'windows',
+          'online': online,
+          'allowRemote': true,
+          'capabilities': ['remoteControl', 'handoff', 'groupPlayback'],
+          'playback': {
+            'playing': true,
+            'positionMs': positionMs,
+            'updatedAt': updatedAt,
+            'song': {'title': title},
+          },
+        };
+
+    h.api.emit('device.presence', {
+      'devices': [device(positionMs: 1000, updatedAt: 1)],
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.deviceById('b')?.playingTitle, '歌曲A');
+    expect(h.control.hasControllableDevice, isTrue);
+
+    var globalNotifies = 0;
+    void onGlobal() => globalNotifies++;
+    h.control.addListener(onGlobal);
+
+    h.api.emit('device.presence', {
+      'devices': [device(positionMs: 5000, updatedAt: 2)],
+      'serverTime': 2000,
+    });
+    await _flushEvents(tester);
+    expect(globalNotifies, 0, reason: '仅 positionMs/updatedAt 变化不应触发全局通知');
+    expect(h.control.deviceById('b')?.playback['positionMs'], 5000,
+        reason: '内部摘要仍应更新，供下次打开设备面板使用');
+
+    h.api.emit('device.presence', {
+      'devices': [device(positionMs: 6000, updatedAt: 3, title: '歌曲B')],
+      'serverTime': 3000,
+    });
+    await _flushEvents(tester);
+    expect(globalNotifies, 1);
+    expect(h.control.deviceById('b')?.playingTitle, '歌曲B');
+
+    h.api.emit('device.presence', {
+      'devices': [device(positionMs: 7000, updatedAt: 4, title: '歌曲B', online: false)],
+      'serverTime': 4000,
+    });
+    await _flushEvents(tester);
+    expect(globalNotifies, 2);
+    expect(h.control.deviceById('b')?.online, isFalse);
+    expect(h.control.hasControllableDevice, isFalse);
+
+    h.control.removeListener(onGlobal);
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('被控状态心跳仅位置变化不触发全局通知', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+    final plan = _planWithPlaylist('pl-state', withSecond: true);
+    final songMap = plan.items.first.songMap;
+
+    Map<String, dynamic> playback(int pos, {bool playing = true}) => {
+          'playing': playing,
+          'positionMs': pos,
+          'durationMs': 236000,
+          'currentIndex': 0,
+          'song': songMap,
+        };
+
+    Map<String, dynamic> timeline({
+      required int pos,
+      required bool playing,
+      int version = 1,
+    }) =>
+        {
+          'anchorServerTimeMs': 1000 + pos,
+          'positionMs': pos,
+          'playing': playing,
+          'rate': 1.0,
+          'version': version,
+          'authority': 'output',
+          'itemIndex': 0,
+          'itemId': plan.items.first.id,
+          'itemCount': 2,
+        };
+
+    h.api.emit('session.snapshot', {
+      'sessionId': 'r-state',
+      'kind': 'remote',
+      'state': 'active',
+      'revision': 1,
+      'stateVersion': 1,
+      'queuePlan': plan.toJson(),
+      'timeline': timeline(pos: 0, playing: true),
+      'playback': playback(0),
+      'outputs': [
+        {'deviceId': 'b', 'role': 'active', 'online': true},
+      ],
+      'controller': {'deviceId': 'self', 'name': '我的电脑', 'leaseEpoch': 1},
+      'transfer': null,
+      'group': {},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(h.control.mode, PlaybackControlMode.remoteController);
+
+    var globalNotifies = 0;
+    void onGlobal() => globalNotifies++;
+    h.control.addListener(onGlobal);
+
+    // 位置/锚点/stateVersion 变化（每秒状态上报）不广播全局 UI 重建。
+    h.api.emit('session.state', {
+      'sessionId': 'r-state',
+      'state': 'active',
+      'stateVersion': 2,
+      'playback': playback(1200),
+      'timeline': timeline(pos: 1200, playing: true, version: 5),
+      'queuePlan': plan.toJson(),
+      'queuePlanUpdated': true,
+      'serverTime': 2200,
+    });
+    await _flushEvents(tester);
+    expect(globalNotifies, 0);
+
+    // 可见播放态变化仍正常通知。
+    h.api.emit('session.state', {
+      'sessionId': 'r-state',
+      'state': 'active',
+      'stateVersion': 3,
+      'playback': playback(1300, playing: false),
+      'timeline': timeline(pos: 1300, playing: false, version: 6),
+      'queuePlan': plan.toJson(),
+      'queuePlanUpdated': true,
+      'serverTime': 2300,
+    });
+    await _flushEvents(tester);
+    expect(globalNotifies, 1);
+    expect(h.control.displayPlaying, isFalse);
+
+    h.control.removeListener(onGlobal);
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('播控按字段订阅：无关全局通知不重建，相关切片变化才重建',
+      (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+
+    var builds = 0;
+    await tester.pumpWidget(
+      ChangeNotifierProvider<PlaybackControlProvider>.value(
+        value: h.control,
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: _ControlSubscriptionProbe(onBuild: () => builds++),
+        ),
+      ),
+    );
+    expect(builds, 1);
+    await tester.pump();
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+    await tester.pump();
+    builds = 0;
+    expect(find.text('probe-false-false'), findsOneWidget);
+
+    // 可见设备变化会触发 provider 全局通知，但探针未订阅该字段 → 不重建。
+    h.api.emit('device.presence', {
+      'devices': [
+        {
+          'clientId': 'b',
+          'name': '客厅音箱',
+          'platform': 'windows',
+          'online': true,
+          'allowRemote': true,
+          'capabilities': ['remoteControl', 'handoff', 'groupPlayback'],
+          'playback': {'playing': true},
+        },
+      ],
+      'serverTime': 2000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.deviceById('b'), isNotNull);
+    expect(builds, 0, reason: '无关全局通知不应重建按字段订阅的组件');
+
+    // 订阅切片变化（进入遥控视图）才重建。
+    final plan = _planWithPlaylist('pl-selector', withSecond: true);
+    h.api.emit('session.snapshot', {
+      'sessionId': 'r-selector',
+      'kind': 'remote',
+      'state': 'active',
+      'revision': 1,
+      'stateVersion': 1,
+      'queuePlan': plan.toJson(),
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': false,
+        'rate': 1.0,
+        'version': 1,
+        'authority': 'output',
+        'itemIndex': 0,
+        'itemId': plan.items.first.id,
+        'itemCount': 2,
+      },
+      'playback': {'playing': false, 'positionMs': 0},
+      'outputs': [
+        {'deviceId': 'b', 'role': 'active', 'online': true},
+      ],
+      'controller': {'deviceId': 'self', 'name': '我的电脑', 'leaseEpoch': 1},
+      'transfer': null,
+      'group': {},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(builds, greaterThan(0));
+    expect(find.text('probe-true-false'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
     await _disposeHarness(tester, h);
   });
 }

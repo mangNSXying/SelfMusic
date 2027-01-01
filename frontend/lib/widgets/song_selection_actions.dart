@@ -23,11 +23,11 @@ List<SelectionAction> collectionPlayAddActions(
   bool addToPlaylist = true,
   String? playlistUuid,
 }) {
-  final control = watchPlaybackControl(context);
-  final canPlayToDevice = control != null &&
-      control.showCapsule &&
-      control.hasControllableDevice &&
-      !control.isRemoteTarget;
+  final canPlayToDevice = selectPlaybackControl<bool>(
+    context,
+    (c) => c.showCapsule && c.hasControllableDevice && !c.isRemoteTarget,
+    fallback: false,
+  );
   return [
       SelectionAction(
         appIcon: AppIconData.play,

@@ -20,12 +20,23 @@ class PlaybackStateCapsule extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
-    if (control == null || !control.showCapsule) return const SizedBox.shrink();
+    final state = selectPlaybackControl<
+        ({bool show, bool nonLocal, String label})>(
+      context,
+      (c) => c.showCapsule
+          ? (
+              show: true,
+              nonLocal: c.showNonLocalChrome,
+              label: c.stateLabel,
+            )
+          : (show: false, nonLocal: false, label: ''),
+      fallback: (show: false, nonLocal: false, label: ''),
+    );
+    if (!state.show) return const SizedBox.shrink();
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
-    final nonLocal = control.showNonLocalChrome;
-    final label = control.stateLabel;
+    final nonLocal = state.nonLocal;
+    final label = state.label;
     final height = (compact ? 18.0 : 25.0) * (compact ? 1.0 : scale);
     final hPad = compact ? kSpace8 : kSpace8 * scale;
     final dot = compact ? 5.0 : 6.0 * scale;

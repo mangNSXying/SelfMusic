@@ -118,8 +118,12 @@ class CollaborationSheetButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
-    if (control == null || !control.showCapsule) return const SizedBox.shrink();
+    final showCapsule = selectPlaybackControl<bool>(
+      context,
+      (c) => c.showCapsule,
+      fallback: false,
+    );
+    if (!showCapsule) return const SizedBox.shrink();
     final hidden = PlayerControlsHidden.isHidden(context);
     return IgnorePointer(
       ignoring: hidden,

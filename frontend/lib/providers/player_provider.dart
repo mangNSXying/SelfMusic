@@ -226,6 +226,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 上一次 playerStateStream 的 playing：只在「实际播放态变化」时通知 UI。
   bool _lastPlayerStatePlaying = false;
 
+  /// 起播稳定后清理远端元数据/歌词探测的延时器与代次。
+  ///
+  /// 远端曲目的 `enrichSongMeta`（多段 Range 读取、封面落盘、6 个 lyrics sidecar
+  /// 候选探测）可能耗秒级，且会与齐播起播/预载抢同一条网络与主线程；改为等
+  /// 实际播放稳定后再做。本地源仍走原即时路径（读本地文件，无网络等待）。
+  Timer? _postStartMediaTimer;
+  int _postStartMediaEpoch = 0;
+  String? _postStartMediaDoneKey;
+
+  /// 实际播放开始后等待多久再做远端元数据/歌词探测。
+  static const Duration postStartMediaDelay = Duration(seconds: 2);
+
   /// 随机抽样（加权 / 普通）的随机源：种子取构造时刻的时间戳（同其他语言
   /// `Random(seed)` 的因子），整实例复用同一条 PRNG 流；构造参数 [rng] 可注入
   /// 固定种子的实例，用于确定性单测复现序列。
@@ -1391,6 +1403,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _playbackGuard?.onPlaybackStarted();
         // 恢复播放后按当前进度重排下一句的主动补发定时器。
         _lyricPositionStream?.refreshBoundary();
+        // 远端曲目：实际起播且稳定 2s 后再补读元数据/歌词（暂停/缓冲阶段不跑）。
+        final cur = _current;
+        final src = _curSource;
+        if (cur != null && _isRemoteSource(src)) {
+          _schedulePostStartMediaWork(cur, src);
+        }
       }
     }
     if (playingChanged && !_disposed) {
@@ -6283,6 +6301,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 解决了快速 next/prev 时旧 setUrl 的 connection abort / source error  toast 刷屏。
     final token = ++_playToken;
     bool alive() => token == _playToken;
+    // 切歌/重载：作废上一首的起播后补读任务；同曲重载保留已完成标记。
+    _postStartMediaEpoch++;
+    _postStartMediaTimer?.cancel();
+    _postStartMediaTimer = null;
+    if (_current == null || !_same(_current!, s)) {
+      _postStartMediaDoneKey = null;
+    }
     final loadWatch = Stopwatch()..start();
     _cancelBufferHandover(reason: 'loadTrack');
     // 任何一次装载都会换音源/归零位置：播中若再次出现本行即为「重播」嫌疑点。
@@ -6516,21 +6541,29 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 旧实现每次重载都会触发备用补齐，向备用槽发一次 1 字节探测——凭据失效
       // 的槽位每次必 401（真机日志每轮恢复都有 `[webdav:401] ... pwd=19`）。
       if (!fromRecovery) {
-        // 播放即重读当前歌曲元数据（不管之前是否读过，保证展示最新）。
-        // 走直连任务队列：它必须抢在「下一首预载」和全库后台补读前面——
-        // 界面上正显示着的那一行的标题/封面，比什么都急。
         final enrichSrc = _curSource ?? src;
-        final meta = TrafficContext.current!
-            .child('currentMeta', purpose: TrafficPurpose.metadata);
-        Future<void> enrichCurrent() =>
-            meta.run(() => _enrichLazily(cur, enrichSrc));
-        final submitMeta = _submitCurrentMeta;
-        if (submitMeta != null) {
-          submitMeta(cur.uid, enrichCurrent);
+        if (_isRemoteSource(enrichSrc)) {
+          // 远端源：先只读索引里已有歌词（不发网络请求），元数据补读与 sidecar
+          // 候选探测全部推迟到实际播放稳定后，避免和起播/预载/齐播时间线抢资源。
+          unawaited(_loadLyrics(cur, enrichSrc, allowRemote: false));
+          if (play) _schedulePostStartMediaWork(cur, enrichSrc);
         } else {
-          unawaited(enrichCurrent());
+          // 本地源：读本地文件，无远端秒级等待；保持既有即时补全路径。
+          // 播放即重读当前歌曲元数据（不管之前是否读过，保证展示最新）。
+          // 走直连任务队列：它必须抢在「下一首预载」和全库后台补读前面——
+          // 界面上正显示着的那一行的标题/封面，比什么都急。
+          final meta = TrafficContext.current!
+              .child('currentMeta', purpose: TrafficPurpose.metadata);
+          Future<void> enrichCurrent() =>
+              meta.run(() => _enrichLazily(cur, enrichSrc));
+          final submitMeta = _submitCurrentMeta;
+          if (submitMeta != null) {
+            submitMeta(cur.uid, enrichCurrent);
+          } else {
+            unawaited(enrichCurrent());
+          }
+          unawaited(meta.child('lyrics').run(() => _loadLyrics(cur, enrichSrc)));
         }
-        unawaited(meta.child('lyrics').run(() => _loadLyrics(cur, enrichSrc)));
       }
       _sourceInvalid = false;
       // 远端装载成功：记录本次装载网络基线并解除切网失效标记；本地源清空
@@ -7519,6 +7552,58 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _enrichLazily(fresh, src);
   }
 
+  /// 排起播稳定后的远端元数据/歌词探测。
+  ///
+  /// 只有实际处于播放态才会计时；暂停/缓冲期间到期会直接返回，待下一次
+  /// `playingChanged=true` 重新排期。切歌或 dispose 通过代次令牌作废旧定时器。
+  void _schedulePostStartMediaWork(Song song, MusicSource? src) {
+    if (_disposed || !_isRemoteSource(src)) return;
+    final key = song.uid;
+    if (_postStartMediaDoneKey == key) return;
+    final epoch = ++_postStartMediaEpoch;
+    _postStartMediaTimer?.cancel();
+    _postStartMediaTimer = Timer(postStartMediaDelay, () {
+      _postStartMediaTimer = null;
+      if (_disposed || epoch != _postStartMediaEpoch) return;
+      final cur = _current;
+      if (cur == null || !_same(cur, song) || !player.playing) return;
+      if (_postStartMediaDoneKey == key) return;
+      _postStartMediaDoneKey = key;
+      _runPostStartMediaWork(song, src);
+    });
+  }
+
+  void _runPostStartMediaWork(Song song, MusicSource? src) {
+    if (_disposed || src == null) return;
+    final root = _playTraffic ??
+        TrafficContext.root('play',
+            songKey: song.uid, purpose: TrafficPurpose.playback);
+    final meta =
+        root.child('currentMeta', purpose: TrafficPurpose.metadata);
+    Future<void> work() async {
+      try {
+        await meta.run(() => _enrichLazily(song, src));
+        if (_disposed) return;
+        final cur = _current;
+        if (cur == null || !_same(cur, song)) return;
+        // enrich 可能已把 sidecar/内嵌歌词写入索引：此时 _loadLyrics 会直接
+        // 命中有内容的分支，不再重复发 6 个 sidecar 候选探测。
+        await meta.child('lyrics').run(() => _loadLyrics(song, src));
+      } catch (_) {
+        // 后台补全失败不影响播放；不标已读，下次起播再试。
+      }
+    }
+
+    final submitMeta = _submitCurrentMeta;
+    if (submitMeta != null) {
+      // 用独立 key 避免与手动 refreshCurrentMetaIfStale 的 currentMeta 任务
+      // 互相去重吞掉；DirectTaskQueue 仍按 currentMeta 高优先级串行执行。
+      submitMeta('${song.uid}:postStart', work);
+    } else {
+      unawaited(work());
+    }
+  }
+
   Future<void> _enrichLazily(Song s, MusicSource src) async {
     final idx = _index;
     if (idx == null) return;
@@ -7736,7 +7821,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 1. 索引已有（内嵌补读 / 上次读取的同名 .lrc）→ 直接展示；
   /// 2. 直连源尝试同目录 `.lrc`；等待期间内嵌补读可能已写入索引，内嵌优先；
   /// 3. 都没有 → 写「无歌词」标记，避免每次播放重复请求。
-  Future<void> _loadLyrics(Song s, MusicSource? src) async {
+  /// [allowRemote] 为 false 时只读本地索引已有歌词，不发起 sidecar 候选探测；
+  /// 远端曲目起播先用缓存展示，稳定后再由 [_schedulePostStartMediaWork] 补读。
+  Future<void> _loadLyrics(Song s, MusicSource? src,
+      {bool allowRemote = true}) async {
     final idx = _index;
     final key = _songKey(s);
     // 同一首曲的「重载」（如调完时间轴）保留旧列表：清空会让歌词页整表销毁
@@ -7755,7 +7843,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     String? content = idx?.lyricsOf(s.sourceKey, s.sourceRef);
     final stale = idx?.isLyricsStale(s.sourceKey, s.sourceRef) ?? false;
-    if ((content == null || content.isEmpty || stale) &&
+    if (allowRemote &&
+        (content == null || content.isEmpty || stale) &&
         idx != null &&
         src != null &&
         src.supportsDirect) {
@@ -11884,6 +11973,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _sleepTick?.cancel();
     _bootGateTimer?.cancel();
     _bootGateTimer = null;
+    _postStartMediaEpoch++;
+    _postStartMediaTimer?.cancel();
+    _postStartMediaTimer = null;
     _playbackGuard?.dispose();
     _playbackGuard = null;
     _lyricPositionStream?.dispose();

@@ -86,6 +86,7 @@ class _SongListState extends State<SongList> {
   /// 重排，行与歌不拆散）。
   int _songsRevision = -1;
   int _metaVersion = -1;
+  int _playMetaVersion = -1;
   CollectionSort _sort = CollectionSort.defaultOrder;
   List<Song> _songs = const [];
   List<PlaylistItemRow> _items = const [];
@@ -124,6 +125,7 @@ class _SongListState extends State<SongList> {
     if (widget.playlistId != oldWidget.playlistId) {
       _songsRevision = -1;
       _metaVersion = -1;
+      _playMetaVersion = -1;
       _playlistUuid = context
           .read<PlaylistsProvider>()
           .store
@@ -134,13 +136,17 @@ class _SongListState extends State<SongList> {
 
   /// 按数据版本拉取歌单条目；数据未变且排序未变时直接复用缓存（0 次 SQLite）。
   void _syncSongs(PlaylistsProvider provider, CollectionSort sort,
-      SongWeightStore weight, int metaVersion) {
+      SongWeightStore weight, int metaVersion, int playMetaVersion) {
     final rev = provider.dataRevision;
-    if (rev == _songsRevision && sort == _sort && metaVersion == _metaVersion) {
+    if (rev == _songsRevision &&
+        sort == _sort &&
+        metaVersion == _metaVersion &&
+        playMetaVersion == _playMetaVersion) {
       return;
     }
     _songsRevision = rev;
     _metaVersion = metaVersion;
+    _playMetaVersion = playMetaVersion;
     _sort = sort;
     final items = provider.itemsOf(widget.playlistId);
     // 与歌曲页/喜欢页同源：条目快照优先解析为本机索引实时行
@@ -288,7 +294,7 @@ class _SongListState extends State<SongList> {
     }
     // 数据版本/元数据版本不变时复用缓存的歌单条目。
     _syncSongs(provider, direct.settings.sortPlaylistDetail, direct.weight,
-        direct.metaVersion);
+        direct.metaVersion, direct.favoriteVersion);
     // 搜索/筛选：全局搜索框（内容区）或页内自带搜索框（歌单页）过滤；
     // visible 为「排序后 _songs」的原始下标映射，播放仍用完整歌单队列。
     final query = (widget.globalSearch ? search.trim() : _localQuery.trim())
@@ -337,11 +343,11 @@ class _SongListState extends State<SongList> {
     });
     final groupMode = direct.settings.groupPlaylistDetail;
     final grouped = !searching && groupMode != SongGroupMode.none;
-    final control = watchPlaybackControl(context);
-    final canPlayToDevice = control != null &&
-        control.showCapsule &&
-        control.hasControllableDevice &&
-        !control.isRemoteTarget;
+    final canPlayToDevice = selectPlaybackControl<bool>(
+      context,
+      (c) => c.showCapsule && c.hasControllableDevice && !c.isRemoteTarget,
+      fallback: false,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

@@ -716,6 +716,15 @@ class ControlOutput {
   bool get isReady => role == 'ready';
   bool get isFailed => role == 'failed';
   bool get isStandby => role == 'standby';
+
+  /// 低频可见结构签名：只包含成员身份/角色/错误等变化，不含 ack 高频字段。
+  String get structureSignature => [
+        deviceId,
+        role,
+        online ? '1' : '0',
+        error ?? '',
+        unplayableItemIds.join(','),
+      ].join('\u001f');
 }
 
 class ControlSession {
@@ -876,6 +885,21 @@ class ControlDevice {
   }
 
   String get playingTitle => playingSong?.title ?? '';
+
+  /// UI 可见字段的稳定签名；忽略 positionMs/updatedAt 等仅用于摘要的易变字段。
+  String get uiSignature => [
+        clientId,
+        name,
+        platform,
+        online ? '1' : '0',
+        allowRemote ? '1' : '0',
+        (capabilities.toList()..sort()).join(','),
+        playing ? '1' : '0',
+        playing ? playingTitle : '',
+        controlledBy ?? '',
+        groupSessionId ?? '',
+        groupRole ?? '',
+      ].join('\u001f');
 
   factory ControlDevice.fromJson(Map<String, dynamic> j) {
     final caps = <String>{};

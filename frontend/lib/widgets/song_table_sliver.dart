@@ -188,7 +188,21 @@ class _SongTableSliverListState extends State<SongTableSliverList> {
       ),
       widget.songs.length,
       display: watchSongDisplay(context, direct.settings),
-      onWarm: () => direct.weight.warmMetaOf(widget.songs),
+      onWarm: () {
+        // 只预热当前曲附近/顶部的有界窗口，剩余行进入视口时按需查询；
+        // 避免长列表每次签名刷新都整表预热造成主线程批次停顿。
+        final songs = widget.songs;
+        if (songs.isEmpty) return;
+        var focus = currentKey == null
+            ? 0
+            : songs.indexWhere((s) => songRowKey(s) == currentKey);
+        if (focus < 0) focus = 0;
+        var start = focus - 40;
+        if (start < 0) start = 0;
+        if (start >= songs.length) start = songs.length - 1;
+        final end = start + 120 > songs.length ? songs.length : start + 120;
+        direct.weight.warmMetaOf(songs.sublist(start, end));
+      },
     );
     return SliverSongTable(
       table: layout,

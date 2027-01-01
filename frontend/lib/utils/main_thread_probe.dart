@@ -33,6 +33,8 @@ final List<_PhaseMark> _phaseMarks = <_PhaseMark>[
 
 /// 标记「接下来这段同步代码属于哪个阶段」，供停滞探针归因。
 void perfPhase(String name) {
+  // 同名连续标记不重复入队：长阶段里的高频调用（如每帧）不会冲掉历史窗口。
+  if (name == currentPhase) return;
   final now = DateTime.now().millisecondsSinceEpoch;
   currentPhase = name;
   _phaseAtMs = now;

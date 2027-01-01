@@ -398,8 +398,32 @@ Future<String?> _readSidecarOne(
   return null;
 }
 
+typedef LyricsSidecarBundle = ({String? lrc, String? romaji, String? tokens});
+
+/// 进行中的 sidecar 读取：播放懒加载与元数据补读可能并发读同一首，合并成
+/// 一次 6 候选探测（WebDAV 上每个候选都是一次远端请求）。
+final Map<String, Future<LyricsSidecarBundle>> _lyricsSidecarInFlight = {};
+
 /// 公共 sidecar 歌词读取（播放懒加载与元数据补读共用）。
-Future<({String? lrc, String? romaji, String? tokens})> readLyricsSidecarBundle(
+Future<LyricsSidecarBundle> readLyricsSidecarBundle(
+  LocalIndex index,
+  MusicSource src,
+  Song song,
+) {
+  final key = '${src.key}\u0000${song.sourceRef}';
+  final existing = _lyricsSidecarInFlight[key];
+  if (existing != null) return existing;
+  late final Future<LyricsSidecarBundle> future;
+  future = _readLyricsSidecarBundle(index, src, song).whenComplete(() {
+    if (identical(_lyricsSidecarInFlight[key], future)) {
+      _lyricsSidecarInFlight.remove(key);
+    }
+  });
+  _lyricsSidecarInFlight[key] = future;
+  return future;
+}
+
+Future<LyricsSidecarBundle> _readLyricsSidecarBundle(
   LocalIndex index,
   MusicSource src,
   Song song,

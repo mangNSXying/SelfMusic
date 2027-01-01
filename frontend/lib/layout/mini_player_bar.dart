@@ -255,8 +255,34 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
   @override
   Widget build(BuildContext context) {
     final player = context.watch<PlayerProvider>();
-    final control = watchPlaybackControl(context);
-    final controllerView = control?.isControllerView == true;
+    final controlState = selectPlaybackControl<
+        ({
+          bool controllerView,
+          bool standby,
+          bool standbyUncertain,
+          String? standbyError,
+          String standbyStatusText,
+          Object? songKey,
+        })>(
+      context,
+      (c) => (
+        controllerView: c.isControllerView,
+        standby: c.isStandby,
+        standbyUncertain: c.isStandby && c.standbyUncertain,
+        standbyError: c.isStandby ? c.standbyError : null,
+        standbyStatusText: c.isStandby ? c.standbyStatusText : '',
+        songKey: c.displaySongKey,
+      ),
+      fallback: (
+        controllerView: false,
+        standby: false,
+        standbyUncertain: false,
+        standbyError: null,
+        standbyStatusText: '',
+        songKey: null,
+      ),
+    );
+    final controllerView = controlState.controllerView;
     // 订阅收窄（T007）：迷你条只关注队列面板开合（按钮高亮）；播放页可见性、
     // 区段、搜索等变更不再重建迷你条。
     final nav = context.read<NavigationProvider>();
@@ -267,12 +293,14 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     final wideWindow = isWideWindow(MediaQuery.sizeOf(context));
 
     // 续播源端待机：整条替换为显式待机态，只保留「继续本机播放」，防止误触播控。
-    if (control?.isStandby == true) {
+    if (controlState.standby) {
+      final control = readPlaybackControl(context);
+      if (control == null) return const SizedBox.shrink();
       return Padding(
         padding: EdgeInsets.fromLTRB(kMiniCardMargin, kMiniCardMarginTop,
             kMiniCardMargin, miniBarBottomMarginOf(context)),
         child: PlaybackStandbyMiniBar(
-          control: control!,
+          control: control,
           decoration: miniBarEdgeDecorationWithGlow(context,
               base: miniBarEdgeDecoration(context)),
           onOpenPlayer: () {
@@ -288,8 +316,9 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     if (!controllerView && player.queue.isEmpty) {
       return _buildEmpty(context, nav, cs);
     }
+    final control = readPlaybackControl(context);
     final song = controllerView
-        ? control!.displaySong
+        ? control?.displaySong
         : (player.current ?? player.queue.first);
     if (song == null) return const SizedBox.shrink();
 
@@ -318,7 +347,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
                   wideWindow && constraints.maxWidth >= kMiniWideMinWidth;
               return wide
                   ? _buildWide(context, player, nav, song,
-                      settings.songTitleFormat, cs, queueOpen)
+                      settings.songTitleFormat, cs, queueOpen, controllerView)
                   : _buildCompact(
                       context,
                       player,
@@ -439,7 +468,8 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
       Song song,
       SongTitleFormat titleFormat,
       ColorScheme cs,
-      bool queueOpen) {
+      bool queueOpen,
+      bool controllerView) {
     final toolColor = cs.onSurface.withValues(alpha: 0.62);
     return Container(
       height: kMiniPlayerBarHeight,
@@ -533,7 +563,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
                   padding: EdgeInsets.zero,
                   inactiveColor: toolColor,
                 )),
-                if (watchPlaybackControl(context)?.isControllerView != true) ...[
+                if (!controllerView) ...[
                   const SizedBox(width: kMiniToolGap),
                   _toolSlot(AppVolumeButton(
                     player: player,
@@ -652,8 +682,11 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
         watchSongDisplay(
             context, context.read<DirectSourceManager>().settings));
     final subtitle = credits.subtitle;
-    final control = watchPlaybackControl(context);
-    final nonLocal = control?.showNonLocalChrome == true;
+    final nonLocal = selectPlaybackControl<bool>(
+      context,
+      (c) => c.showNonLocalChrome,
+      fallback: false,
+    );
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.start,

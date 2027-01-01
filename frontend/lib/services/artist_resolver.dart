@@ -8,7 +8,6 @@ import '../data/local/app_settings.dart';
 import '../data/local/local_index.dart';
 import '../utils/backoff.dart';
 import '../utils/chunked_scheduler.dart' show yieldToEventLoop;
-import '../utils/backoff.dart';
 import '../utils/main_thread_probe.dart';
 import 'musicbrainz_gate.dart';
 import 'traffic_stats.dart';
@@ -132,6 +131,11 @@ class ArtistResolver extends ChangeNotifier {
   final LocalIndex _index;
   AppSettings? _settings;
 
+  /// 后台让路门控（由 main 注入 DirectSourceManager.isPlaybackQuiet ||
+  /// player.playing）：播放中/起播窗口内暂停自动解析批次，避免解析落库与
+  /// 通知和播放控制抢主线程；暂停后自动继续。
+  bool Function()? _isPlaybackQuiet;
+
   static const String kDefaultBase = 'https://musicbrainz.org/ws/2';
 
   /// UA 携带可回访的 repo 标识；MB 明确要求有意义 UA，否则封锁 IP。
@@ -218,7 +222,13 @@ class ArtistResolver extends ChangeNotifier {
     _dio.options.baseUrl = kDefaultBase;
   }
 
+  void attachPlaybackQuietGate(bool Function() gate) {
+    _isPlaybackQuiet = gate;
+  }
+
   bool get _autoAllowed => _settings?.artistResolveAuto ?? true;
+
+  bool get _playbackQuiet => _isPlaybackQuiet?.call() ?? false;
 
   /// 启动后台循环：先补一轮，之后按工作集/退避时间自动唤醒。
   void start() {
@@ -310,6 +320,12 @@ class ArtistResolver extends ChangeNotifier {
       wake();
       return;
     }
+    if (_autoAllowed && _playbackQuiet) {
+      // 播放中/起播关键窗口：短暂让路，暂停或窗口结束后自动继续（不丢工作集）。
+      _wake?.cancel();
+      _wake = Timer(const Duration(milliseconds: 500), _cycle);
+      return;
+    }
     _busy = true;
     try {
       if (_autoAllowed) await _runBatch();
@@ -341,6 +357,7 @@ class ArtistResolver extends ChangeNotifier {
   }
 
   Future<void> _runBatch() async {
+    if (_playbackQuiet) return;
     perfPhase('artist._runBatch'); // TEMP-PROBE
     final now = DateTime.now().millisecondsSinceEpoch;
     final items = _index.artistWorkSet(limit: 4, nowEpochMs: now);
@@ -350,6 +367,7 @@ class ArtistResolver extends ChangeNotifier {
     // `artist._runBatch` 单次最长 2482ms）。重试/退避语义完全不变。
     for (final item in items) {
       await yieldToEventLoop(); // 让出：每项开始前
+      if (_playbackQuiet) break; // 起播窗口：剩余项留到下一次循环
       try {
         perfPhase('artist._resolveOne:${item.displayName}'); // TEMP-PROBE
         await _resolveOne(item);
@@ -375,6 +393,7 @@ class ArtistResolver extends ChangeNotifier {
       }
       notifyListeners();
     }
+    perfPhase('idle'); // 批次结束：避免网络等待期间把无关卡顿归因到本阶段
   }
 
   Future<void> _resolveOne(ArtistWorkItem item) async {

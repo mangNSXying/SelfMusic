@@ -17,8 +17,11 @@ class PlaybackBoundaryOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
-    final enabled = control?.showNonLocalChrome == true;
+    final enabled = selectPlaybackControl<bool>(
+      context,
+      (c) => c.showNonLocalChrome,
+      fallback: false,
+    );
     if (!enabled) return child;
     final cs = Theme.of(context).colorScheme;
     final glow = cs.primary;
@@ -127,8 +130,12 @@ BoxDecoration miniBarEdgeDecorationWithGlow(
   BuildContext context, {
   required BoxDecoration base,
 }) {
-  final control = watchPlaybackControl(context);
-  if (control?.showNonLocalChrome != true) return base;
+  final nonLocal = selectPlaybackControl<bool>(
+    context,
+    (c) => c.showNonLocalChrome,
+    fallback: false,
+  );
+  if (!nonLocal) return base;
   final cs = Theme.of(context).colorScheme;
   final existing = base.boxShadow ?? const <BoxShadow>[];
   return base.copyWith(

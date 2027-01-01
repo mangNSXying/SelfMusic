@@ -233,7 +233,7 @@ class SongWeightStore {
   /// 预热批大小（每批一次 IN 查询）：一次预热覆盖的歌曲子集**有界**，批间让出
   /// 事件循环，保证单次同步块 < 50ms（主线程长同步块治理 R-3 / FR-002）。旧实现
   /// 以整表一次性批量查 `play_meta`（真机探针 ~1470ms 单次阻塞）。
-  static const int _warmBatch = 300;
+  static const int _warmBatch = 120;
 
   /// 批量预热列表元数据：按 sourceKey 分组、**分批** IN 查询填满 [_metaCache]。
   ///
@@ -289,7 +289,7 @@ class SongWeightStore {
         }
       }
     }
-    perfPhase('weight.warmMetaOf.done'); // TEMP-PROBE
+    perfPhase('idle'); // 预热结束：避免把后续无关卡顿归因到 done 阶段
   }
 
   double factorOf(Song s) => metaOf(s).factor;

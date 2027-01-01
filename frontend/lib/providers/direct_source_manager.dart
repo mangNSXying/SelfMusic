@@ -1031,6 +1031,13 @@ class DirectSourceManager extends ChangeNotifier {
     }
   }
 
+  /// 起播关键窗口：2 秒内后台全库补读/歌手解析让路，避免远端元数据读取、
+  /// 解析落库与起播争抢主线程和网络；只延后、不丢失工作。
+  bool _playbackQuiet = false;
+  Timer? _playbackQuietTimer;
+  static const Duration playbackQuietWindow = Duration(seconds: 2);
+  bool get isPlaybackQuiet => _playbackQuiet;
+
   /// 交互期错峰等待：滚动/过渡等交互进行时逐小步让出，结束后立即返回继续
   /// 后台补读（幂等、最终一致，不改变补读结果，只是措开动画窗口）。
   Future<void> _awaitInteractionIdle() async {
@@ -1041,11 +1048,21 @@ class DirectSourceManager extends ChangeNotifier {
     }
   }
 
+  /// 起播关键窗口等待：窗口结束后返回（期间每 100ms 复查，兼容连续切歌续期）。
+  Future<void> _awaitPlaybackQuiet() async {
+    while (_playbackQuiet) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
   @override
   void dispose() {
     _autoScanTimer?.cancel();
     _preloadRetryTimer?.cancel();
     _preloadRetryTimer = null;
+    _playbackQuietTimer?.cancel();
+    _playbackQuietTimer = null;
+    _playbackQuiet = false;
     for (final w in _watchers) {
       w.dispose();
     }
@@ -2878,6 +2895,14 @@ class DirectSourceManager extends ChangeNotifier {
   /// [next] 是当前模式下接下来会播的那首（单曲循环为 null）：它要排在当前曲
   /// 元数据之后、全库后台补读之前。接线见 main.dart，由播放器算出后传入。
   void onTrackPlaying(MusicSource src, Song s, {Song? next}) {
+    // 起播关键窗口：远端元数据/歌词补读已在 PlayerProvider 内部延后，这里再让
+    // 全库后台补读与歌手解析暂停片刻，避免和起播/齐播时间线撞在一起。
+    _playbackQuiet = true;
+    _playbackQuietTimer?.cancel();
+    _playbackQuietTimer = Timer(playbackQuietWindow, () {
+      _playbackQuiet = false;
+      _playbackQuietTimer = null;
+    });
     _playingTraffic = TrafficContext.current ?? TrafficContext.root('play', songKey: s.uid);
     // 新曲起播：把上一首待写回的歌词按当前保存方式落到源上（异步，不阻塞）。
     _scheduleLyricWriteback();
@@ -3019,11 +3044,11 @@ class DirectSourceManager extends ChangeNotifier {
   }
 
   /// play_meta 由外部路径写入后调用（如同步引擎 pull 落库歌曲权重快照）：
-  /// 失效行缓存、刷新收藏/元数据版本，喜欢页与列表行即时反映远端结果。
+  /// 失效行缓存并刷新 [favoriteVersion]，喜欢页与列表行即时反映远端结果。
+  /// 不推进 [metaVersion]：歌曲标题/封面等内容未变，避免触发全库快照重建与预热。
   void notifyPlayMetaChanged() {
     weight.notifyExternalWrite();
     _favoriteVersion++;
-    _metaVersion++;
     notifyListeners();
   }
 
@@ -3033,6 +3058,7 @@ class DirectSourceManager extends ChangeNotifier {
         if (!s.supportsDirect) continue;
         var afterId = 0;
         while (true) {
+          await _awaitPlaybackQuiet();
           final skipRef = _playingSourceKey == s.key ? _playingRef : null;
           perfPhase('direct.pumpUnread.query:${s.key}'); // TEMP-PROBE
           final unread = index.unreadSongs(s.key, 100,
@@ -3056,8 +3082,9 @@ class DirectSourceManager extends ChangeNotifier {
           // 等这批真正跑完再取下一批：保持游标语义，也避免一次性排几百个任务。
           perfPhase('direct.pumpUnread.idle:${s.key}'); // TEMP-PROBE
           await tasks.idle();
-          // 交互期（滚动/过渡）暂停推进下一批，交互结束后补跑（T015，幂等）。
+          // 交互期（滚动/过渡）或起播关键窗口暂停推进下一批，结束后补跑（幂等）。
           await _awaitInteractionIdle();
+          await _awaitPlaybackQuiet();
           // 每批通知一次（不是每首一次）：一批 100 首逐首通知会让整库页重建 100 次。
           if (enriched > 0) {
             PaintingBinding.instance.imageCache
@@ -3088,6 +3115,7 @@ class DirectSourceManager extends ChangeNotifier {
     tasks.submit(DirectTaskPriority.background,
         key: 'background/${song.uid}',
         body: () async {
+      await _awaitPlaybackQuiet();
       try {
         await TrafficContext.root('backgroundMeta', trigger: TrafficTrigger.automatic,
             songKey: song.uid, purpose: TrafficPurpose.metadata)

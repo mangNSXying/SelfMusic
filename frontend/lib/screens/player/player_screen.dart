@@ -823,10 +823,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Widget _buildPlayerBody(BuildContext context) {
     final player = context.watch<PlayerProvider>();
     final direct = context.watch<DirectSourceManager>();
-    final control = watchPlaybackControl(context);
-    final hasSong = control?.isControllerView == true
-        ? control!.displaySong != null
-        : player.hasCurrent;
+    final controlHasSong = selectPlaybackControl<bool?>(
+      context,
+      (c) => c.isControllerView ? c.displaySong != null : null,
+      fallback: null,
+    );
+    final hasSong = controlHasSong ?? player.hasCurrent;
 
     final m = PlayerMetrics.portrait(MediaQuery.sizeOf(context));
 

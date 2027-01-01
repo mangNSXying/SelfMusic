@@ -255,7 +255,12 @@ class _PlayToDevicePanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
+    selectPlaybackControl<String>(
+      context,
+      (c) => c.devicesUiSignature,
+      fallback: '',
+    );
+    final control = readPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
     final cs = Theme.of(context).colorScheme;
     final current = songs[index.clamp(0, songs.length - 1)];
@@ -438,12 +443,17 @@ class _PlaybackControlSheetState extends State<_PlaybackControlSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
+    final mode = selectPlaybackControl<(bool, bool, bool)>(
+      context,
+      (c) => (c.isStandby, c.isGroup, c.isRemoteTarget),
+      fallback: (false, false, false),
+    );
+    final control = readPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
     if (_groupSetup) return _GroupSetupSheet(scrollCtrl: widget.scrollCtrl);
-    if (control.isStandby) return _StandbyPanel(scrollCtrl: widget.scrollCtrl);
-    if (control.isGroup) return _GroupManagePanel(scrollCtrl: widget.scrollCtrl);
-    if (control.isRemoteTarget) {
+    if (mode.$1) return _StandbyPanel(scrollCtrl: widget.scrollCtrl);
+    if (mode.$2) return _GroupManagePanel(scrollCtrl: widget.scrollCtrl);
+    if (mode.$3) {
       return _TargetControlPanel(scrollCtrl: widget.scrollCtrl);
     }
     return _PlaybackDevicePanel(
@@ -540,6 +550,23 @@ String _rowReason(BuildContext context, String text) => text;
 // 协同播放面板（本地 / 控制端）
 // ============================================================================
 
+typedef _DevicePanelState = ({
+  String? selfId,
+  String devices,
+  bool remote,
+  String? currentTarget,
+  bool local,
+  String? transient,
+  bool reconnecting,
+  bool busy,
+  bool portable,
+  bool planItems,
+  bool canStartGroup,
+  String groupReason,
+  bool remoteTarget,
+  bool localHandoff,
+});
+
 class _PlaybackDevicePanel extends StatelessWidget {
   const _PlaybackDevicePanel({
     required this.scrollCtrl,
@@ -550,13 +577,48 @@ class _PlaybackDevicePanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
+    final panel = selectPlaybackControl<_DevicePanelState>(
+      context,
+      (c) => (
+        selfId: c.selfId,
+        devices: c.devicesUiSignature,
+        remote: c.isRemoteController,
+        currentTarget: c.activeTargetId,
+        local: c.isLocal,
+        transient: c.transientStatusLine,
+        reconnecting: c.reconnecting,
+        busy: c.isBusySwitching,
+        portable: c.session?.queuePlan.portable == true,
+        planItems: c.session?.queuePlan.items.isNotEmpty ?? false,
+        canStartGroup: c.canStartGroupFromCurrent,
+        groupReason: c.groupNotAllowedReason,
+        remoteTarget: c.isRemoteTarget,
+        localHandoff: _localHandoffReady(c),
+      ),
+      fallback: (
+        selfId: null,
+        devices: '',
+        remote: false,
+        currentTarget: null,
+        local: false,
+        transient: null,
+        reconnecting: false,
+        busy: false,
+        portable: false,
+        planItems: false,
+        canStartGroup: false,
+        groupReason: '',
+        remoteTarget: false,
+        localHandoff: false,
+      ),
+    );
+    final control = readPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
     final cs = Theme.of(context).colorScheme;
-    final selfId = control.selfId;
+    final selfId = panel.selfId;
     final others = control.otherDevices;
-    final remote = control.isRemoteController;
-    final currentTarget = control.activeTargetId;
+    final remote = panel.remote;
+    final currentTarget = panel.currentTarget;
 
     final handoffTargets = <ControlDevice>[
       for (final d in others)
@@ -581,9 +643,7 @@ class _PlaybackDevicePanel extends StatelessWidget {
           d,
     ];
 
-    final localCanHandoff = !remote &&
-        control.isLocal &&
-        _localHandoffReady(control);
+    final localCanHandoff = !remote && panel.local && panel.localHandoff;
 
     return _ControlSheetFrame(
       title: '协同播放',
@@ -593,12 +653,12 @@ class _PlaybackDevicePanel extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (control.transientStatusLine != null)
+              if (panel.transient != null)
                 Padding(
                   padding:
                       const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, kSpace4),
                   child: Text(
-                    control.transientStatusLine!,
+                    panel.transient!,
                     key: const ValueKey('control-transient-line'),
                     style: _rowSubStyle(context),
                   ),
@@ -611,13 +671,11 @@ class _PlaybackDevicePanel extends StatelessWidget {
                   name: '本机',
                   detail: null,
                   actionLabel: '在这里继续',
-                  enabled: !control.reconnecting &&
-                      !control.isBusySwitching &&
-                      control.session?.queuePlan.portable == true &&
-                      (control.session?.queuePlan.items.isNotEmpty ?? false),
-                  reason: control.session?.queuePlan.portable == true
-                      ? null
-                      : '队列仅本机可播',
+                  enabled: !panel.reconnecting &&
+                      !panel.busy &&
+                      panel.portable &&
+                      panel.planItems,
+                  reason: panel.portable ? null : '队列仅本机可播',
                   onAction: () => _runPanelAction(
                       context, () => control.handoffBackToLocal()),
                 ),
@@ -628,11 +686,11 @@ class _PlaybackDevicePanel extends StatelessWidget {
                   name: d.name,
                   detail: null,
                   actionLabel: remote ? '接续到这里' : '接续到这里',
-                  enabled: !control.reconnecting &&
-                      !control.isBusySwitching &&
+                  enabled: !panel.reconnecting &&
+                      !panel.busy &&
                       (remote || localCanHandoff),
                   reason: !remote && !localCanHandoff
-                      ? (control.isRemoteTarget
+                      ? (panel.remoteTarget
                           ? '当前不能续播'
                           : _localReason(control))
                       : null,
@@ -672,12 +730,10 @@ class _PlaybackDevicePanel extends StatelessWidget {
                 name: '新建齐播',
                 detail: null,
                 actionLabel: '选择设备',
-                enabled: !control.reconnecting &&
-                    !control.isBusySwitching &&
-                    control.canStartGroupFromCurrent,
-                reason: control.canStartGroupFromCurrent
-                    ? null
-                    : control.groupNotAllowedReason,
+                enabled: !panel.reconnecting &&
+                    !panel.busy &&
+                    panel.canStartGroup,
+                reason: panel.canStartGroup ? null : panel.groupReason,
                 onAction: onOpenGroupSetup,
               ),
             ],
@@ -711,7 +767,9 @@ class _PlaybackDevicePanel extends StatelessWidget {
   }
 
   static bool _localHandoffReady(PlaybackControlProvider c) {
-    if (!c.player.hasCurrent || c.player.queue.isEmpty) return false;
+    if (!c.isLocal || !c.player.hasCurrent || c.player.queue.isEmpty) {
+      return false;
+    }
     final plan = c.buildPlanForCurrentLocal();
     return plan.portable && plan.items.isNotEmpty;
   }
@@ -929,11 +987,18 @@ class _TargetControlPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
+    final state = selectPlaybackControl<(String?, String, String)>(
+      context,
+      (c) {
+        final id = c.session?.controllerDeviceId;
+        return (id, c.controllerName, c.deviceById(id)?.platform ?? '');
+      },
+      fallback: (null, '', ''),
+    );
+    final control = readPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
-    final controllerId = control.session?.controllerDeviceId;
-    final name = control.controllerName;
-    final platform = control.deviceById(controllerId)?.platform ?? '';
+    final name = state.$2;
+    final platform = state.$3;
     return _ControlSheetFrame(
       title: '播放控制',
       scrollCtrl: scrollCtrl,
@@ -1004,11 +1069,24 @@ class _StandbyPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
+    final state = selectPlaybackControl<(String?, String, String?, String)>(
+      context,
+      (c) {
+        final id = c.standbyTargetDeviceId;
+        return (
+          id,
+          c.standbyStatusText,
+          c.standbyError,
+          c.deviceById(id)?.platform ?? '',
+        );
+      },
+      fallback: (null, '', null, ''),
+    );
+    final control = readPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
-    final targetId = control.standbyTargetDeviceId;
-    final status = control.standbyStatusText;
-    final reason = control.standbyError;
+    final status = state.$2;
+    final reason = state.$3;
+    final targetPlatform = state.$4;
     return _ControlSheetFrame(
       title: '续播',
       scrollCtrl: scrollCtrl,
@@ -1023,7 +1101,7 @@ class _StandbyPanel extends StatelessWidget {
                     kSpace16, kSpace4, kSpace16, kSpace8),
                 child: Row(
                   children: [
-                    _deviceIcon(control.deviceById(targetId)?.platform ?? ''),
+                    _deviceIcon(targetPlatform),
                     const SizedBox(width: kSpace12),
                     Expanded(
                       child: Column(
@@ -1099,7 +1177,7 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final control = watchPlaybackControl(context);
+    final control = readPlaybackControl(context);
     if (control == null) return;
     if (!_initialized) {
       _initialized = true;
@@ -1174,13 +1252,57 @@ class _GroupSetupSheetState extends State<_GroupSetupSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
+    final setupState = selectPlaybackControl<
+        ({
+          String? selfId,
+          String devices,
+          String? sessionId,
+          String? state,
+          String setupOutputs,
+          bool prepared,
+          int commonCount,
+          int excludedCount,
+          Object? songKey,
+          Duration position,
+        })>(
+      context,
+      (c) {
+        final setup = c.groupSetup;
+        return (
+          selfId: c.selfId,
+          devices: c.devicesUiSignature,
+          sessionId: setup?.sessionId,
+          state: setup?.state,
+          setupOutputs: setup == null
+              ? ''
+              : setup.outputs.map((o) => o.structureSignature).join('\u001e'),
+          prepared: setup?.groupPrepared ?? false,
+          commonCount: setup?.groupCommonCount ?? 0,
+          excludedCount: setup?.groupExcludedCount ?? 0,
+          songKey: c.displaySongKey,
+          position: c.displayPosition,
+        );
+      },
+      fallback: (
+        selfId: null,
+        devices: '',
+        sessionId: null,
+        state: null,
+        setupOutputs: '',
+        prepared: false,
+        commonCount: 0,
+        excludedCount: 0,
+        songKey: null,
+        position: Duration.zero,
+      ),
+    );
+    final control = readPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
     final cs = Theme.of(context).colorScheme;
     final setup = control.groupSetup;
-    final selfId = control.selfId;
+    final selfId = setupState.selfId;
     final song = control.displaySong;
-    final startPos = control.displayPosition;
+    final startPos = setupState.position;
     final devices = control.otherDevices
         .where((d) =>
             d.clientId == selfId ||
@@ -1517,15 +1639,50 @@ class _GroupManagePanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
+    final groupState = selectPlaybackControl<
+        ({
+          String? selfId,
+          String? sessionId,
+          String devices,
+          Object? songKey,
+          bool controller,
+          String outputsStructure,
+          int memberCount,
+        })>(
+      context,
+      (c) {
+        final s = c.session;
+        return (
+          selfId: c.selfId,
+          sessionId: s?.sessionId,
+          devices: c.devicesUiSignature,
+          songKey: c.displaySongKey,
+          controller: c.isGroupController,
+          outputsStructure: s == null
+              ? ''
+              : s.outputs.map((o) => o.structureSignature).join('\u001e'),
+          memberCount: s?.outputs.length ?? 0,
+        );
+      },
+      fallback: (
+        selfId: null,
+        sessionId: null,
+        devices: '',
+        songKey: null,
+        controller: false,
+        outputsStructure: '',
+        memberCount: 0,
+      ),
+    );
+    final control = readPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
     final s = control.session;
     if (s == null) return const SizedBox.shrink();
     final cs = Theme.of(context).colorScheme;
-    final selfId = control.selfId;
+    final selfId = groupState.selfId;
     final song = control.displaySong;
-    final isController = control.isGroupController;
-    final members = s.outputs;
+    final isController = groupState.controller;
+    final memberCount = groupState.memberCount;
     return _ControlSheetFrame(
       title: '齐播',
       scrollCtrl: scrollCtrl,
@@ -1566,7 +1723,7 @@ class _GroupManagePanel extends StatelessWidget {
                             style: _rowTitleStyle(context),
                           ),
                           const SizedBox(height: kSpace4),
-                          Text('${members.length} 台设备',
+                          Text('$memberCount 台设备',
                               style: _rowSubStyle(context)),
                         ],
                       ),
@@ -1574,14 +1731,27 @@ class _GroupManagePanel extends StatelessWidget {
                   ],
                 ),
               ),
-              for (final o in members)
-                _memberStatusRow(
-                  context,
-                  control,
-                  o,
-                  isSelf: o.deviceId == selfId,
-                  canRemove: isController && o.deviceId != selfId,
-                ),
+              ValueListenableBuilder<int>(
+                valueListenable: control.groupMemberRevision,
+                builder: (context, _, __) {
+                  final members =
+                      readPlaybackControl(context)?.session?.outputs ??
+                          const <ControlOutput>[];
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final o in members)
+                        _memberStatusRow(
+                          context,
+                          control,
+                          o,
+                          isSelf: o.deviceId == selfId,
+                          canRemove: isController && o.deviceId != selfId,
+                        ),
+                    ],
+                  );
+                },
+              ),
             ],
           ),
         ),

@@ -142,9 +142,10 @@ class _QueueSheetContentState extends State<_QueueSheetContent> {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
-    if (control?.isControllerView == true) {
-      return _controllerQueueView(context, control!);
+    final queueState = watchControlQueue(context);
+    if (queueState.controllerView) {
+      final control = readPlaybackControl(context);
+      if (control != null) return _controllerQueueView(context, control);
     }
     // 订阅收窄：只在队列长度 / 当前曲变化时重建；播放暂停、音量、睡眠定时
     // 等 PlayerProvider 通知不再重建整张队列。
@@ -171,7 +172,15 @@ class _QueueSheetContentState extends State<_QueueSheetContent> {
       ),
       queueLength,
       display: watchSongDisplay(context, direct.settings),
-      onWarm: () => direct.weight.warmMetaOf(queue),
+      onWarm: () {
+        // 仅预热当前曲附近窗口，避免每次队列重建/收藏版本变化后预热整队 1291 首。
+        if (queue.isEmpty) return;
+        var start = currentIndex - 40;
+        if (start < 0) start = 0;
+        if (start >= queue.length) start = queue.length - 1;
+        final end = start + 120 > queue.length ? queue.length : start + 120;
+        direct.weight.warmMetaOf(queue.sublist(start, end));
+      },
     );
     // 统一窗口外层已提供 Material 祖先（悬浮层 Material），SongTile 可直接使用。
     return NotificationListener<ScrollMetricsNotification>(
@@ -441,9 +450,10 @@ class _QueuePanelState extends State<QueuePanel> {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
-    if (control?.isControllerView == true) {
-      return _buildControllerPanel(context, control!);
+    final queueState = watchControlQueue(context);
+    if (queueState.controllerView) {
+      final control = readPlaybackControl(context);
+      if (control != null) return _buildControllerPanel(context, control);
     }
     final player = context.watch<PlayerProvider>();
     final queue = player.queue;

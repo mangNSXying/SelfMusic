@@ -134,6 +134,7 @@ class PlaybackControlProvider extends ChangeNotifier
 
   // ---------- 设备 ----------
   List<ControlDevice> _devices = const [];
+  String _devicesUiSignature = '';
 
   // ---------- 会话 ----------
   ControlSession? _session;
@@ -240,9 +241,30 @@ class PlaybackControlProvider extends ChangeNotifier
   String? _groupPlanKey;
   bool _groupPlanning = false;
 
-  // ---------- 展示用 ----------
+  /// 起播关键窗口内推迟下一首预载：控制器规划与成员收到 group.preload 都等到
+  /// 当前曲稳定播放约 2 秒后再执行，避免预载装载/下载与起播抢资源。
+  static const int groupPreloadQuietMs = 2000;
+  Timer? _groupPreloadDelayTimer;
+  String? _groupPreloadDelayKey;
+  Timer? _incomingGroupPreloadTimer;
+  int _incomingGroupPreloadGen = 0;
+
+  // ---------- 展示用 / 细粒度通知 ----------
+  //
+  // 通知分层约定：
+  // 1. ChangeNotifier 本体只承载结构/可见核心状态（模式、会话、队列、歌曲、
+  //    播放态、设备可见摘要等）；keepalive/位置等不改变可见内容的事件不得
+  //    触发全局 notifyListeners()。
+  // 2. remotePosition 只驱动控制端进度条/时间的高频刷新。
+  // 3. groupMemberRevision 只驱动齐播成员状态列表（ack/drift/health），
+  //    不驱动播放页、迷你条等整页 UI。
+  // 4. UI 消费方用 selectPlaybackControl 订阅最小派生切片。
   final ValueNotifier<Duration> remotePosition =
       ValueNotifier<Duration>(Duration.zero);
+  final ValueNotifier<int> _groupMemberRevision = ValueNotifier<int>(0);
+
+  /// 齐播成员 ack/drift/health 更新信号：仅成员状态列表监听。
+  ValueListenable<int> get groupMemberRevision => _groupMemberRevision;
 
   // ======================================================================
   // 生命周期与连接
@@ -812,6 +834,9 @@ class PlaybackControlProvider extends ChangeNotifier
 
   List<ControlDevice> get devices => _devices;
 
+  /// 设备列表 UI 可见字段签名；用于按字段订阅而不被摘要心跳触发重建。
+  String get devicesUiSignature => '${_selfId ?? ''}\u001e$_devicesUiSignature';
+
   String? get selfId => _selfId;
 
   List<ControlDevice> get otherDevices =>
@@ -1005,6 +1030,24 @@ class PlaybackControlProvider extends ChangeNotifier
     return item.song(local: direct.index.songByRef(sk, sr));
   }
 
+  /// 当前展示歌曲的稳定值签名（Song 无值相等）。用于细粒度订阅比较。
+  Object? get displaySongKey {
+    final s = displaySong;
+    if (s == null) return null;
+    return (
+      s.sourceKey,
+      s.sourceRef,
+      s.id,
+      s.title,
+      s.artist,
+      s.albumName,
+      s.albumArtist,
+      s.duration,
+      s.coverPath,
+      s.sourceUrl,
+    );
+  }
+
   List<Song> get displayQueue {
     if (!isControllerView) return player.queue;
     final s = _session;
@@ -1181,7 +1224,10 @@ class PlaybackControlProvider extends ChangeNotifier
             ControlDevice.fromJson(e.map((k, v) => MapEntry(k.toString(), v))));
       }
     }
+    final uiSignature = [for (final d in list) d.uiSignature].join('\u001e');
+    final devicesChanged = uiSignature != _devicesUiSignature;
     _devices = list;
+    _devicesUiSignature = uiSignature;
     final controllable = list
         .where((d) =>
             d.clientId != _selfId &&
@@ -1198,13 +1244,16 @@ class PlaybackControlProvider extends ChangeNotifier
     }
     // 同步当前控制者/目标显示名。
     final s = _session;
+    var sessionNameChanged = false;
     if (s != null && s.controllerDeviceId != null) {
       final c = deviceById(s.controllerDeviceId);
       if (c != null && c.name != s.controllerName) {
         _session = s.copyWith(controllerName: c.name);
+        sessionNameChanged = true;
       }
     }
-    notifyListeners();
+    // 设备摘要里的 positionMs/updatedAt 等仅刷新内部数据，不广播全局 UI 重建。
+    if (devicesChanged || sessionNameChanged) notifyListeners();
   }
 
   Future<void> refreshDevices() {
@@ -1488,17 +1537,20 @@ class PlaybackControlProvider extends ChangeNotifier
         ? ControlTimeline.fromJson(
             Map<String, dynamic>.from(data['timeline'] as Map))
         : s.timeline;
-    var plan = s.queuePlan;
-    if (data['queuePlan'] is Map && data['queuePlanUpdated'] == true) {
-      plan = QueuePlan.fromJson(
-          Map<String, dynamic>.from(data['queuePlan'] as Map));
-    } else if (data['queuePlan'] is Map && data['queuePlanUpdated'] != false) {
+    final before = s;
+    final oldPlan = s.queuePlan;
+    var plan = oldPlan;
+    if (data['queuePlan'] is Map) {
       final incoming = QueuePlan.fromJson(
           Map<String, dynamic>.from(data['queuePlan'] as Map));
-      if (incoming.readable == false || incoming.items.isNotEmpty)
+      final accept = data['queuePlanUpdated'] == true ||
+          (data['queuePlanUpdated'] != false &&
+              (incoming.readable == false || incoming.items.isNotEmpty));
+      if (accept && !_sameQueuePlanUi(oldPlan, incoming)) {
         plan = incoming;
+      }
     }
-    _session = s.copyWith(
+    final next = s.copyWith(
       state: data['state'] is String ? data['state'] as String : s.state,
       playback: playback,
       timeline: timeline,
@@ -1506,12 +1558,92 @@ class PlaybackControlProvider extends ChangeNotifier
       revision: _intOrNull(data['revision']) ?? s.revision,
       stateVersion: _intOrNull(data['stateVersion']) ?? s.stateVersion,
     );
+    _session = next;
     _syncClock(_intOrNull(data['serverTime']));
-    notifyListeners();
+    // 位置/锚点等连续量交给 remotePosition ticker；只有可见内容变化才全局通知。
+    if (_sessionVisibleChanged(before, next)) notifyListeners();
     final latest = _session;
     if (latest != null && latest.sessionId == sid) {
       unawaited(_scheduleRemotePreload(latest));
     }
+  }
+
+  static bool _sameSongMapUi(Object? a, Object? b) {
+    if (identical(a, b)) return true;
+    if (a is! Map && b is! Map) return a == null && b == null;
+    if (a is! Map || b is! Map) return false;
+    const keys = [
+      'id',
+      'sourceKey',
+      'sourceRef',
+      'title',
+      'artist',
+      'albumName',
+      'albumArtist',
+      'duration',
+      'source',
+      'coverPath',
+      'sourceUrl',
+      'trackNo',
+      'year',
+      'genre',
+      'fileSize',
+      'format',
+    ];
+    for (final k in keys) {
+      if ('${a[k] ?? ''}' != '${b[k] ?? ''}') return false;
+    }
+    return true;
+  }
+
+  static bool _sameQueuePlanUi(QueuePlan a, QueuePlan b) {
+    if (identical(a, b)) return true;
+    if (a.portable != b.portable ||
+        a.readable != b.readable ||
+        a.playMode != b.playMode ||
+        a.excludedCount != b.excludedCount ||
+        a.playlistUuid != b.playlistUuid ||
+        a.items.length != b.items.length) {
+      return false;
+    }
+    for (var i = 0; i < a.items.length; i++) {
+      final x = a.items[i];
+      final y = b.items[i];
+      if (x.id != y.id ||
+          x.durationMs != y.durationMs ||
+          !_sameSongMapUi(x.songMap, y.songMap)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _samePlaybackUi(Map<String, dynamic> a, Map<String, dynamic> b) {
+    if ((a['playing'] == true) != (b['playing'] == true)) return false;
+    if ((a['buffering'] == true) != (b['buffering'] == true)) return false;
+    if ('${a['durationMs'] ?? ''}' != '${b['durationMs'] ?? ''}' ||
+        '${a['currentIndex'] ?? ''}' != '${b['currentIndex'] ?? ''}' ||
+        '${a['itemId'] ?? ''}' != '${b['itemId'] ?? ''}') {
+      return false;
+    }
+    return _sameSongMapUi(a['song'], b['song']);
+  }
+
+  static bool _sessionVisibleChanged(ControlSession a, ControlSession b) {
+    if (a.state != b.state) return true;
+    if (!_sameQueuePlanUi(a.queuePlan, b.queuePlan)) return true;
+    if (!_samePlaybackUi(a.playback, b.playback)) return true;
+    final at = a.timeline;
+    final bt = b.timeline;
+    if (at.itemIndex != bt.itemIndex ||
+        at.itemId != bt.itemId ||
+        at.itemCount != bt.itemCount ||
+        at.playing != bt.playing ||
+        at.phase != bt.phase ||
+        at.startPlaying != bt.startPlaying) {
+      return true;
+    }
+    return false;
   }
 
   Future<void> _handleAttach(Map<String, dynamic> data) async {
@@ -2157,7 +2289,8 @@ class PlaybackControlProvider extends ChangeNotifier
     return items[_groupCurrentIndex(s)].id;
   }
 
-  Future<void> _scheduleGroupPreload(ControlSession s) async {
+  Future<void> _scheduleGroupPreload(ControlSession s,
+      {bool ignoreQuiet = false}) async {
     if (!s.isGroup || s.controllerDeviceId != _selfId) return;
     if (s.state != 'active' || s.timeline.isArming || s.timeline.playing != true) {
       return;
@@ -2173,6 +2306,12 @@ class PlaybackControlProvider extends ChangeNotifier
     final itemKey = plan.items[cur].id;
     final key = '${s.sessionId}|$itemKey|$len|$mode';
     if (_groupPreparedKey == key) return;
+    final waitMs = ignoreQuiet ? 0 : _groupPreloadQuietWaitMs(s, cur);
+    if (waitMs > 0) {
+      _armGroupPreloadDelay(s, cur, itemKey, waitMs);
+      return;
+    }
+    _clearGroupPreloadDelay();
     final next = _computeNextIndex(
       sessionId: s.sessionId,
       length: len,
@@ -2195,6 +2334,63 @@ class PlaybackControlProvider extends ChangeNotifier
       _logErrorThrottled('group_preload',
           'group prepare item $next failed sid=${s.sessionId}: ${_failureReason(e)}');
     }
+  }
+
+  /// 当前时间线是否仍处在起播关键窗口；是则返回还需等待的毫秒数。
+  /// 歌曲剩余时间不足以覆盖窗口时不再推迟，避免尾段来不及预载下一首。
+  int _groupPreloadQuietWaitMs(ControlSession s, int curIndex) {
+    final tl = s.timeline;
+    final anchor = tl.anchorServerTimeMs;
+    if (!tl.playing || anchor <= 0) return 0;
+    final elapsed = serverNowMs - anchor;
+    if (elapsed >= groupPreloadQuietMs) return 0;
+    final items = s.queuePlan.items;
+    if (curIndex >= 0 && curIndex < items.length) {
+      final dur = items[curIndex].durationMs;
+      if (dur > 0) {
+        final pos = tl.positionAt(serverNowMs, durationMs: dur);
+        if (dur - pos <= groupPreloadQuietMs + 1000) return 0;
+      }
+    }
+    return groupPreloadQuietMs - elapsed;
+  }
+
+  void _armGroupPreloadDelay(
+      ControlSession s, int curIndex, String itemKey, int waitMs) {
+    final key = '${s.sessionId}|${s.timeline.version}|$itemKey';
+    if (_groupPreloadDelayKey == key &&
+        (_groupPreloadDelayTimer?.isActive ?? false)) {
+      return;
+    }
+    _groupPreloadDelayTimer?.cancel();
+    _groupPreloadDelayKey = key;
+    _logInfo('group preload deferred sid=${s.sessionId} cur=$curIndex '
+        'v=${s.timeline.version} waitMs=$waitMs');
+    _groupPreloadDelayTimer = Timer(Duration(milliseconds: waitMs + 20), () {
+      _groupPreloadDelayTimer = null;
+      _groupPreloadDelayKey = null;
+      final cur = _session;
+      if (cur == null ||
+          cur.sessionId != s.sessionId ||
+          cur.timeline.version != s.timeline.version) {
+        return;
+      }
+      // 等待时间已在首次判定时按时钟差算好；到点直接放行，不再按服务端
+      // 外推时间二次判定（避免测试假时钟/时钟估计抖动导致重复排期）。
+      unawaited(_scheduleGroupPreload(cur, ignoreQuiet: true));
+    });
+  }
+
+  void _clearGroupPreloadDelay() {
+    _groupPreloadDelayTimer?.cancel();
+    _groupPreloadDelayTimer = null;
+    _groupPreloadDelayKey = null;
+  }
+
+  void _clearIncomingGroupPreload() {
+    _incomingGroupPreloadGen++;
+    _incomingGroupPreloadTimer?.cancel();
+    _incomingGroupPreloadTimer = null;
   }
 
   void _maybeCatchUpGroupPlanner(ControlSession s) {
@@ -2354,6 +2550,34 @@ class PlaybackControlProvider extends ChangeNotifier
       _logError('group.preload invalid sid=$sid index=$index items=${items.length}');
       return;
     }
+    final curIndex = _groupCurrentIndex(s);
+    final waitMs = _groupPreloadQuietWaitMs(s, curIndex);
+    if (waitMs > 0) {
+      _clearIncomingGroupPreload();
+      final gen = _incomingGroupPreloadGen;
+      _logInfo('[timing] group.preload deferred sid=$sid index=$index '
+          'waitMs=$waitMs');
+      _incomingGroupPreloadTimer = Timer(Duration(milliseconds: waitMs + 20), () {
+        _incomingGroupPreloadTimer = null;
+        if (gen != _incomingGroupPreloadGen) return;
+        final cur = _session;
+        if (cur == null ||
+            cur.sessionId != sid ||
+            !cur.isGroup ||
+            cur.timeline.playing != true) {
+          return;
+        }
+        _submitGroupPreload(sid, index);
+      });
+      return;
+    }
+    _clearIncomingGroupPreload();
+    _submitGroupPreload(sid, index);
+  }
+
+  void _submitGroupPreload(String sid, int index) {
+    final s = _session;
+    if (s == null || s.sessionId != sid || !s.isGroup) return;
     final origin = ExecutionOrigin(
       kind: ExecutionKind.groupTimeline,
       sessionId: sid,
@@ -2908,6 +3132,8 @@ class PlaybackControlProvider extends ChangeNotifier
     _groupSoftStartedMonoMs = 0;
     _groupSoftFailStreak = 0;
     unawaited(player.resetPlaybackRate());
+    _clearGroupPreloadDelay();
+    _clearIncomingGroupPreload();
     notifyListeners();
     unawaited(_scheduleGroupPreload(_session!));
     // 必须在接收时同步递增令牌：连续到达的两条时间线若都拿
@@ -3314,27 +3540,41 @@ class PlaybackControlProvider extends ChangeNotifier
     final s = _session;
     if (s == null || s.sessionId != sid || !s.isGroup) return;
     final deviceId = (data['deviceId'] ?? '').toString();
-    final outs = [
-      for (final o in s.outputs)
-        if (o.deviceId == deviceId)
-          ControlOutput(
-            deviceId: o.deviceId,
-            role: o.role,
-            appliedTimelineVersion:
-                _intOrNull(data['timelineVersion']) ?? o.appliedTimelineVersion,
-            driftMs: (data['driftMs'] is num)
-                ? (data['driftMs'] as num).toDouble()
-                : o.driftMs,
-            health: (data['health'] ?? o.health).toString(),
-            error: o.error,
-            unplayableItemIds: o.unplayableItemIds,
-            online: o.online,
-          )
-        else
-          o
-    ];
+    var changed = false;
+    final outs = <ControlOutput>[];
+    for (final o in s.outputs) {
+      if (o.deviceId != deviceId) {
+        outs.add(o);
+        continue;
+      }
+      final timelineVersion =
+          _intOrNull(data['timelineVersion']) ?? o.appliedTimelineVersion;
+      final driftMs = (data['driftMs'] is num)
+          ? (data['driftMs'] as num).toDouble()
+          : o.driftMs;
+      final health = (data['health'] ?? o.health).toString();
+      if (timelineVersion == o.appliedTimelineVersion &&
+          driftMs == o.driftMs &&
+          health == o.health) {
+        outs.add(o);
+        continue;
+      }
+      changed = true;
+      outs.add(ControlOutput(
+        deviceId: o.deviceId,
+        role: o.role,
+        appliedTimelineVersion: timelineVersion,
+        driftMs: driftMs,
+        health: health,
+        error: o.error,
+        unplayableItemIds: o.unplayableItemIds,
+        online: o.online,
+      ));
+    }
+    if (!changed) return;
     _session = s.copyWith(outputs: outs);
-    notifyListeners();
+    // ack/drift/health 只属于齐播成员列表，不走全局 UI 通知。
+    _groupMemberRevision.value++;
   }
 
   void _handleGroupLeft(Map<String, dynamic> data) {
@@ -4401,11 +4641,14 @@ class PlaybackControlProvider extends ChangeNotifier
     _reportDebounce?.cancel();
     _tickTimer?.cancel();
     _groupStartTimer?.cancel();
+    _clearGroupPreloadDelay();
+    _clearIncomingGroupPreload();
     serverSettings.removeListener(_onServerSettingsChanged);
     player.removeListener(_onPlayerChanged);
     player.attachIngressGate(null);
     player.attachSystemMediaSuppressed(null);
     remotePosition.dispose();
+    _groupMemberRevision.dispose();
     super.dispose();
   }
 

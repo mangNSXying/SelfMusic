@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
@@ -95,6 +96,28 @@ Future<void> main() async {
     perfLog('boot.entry');
     WidgetsFlutterBinding.ensureInitialized();
     perfLog('boot.ensureInitialized');
+    // 帧阶段归因：主线程卡顿多数发生在 build/layout/paint。若只靠业务代码
+    // 手动 perfPhase，未埋点的帧重建会一直归因到上一个业务阶段（日志里大量
+    // 误报 `weight.warmMetaOf.done`）。每帧标记 frame，帧末回到 idle；停滞
+    // 探针即可区分「帧内阻塞」与「空闲期事件循环同步块」。
+    SchedulerBinding.instance.addPersistentFrameCallback((_) {
+      perfPhase('frame');
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        perfPhase('idle');
+      });
+    });
+    // 帧耗时归因：区分 UI build 慢还是 raster 慢（与 isolate stall 探针互补）。
+    // 只记录明显慢帧，避免日志本身制造负担。
+    SchedulerBinding.instance.addTimingsCallback((timings) {
+      for (final t in timings) {
+        final buildMs = t.buildDuration.inMilliseconds;
+        final rasterMs = t.rasterDuration.inMilliseconds;
+        if (buildMs >= 80 || t.totalSpan.inMilliseconds >= 160) {
+          perfLog('frame.slow',
+              'build=${buildMs}ms raster=${rasterMs}ms total=${t.totalSpan.inMilliseconds}ms');
+        }
+      }
+    });
     // 桌面端窗口关闭拦截：须在首帧前后尽早接管原生关闭事件（托盘图标在
     // 设置加载后创建，见下方 boot.desktopTray）。非桌面平台内部直接返回。
     await DesktopTray.instance.initWindow();
@@ -174,7 +197,8 @@ Future<void> main() async {
     // 与 direct 互绑（扫描/补读后校准映射并唤醒），随应用生命周期运行。
     // 启动时机同同步引擎：首帧后（启动即解析会挤占启动帧且与首帧无关）。
     final artistResolver = ArtistResolver(direct.index)
-      ..attachSettings(direct.settings);
+      ..attachSettings(direct.settings)
+      ..attachPlaybackQuietGate(() => direct.isPlaybackQuiet);
     direct.attachArtistResolver(artistResolver);
 
     // 通知栏播放控制 / 后台播放（settings.md §3.6）：Android 恒注册。
@@ -468,6 +492,11 @@ class SelfMusicApp extends StatelessWidget {
         onPlayingChanged: sync.setPlaying,
         onSyncPoke: sync.poke,
       );
+    // 播放期间让后台歌手身份解析让路：解析项里的同步 DB 读与落库通知曾与
+    // 齐播漂移检测同时出现（日志中多个 250~440ms stall 归因 artist._runBatch）。
+    // 暂停/停止后自动恢复，不丢工作集；起播缓冲窗口也一并避让。
+    artistResolver.attachPlaybackQuietGate(
+        () => direct.isPlaybackQuiet || player.playing);
     player
       ..attachPersistence(
         index: direct.index,

@@ -195,8 +195,15 @@ class SongTile extends StatelessWidget {
   static HapticStrength _menuStrength(String value) =>
       value == 'favorite' ? HapticStrength.press : HapticStrength.light;
 
-  bool _showPlayToDevice(BuildContext context) {
-    final control = watchPlaybackControl(context);
+  bool _showPlayToDevice(BuildContext context) =>
+      selectPlaybackControl<bool>(
+        context,
+        (c) => c.showCapsule && c.hasControllableDevice && !c.isRemoteTarget,
+        fallback: false,
+      );
+
+  bool _readShowPlayToDevice(BuildContext context) {
+    final control = readPlaybackControl(context);
     return control != null &&
         control.showCapsule &&
         control.hasControllableDevice &&
@@ -397,7 +404,7 @@ class SongTile extends StatelessWidget {
       bool favorite,
       bool disliked,
       TapDownDetails details) async {
-    final showPlayToDevice = _showPlayToDevice(context);
+    final showPlayToDevice = _readShowPlayToDevice(context);
     final picked = await showContextMenuAt<String>(
       context,
       details.globalPosition,

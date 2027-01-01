@@ -346,9 +346,12 @@ class _QueuePageState extends State<QueuePage>
   Widget build(BuildContext context) {
     final player = context.watch<PlayerProvider>();
     final direct = context.watch<DirectSourceManager>();
-    final control = watchPlaybackControl(context);
-    if (control?.isControllerView == true) {
-      return _controllerQueuePage(context, player, direct, control!);
+    final queueState = watchControlQueue(context);
+    if (queueState.controllerView) {
+      final control = readPlaybackControl(context);
+      if (control != null) {
+        return _controllerQueuePage(context, player, direct, control);
+      }
     }
     final queue = player.queue;
     final q = zhSearchFold(_query.trim()).toLowerCase();
@@ -387,7 +390,18 @@ class _QueuePageState extends State<QueuePage>
       ),
       _visible.length,
       display: watchSongDisplay(context, direct.settings),
-      onWarm: () => direct.weight.warmMetaOf(queue),
+      onWarm: () {
+        // 只预热当前曲附近一小段展示窗口（~10 屏）。此前整队 1291 首全量预热
+        // 会在打开播放页/同步刷新后连续触发多批应用，造成 250ms+ 主线程停顿；
+        // 视口外的行滚动到再单条兜底查询即可。
+        if (!mounted || queue.isEmpty || _visible.isEmpty) return;
+        final focus = math.max(0, _currentDisplayRow());
+        final from = math.max(0, focus - 24);
+        final to = math.min(_visible.length, focus + 96);
+        direct.weight.warmMetaOf([
+          for (var i = from; i < to; i++) queue[_visible[i]],
+        ]);
+      },
     );
 
     if (widget.embedded) return _embeddedBody(context, player, direct, queue);

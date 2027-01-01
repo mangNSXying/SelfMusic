@@ -14,12 +14,24 @@ class PlaybackStandbyNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
-    if (control == null || !control.isStandby) return const SizedBox.shrink();
+    final state = selectPlaybackControl<
+        ({bool standby, bool uncertain, String? reason, String text})>(
+      context,
+      (c) => (
+        standby: c.isStandby,
+        uncertain: c.isStandby && c.standbyUncertain,
+        reason: c.isStandby ? c.standbyError : null,
+        text: c.isStandby ? c.standbyStatusText : '',
+      ),
+      fallback: (standby: false, uncertain: false, reason: null, text: ''),
+    );
+    if (!state.standby) return const SizedBox.shrink();
+    final control = readPlaybackControl(context);
     final cs = Theme.of(context).colorScheme;
     final surfaces = surfacesOf(context);
-    final uncertain = control.standbyUncertain;
-    final reason = control.standbyError;
+    final uncertain = state.uncertain;
+    final reason = state.reason;
+    final statusText = state.text;
     return Container(
       padding: EdgeInsets.symmetric(
           horizontal: kSpace16 * scale, vertical: kSpace12 * scale),
@@ -50,7 +62,7 @@ class PlaybackStandbyNotice extends StatelessWidget {
               SizedBox(width: kSpace12 * scale),
               Expanded(
                 child: Text(
-                  control.standbyStatusText,
+                  statusText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
@@ -76,7 +88,7 @@ class PlaybackStandbyNotice extends StatelessWidget {
           SizedBox(
             height: 40 * scale,
             child: OutlinedButton(
-              onPressed: control.resumeStandbyLocally,
+              onPressed: control?.resumeStandbyLocally,
               style: OutlinedButton.styleFrom(
                 padding: EdgeInsets.symmetric(horizontal: kSpace16 * scale),
                 shape: RoundedRectangleBorder(

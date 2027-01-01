@@ -57,9 +57,15 @@ class LyricsPage extends StatelessWidget {
     final player = context.watch<PlayerProvider>();
     final direct = context.watch<DirectSourceManager>();
     final cs = Theme.of(context).colorScheme;
-    final control = watchPlaybackControl(context);
-    final controllerView = control?.isControllerView == true;
-    final s = controllerView ? control!.displaySong : player.current;
+    final state = selectPlaybackControl<(bool, Object?)>(
+      context,
+      (c) => (c.isControllerView, c.displaySongKey),
+      fallback: (false, null),
+    );
+    final controllerView = state.$1;
+    final s = controllerView
+        ? readPlaybackControl(context)?.displaySong
+        : player.current;
     final size = MediaQuery.sizeOf(context);
     final m = PlayerMetrics.portrait(size);
     final scale = m.uiScale;
@@ -212,9 +218,13 @@ class NowPlaying extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
-    final s = control?.isControllerView == true
-        ? control!.displaySong
+    final state = selectPlaybackControl<(bool, Object?, bool)>(
+      context,
+      (c) => (c.isControllerView, c.displaySongKey, c.isStandby),
+      fallback: (false, null, false),
+    );
+    final s = state.$1
+        ? readPlaybackControl(context)?.displaySong
         : player.current;
     if (s == null) return const SizedBox.shrink();
     return Column(
@@ -236,7 +246,7 @@ class NowPlaying extends StatelessWidget {
         ToolRow(player: player, direct: direct, cs: cs, song: s, scale: scale),
         PlayerSeek(player: player, cs: cs, scale: scale),
         SizedBox(height: kSpace8 * scale),
-        if (control?.isStandby == true)
+        if (state.$3)
           PlaybackStandbyNotice(scale: scale)
         else
           ControlRow(player: player, cs: cs, scale: scale),
@@ -262,9 +272,13 @@ class TitleBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
-    final s = control?.isControllerView == true
-        ? control!.displaySong
+    final state = selectPlaybackControl<(bool, Object?)>(
+      context,
+      (c) => (c.isControllerView, c.displaySongKey),
+      fallback: (false, null),
+    );
+    final s = state.$1
+        ? readPlaybackControl(context)?.displaySong
         : player.current;
     if (s == null) return const SizedBox.shrink();
     final tt = Theme.of(context).textTheme;
@@ -367,8 +381,11 @@ class ToolRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = song;
-    final control = watchPlaybackControl(context);
-    final controllerView = control?.isControllerView == true;
+    final controllerView = selectPlaybackControl<bool>(
+      context,
+      (c) => c.isControllerView,
+      fallback: false,
+    );
     final mappedLocally =
         !controllerView || direct.index.songByRef(s.sourceKey, s.sourceRef) != null;
     final favorite = direct.weight.isFavorite(s);
@@ -548,8 +565,11 @@ class ControlRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final control = watchPlaybackControl(context);
-    final controllerView = control?.isControllerView == true;
+    final controllerView = selectPlaybackControl<bool>(
+      context,
+      (c) => c.isControllerView,
+      fallback: false,
+    );
     final secondary = kPlayerSecondaryButtonSize * scale;
     final skip = kPlayerSkipButtonSize * scale;
     final skipIcon = kPlayerSkipIconSize * scale;
