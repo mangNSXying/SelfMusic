@@ -8,6 +8,7 @@ import '../utils/weight_curve.dart';
 import 'app_dialog_actions.dart';
 import 'app_toast.dart';
 import 'settings_tile.dart';
+import 'single_choice_group.dart';
 import 'weight_curve_editor.dart';
 import 'wheel_picker_dialog.dart';
 
@@ -148,6 +149,17 @@ class _WeightCurveDialogState extends State<_WeightCurveDialog> {
     Haptics.fire(HapticStrength.light);
   }
 
+  void _applyPreset(WeightCurvePreset preset) {
+    final lastSec = preset.points.isEmpty ? 0.0 : preset.points.last.sec;
+    setState(() {
+      if (lastSec > _maxSec) {
+        _maxSec = WeightCurve.clampMaxSec(lastSec);
+      }
+      _points = WeightCurve.normalizePoints(preset.points, maxSec: _maxSec);
+      _selected = _points.isEmpty ? null : 0;
+    });
+  }
+
   Future<void> _pickMaxSec() async {
     final current = _maxSec.round();
     final picked = await showNumberWheelDialog(
@@ -254,9 +266,10 @@ class _WeightCurveDialogState extends State<_WeightCurveDialog> {
     );
   }
 
-  /// 第一组：曲线开关 + 可编辑折线图 + 时间上限。
+  /// 第一组：曲线开关 + 预设 + 可编辑折线图 + 时间上限。
   Widget _buildGraphGroup(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final matched = WeightCurve.matchingPreset(_points);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -272,46 +285,89 @@ class _WeightCurveDialogState extends State<_WeightCurveDialog> {
           opacity: _enabled ? 1 : 0.38,
           child: IgnorePointer(
             ignoring: !_enabled,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: kSpace16),
-              child: WeightCurveEditor(
-                points: _points,
-                enabled: _enabled,
-                maxSec: _maxSec,
-                selectedIndex: _selected,
-                onSelect: (i) => setState(() => _selected = i),
-                onChanged: _setPoints,
-                onLimitReached: () => AppToast.show(
-                  '最多 ${WeightCurve.maxPoints} 个控制点',
-                  isError: false,
-                ),
-              ),
-            ),
-          ),
-        ),
-        // 时间上限：横轴画到该时长，放在图正下方（属于「图」的一部分）。
-        Opacity(
-          opacity: _enabled ? 1 : 0.38,
-          child: IgnorePointer(
-            ignoring: !_enabled,
-            child: SettingsTile.value(
-              title: '时间上限',
-              description: '曲线图横轴画到该时长',
-              value: formatDuration(_maxSec.round()),
-              onTap: _pickMaxSec,
-            ),
-          ),
-        ),
-        if (_points.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, 0),
-            child: Text(
-              '点图中任意位置添加控制点',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: cs.onSurface.withValues(alpha: 0.6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: kSpace16),
+                  child: Row(
+                    children: [
+                      Text(
+                        '预设',
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                              color: cs.onSurface,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                      const SizedBox(width: kSpace8),
+                      if (matched == null)
+                        Text(
+                          _points.isEmpty ? '未设置' : '自定义',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: _points.isEmpty
+                                ? cs.onSurfaceVariant
+                                : cs.primary,
+                          ),
+                        ),
+                    ],
                   ),
+                ),
+                const SizedBox(height: kSpace4),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: kSpace16),
+                  child: SingleChoiceGroup<String>(
+                    options: [
+                      for (final p in WeightCurve.presets)
+                        SingleChoiceOption(value: p.name, label: p.name),
+                    ],
+                    value: matched?.name,
+                    onChanged: (name) {
+                      final preset =
+                          WeightCurve.presets.firstWhere((e) => e.name == name);
+                      _applyPreset(preset);
+                    },
+                  ),
+                ),
+                const SizedBox(height: kSpace12),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: kSpace16),
+                  child: WeightCurveEditor(
+                    points: _points,
+                    enabled: _enabled,
+                    maxSec: _maxSec,
+                    selectedIndex: _selected,
+                    onSelect: (i) => setState(() => _selected = i),
+                    onChanged: _setPoints,
+                    onLimitReached: () => AppToast.show(
+                      '最多 ${WeightCurve.maxPoints} 个控制点',
+                      isError: false,
+                    ),
+                  ),
+                ),
+                // 时间上限：横轴画到该时长，放在图正下方（属于「图」的一部分）。
+                SettingsTile.value(
+                  title: '时间上限',
+                  description: '曲线图横轴画到该时长',
+                  value: formatDuration(_maxSec.round()),
+                  onTap: _pickMaxSec,
+                ),
+                if (_points.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                        kSpace16, 0, kSpace16, 0),
+                    child: Text(
+                      '点图中任意位置添加控制点',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: cs.onSurface.withValues(alpha: 0.6),
+                          ),
+                    ),
+                  ),
+              ],
             ),
           ),
+        ),
       ],
     );
   }

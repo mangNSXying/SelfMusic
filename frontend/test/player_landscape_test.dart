@@ -911,6 +911,116 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('桌面双栏下滑：左播放列触发、歌词列不触发', (tester) async {
+    late final DirectSourceManager direct;
+    late final PlayerProvider player;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      player = await _playerWithCurrent();
+    });
+    addTearDown(() {
+      player.dispose();
+      direct.dispose();
+    });
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    var starts = 0;
+    var updates = 0;
+    var ends = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+            ChangeNotifierProvider<PlayerProvider>.value(value: player),
+          ],
+          child: Scaffold(
+            body: DesktopLandscapePlayer(
+              player: player,
+              direct: direct,
+              cs: ColorScheme.fromSeed(seedColor: Colors.teal),
+              onVerticalDragStart: (_) => starts++,
+              onVerticalDragUpdate: (_) => updates++,
+              onVerticalDragEnd: (_) => ends++,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // 左播放列（内容未溢出，无内层滚动识别器竞争）下滑：外层跟手接管。
+    final left = tester.getRect(find.byType(DesktopPlayerColumn));
+    await tester.dragFrom(Offset(left.center.dx, left.top + left.height * 0.25),
+        const Offset(0, 150));
+    await tester.pump();
+    expect(starts, 1);
+    expect(updates, greaterThan(0));
+    expect(ends, 1);
+
+    // 右歌词列下滑：detector 未覆盖，不触发（歌词纵滚继续独占）。
+    starts = 0;
+    updates = 0;
+    ends = 0;
+    final lyrics = tester.getRect(find.byType(LyricsView));
+    await tester.dragFrom(lyrics.center, const Offset(0, 150));
+    await tester.pump();
+    expect(starts, 0);
+    expect(updates, 0);
+    expect(ends, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('桌面双栏矮窗口：左栏可滚动时滚动优先、不触发下滑关闭', (tester) async {
+    late final DirectSourceManager direct;
+    late final PlayerProvider player;
+    await tester.runAsync(() async {
+      direct = await _openDirect();
+      player = await _playerWithCurrent();
+    });
+    addTearDown(() {
+      player.dispose();
+      direct.dispose();
+    });
+    // 1000×360 下左播放列内容溢出 SingleChildScrollView，内层滚动识别器接管。
+    tester.view.physicalSize = const Size(1000, 360);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    var starts = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DirectSourceManager>.value(value: direct),
+            ChangeNotifierProvider<PlayerProvider>.value(value: player),
+          ],
+          child: Scaffold(
+            body: DesktopLandscapePlayer(
+              player: player,
+              direct: direct,
+              cs: ColorScheme.fromSeed(seedColor: Colors.teal),
+              onVerticalDragStart: (_) => starts++,
+              onVerticalDragUpdate: (_) {},
+              onVerticalDragEnd: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final left = tester.getRect(find.byType(DesktopPlayerColumn));
+    await tester.dragFrom(
+        Offset(left.center.dx, left.center.dy), const Offset(0, 120));
+    await tester.pump();
+    expect(starts, 0,
+        reason: '左栏内容溢出时纵向拖动应交给 SingleChildScrollView，不误关播放页');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('横屏两套布局的歌词列都挂载切换按钮', (tester) async {
     late final DirectSourceManager direct;
     late final PlayerProvider player;

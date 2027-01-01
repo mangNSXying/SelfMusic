@@ -33,6 +33,44 @@ class WeightCurve {
   /// 相邻控制点的最小时长间隔（秒）。拖动与插点都遵守，避免零宽区间。
   static const double minGapSec = 5;
 
+  /// 内置预设曲线（削长力度从轻到强，阈轴集中在 8~15 分钟）。
+  static const List<WeightCurvePreset> presets = [
+    WeightCurvePreset('轻度削长', [
+      WeightCurvePoint(sec: 480, factor: 1.0),
+      WeightCurvePoint(sec: 600, factor: 0.85),
+      WeightCurvePoint(sec: 900, factor: 0.7),
+    ]),
+    WeightCurvePreset('中等削长', [
+      WeightCurvePoint(sec: 480, factor: 1.0),
+      WeightCurvePoint(sec: 600, factor: 0.75),
+      WeightCurvePoint(sec: 900, factor: 0.5),
+    ]),
+    WeightCurvePreset('强削长', [
+      WeightCurvePoint(sec: 480, factor: 1.0),
+      WeightCurvePoint(sec: 540, factor: 0.7),
+      WeightCurvePoint(sec: 720, factor: 0.5),
+    ]),
+  ];
+
+  /// 当前控制点与某个内置预设逐点相等时返回该预设，否则返回 null（自定义）。
+  static WeightCurvePreset? matchingPreset(List<WeightCurvePoint> points) {
+    for (final preset in presets) {
+      if (preset.points.length != points.length) continue;
+      var same = true;
+      for (var i = 0; i < points.length; i++) {
+        final a = preset.points[i];
+        final b = points[i];
+        if ((a.sec - b.sec).abs() > 1e-9 ||
+            (a.factor - b.factor).abs() > 1e-9) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return preset;
+    }
+    return null;
+  }
+
   final bool enabled;
   final List<WeightCurvePoint> points;
 
@@ -130,6 +168,14 @@ class WeightCurve {
     if (v is String) return double.tryParse(v);
     return null;
   }
+}
+
+/// 一条内置预设曲线：名称 + 控制点（编辑器与设置页摘要共用）。
+class WeightCurvePreset {
+  final String name;
+  final List<WeightCurvePoint> points;
+
+  const WeightCurvePreset(this.name, this.points);
 }
 
 /// 一个控制点：`(时长秒, 倍率)`。

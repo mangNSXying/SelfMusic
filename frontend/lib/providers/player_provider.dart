@@ -8665,13 +8665,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
                 })>>{}
         : store.weightRowsOf(pool);
     final boost = _appSettings?.unplayedWeightBoost ?? 1.0;
-    final skipTier = _appSettings?.skipFeedbackTier ?? WeightFeedbackTier.off;
-    final completeTier =
-        _appSettings?.completeFeedbackTier ?? WeightFeedbackTier.off;
-    final pointTier = _appSettings?.pointFeedbackTier ?? WeightFeedbackTier.off;
-    final feedbackEnabled = skipTier != WeightFeedbackTier.off ||
-        completeTier != WeightFeedbackTier.off ||
-        pointTier != WeightFeedbackTier.off;
+    final skipRule = _appSettings?.feedbackRule(WeightFeedbackRuleKind.skip) ??
+        WeightFeedback.defaultRule(WeightFeedbackRuleKind.skip);
+    final completeRule =
+        _appSettings?.feedbackRule(WeightFeedbackRuleKind.complete) ??
+            WeightFeedback.defaultRule(WeightFeedbackRuleKind.complete);
+    final pointRule = _appSettings?.feedbackRule(WeightFeedbackRuleKind.point) ??
+        WeightFeedback.defaultRule(WeightFeedbackRuleKind.point);
+    final feedbackEnabled =
+        skipRule.enabled || completeRule.enabled || pointRule.enabled;
     final weights = <double>[];
     final baseFactors = <double>[];
     for (final i in candidates) {
@@ -8681,9 +8683,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       var feedback = feedbackEnabled && row != null
           ? WeightFeedback.evaluate(
               row.counters,
-              skipTier: skipTier,
-              completeTier: completeTier,
-              pointTier: pointTier,
+              skipRule: skipRule,
+              completeRule: completeRule,
+              pointRule: pointRule,
             )
           : WeightFeedbackResult.neutral;
       if (row?.favorite ?? false) feedback = feedback.withoutSkip();

@@ -68,6 +68,9 @@ void main() {
       AppSettings.kSkipFeedbackTier,
       AppSettings.kCompleteFeedbackTier,
       AppSettings.kPointFeedbackTier,
+      AppSettings.kSkipFeedbackRule,
+      AppSettings.kCompleteFeedbackRule,
+      AppSettings.kPointFeedbackRule,
       AppSettings.kCurveWeightEnabled,
       AppSettings.kCurveWeightPoints,
       AppSettings.kCurveWeightMaxSec,
@@ -108,7 +111,7 @@ void main() {
       ThemeProvider.syncKeyAccent,
       ThemeProvider.syncKeyBackground,
     });
-    expect(SyncableSettings.keys, hasLength(46));
+    expect(SyncableSettings.keys, hasLength(49));
 
     for (final key in SyncableSettings.keys) {
       // 主题存在 ThemeProvider(secure storage)，不在 app_settings.knownKeys。

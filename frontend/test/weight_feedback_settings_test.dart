@@ -12,7 +12,7 @@ import 'package:sqlite3/open.dart';
 DynamicLibrary _openOnLinux() {
   try {
     return DynamicLibrary.open('libsqlite3.so');
-  } on ArgumentError {
+  } catch (_) {
     return DynamicLibrary.open('libsqlite3.so.0');
   }
 }
@@ -46,40 +46,197 @@ void main() {
 
   tearDown(() => index.close());
 
-  test('三项表现调权默认关，独立持久化', () {
-    expect(settings.skipFeedbackTier, WeightFeedbackTier.off);
-    expect(settings.completeFeedbackTier, WeightFeedbackTier.off);
-    expect(settings.pointFeedbackTier, WeightFeedbackTier.off);
+  test('三项表现调权默认启用正常预设，独立持久化', () {
+    for (final kind in WeightFeedbackRuleKind.values) {
+      final rule = settings.feedbackRule(kind);
+      expect(rule.enabled, isTrue);
+      expect(rule.steps,
+          WeightFeedback.presetSteps(kind, WeightFeedbackTier.normal));
+    }
 
-    settings.skipFeedbackTier = WeightFeedbackTier.weak;
-    settings.completeFeedbackTier = WeightFeedbackTier.normal;
-    settings.pointFeedbackTier = WeightFeedbackTier.strong;
+    final skip = WeightFeedback.presetRule(
+        WeightFeedbackRuleKind.skip, WeightFeedbackTier.weak);
+    final complete = WeightFeedback.presetRule(
+        WeightFeedbackRuleKind.complete, WeightFeedbackTier.normal);
+    final point = WeightFeedback.presetRule(
+        WeightFeedbackRuleKind.point, WeightFeedbackTier.strong);
+    settings.setFeedbackRule(skip);
+    settings.setFeedbackRule(complete);
+    settings.setFeedbackRule(point);
 
     final reloaded = AppSettings(index);
-    expect(reloaded.skipFeedbackTier, WeightFeedbackTier.weak);
-    expect(reloaded.completeFeedbackTier, WeightFeedbackTier.normal);
-    expect(reloaded.pointFeedbackTier, WeightFeedbackTier.strong);
+    expect(reloaded.feedbackRule(WeightFeedbackRuleKind.skip).enabled, isTrue);
+    expect(
+      WeightFeedback.matchingPresetTier(WeightFeedbackRuleKind.skip,
+          reloaded.feedbackRule(WeightFeedbackRuleKind.skip).steps),
+      WeightFeedbackTier.weak,
+    );
+    expect(
+      WeightFeedback.matchingPresetTier(WeightFeedbackRuleKind.complete,
+          reloaded.feedbackRule(WeightFeedbackRuleKind.complete).steps),
+      WeightFeedbackTier.normal,
+    );
+    expect(
+      WeightFeedback.matchingPresetTier(WeightFeedbackRuleKind.point,
+          reloaded.feedbackRule(WeightFeedbackRuleKind.point).steps),
+      WeightFeedbackTier.strong,
+    );
   });
 
-  test('非法存量值回退关，远端值校验并抑制回声', () {
-    index.settingsSet(AppSettings.kSkipFeedbackTier, 'bogus');
-    expect(AppSettings(index).skipFeedbackTier, WeightFeedbackTier.off);
+  test('自定义规则写新键 JSON，旧档位键镜像为 off', () {
+    const custom = WeightFeedbackRule(
+      kind: WeightFeedbackRuleKind.skip,
+      enabled: true,
+      steps: [
+        WeightFeedbackStep(at: 55, gain: 0.72, cap: 0.88),
+      ],
+    );
+    settings.setFeedbackRule(custom);
 
+    expect(index.settingsGet(AppSettings.kSkipFeedbackRule), isNotNull);
+    expect(index.settingsGet(AppSettings.kSkipFeedbackTier),
+        WeightFeedbackTier.off.name);
+
+    final roundtrip =
+        AppSettings(index).feedbackRule(WeightFeedbackRuleKind.skip);
+    expect(roundtrip.enabled, isTrue);
+    expect(roundtrip.steps, hasLength(1));
+    expect(roundtrip.steps.single.at, 55);
+    expect(roundtrip.steps.single.gain, closeTo(0.72, 1e-9));
+    expect(roundtrip.steps.single.cap, closeTo(0.88, 1e-9));
+  });
+
+  test('预设规则写新键并把旧档位键镜像为预设名', () {
+    settings.setFeedbackRule(WeightFeedback.presetRule(
+        WeightFeedbackRuleKind.complete, WeightFeedbackTier.strong));
+    expect(index.settingsGet(AppSettings.kCompleteFeedbackTier),
+        WeightFeedbackTier.strong.name);
+
+    settings.setFeedbackRule(WeightFeedback.presetRule(
+        WeightFeedbackRuleKind.complete, WeightFeedbackTier.off));
+    expect(index.settingsGet(AppSettings.kCompleteFeedbackTier),
+        WeightFeedbackTier.off.name);
+  });
+
+  test('旧档位键作为迁移源：新键缺失时回退为对应预设', () {
+    index.settingsSet(
+        AppSettings.kSkipFeedbackTier, WeightFeedbackTier.weak.name);
+    index.settingsSet(
+        AppSettings.kPointFeedbackTier, WeightFeedbackTier.strong.name);
+    index.settingsSet(
+        AppSettings.kCompleteFeedbackTier, WeightFeedbackTier.off.name);
+
+    final skip = AppSettings(index).feedbackRule(WeightFeedbackRuleKind.skip);
+    expect(skip.enabled, isTrue);
+    expect(
+        skip.steps,
+        WeightFeedback.presetSteps(
+            WeightFeedbackRuleKind.skip, WeightFeedbackTier.weak));
+
+    final point = AppSettings(index).feedbackRule(WeightFeedbackRuleKind.point);
+    expect(point.enabled, isTrue);
+    expect(
+        point.steps,
+        WeightFeedback.presetSteps(
+            WeightFeedbackRuleKind.point, WeightFeedbackTier.strong));
+
+    final complete =
+        AppSettings(index).feedbackRule(WeightFeedbackRuleKind.complete);
+    expect(complete.enabled, isFalse);
+    expect(
+        complete.steps,
+        WeightFeedback.presetSteps(
+            WeightFeedbackRuleKind.complete, WeightFeedbackTier.normal));
+  });
+
+  test('新键损坏时回退旧键，无有效存量回退正常预设', () {
+    index.settingsSet(AppSettings.kSkipFeedbackRule, '{not-json');
+    index.settingsSet(AppSettings.kCompleteFeedbackRule, 'bogus');
+    index.settingsSet(
+        AppSettings.kPointFeedbackTier, WeightFeedbackTier.weak.name);
+    index.settingsSet(AppSettings.kPointFeedbackRule, '[]');
+
+    final skip =
+        AppSettings(index).feedbackRule(WeightFeedbackRuleKind.skip);
+    expect(skip.enabled, isTrue);
+    expect(skip.steps,
+        WeightFeedback.presetSteps(WeightFeedbackRuleKind.skip, WeightFeedbackTier.normal));
+    final complete =
+        AppSettings(index).feedbackRule(WeightFeedbackRuleKind.complete);
+    expect(complete.enabled, isTrue);
+    expect(
+        complete.steps,
+        WeightFeedback.presetSteps(
+            WeightFeedbackRuleKind.complete, WeightFeedbackTier.normal));
+    expect(
+      WeightFeedback.matchingPresetTier(WeightFeedbackRuleKind.point,
+          AppSettings(index).feedbackRule(WeightFeedbackRuleKind.point).steps),
+      WeightFeedbackTier.weak,
+    );
+  });
+
+  test('远端应用：新键校验并抑制回声，旧键仅在新键缺失时接收', () {
     final changes = <String>[];
     settings.onLocalSettingChanged = (k, v) => changes.add('$k=$v');
-    expect(settings.applyRemoteSetting('complete_feedback_tier', 'strong'),
+
+    const remote = WeightFeedbackRule(
+      kind: WeightFeedbackRuleKind.point,
+      enabled: true,
+      steps: [WeightFeedbackStep(at: 40, gain: 1.22)],
+    );
+    expect(
+      settings.applyRemoteSetting(
+          AppSettings.kPointFeedbackRule, WeightFeedback.encodeRule(remote)),
+      isTrue,
+    );
+    expect(settings.feedbackRule(WeightFeedbackRuleKind.point).enabled, isTrue);
+    expect(
+      settings.applyRemoteSetting(AppSettings.kPointFeedbackRule, '{"x":1}'),
+      isFalse,
+    );
+    expect(
+      settings.applyRemoteSetting(AppSettings.kPointFeedbackRule,
+          '{"enabled":true,"steps":[{"at":"bad","gain":1.1}]}'),
+      isFalse,
+    );
+    expect(changes, isEmpty, reason: '远端应用不得回推');
+
+    // 新键已存在时旧档位键不覆盖新配置，也不视为本地变更。
+    expect(
+        settings.applyRemoteSetting(
+            AppSettings.kPointFeedbackTier, WeightFeedbackTier.strong.name),
+        isFalse);
+    expect(
+      WeightFeedback.matchingPresetTier(WeightFeedbackRuleKind.point,
+          settings.feedbackRule(WeightFeedbackRuleKind.point).steps),
+      isNull,
+    );
+
+    // 新键缺失时可接收旧档位键（迁移）。
+    expect(
+        settings.applyRemoteSetting(
+            AppSettings.kSkipFeedbackTier, WeightFeedbackTier.strong.name),
         isTrue);
-    expect(settings.completeFeedbackTier, WeightFeedbackTier.strong);
+    final skip = settings.feedbackRule(WeightFeedbackRuleKind.skip);
+    expect(skip.enabled, isTrue);
+    expect(
+      WeightFeedback.matchingPresetTier(
+          WeightFeedbackRuleKind.skip, skip.steps),
+      WeightFeedbackTier.strong,
+    );
+    expect(settings.applyRemoteSetting(AppSettings.kSkipFeedbackTier, 'bogus'),
+        isFalse);
     expect(changes, isEmpty);
-    expect(settings.applyRemoteSetting('point_feedback_tier', 'nope'), isFalse);
-    expect(settings.pointFeedbackTier, WeightFeedbackTier.off);
   });
 
-  test('进 knownKeys 与设置同步白名单', () {
+  test('进 knownKeys 与设置同步白名单（新旧键都在）', () {
     for (final k in [
       AppSettings.kSkipFeedbackTier,
       AppSettings.kCompleteFeedbackTier,
       AppSettings.kPointFeedbackTier,
+      AppSettings.kSkipFeedbackRule,
+      AppSettings.kCompleteFeedbackRule,
+      AppSettings.kPointFeedbackRule,
     ]) {
       expect(AppSettings.knownKeys, contains(k), reason: k);
       expect(SyncableSettings.playbackKeys, contains(k), reason: k);

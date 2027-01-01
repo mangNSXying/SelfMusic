@@ -758,12 +758,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (landscape) {
       // 横屏无歌词分页（歌词内嵌）：「左歌单右播放」分栏与整幅播放
       // 布局两页滑动；左上角返回箭头悬浮于两套横屏布局之上。
-      // 下滑返回内容页仅手机三列的播放列接（桌面左列自身可滚动，
-      // 包 detector 会吃掉矮窗口滚动，故不接，桌面用 ESC/按钮返回）。
+      // 下滑返回内容页：手机三列接播放列/控制列，桌面双栏接左播放列
+      // （两者都避开可纵向滚动的歌词区；桌面左列内容溢出时由子级滚动优先）。
       return Stack(
         children: [
           desktopLandscape
-              ? DesktopLandscapePlayer(player: player, direct: direct, cs: cs)
+              ? DesktopLandscapePlayer(
+                  player: player,
+                  direct: direct,
+                  cs: cs,
+                  onVerticalDragStart: _onPlayerDragStart,
+                  onVerticalDragUpdate: _onPlayerDragUpdate,
+                  onVerticalDragEnd: _onPlayerDragEnd,
+                )
               : LandscapePlayer(
                   player: player,
                   direct: direct,

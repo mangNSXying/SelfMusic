@@ -131,6 +131,41 @@ void main() {
     });
   });
 
+  group('WeightCurve.presets 内置预设', () {
+    test('三档预设：轻度 / 中等 / 强削长', () {
+      expect(WeightCurve.presets.map((p) => p.name).toList(),
+          ['轻度削长', '中等削长', '强削长']);
+      final medium = WeightCurve.presets[1];
+      expect(medium.points.map((p) => p.sec).toList(), [480.0, 600.0, 900.0]);
+      expect(medium.points.map((p) => p.factor).toList(), [1.0, 0.75, 0.5]);
+
+      final c = WeightCurve.fromSettings(
+        true,
+        [for (final p in medium.points) p.toJson()],
+      );
+      expect(c.multiplierFor(300), closeTo(1.0, 1e-9));
+      expect(c.multiplierFor(480), closeTo(1.0, 1e-9));
+      expect(c.multiplierFor(540), closeTo(0.875, 1e-9));
+      expect(c.multiplierFor(600), closeTo(0.75, 1e-9));
+      expect(c.multiplierFor(900), closeTo(0.5, 1e-9));
+      expect(c.multiplierFor(1800), closeTo(0.5, 1e-9));
+    });
+
+    test('matchingPreset：逐点相等命中预设，手调后为 null', () {
+      for (final preset in WeightCurve.presets) {
+        expect(WeightCurve.matchingPreset(preset.points), preset);
+      }
+      expect(
+        WeightCurve.matchingPreset(const [
+          WeightCurvePoint(sec: 480, factor: 1.0),
+          WeightCurvePoint(sec: 600, factor: 0.75),
+        ]),
+        isNull,
+      );
+      expect(WeightCurve.matchingPreset(const []), isNull);
+    });
+  });
+
   group('WeightCurvePoint', () {
     test('copyWith / toJson / 相等语义', () {
       const p = WeightCurvePoint(sec: 120, factor: 0.8);

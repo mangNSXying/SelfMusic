@@ -404,8 +404,21 @@ class DesktopLandscapePlayer extends StatelessWidget {
   final PlayerProvider player;
   final DirectSourceManager direct;
   final ColorScheme cs;
+
+  /// 左播放列（不含右歌词列）的竖向跟手：page1 传入竖屏同套
+  /// `_onPlayerDrag*` 以下滑返回内容页 / 上划开协同播放；分栏歌单页等
+  /// 非播放页保持 null。歌词列本身纵向滚动，不接此手势。
+  final GestureDragStartCallback? onVerticalDragStart;
+  final GestureDragUpdateCallback? onVerticalDragUpdate;
+  final GestureDragEndCallback? onVerticalDragEnd;
   const DesktopLandscapePlayer(
-      {required this.player, required this.direct, required this.cs});
+      {super.key,
+      required this.player,
+      required this.direct,
+      required this.cs,
+      this.onVerticalDragStart,
+      this.onVerticalDragUpdate,
+      this.onVerticalDragEnd});
 
   @override
   Widget build(BuildContext context) {
@@ -423,13 +436,21 @@ class DesktopLandscapePlayer extends StatelessWidget {
         child: Row(
           children: [
             // 左栏：与分栏右窗共用 DesktopPlayerColumn（不定自身宽度，由调用方给宽）。
-            DesktopPlayerColumn(
-                player: player,
-                direct: direct,
-                cs: cs,
-                song: s,
-                width: m.leftColumnWidth,
-                metrics: m),
+            // 竖向下滑/上划跟手只包左播放列：左栏 SingleChildScrollView 在内容
+            // 未溢出时本身不注册纵向拖拽识别器，外层手势可接管；内容溢出时子级
+            // 滚动节点优先赢得竞技场，保持滚动优先、不误关播放页。
+            _withPlayerDrag(
+              onVerticalDragStart: onVerticalDragStart,
+              onVerticalDragUpdate: onVerticalDragUpdate,
+              onVerticalDragEnd: onVerticalDragEnd,
+              child: DesktopPlayerColumn(
+                  player: player,
+                  direct: direct,
+                  cs: cs,
+                  song: s,
+                  width: m.leftColumnWidth,
+                  metrics: m),
+            ),
             // 右栏：歌词限宽居中 + 上下边缘渐隐（改进.txt：去掉两栏中间分割线）。
             //
             // 切换按钮浮在右栏歌词区右下角；放在 EdgeFade 之外是必须的——
