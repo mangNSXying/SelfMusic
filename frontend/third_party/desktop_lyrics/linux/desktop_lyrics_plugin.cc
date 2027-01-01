@@ -186,10 +186,11 @@ std::vector<desktop_lyrics::ToolbarButtonRect> ReadToolbarRects(
   return out;
 }
 
-/// 读取伪逐字的已唱带几何（逻辑像素）。
-std::vector<desktop_lyrics::CaughtBand> ReadBands(FlValue* arguments) {
+/// 读取指定字段的已唱带几何（逻辑像素）。
+std::vector<desktop_lyrics::CaughtBand> ReadBandsField(FlValue* arguments,
+                                                       const char* key) {
   std::vector<desktop_lyrics::CaughtBand> out;
-  FlValue* list = ReadMapValue(arguments, "bands");
+  FlValue* list = ReadMapValue(arguments, key);
   if (list == nullptr || fl_value_get_type(list) != FL_VALUE_TYPE_LIST) {
     return out;
   }
@@ -211,6 +212,10 @@ std::vector<desktop_lyrics::CaughtBand> ReadBands(FlValue* arguments) {
     out.push_back(band);
   }
   return out;
+}
+
+std::vector<desktop_lyrics::CaughtBand> ReadBands(FlValue* arguments) {
+  return ReadBandsField(arguments, "bands");
 }
 
 void HandlePresentBitmap(DesktopLyricsPlugin* plugin,
@@ -259,6 +264,64 @@ void HandleUpdateProgress(DesktopLyricsPlugin* plugin, FlValue* arguments,
   if (plugin != nullptr && plugin->overlay != nullptr && arguments != nullptr &&
       fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {
     plugin->overlay->UpdateProgress(ReadBands(arguments));
+  }
+  *response_out = BuildSuccessResponse();
+}
+
+void HandlePresentScrollLayers(DesktopLyricsPlugin* plugin,
+                               FlValue* arguments,
+                               FlMethodResponse** response_out) {
+  if (plugin == nullptr || plugin->overlay == nullptr || arguments == nullptr ||
+      fl_value_get_type(arguments) != FL_VALUE_TYPE_MAP) {
+    *response_out = BuildSuccessResponse();
+    return;
+  }
+  FlValue* base = ReadMapValue(arguments, "base");
+  FlValue* top = ReadMapValue(arguments, "top");
+  FlValue* scroll_base = ReadMapValue(arguments, "scrollBase");
+  FlValue* scroll_top = ReadMapValue(arguments, "scrollTop");
+  const int w = static_cast<int>(ReadInt64FromMap(arguments, "width", 0));
+  const int h = static_cast<int>(ReadInt64FromMap(arguments, "height", 0));
+  const int sw =
+      static_cast<int>(ReadInt64FromMap(arguments, "stripWidth", 0));
+  const int sh =
+      static_cast<int>(ReadInt64FromMap(arguments, "stripHeight", 0));
+  const size_t viewport_expected = static_cast<size_t>(w) * h * 4;
+  const size_t strip_expected = static_cast<size_t>(sw) * sh * 4;
+  const bool valid =
+      base != nullptr && top != nullptr && scroll_base != nullptr &&
+      scroll_top != nullptr && w > 0 && h > 0 && sw > 0 && sh > 0 &&
+      fl_value_get_type(base) == FL_VALUE_TYPE_UINT8_LIST &&
+      fl_value_get_type(top) == FL_VALUE_TYPE_UINT8_LIST &&
+      fl_value_get_type(scroll_base) == FL_VALUE_TYPE_UINT8_LIST &&
+      fl_value_get_type(scroll_top) == FL_VALUE_TYPE_UINT8_LIST &&
+      fl_value_get_length(base) >= viewport_expected &&
+      fl_value_get_length(top) >= viewport_expected &&
+      fl_value_get_length(scroll_base) >= strip_expected &&
+      fl_value_get_length(scroll_top) >= strip_expected;
+  if (valid) {
+    plugin->overlay->PresentScrollLayers(
+        fl_value_get_uint8_list(base), fl_value_get_uint8_list(top), w, h,
+        fl_value_get_uint8_list(scroll_base),
+        fl_value_get_uint8_list(scroll_top), sw, sh,
+        ReadDoubleFromMap(arguments, "destLeft", 0.0),
+        ReadDoubleFromMap(arguments, "destTop", 0.0),
+        ReadDoubleFromMap(arguments, "destWidth", 0.0),
+        ReadDoubleFromMap(arguments, "destHeight", 0.0),
+        ReadDoubleFromMap(arguments, "scrollLeft", 0.0),
+        ReadBands(arguments), ReadBandsField(arguments, "fixedBands"));
+  }
+  *response_out = BuildSuccessResponse();
+}
+
+void HandleUpdateScrollProgress(DesktopLyricsPlugin* plugin,
+                                FlValue* arguments,
+                                FlMethodResponse** response_out) {
+  if (plugin != nullptr && plugin->overlay != nullptr && arguments != nullptr &&
+      fl_value_get_type(arguments) == FL_VALUE_TYPE_MAP) {
+    plugin->overlay->UpdateScrollProgress(
+        ReadDoubleFromMap(arguments, "scrollLeft", 0.0),
+        ReadBands(arguments), ReadBandsField(arguments, "fixedBands"));
   }
   *response_out = BuildSuccessResponse();
 }
@@ -319,6 +382,12 @@ static void desktop_lyrics_plugin_handle_method_call(DesktopLyricsPlugin* self,
     const int64_t started = SteadyUs();
     HandlePresentBitmapLayers(self, arguments, &response);
     Trace("presentBitmapLayers", "", started);
+  } else if (std::strcmp(method, "presentScrollLayers") == 0) {
+    const int64_t started = SteadyUs();
+    HandlePresentScrollLayers(self, arguments, &response);
+    Trace("presentScrollLayers", "", started);
+  } else if (std::strcmp(method, "updateScrollProgress") == 0) {
+    HandleUpdateScrollProgress(self, arguments, &response);
   } else if (std::strcmp(method, "updateProgress") == 0) {
     const int64_t started = SteadyUs();
     HandleUpdateProgress(self, arguments, &response);

@@ -426,6 +426,10 @@ void DesktopLyricsOverlay::CompleteDrag() {
     pending_progress_ = false;
     UpdateProgress(pending_progress_bands_);
   }
+  if (pending_scroll_) {
+    pending_scroll_ = false;
+    ComposeAndPresent();
+  }
   if (pending_toolbar_) {
     pending_toolbar_ = false;
     ComposeAndPresent();
@@ -552,6 +556,11 @@ void DesktopLyricsOverlay::PresentBitmap(const uint8_t* rgba, int width,
   layer_width_ = width;
   layer_height_ = height;
   has_layers_ = true;
+  has_scroll_strip_ = false;
+  pending_scroll_ = false;
+  scroll_base_.clear();
+  scroll_top_.clear();
+  scroll_bands_.clear();
   caught_bands_.clear();
   ComposeAndPresent();
 }
@@ -593,6 +602,11 @@ void DesktopLyricsOverlay::PresentBitmapLayers(
   layer_width_ = width;
   layer_height_ = height;
   has_layers_ = true;
+  has_scroll_strip_ = false;
+  pending_scroll_ = false;
+  scroll_base_.clear();
+  scroll_top_.clear();
+  scroll_bands_.clear();
   caught_bands_ = bands;
 
   ComposeAndPresent();
@@ -607,6 +621,68 @@ void DesktopLyricsOverlay::UpdateProgress(const std::vector<CaughtBand>& bands) 
     return;
   }
   caught_bands_ = bands;
+  ComposeAndPresent();
+}
+
+void DesktopLyricsOverlay::PresentScrollLayers(
+    const uint8_t* base, const uint8_t* top, int width, int height,
+    const uint8_t* scroll_base, const uint8_t* scroll_top, int strip_width,
+    int strip_height, double dest_left, double dest_top, double dest_width,
+    double dest_height, double scroll_left, const std::vector<CaughtBand>& bands,
+    const std::vector<CaughtBand>& fixed_bands, double logical_width,
+    double logical_height) {
+  if (!hwnd_ || base == nullptr || top == nullptr ||
+      scroll_base == nullptr || scroll_top == nullptr) {
+    return;
+  }
+  if (width <= 0 || height <= 0 || strip_width <= 0 || strip_height <= 0) {
+    return;
+  }
+  if (!enabled_) return;
+
+  logical_width_ = logical_width;
+  logical_height_ = logical_height;
+
+  const size_t viewport_pixels = static_cast<size_t>(width) * height;
+  ConvertRgbaToBgra(base, viewport_pixels, &layer_base_);
+  ConvertRgbaToBgra(top, viewport_pixels, &layer_top_);
+  layer_width_ = width;
+  layer_height_ = height;
+  has_layers_ = true;
+  caught_bands_ = fixed_bands;
+
+  const size_t strip_pixels =
+      static_cast<size_t>(strip_width) * strip_height;
+  ConvertRgbaToBgra(scroll_base, strip_pixels, &scroll_base_);
+  ConvertRgbaToBgra(scroll_top, strip_pixels, &scroll_top_);
+  scroll_width_ = strip_width;
+  scroll_height_ = strip_height;
+  scroll_dest_left_ = dest_left;
+  scroll_dest_top_ = dest_top;
+  scroll_dest_width_ = dest_width;
+  scroll_dest_height_ = dest_height;
+  scroll_left_ = scroll_left;
+  scroll_bands_ = bands;
+  has_scroll_strip_ = true;
+
+  if (dragging_) {
+    pending_scroll_ = true;
+    return;
+  }
+  ComposeAndPresent();
+}
+
+void DesktopLyricsOverlay::UpdateScrollProgress(
+    double scroll_left, const std::vector<CaughtBand>& bands,
+    const std::vector<CaughtBand>& fixed_bands) {
+  if (!hwnd_ || !has_layers_ || !has_scroll_strip_ || !enabled_) return;
+  scroll_left_ = scroll_left;
+  scroll_bands_ = bands;
+  caught_bands_ = fixed_bands;
+  if (dragging_) {
+    pending_scroll_ = true;
+    return;
+  }
   ComposeAndPresent();
 }
 
@@ -666,6 +742,79 @@ void DesktopLyricsOverlay::ComposeAndPresent() {
         };
         dst[idx] = ((std::min)(a + ((d >> 24) * inv / 255), 255U) << 24) |
                    (blend(16) << 16) | (blend(8) << 8) | blend(0);
+      }
+    }
+  }
+
+  // 超长句宽条带：按镜头偏移从整句条带取样到当前栏，窗口/底图尺寸不变。
+  // 先叠条带底图（未唱色/整行色），再按高亮带叠 top（已唱色）。
+  if (has_scroll_strip_ && !scroll_base_.empty() && !scroll_top_.empty()) {
+    const double ds = dpi_scale_ > 0 ? dpi_scale_ : 1.0;
+    const int dest_x = static_cast<int>(std::lround(scroll_dest_left_ * ds));
+    const int dest_y = static_cast<int>(std::lround(scroll_dest_top_ * ds));
+    const int dest_w =
+        (std::max)(static_cast<int>(std::lround(scroll_dest_width_ * ds)), 1);
+    const int dest_h =
+        (std::max)(static_cast<int>(std::lround(scroll_dest_height_ * ds)), 1);
+    const int dx0 = (std::max)(dest_x, 0);
+    const int dx1 = (std::min)(dest_x + dest_w, width);
+    const int dy0 = (std::max)(dest_y, 0);
+    const int dy1 = (std::min)(dest_y + dest_h, height);
+    const int src_x0 =
+        (std::max)(static_cast<int>(std::lround(scroll_left_ * ds)), 0);
+    const int sw = scroll_width_;
+    const int sh = scroll_height_;
+    const auto* sb = reinterpret_cast<const uint32_t*>(scroll_base_.data());
+    const auto* st = reinterpret_cast<const uint32_t*>(scroll_top_.data());
+
+    struct BandPx {
+      int l, t, r, b, split;
+    };
+    std::vector<BandPx> band_px;
+    band_px.reserve(scroll_bands_.size());
+    for (const auto& band : scroll_bands_) {
+      BandPx bp;
+      bp.l = (std::max)(static_cast<int>(std::floor(band.left * ds)), 0);
+      bp.t = (std::max)(static_cast<int>(std::floor(band.top * ds)), 0);
+      bp.r = (std::min)(static_cast<int>(std::ceil(band.right * ds)), sw);
+      bp.b = (std::min)(static_cast<int>(std::ceil(band.bottom * ds)), sh);
+      bp.split =
+          (std::min)(static_cast<int>(std::lround(band.split_x * ds)), bp.r);
+      band_px.push_back(bp);
+    }
+
+    auto blend_over = [](uint32_t dst_pixel, uint32_t src_pixel) {
+      const uint32_t a = src_pixel >> 24;
+      if (a == 0) return dst_pixel;
+      if (a == 255) return src_pixel;
+      const uint32_t inv = 255 - a;
+      auto channel = [&](int shift) {
+        const uint32_t sc = (src_pixel >> shift) & 0xFFU;
+        const uint32_t dc = (dst_pixel >> shift) & 0xFFU;
+        return (std::min)(sc + dc * inv / 255, 255U);
+      };
+      return ((std::min)(a + ((dst_pixel >> 24) * inv / 255), 255U) << 24) |
+             (channel(16) << 16) | (channel(8) << 8) | channel(0);
+    };
+
+    for (int y = dy0; y < dy1; ++y) {
+      int sy = static_cast<int>(
+          (static_cast<double>(y - dest_y) * sh) / dest_h);
+      if (sy < 0 || sy >= sh) continue;
+      const size_t drow = static_cast<size_t>(y) * width;
+      const size_t srow = static_cast<size_t>(sy) * sw;
+      for (int x = dx0; x < dx1; ++x) {
+        const int sx = src_x0 + (x - dest_x);
+        if (sx < 0 || sx >= sw) continue;
+        const size_t didx = drow + x;
+        const size_t sidx = srow + sx;
+        dst[didx] = blend_over(dst[didx], sb[sidx]);
+        for (const auto& bp : band_px) {
+          if (sx >= bp.l && sx < bp.split && sy >= bp.t && sy < bp.b) {
+            dst[didx] = blend_over(dst[didx], st[sidx]);
+            break;
+          }
+        }
       }
     }
   }

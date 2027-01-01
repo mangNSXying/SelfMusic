@@ -347,4 +347,177 @@ void main() {
       pipeline.dispose();
     });
   });
+
+  group('超长句宽条带', () {
+    const longLine =
+        '这是一句非常非常长的歌词用来触发横向滚动并验证宽条带镜头只更新数值而不重传像素'
+        '这是一句非常非常长的歌词用来触发横向滚动并验证宽条带镜头只更新数值而不重传像素'
+        '这是一句非常非常长的歌词用来触发横向滚动并验证宽条带镜头只更新数值而不重传像素';
+
+    test('整行高亮：首帧出宽条带，行内进度只发镜头偏移', () async {
+      var scrollLayers = 0;
+      var singleCount = 0;
+      final offsets = <double>[];
+      final pipeline = DesktopLyricsBitmapPipeline(
+        present: (rgba, w, h) async => singleCount++,
+        presentScrollingLayers: (layers) async {
+          scrollLayers++;
+          offsets.add(layers.scrollLeft);
+          expect(layers.scrollBase, isNotEmpty);
+          expect(layers.stripWidth, greaterThan(layers.width),
+              reason: '整句条带应比窗口视口宽');
+          expect(layers.bands, isEmpty, reason: '整行高亮没有 top 裁剪带');
+        },
+        updateScrollingProgress: (progress) async {
+          offsets.add(progress.scrollLeft);
+          expect(progress.bands, isEmpty);
+        },
+      );
+
+      await pipeline.submit(
+        style: style,
+        frame: frameWith(longLine, progress: 0),
+        toolbarVisible: false,
+        toolbarActions: const [],
+        fontFamily: null,
+      );
+      expect(scrollLayers, 1);
+      expect(singleCount, 0, reason: '超长句应走固定底图 + 宽条带');
+
+      for (var i = 1; i <= 5; i++) {
+        await pipeline.submit(
+          style: style,
+          frame: frameWith(longLine, progress: i / 10),
+          toolbarVisible: false,
+          toolbarActions: const [],
+          fontFamily: null,
+        );
+      }
+      expect(scrollLayers, 1, reason: '行内进度不能重传宽条带');
+      expect(offsets, hasLength(6));
+      for (var i = 1; i < offsets.length; i++) {
+        expect(offsets[i], greaterThan(offsets[i - 1]),
+            reason: '镜头偏移应随进度单调增加');
+      }
+      pipeline.dispose();
+    });
+
+    test('逐字高亮：进度更新同时携带递增的高亮分界', () async {
+      var scrollLayers = 0;
+      final splits = <double>[];
+      final pipeline = DesktopLyricsBitmapPipeline(
+        present: (rgba, w, h) async {},
+        presentScrollingLayers: (layers) async {
+          scrollLayers++;
+          expect(layers.bands, hasLength(1));
+          splits.add(layers.bands.single.splitX);
+        },
+        updateScrollingProgress: (progress) async {
+          expect(progress.bands, hasLength(1));
+          splits.add(progress.bands.single.splitX);
+        },
+      );
+
+      await pipeline.submit(
+        style: karaokeStyle,
+        frame: frameWith(longLine, progress: 0),
+        toolbarVisible: false,
+        toolbarActions: const [],
+        fontFamily: null,
+      );
+      for (var i = 1; i <= 3; i++) {
+        await pipeline.submit(
+          style: karaokeStyle,
+          frame: frameWith(longLine, progress: i / 4),
+          toolbarVisible: false,
+          toolbarActions: const [],
+          fontFamily: null,
+        );
+      }
+      expect(scrollLayers, 1);
+      expect(splits, hasLength(4));
+      for (var i = 1; i < splits.length; i++) {
+        expect(splits[i], greaterThan(splits[i - 1]));
+      }
+      pipeline.dispose();
+    });
+
+    test('短句仍走单图路径，不受宽条带影响', () async {
+      var scrollLayers = 0;
+      var singleCount = 0;
+      final pipeline = DesktopLyricsBitmapPipeline(
+        present: (rgba, w, h) async => singleCount++,
+        presentScrollingLayers: (layers) async => scrollLayers++,
+        updateScrollingProgress: (progress) async {},
+      );
+      await pipeline.submit(
+        style: style,
+        frame: frameWith('短句', progress: 0.2),
+        toolbarVisible: false,
+        toolbarActions: const [],
+        fontFamily: null,
+      );
+      expect(singleCount, 1);
+      expect(scrollLayers, 0);
+      pipeline.dispose();
+    });
+
+    test('滚动状态变化上报：整行模式据此决定是否持续推进度帧', () async {
+      final active = <bool>[];
+      final pipeline = DesktopLyricsBitmapPipeline(
+        present: (rgba, w, h) async {},
+        presentScrollingLayers: (layers) async {},
+        updateScrollingProgress: (progress) async {},
+        onScrollActive: active.add,
+      );
+      Future<void> submit(String text) => pipeline.submit(
+            style: style,
+            frame: frameWith(text, progress: 0.3),
+            toolbarVisible: false,
+            toolbarActions: const [],
+            fontFamily: null,
+          );
+
+      await submit(longLine);
+      await submit('短句');
+      await submit(longLine);
+      expect(active, [true, false, true],
+          reason: '镜头启停变化应通知主引擎，且不因连续长句重复上报');
+      pipeline.dispose();
+    });
+
+    test('逐字滚动句的译文仍留在固定视口并按行进度高亮', () async {
+      final fixedSplits = <double>[];
+      final pipeline = DesktopLyricsBitmapPipeline(
+        present: (rgba, w, h) async {},
+        presentScrollingLayers: (layers) async {
+          expect(layers.fixedBands, hasLength(1));
+          fixedSplits.add(layers.fixedBands.single.splitX);
+        },
+        updateScrollingProgress: (progress) async {
+          expect(progress.fixedBands, hasLength(1));
+          fixedSplits.add(progress.fixedBands.single.splitX);
+        },
+      );
+      Future<void> submit(double p) => pipeline.submit(
+            style: karaokeStyle,
+            frame: LyricsFrame(
+              current: longLine,
+              translation: '这是一句不跟着滚动的长译文',
+              lineProgress: p,
+              highlight: DesktopLyricHighlight.karaoke,
+            ),
+            toolbarVisible: false,
+            toolbarActions: const [],
+            fontFamily: null,
+          );
+
+      await submit(0.1);
+      await submit(0.6);
+      expect(fixedSplits, hasLength(2));
+      expect(fixedSplits[1], greaterThan(fixedSplits[0]),
+          reason: '译文高亮分界应随进度前进，不能卡在未唱色');
+      pipeline.dispose();
+    });
+  });
 }

@@ -1,6 +1,8 @@
+import 'lyrics_capabilities.dart';
 import 'lyrics_frame.dart';
 import 'lyrics_style.dart';
 
+export 'lyrics_capabilities.dart';
 export 'lyrics_style.dart';
 
 /// 桌面悬浮歌词的平台实现接口。
@@ -23,48 +25,11 @@ abstract class DesktopLyricsPlatform {
   /// 硬判断。
   bool get isSupported;
 
-  /// 是否支持「高亮方式」设置项。
+  /// 当前呈现端的能力声明。
   ///
-  /// 只管高亮这一项。**不要**拿它当「是否自绘」的代理——那是
-  /// [isSelfDrawn] 的职责，两者在四端恰好恒等纯属巧合。
-  bool get supportsHighlightSetting;
-
-  /// 桌面歌词的外观与交互是否由本应用自绘并负责。
-  ///
-  /// - Windows / Linux / Android：自绘，为 true。样式、工具栏、位置、
-  ///   锁定交互全部由我们的 Dart 代码决定。
-  /// - HarmonyOS：系统 AVSession 桌面歌词组件承载，为 false。样式与位置
-  ///   由系统决定，我们只能开关显隐与下发锁定态。
-  ///
-  /// 用途：决定「样式类设置」是否可用、以及是否展示锁定开关这类与自绘
-  /// chrome 绑定的入口。注意鸿蒙的 `locked` **本身是生效的**（会下发到
-  /// `setDesktopLyricState`），只是锁定 UI 归系统所有，我们再放一个开关
-  /// 只会与系统重复。
-  bool get isSelfDrawn;
-
-  /// 是否支持「多栏 / 显示下一句」这类横向排版设置。
-  ///
-  /// Android 悬浮层是**铺满屏幕**的透明窗口，双栏排版会让字幕区又窄又容易
-  /// 截断，而且窗口越大，透明区域吃掉触摸的范围越大。因此 Android 固定为
-  /// **单句模式**：
-  /// - 渲染时强制 `showNextLine = false`（覆盖样式，不写回设置，避免污染
-  ///   跨端同步的值）；
-  /// - 设置页把「显示下一句」「当前句位置」置灰。
-  ///
-  /// 其余自绘平台为 true。
-  bool get supportsMultiColumn;
-
-  /// 是否支持「超长歌词按进度横向滚动」。
-  ///
-  /// 滚动要求整行文字都在可见画布内。Android 悬浮层的窗口是 matchParent
-  /// 全屏、绘制是真实 Canvas（`CustomPaint` 默认不裁剪溢出内容），因此可以
-  /// 直接在 Dart 侧平移绘制。
-  ///
-  /// Windows / Linux 走「Dart 出位图 → 原生贴图」：位图尺寸就是面板尺寸，
-  /// 超出部分在光栅化时就被画布裁掉，滚动只会露出空白。要让它们支持滚动，
-  /// 必须让位图比窗口宽、由原生按偏移采样——那是原生侧的改造，本期不做，
-  /// 这两端继续用省略号截断。
-  bool get supportsTextScroll;
+  /// 设置页、控制器和帧泵只读这里，不判断平台名称，也不再把「是否自绘」
+  /// 「能否滚动」拆成多个可能互相矛盾的布尔开关。
+  LyricsCapabilities get capabilities;
 
   /// 是否需要（以及是否已获得）跨应用悬浮权限。
   ///

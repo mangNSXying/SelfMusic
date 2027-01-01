@@ -216,10 +216,11 @@ std::vector<ToolbarButtonRect> ReadToolbarRects(const flutter::EncodableMap& map
   return out;
 }
 
-/// 读取伪逐字的已唱带几何（逻辑像素）。
-std::vector<CaughtBand> ReadBands(const flutter::EncodableMap& map) {
+/// 读取指定字段的已唱带几何（逻辑像素）。
+std::vector<CaughtBand> ReadBandsField(const flutter::EncodableMap& map,
+                                       const char* key) {
   std::vector<CaughtBand> out;
-  const auto it = map.find(flutter::EncodableValue("bands"));
+  const auto it = map.find(flutter::EncodableValue(key));
   if (it == map.end()) return out;
   const auto* list = std::get_if<flutter::EncodableList>(&it->second);
   if (list == nullptr) return out;
@@ -238,6 +239,10 @@ std::vector<CaughtBand> ReadBands(const flutter::EncodableMap& map) {
     out.push_back(band);
   }
   return out;
+}
+
+std::vector<CaughtBand> ReadBands(const flutter::EncodableMap& map) {
+  return ReadBandsField(map, "bands");
 }
 
 }  // namespace
@@ -399,6 +404,63 @@ void DesktopLyricsPlugin::HandleMethodCall(
         extra << "w=" << w << " h=" << h;
         Trace("presentBitmapLayers", extra.str(), started);
       }
+    }
+    result->Success();
+    return;
+  }
+  if (method == "presentScrollLayers") {
+    if (arguments == nullptr) {
+      result->Success();
+      return;
+    }
+    const auto base_it = arguments->find(flutter::EncodableValue("base"));
+    const auto top_it = arguments->find(flutter::EncodableValue("top"));
+    const auto sb_it = arguments->find(flutter::EncodableValue("scrollBase"));
+    const auto st_it = arguments->find(flutter::EncodableValue("scrollTop"));
+    if (base_it != arguments->end() && top_it != arguments->end() &&
+        sb_it != arguments->end() && st_it != arguments->end()) {
+      const auto* base = std::get_if<std::vector<uint8_t>>(&base_it->second);
+      const auto* top = std::get_if<std::vector<uint8_t>>(&top_it->second);
+      const auto* sb = std::get_if<std::vector<uint8_t>>(&sb_it->second);
+      const auto* st = std::get_if<std::vector<uint8_t>>(&st_it->second);
+      const int w = static_cast<int>(ReadInt64FromMap(*arguments, "width", 0));
+      const int h = static_cast<int>(ReadInt64FromMap(*arguments, "height", 0));
+      const int sw =
+          static_cast<int>(ReadInt64FromMap(*arguments, "stripWidth", 0));
+      const int sh =
+          static_cast<int>(ReadInt64FromMap(*arguments, "stripHeight", 0));
+      if (base != nullptr && top != nullptr && sb != nullptr &&
+          st != nullptr && w > 0 && h > 0 && sw > 0 && sh > 0 &&
+          base->size() >= static_cast<size_t>(w) * h * 4 &&
+          top->size() >= static_cast<size_t>(w) * h * 4 &&
+          sb->size() >= static_cast<size_t>(sw) * sh * 4 &&
+          st->size() >= static_cast<size_t>(sw) * sh * 4) {
+        const int64_t started = SteadyUs();
+        overlay_->PresentScrollLayers(
+            base->data(), top->data(), w, h, sb->data(), st->data(), sw, sh,
+            ReadDoubleFromMap(*arguments, "destLeft", 0.0),
+            ReadDoubleFromMap(*arguments, "destTop", 0.0),
+            ReadDoubleFromMap(*arguments, "destWidth", 0.0),
+            ReadDoubleFromMap(*arguments, "destHeight", 0.0),
+            ReadDoubleFromMap(*arguments, "scrollLeft", 0.0),
+            ReadBands(*arguments),
+            ReadBandsField(*arguments, "fixedBands"),
+            ReadDoubleFromMap(*arguments, "logicalWidth", 0.0),
+            ReadDoubleFromMap(*arguments, "logicalHeight", 0.0));
+        std::ostringstream extra;
+        extra << "w=" << w << " h=" << h << " sw=" << sw << " sh=" << sh;
+        Trace("presentScrollLayers", extra.str(), started);
+      }
+    }
+    result->Success();
+    return;
+  }
+  if (method == "updateScrollProgress") {
+    if (arguments != nullptr) {
+      overlay_->UpdateScrollProgress(
+          ReadDoubleFromMap(*arguments, "scrollLeft", 0.0),
+          ReadBands(*arguments),
+          ReadBandsField(*arguments, "fixedBands"));
     }
     result->Success();
     return;

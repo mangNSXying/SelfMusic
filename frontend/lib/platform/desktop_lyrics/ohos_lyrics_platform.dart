@@ -3,13 +3,18 @@ import 'dart:async';
 import 'lyrics_frame.dart';
 import 'lyrics_platform.dart';
 
-/// HarmonyOS 悬浮歌词：系统 AVSession 桌面歌词组件（API 23+）。
+/// 鸿蒙悬浮歌词：系统 AVSession 桌面歌词组件（API 23+）。
 ///
 /// 与三端自绘完全不同：系统自己承载悬浮窗、自己解析 LRC、自己跟进度。
 /// 因此：
 /// - [renderFrame] / [apply] 的样式部分都是 no-op；
-/// - [supportsHighlightSetting] 为 false（设置页据此隐藏「桌面歌词高亮」项）；
+/// - [capabilities] 返回 [LyricsCapabilities.systemControlled]（设置页据此
+///   只读这份能力，不判断平台名）；
 /// - 开关通过 AVSession 桥（`selfmusic/avsession`）下发，不新建通道。
+///
+/// 未来若系统开放更多样式或高亮能力，只需改 [capabilities] 并补对应映射；
+/// 若改为应用自绘，则实现一个场景消费者并把 `selfDrawn` / `textOverflow`
+/// 打开，共享的焦点、镜头和排版层不需要改动。
 ///
 /// 能力探测必须**运行时**进行（`isDesktopLyricSupported`），不能用版本号
 /// 硬判断。
@@ -47,24 +52,9 @@ class OhosLyricsPlatform implements DesktopLyricsPlatform {
   @override
   bool get isSupported => _supported;
 
+  /// 系统 AVSession 组件承载：观感、位置、滚动都由系统决定，无自定义能力。
   @override
-  bool get supportsHighlightSetting => false;
-
-  /// 系统 AVSession 组件承载：观感与位置都不由我们决定。
-  ///
-  /// `locked` 本身是生效的（下发到 `setDesktopLyricState`，系统侧锁定
-  /// 按钮的变化也会回传同步），所以设置页的锁定开关对鸿蒙开放；但样式类
-  /// 设置与锁定 UI 的呈现仍归系统所有。
-  @override
-  bool get isSelfDrawn => false;
-
-  /// 系统组件排版由系统决定，多栏设置不可用。
-  @override
-  bool get supportsMultiColumn => false;
-
-  /// 系统组件自绘，无滚动可调。
-  @override
-  bool get supportsTextScroll => false;
+  LyricsCapabilities get capabilities => LyricsCapabilities.systemControlled;
 
   @override
   Future<bool> hasPermission() async => true;

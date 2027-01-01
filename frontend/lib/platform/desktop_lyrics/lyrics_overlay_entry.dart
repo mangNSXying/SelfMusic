@@ -52,14 +52,16 @@ class _OverlayLyricsState extends State<_OverlayLyrics>
   StreamSubscription<dynamic>? _sub;
   Timer? _hideTimer;
 
-  /// 本地 60fps 滚动 Ticker：只驱动一个进度 ValueNotifier，不触发 build/排版。
+  /// 本地 60fps 时钟：只驱动一对进度 ValueNotifier，不触发 build/排版。
   late final Ticker _scrollTicker;
-  final ValueNotifier<double> _displayProgress = ValueNotifier<double>(0);
+  final _OverlayTiming _timing = _OverlayTiming();
   bool _layoutScrollable = false;
   bool _reportedScrollActive = false;
   bool _scrollReportPending = true;
   double _targetProgress = 0;
-  double _targetRate = 0; // 进度/秒，由相邻目标帧估算
+  double _targetCharProgress = 0;
+  double _targetRate = 0; // 行进度/秒，由相邻目标帧估算
+  double _targetCharRate = 0; // 字进度/秒，由相邻目标帧估算
   DateTime _targetAt = DateTime.fromMillisecondsSinceEpoch(0);
   Duration _lastTick = Duration.zero;
 
@@ -103,8 +105,10 @@ class _OverlayLyricsState extends State<_OverlayLyrics>
         final playing = (event['playing'] as bool?) ?? _playing;
         final target =
             ((event['lineProgress'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
+        final charTarget = (event['charProgress'] as num?)?.toDouble() ?? 0;
         _updateScrollTarget(
           target: target,
+          charTarget: charTarget,
           sameLine: sameLine && playing,
           playing: playing,
         );
@@ -135,39 +139,55 @@ class _OverlayLyricsState extends State<_OverlayLyrics>
   /// 「目标 + rate × 经过时间」外推，得到连续的 60fps 显示进度。
   void _updateScrollTarget({
     required double target,
+    required double charTarget,
     required bool sameLine,
     required bool playing,
   }) {
     final now = DateTime.now();
     if (!playing) {
       _targetProgress = target;
+      _targetCharProgress = charTarget;
       _targetRate = 0;
+      _targetCharRate = 0;
       _targetAt = now;
-      _snapDisplayProgress(target);
+      _snapTiming(target, charTarget);
       return;
     }
     final delta = target - _targetProgress;
+    final charDelta = charTarget - _targetCharProgress;
     final dtMs = now.difference(_targetAt).inMicroseconds / 1000.0;
     // 切句 / 明显回跳 / 大幅跳转（seek）：直接对齐，不从旧位置滑过来。
-    final snap = !sameLine || delta < -0.02 || delta > 0.12;
+    final snap = !sameLine ||
+        delta < -0.02 ||
+        delta > 0.12 ||
+        charDelta < -0.5 ||
+        charDelta > 2.0;
     if (snap) {
       _targetRate = 0;
-      _snapDisplayProgress(target);
-    } else if (dtMs >= 8 && dtMs <= 500 && delta >= 0) {
-      final instant = delta / (dtMs / 1000.0);
+      _targetCharRate = 0;
+      _snapTiming(target, charTarget);
+    } else if (dtMs >= 8 && dtMs <= 500 && delta >= 0 && charDelta >= 0) {
+      final seconds = dtMs / 1000.0;
+      final instant = delta / seconds;
+      final charInstant = charDelta / seconds;
       _targetRate =
           _targetRate == 0 ? instant : _targetRate * 0.65 + instant * 0.35;
+      _targetCharRate = _targetCharRate == 0
+          ? charInstant
+          : _targetCharRate * 0.65 + charInstant * 0.35;
     }
     _targetProgress = target;
+    _targetCharProgress = charTarget;
     _targetAt = now;
     if (!_scrollTicker.isActive) {
-      _displayProgress.value = target;
+      _timing.value = _OverlayProgress(target, charTarget);
     }
   }
 
-  void _snapDisplayProgress(double value) {
-    if ((_displayProgress.value - value).abs() > 0.00001) {
-      _displayProgress.value = value;
+  void _snapTiming(double line, double charProgress) {
+    if ((_timing.value.line - line).abs() > 0.00001 ||
+        (_timing.value.charProgress - charProgress).abs() > 0.00001) {
+      _timing.value = _OverlayProgress(line, charProgress);
     }
   }
 
@@ -179,16 +199,23 @@ class _OverlayLyricsState extends State<_OverlayLyrics>
     if (!_playing || !_layoutScrollable || _pausedHidden) return;
     final sinceTarget =
         DateTime.now().difference(_targetAt).inMicroseconds / 1000000.0;
-    final desired = (_targetProgress + _targetRate * math.max(0, sinceTarget))
-        .clamp(0.0, 1.0);
+    final desiredLine =
+        (_targetProgress + _targetRate * math.max(0, sinceTarget))
+            .clamp(0.0, 1.0);
+    final desiredChar =
+        math.max(0.0, _targetCharProgress + _targetCharRate * math.max(0, sinceTarget));
     final dt = (dtUs / 1000000.0).clamp(0.0, 0.05);
     // 轻量平滑：目标帧之间按速率线性外推，新目标到达时的小抖动被低通掉。
     final alpha = 1 - math.exp(-dt / 0.035);
-    final current = _displayProgress.value;
-    var next = current + (desired - current) * alpha;
-    if ((next - desired).abs() < 0.0004) next = desired;
-    if ((next - current).abs() > 0.00001) {
-      _displayProgress.value = next.clamp(0.0, 1.0);
+    final current = _timing.value;
+    var line = current.line + (desiredLine - current.line) * alpha;
+    if ((line - desiredLine).abs() < 0.0004) line = desiredLine;
+    var charProgress =
+        current.charProgress + (desiredChar - current.charProgress) * alpha;
+    if ((charProgress - desiredChar).abs() < 0.004) charProgress = desiredChar;
+    if ((line - current.line).abs() > 0.00001 ||
+        (charProgress - current.charProgress).abs() > 0.00001) {
+      _timing.value = _OverlayProgress(line.clamp(0.0, 1.0), charProgress);
     }
   }
 
@@ -202,10 +229,12 @@ class _OverlayLyricsState extends State<_OverlayLyrics>
         'type': 'scroll',
         'active': _reportedScrollActive,
       }).catchError((_) => null));
-      if (!_reportedScrollActive) _snapDisplayProgress(_targetProgress);
+      if (!_reportedScrollActive) {
+        _snapTiming(_targetProgress, _targetCharProgress);
+      }
     }
-    final shouldRun =
-        _layoutScrollable && _playing && !_pausedHidden && !_locked;
+    // 锁定只影响窗口交互与工具栏，不影响歌词自己的镜头推进。
+    final shouldRun = _layoutScrollable && _playing && !_pausedHidden;
     if (shouldRun) {
       if (!_scrollTicker.isActive) {
         _lastTick = Duration.zero;
@@ -214,7 +243,9 @@ class _OverlayLyricsState extends State<_OverlayLyrics>
     } else {
       if (_scrollTicker.isActive) _scrollTicker.stop();
       _lastTick = Duration.zero;
-      if (!_playing) _snapDisplayProgress(_targetProgress);
+      if (!_playing || !_layoutScrollable || _pausedHidden) {
+        _snapTiming(_targetProgress, _targetCharProgress);
+      }
     }
   }
 
@@ -290,7 +321,7 @@ class _OverlayLyricsState extends State<_OverlayLyrics>
     _hideTimer?.cancel();
     _heightRetryTimer?.cancel();
     _scrollTicker.dispose();
-    _displayProgress.dispose();
+    _timing.dispose();
     _sub?.cancel();
     super.dispose();
   }
@@ -518,7 +549,7 @@ class _OverlayLyricsState extends State<_OverlayLyrics>
           },
           child: CustomPaint(
             size: Size(width, layout.height),
-            painter: _OverlayPainter(layout, _displayProgress),
+            painter: _OverlayPainter(layout, _timing),
           ),
         ),
       ),
@@ -526,23 +557,47 @@ class _OverlayLyricsState extends State<_OverlayLyrics>
   }
 }
 
+class _OverlayProgress {
+  const _OverlayProgress(this.line, this.charProgress);
+
+  final double line;
+  final double charProgress;
+}
+
+/// 本地帧时钟驱动的显示进度；变化时只通知重绘，不触发 build。
+class _OverlayTiming extends ChangeNotifier {
+  _OverlayProgress _value = const _OverlayProgress(0, 0);
+
+  _OverlayProgress get value => _value;
+
+  set value(_OverlayProgress next) {
+    _value = next;
+    notifyListeners();
+  }
+}
+
 class _OverlayPainter extends CustomPainter {
-  _OverlayPainter(this.layout, this.displayProgress)
-      : super(repaint: displayProgress);
+  _OverlayPainter(this.layout, this.timing) : super(repaint: timing);
 
   final LyricsLayout layout;
 
   /// 本地 Ticker 驱动的 60fps 显示进度；变化时只触发重绘，不触发 build。
-  final ValueNotifier<double> displayProgress;
+  final _OverlayTiming timing;
 
   @override
   void paint(Canvas canvas, Size size) {
-    // 复用 layout 里已排版的 TextPainter，只按显示进度平移可滚动栏。
-    paintLyricsLayout(canvas, layout.withScrollProgress(displayProgress.value));
+    // 复用 layout 里已排版的 TextPainter，只按显示进度重算镜头与高亮。
+    final progress = timing.value;
+    paintLyricsLayout(
+      canvas,
+      layout.withProgress(
+        lineProgress: progress.line,
+        charProgress: progress.charProgress,
+      ),
+    );
   }
 
   @override
   bool shouldRepaint(covariant _OverlayPainter oldDelegate) =>
-      oldDelegate.layout != layout ||
-      oldDelegate.displayProgress != displayProgress;
+      oldDelegate.layout != layout || oldDelegate.timing != timing;
 }

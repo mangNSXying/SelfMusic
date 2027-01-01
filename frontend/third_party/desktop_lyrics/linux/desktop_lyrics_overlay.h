@@ -101,6 +101,21 @@ class DesktopLyricsOverlay {
   /// 只更新已唱分界：用缓存的 base/top 重新合成并重绘。
   void UpdateProgress(const std::vector<CaughtBand>& bands);
 
+  /// 超长句分层下发：固定底图 + 正文宽条带（按镜头偏移取样到目标栏）。
+  void PresentScrollLayers(const uint8_t* base, const uint8_t* top, int width,
+                           int height, const uint8_t* scroll_base,
+                           const uint8_t* scroll_top, int strip_width,
+                           int strip_height, double dest_left, double dest_top,
+                           double dest_width, double dest_height,
+                           double scroll_left,
+                           const std::vector<CaughtBand>& bands,
+                           const std::vector<CaughtBand>& fixed_bands);
+
+  /// 超长句只更新镜头偏移与高亮分界，复用缓存的宽条带。
+  void UpdateScrollProgress(double scroll_left,
+                            const std::vector<CaughtBand>& bands,
+                            const std::vector<CaughtBand>& fixed_bands);
+
   /// 更新工具栏独立图层（预乘 RGBA）。
   ///
   /// `rgba == nullptr` 表示只改可见性、沿用上次缓存的像素。
@@ -187,6 +202,19 @@ class DesktopLyricsOverlay {
   bool has_layers_ = false;
   std::vector<CaughtBand> caught_bands_;
   std::vector<uint8_t> composed_;
+
+  /// 超长句宽条带（预乘 RGBA，未做通道交换）。固定底图在 layer_base_。
+  bool has_scroll_strip_ = false;
+  std::vector<uint8_t> scroll_base_;
+  std::vector<uint8_t> scroll_top_;
+  int scroll_width_ = 0;
+  int scroll_height_ = 0;
+  double scroll_dest_left_ = 0;
+  double scroll_dest_top_ = 0;
+  double scroll_dest_width_ = 0;
+  double scroll_dest_height_ = 0;
+  double scroll_left_ = 0;
+  std::vector<CaughtBand> scroll_bands_;
 
   /// 工具栏独立窄带（预乘 RGBA，与其它层同口径）。
   std::vector<uint8_t> layer_toolbar_;

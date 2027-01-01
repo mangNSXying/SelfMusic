@@ -15,12 +15,24 @@ LyricsLayout _layout({
   required double progress,
   required bool textScroll,
   double width = 400,
+  String? next,
+  String? translation,
+  bool currentOnLeft = true,
+  bool karaoke = false,
+  bool perChar = false,
+  double charProgress = 0,
 }) {
   return buildLyricsLayout(
     LyricsRenderSpec(
       style: const LyricsStyle(),
       current: text,
+      next: next,
+      translation: translation,
       lineProgress: progress,
+      charProgress: charProgress,
+      perChar: perChar,
+      karaoke: karaoke,
+      currentOnLeft: currentOnLeft,
       textScroll: textScroll,
     ),
     width: width,
@@ -54,16 +66,94 @@ void main() {
     final atEnd =
         _layout(text: longText, progress: 1, textScroll: true).columns.first;
 
-    // 单句居中排版：偏移 = 居中位 + overflow * progress。
-    expect(atMid.mainOffset.dx, greaterThan(atStart.mainOffset.dx),
-        reason: '进度推进应向左滚动（居中偏移增大）');
-    expect(atEnd.mainOffset.dx, greaterThan(atMid.mainOffset.dx));
-
-    final overflow = atStart.main.width - (400 - 2 * kLyricsPaddingH);
+    // 超长单句统一从句首贴文字区左缘开始；镜头偏移 = 溢出量 × 进度。
+    const areaW = 400 - 2 * kLyricsPaddingH;
+    final overflow = atStart.main.width - areaW;
     expect(overflow, greaterThan(0));
-    // 端点精确对齐：0% 与 100% 相差正好一个 overflow。
+    expect(atStart.mainOffset.dx, closeTo(kLyricsPaddingH, 0.01),
+        reason: '0% 必须完整露出句首');
+    expect(atStart.mainOffset.dx - atMid.mainOffset.dx,
+        closeTo(overflow * 0.5, 0.01));
+    expect(atEnd.mainOffset.dx + atEnd.main.width,
+        closeTo(400 - kLyricsPaddingH, 0.01),
+        reason: '100% 句尾必须正好贴住文字区右缘');
+  });
+
+  test('超长双栏：右栏当前句也从头滚到尾，下一句完全不动', () {
+    const next = '下一句固定不动';
+    final atStart = _layout(
+      text: longText,
+      progress: 0,
+      textScroll: true,
+      next: next,
+      currentOnLeft: false,
+    );
+    final atEnd = _layout(
+      text: longText,
+      progress: 1,
+      textScroll: true,
+      next: next,
+      currentOnLeft: false,
+    );
+    final start = atStart.columns[0];
+    final end = atEnd.columns[0];
+    final colX = start.clipRect!.left;
+    expect(start.mainOffset.dx, closeTo(colX, 0.01),
+        reason: '右栏超长句仍须先露出句首，不能按静态右对齐把开头裁掉');
+    expect(end.mainOffset.dx + end.main.width,
+        closeTo(colX + start.clipRect!.width, 0.01));
+    expect(atEnd.columns[1].mainOffset, atStart.columns[1].mainOffset,
+        reason: '下一句栏不参与当前句镜头');
+  });
+
+  test('镜头公式：短句不滚，长句端点严格对齐', () {
     expect(
-        (atEnd.mainOffset.dx - atStart.mainOffset.dx), closeTo(overflow, 0.01));
+      lyricsCameraOffset(contentWidth: 300, viewportWidth: 400, focus: 0.5),
+      0,
+    );
+    expect(
+      lyricsCameraOffset(contentWidth: 800, viewportWidth: 400, focus: 0),
+      0,
+    );
+    expect(
+      lyricsCameraOffset(contentWidth: 800, viewportWidth: 400, focus: 0.25),
+      closeTo(100, 0.001),
+    );
+    expect(
+      lyricsCameraOffset(contentWidth: 800, viewportWidth: 400, focus: 1),
+      closeTo(400, 0.001),
+    );
+  });
+
+  test('逐字高亮驱动镜头：withProgress 同时更新行/字进度且复用排版', () {
+    final base = _layout(
+      text: longText,
+      progress: 0,
+      textScroll: true,
+      karaoke: true,
+      perChar: true,
+      charProgress: 0,
+    );
+    final col = base.columns.first;
+    expect(col.charEdges, isNotEmpty);
+    final cp = (col.charEdges.length - 1) * 0.5 + 0.25;
+    final moved = base.withProgress(lineProgress: 0.5, charProgress: cp);
+    final direct = _layout(
+      text: longText,
+      progress: 0.5,
+      textScroll: true,
+      karaoke: true,
+      perChar: true,
+      charProgress: cp,
+    );
+
+    expect(moved.charProgress, closeTo(cp, 0.0001));
+    expect(moved.progress, 0.5);
+    expect(moved.columns.first.mainOffset.dx,
+        closeTo(direct.columns.first.mainOffset.dx, 0.01),
+        reason: '镜头必须按字素边界对应的连续坐标推进');
+    expect(identical(moved.columns.first.main, base.columns.first.main), isTrue,
+        reason: '60fps 重算不能重新排版 TextPainter');
   });
 
   test('短句不产生滚动窗口（不受影响）', () {

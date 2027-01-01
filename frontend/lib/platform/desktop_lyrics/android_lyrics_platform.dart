@@ -19,19 +19,11 @@ class AndroidLyricsPlatform
   @override
   bool get isSupported => true;
 
+  /// 真实 Canvas 绘制，可在栏内按进度平移超长文字；Android 固定单句：
+  /// 悬浮窗铺满屏幕，双栏会让字幕区变窄且加大透明遮挡范围。
   @override
-  bool get supportsHighlightSetting => true;
-
-  @override
-  bool get isSelfDrawn => true;
-
-  /// 单句模式：悬浮窗铺满屏幕，双栏会让字幕区变窄且加大透明遮挡范围。
-  @override
-  bool get supportsMultiColumn => false;
-
-  /// 真实 Canvas 绘制，可在栏内平移超长文字。
-  @override
-  bool get supportsTextScroll => true;
+  LyricsCapabilities get capabilities =>
+      LyricsCapabilities.selfDrawnScroll.copyWith(multiColumn: false);
 
   bool _showing = false;
 

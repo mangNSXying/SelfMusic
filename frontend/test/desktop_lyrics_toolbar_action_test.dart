@@ -17,16 +17,7 @@ class _EventPlatform implements DesktopLyricsPlatform {
   bool get isSupported => true;
 
   @override
-  bool get supportsHighlightSetting => true;
-
-  @override
-  bool get isSelfDrawn => true;
-
-  @override
-  bool get supportsMultiColumn => true;
-
-  @override
-  bool get supportsTextScroll => true;
+  LyricsCapabilities get capabilities => LyricsCapabilities.selfDrawnScroll;
 
   @override
   Future<bool> hasPermission() async => true;

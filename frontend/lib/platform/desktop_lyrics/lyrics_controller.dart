@@ -86,14 +86,15 @@ class DesktopLyricsController extends ChangeNotifier {
 
   bool _disposed = false;
 
+  LyricsCapabilities get capabilities => _platform.capabilities;
   bool get isSupported => _platform.isSupported;
-  bool get supportsHighlightSetting => _platform.supportsHighlightSetting;
+  bool get supportsHighlightSetting => capabilities.highlightSelection;
 
   /// 桌面歌词是否由本应用自绘（决定样式类设置与锁定开关是否可用）。
-  bool get isSelfDrawn => _platform.isSelfDrawn;
+  bool get isSelfDrawn => capabilities.selfDrawn;
 
   /// 是否支持多栏排版（「显示下一句」「当前句位置」）。
-  bool get supportsMultiColumn => _platform.supportsMultiColumn;
+  bool get supportsMultiColumn => capabilities.multiColumn;
 
   /// 平台能力探测晚到（如鸿蒙 `isDesktopLyricSupported` 异步返回）后通知界面。
   void notifyPlatformCapabilityChanged() {
@@ -661,7 +662,7 @@ class DesktopLyricsController extends ChangeNotifier {
       fontFamily: _renderFontFamily,
       // 单栏平台（Android）强制隐藏下一句：只是渲染期的覆盖，**不写回
       // 设置**——该值随多设备同步，写回会污染桌面端的偏好。
-      showNextLine: _platform.supportsMultiColumn ? _style.showNextLine : false,
+      showNextLine: capabilities.multiColumn ? _style.showNextLine : false,
     ));
   }
 

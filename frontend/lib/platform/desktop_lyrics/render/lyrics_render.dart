@@ -53,6 +53,52 @@ double lyricsToolbarStripHeight({
     kLyricsPaddingV +
     kLyricsToolbarHeight * (reservePositionRow || positionMenuOpen ? 2 : 1);
 
+/// 超长句的镜头偏移（内容相对可见栏左侧的平移量）。
+///
+/// 镜头与高亮共用同一个内容坐标 [focus]（0=句首，1=句尾）：
+/// - `focus = 0` 露出句首；
+/// - `focus = 1` 句尾正好贴住栏右缘；
+/// - 线性进度下偏移与进度成正比，不做分段动画。
+///
+/// 内容未超出栏宽时始终返回 0。
+double lyricsCameraOffset({
+  required double contentWidth,
+  required double viewportWidth,
+  required double focus,
+}) {
+  final overflow = contentWidth - viewportWidth;
+  if (overflow <= 0.01) return 0;
+  return overflow * focus.clamp(0.0, 1.0);
+}
+
+/// 求出滚动镜头应使用的高亮坐标（0..1）。
+///
+/// 线性填充直接用行内进度；逐字模式用字素边界把「第几个字」换算成
+/// 连续的内容坐标。高亮裁剪与镜头都消费这个值，所以逐字时间不均匀时
+/// 两者也不会各走各的。
+double lyricsScrollFocus({
+  required double lineProgress,
+  required double charProgress,
+  required List<double> charEdges,
+  required double contentWidth,
+  required bool charDriven,
+}) {
+  final linear = lineProgress.clamp(0.0, 1.0);
+  if (!charDriven || charEdges.isEmpty || contentWidth <= 0.01) {
+    return linear;
+  }
+  final n = charEdges.length;
+  final cp = charProgress.clamp(0.0, n.toDouble());
+  if (cp <= 0) return 0;
+  if (cp >= n) return 1;
+  final full = cp.floor();
+  final frac = cp - full;
+  final x0 = full == 0 ? 0.0 : charEdges[full - 1];
+  final x1 = charEdges[full];
+  final x = x0 + (x1 - x0) * frac;
+  return (x / contentWidth).clamp(0.0, 1.0);
+}
+
 /// 工具栏图标（与播放页、Android 悬浮层同一套 Material 图标）。
 ///
 /// [locked] 只影响锁按钮：已锁显示实心锁、未锁显示开锁
@@ -222,8 +268,8 @@ class LyricsRenderSpec {
   /// 当前句在左（「自动交替」由控制器按句翻转后随帧下发）。
   final bool currentOnLeft;
 
-  /// 是否允许超长句横向滚动（仅真实 Canvas 平台，见
-  /// `DesktopLyricsPlatform.supportsTextScroll`）。
+  /// 是否允许超长句横向滚动（由端侧能力 `LyricsCapabilities.textScroll`
+  /// 决定，见 `lyrics_capabilities.dart`）。
   ///
   /// 为 false 时走省略号截断——位图管线会把超出画布的部分裁掉，硬滚只会
   /// 露出空白。
@@ -248,6 +294,30 @@ class LyricsRenderSpec {
 
   /// 「窗口位置」第二行是否展开；展开时六个对齐动作显示在原工具栏上方。
   final bool positionMenuOpen;
+
+  /// 超长句后备策略：像素运输层放不下宽条带时，退回单行截断。
+  ///
+  /// 只改呈现策略，不动时间轴、样式或用户设置；调用方不会把降级写回配置。
+  LyricsRenderSpec withoutTextScroll() => LyricsRenderSpec(
+        style: style,
+        current: current,
+        translation: translation,
+        next: next,
+        nextTranslation: nextTranslation,
+        lineProgress: lineProgress,
+        charProgress: charProgress,
+        perChar: perChar,
+        playing: playing,
+        karaoke: karaoke,
+        currentOnLeft: currentOnLeft,
+        textScroll: false,
+        fontFamily: fontFamily,
+        toolbarVisible: toolbarVisible,
+        toolbarActions: toolbarActions,
+        locked: locked,
+        showPositionButton: showPositionButton,
+        positionMenuOpen: positionMenuOpen,
+      );
 }
 
 /// 一栏：原文（可能带按进度裁剪的已唱层）+ 可选译文。
@@ -262,9 +332,9 @@ class LyricsColumnBox {
     required this.karaoke,
     this.clipRect,
     this.charEdges = const [],
+    this.charDriven = false,
     this.scrollBaseDx,
     this.scrollOverflow = 0,
-    this.scrollDirection = 1,
   });
 
   /// 主色文字（已唱/整行高亮）。
@@ -296,22 +366,48 @@ class LyricsColumnBox {
   /// 长度可能小于文本字数：超长句被省略号截断时，只保留可见那几个字的边界。
   final List<double> charEdges;
 
-  /// 横向滚动几何：progress=0 时的主句 x、可滚动溢出量、随进度偏移方向。
+  /// 滚动镜头是否由字级进度驱动（逐字高亮且本句有字素边界）。
+  final bool charDriven;
+
+  /// 横向镜头几何：`focus=0` 时的主句 x、可滚动溢出量。
   ///
-  /// [mainOffset] 本身是按 build 时的 `lineProgress` 算好的；有了这三个值，
-  /// 绘制层可以只改进度重建一份轻量 column（复用全部 TextPainter），
-  /// 不必每帧重新排版。`scrollOverflow == 0` 表示该栏不滚动。
+  /// [mainOffset] 本身是按 build 时的进度算好的；有了这两个值，绘制层可以
+  /// 只改进度重建一份轻量 column（复用全部 TextPainter），不必每帧重新排版。
+  /// 可滚动栏统一从句首贴栏左缘开始，`scrollDirection` 恒为 +1（向右推进
+  /// 镜头等于文字向左移），不再跟随静态对齐方向。`scrollOverflow == 0`
+  /// 表示该栏不滚动。
   final double? scrollBaseDx;
   final double scrollOverflow;
-  final double scrollDirection;
 
   bool get scrollable => scrollOverflow > 0.01;
 
-  /// 按新的滚动进度平移主句；不滚动时原样返回，不复制对象。
-  LyricsColumnBox withScrollProgress(double progress) {
+  /// 当前进度下本栏的镜头偏移。
+  double scrollOffsetFor({
+    required double lineProgress,
+    required double charProgress,
+  }) {
+    if (!scrollable) return 0;
+    final focus = lyricsScrollFocus(
+      lineProgress: lineProgress,
+      charProgress: charProgress,
+      charEdges: charEdges,
+      contentWidth: main.width,
+      charDriven: charDriven,
+    );
+    return scrollOverflow * focus;
+  }
+
+  /// 按新的行/字进度重算镜头与高亮；不滚动时原样返回，不复制对象。
+  LyricsColumnBox withProgress({
+    required double lineProgress,
+    required double charProgress,
+  }) {
     if (!scrollable) return this;
-    final dx = (scrollBaseDx ?? mainOffset.dx) +
-        scrollDirection * scrollOverflow * progress.clamp(0.0, 1.0);
+    final dx = (scrollBaseDx ?? mainOffset.dx) -
+        scrollOffsetFor(
+          lineProgress: lineProgress,
+          charProgress: charProgress,
+        );
     return LyricsColumnBox(
       main: main,
       mainDim: mainDim,
@@ -322,9 +418,9 @@ class LyricsColumnBox {
       karaoke: karaoke,
       clipRect: clipRect,
       charEdges: charEdges,
+      charDriven: charDriven,
       scrollBaseDx: scrollBaseDx,
       scrollOverflow: scrollOverflow,
-      scrollDirection: scrollDirection,
     );
   }
 
@@ -399,14 +495,17 @@ class LyricsCaughtBand {
     final edges = charEdges;
     double split;
     if (edges.isEmpty) {
-      split = textLeft + textWidth * lineProgress.clamp(0.0, 1.0);
+      final p = lineProgress.clamp(0.0, 1.0);
+      // 唱满时把分界放到带右缘：字形可能向排版宽度右侧溢出，仍应全部
+      // 属于已唱段（层合成时 top 在文字外是透明的，不影响其它区域）。
+      split = p >= 0.999 ? right : textLeft + textWidth * p;
     } else {
       // 逐字：进度单位是「第几个字」。整字前缀直接取边界，当前字按小数
       // 比例在它自己的宽度内推进——这就是与线性插值的本质区别。
       final n = edges.length;
       final p = charProgress.clamp(0.0, n.toDouble());
       if (p >= n) {
-        split = textLeft + edges.last;
+        split = right;
       } else {
         final full = p.floor();
         final frac = p - full;
@@ -503,20 +602,30 @@ class LyricsLayout {
   /// 当前布局里是否存在需要横向滚动的栏（仅真实 Canvas 平台会置位）。
   bool get hasScrollOverflow => columns.any((c) => c.scrollable);
 
-  /// 按新的滚动进度生成轻量绘制布局：复用全部已排版 TextPainter，
-  /// 只平移可滚动栏的主句与线性填充进度，不重新做任何文字排版。
-  LyricsLayout withScrollProgress(double progress) {
+  /// 按新的行/字进度生成轻量绘制布局：复用全部已排版 TextPainter，
+  /// 只重算可滚动栏的镜头与高亮进度，不重新做任何文字排版。
+  ///
+  /// 逐帧绘制必须同时传行进度与字进度：只改行进度会让逐字高亮停在旧帧，
+  /// 而镜头已经按新进度移动，两者就会错位。
+  LyricsLayout withProgress({
+    required double lineProgress,
+    required double charProgress,
+  }) {
     if (!hasScrollOverflow) return this;
-    final p = progress.clamp(0.0, 1.0);
+    final p = lineProgress.clamp(0.0, 1.0);
+    final cp = charProgress.clamp(0.0, charEdgesMax);
     return LyricsLayout(
       size: size,
       background: background,
       backgroundRadius: backgroundRadius,
       backgroundColor: backgroundColor,
-      columns: [for (final c in columns) c.withScrollProgress(p)],
+      columns: [
+        for (final c in columns)
+          c.withProgress(lineProgress: p, charProgress: cp),
+      ],
       buttons: buttons,
       progress: p,
-      charProgress: charProgress,
+      charProgress: cp,
       strokeColor: strokeColor,
       strokeWidth: strokeWidth,
       semanticLabel: semanticLabel,
@@ -524,6 +633,20 @@ class LyricsLayout {
       toolbarVisible: toolbarVisible,
       positionMenuOpen: positionMenuOpen,
     );
+  }
+
+  /// 兼容旧调用：只更新行进度，字进度沿用布局自带的值。
+  LyricsLayout withScrollProgress(double progress) => withProgress(
+        lineProgress: progress,
+        charProgress: charProgress,
+      );
+
+  double get charEdgesMax {
+    var max = 0;
+    for (final c in columns) {
+      if (c.charEdges.length > max) max = c.charEdges.length;
+    }
+    return max.toDouble();
   }
 
   /// 工具栏按钮命中矩形。
@@ -675,17 +798,24 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
     required bool alignLeft,
     required double colX,
     bool scrollable = false,
+    bool charDriven = false,
     List<double> charEdges = const [],
   }) {
-    // 可滚动栏：文字完整排版后可能超出栏宽。按当前行内进度把「超出量」
-    // 线性映射成横向偏移——唱到 0% 显示开头，唱到 100% 正好露出末尾。
-    //
-    // 这就是「播放并滚动」的语义：进度即滚动位置，不需要独立动画状态。
+    // 可滚动栏：整句完整排版后可能超出栏宽。镜头与高亮共用同一个内容
+    // 坐标（句首=0、句尾=1）：0% 句首贴栏左缘，100% 句尾正好露出。
+    // 超出后不再沿用静态居中/右对齐——否则开头或结尾会一开始就被裁掉。
     final overflow = scrollable ? math.max(main.width - colW, 0.0) : 0.0;
     final progress = spec.lineProgress.clamp(0.0, 1.0);
-    final baseX = alignLeft ? colX : colX + colW - main.width;
-    final direction = alignLeft ? -1.0 : 1.0;
-    final mainX = baseX + direction * overflow * progress;
+    final alignX = alignLeft ? colX : colX + colW - main.width;
+    final focus = lyricsScrollFocus(
+      lineProgress: progress,
+      charProgress: spec.charProgress,
+      charEdges: charEdges,
+      contentWidth: main.width,
+      charDriven: charDriven,
+    );
+    final baseX = overflow > 0.01 ? colX : alignX;
+    final mainX = baseX - overflow * focus;
     final mainY = contentTop + (contentH - columnHeight(main, sub)) / 2;
     columns.add(LyricsColumnBox(
       main: main,
@@ -701,13 +831,13 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
             ),
       karaoke: karaoke,
       // 栏内可见区：绘制时裁到这个矩形，滚动才有「窗口」效果。
-      clipRect: overflow > 0
+      clipRect: overflow > 0.01
           ? Rect.fromLTWH(colX, mainY - 2, colW, main.height + 4)
           : null,
       charEdges: charEdges,
+      charDriven: charDriven,
       scrollBaseDx: baseX,
       scrollOverflow: overflow,
-      scrollDirection: direction,
     ));
   }
 
@@ -723,6 +853,7 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
       alignLeft: currentOnLeft,
       colX: currentOnLeft ? leftX : rightX,
       scrollable: allowOverflow,
+      charDriven: spec.karaoke && spec.perChar,
       charEdges: curCharEdges,
     );
     addColumn(
@@ -736,14 +867,20 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
       colX: currentOnLeft ? rightX : leftX,
     );
   } else {
-    // 单句：整行居中（与 Android 单列、旧原生 textAlign 默认值一致）。
-    //
-    // 超长时同样按进度横向滚动：居中排版下滚动偏移范围是
-    // `main.width - areaW`，唱到 0% 露出开头、100% 露出末尾。
+    // 单句：短句整行居中；超长句句首贴文字区左缘，随进度滚动到句尾贴右缘。
     final overflow = allowOverflow ? math.max(curMain.width - areaW, 0.0) : 0.0;
     final progress = spec.lineProgress.clamp(0.0, 1.0);
-    final baseX = kLyricsPaddingH + (areaW - curMain.width) / 2;
-    final mainX = baseX + overflow * progress;
+    final charDriven = spec.karaoke && spec.perChar;
+    final focus = lyricsScrollFocus(
+      lineProgress: progress,
+      charProgress: spec.charProgress,
+      charEdges: curCharEdges,
+      contentWidth: curMain.width,
+      charDriven: charDriven,
+    );
+    final alignX = kLyricsPaddingH + (areaW - curMain.width) / 2;
+    final baseX = overflow > 0.01 ? kLyricsPaddingH : alignX;
+    final mainX = baseX - overflow * focus;
     // 单句居中必须按「主句 + 译文」整栏高度居中，不能只看主句：否则带译文
     // 时整栏会向下溢出 contentH，译文底边贴到面板边缘、底边距消失。
     final mainY = contentTop + (contentH - columnHeight(curMain, curSub)) / 2;
@@ -760,13 +897,13 @@ LyricsLayout buildLyricsLayout(LyricsRenderSpec spec, {required double width}) {
               mainY + curMain.height + style.lineGap,
             ),
       karaoke: spec.karaoke,
-      clipRect: overflow > 0
+      clipRect: overflow > 0.01
           ? Rect.fromLTWH(kLyricsPaddingH, mainY - 2, areaW, curMain.height + 4)
           : null,
       charEdges: curCharEdges,
+      charDriven: charDriven,
       scrollBaseDx: baseX,
       scrollOverflow: overflow,
-      scrollDirection: 1,
     ));
   }
 
@@ -931,6 +1068,7 @@ void paintLyricsLayout(
   Canvas canvas,
   LyricsLayout layout, {
   LyricsBitmapLayer layer = LyricsBitmapLayer.full,
+  bool omitScrollingMain = false,
 }) {
   // top 层是纯覆盖层：背景、工具栏、描边、下一句都不能出现，否则合成时
   // 会把这些内容重复叠加一遍。
@@ -951,7 +1089,13 @@ void paintLyricsLayout(
   }
 
   for (final column in layout.columns) {
-    _paintColumn(canvas, layout, column, layer);
+    _paintColumn(
+      canvas,
+      layout,
+      column,
+      layer,
+      omitScrollingMain: omitScrollingMain,
+    );
   }
 
   if (paintButtons && layout.toolbarVisible) {
@@ -980,8 +1124,9 @@ void _paintColumn(
   Canvas canvas,
   LyricsLayout layout,
   LyricsColumnBox column,
-  LyricsBitmapLayer layer,
-) {
+  LyricsBitmapLayer layer, {
+  bool omitScrollingMain = false,
+}) {
   // top 层只负责「当前句的已唱文字」。非 karaoke 栏（下一句、单句非逐字）
   // 一律不画——它们已经在 base 里了。
   if (layer == LyricsBitmapLayer.top && !column.karaoke) return;
@@ -989,34 +1134,39 @@ void _paintColumn(
   final main = column.main;
   final offset = column.mainOffset;
 
-  // 描边垫在填充下面（浅色壁纸下更清晰）。
-  // top 层不画描边：描边属于 base，重复画会让已唱段边缘变粗。
-  final stroke = layout.strokeColor;
-  if (layer != LyricsBitmapLayer.top &&
-      stroke != null &&
-      layout.strokeWidth > 0) {
-    final strokePainter = TextPainter(
-      text: TextSpan(
-        text: main.plainText,
-        style: _strokeStyle(main.text!.style!, stroke, layout.strokeWidth),
-      ),
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-      ellipsis: '…',
-      textWidthBasis: TextWidthBasis.longestLine,
-    )..layout(maxWidth: main.width);
-    strokePainter.paint(canvas, offset);
-  }
+  // 超长句走宽条带时，固定底图不再画该栏正文（正文由可横向裁切条带
+  // 单独承载）；译文仍留在固定底图里，不跟着镜头滚动。
+  final skipMain = omitScrollingMain && column.scrollable;
 
-  // 滚动窗口：文字超出栏宽时裁到可见区（滚动效果靠主句偏移实现）。
-  // 所有图层都要裁——否则 base/top 两层的溢出部分会画到栏外。
-  final clip = column.clipRect;
-  if (clip != null) {
-    canvas.save();
-    canvas.clipRect(clip);
-  }
+  if (!skipMain) {
+    // 滚动窗口：描边与正文都必须裁到栏内，否则超长句的描边会越过栏界、
+    // 画到下一句或面板外（分层/宽条带路径尤其明显）。
+    final clip = column.clipRect;
+    if (clip != null) {
+      canvas.save();
+      canvas.clipRect(clip);
+    }
 
-  switch (layer) {
+    // 描边垫在填充下面（浅色壁纸下更清晰）。
+    // top 层不画描边：描边属于 base，重复画会让已唱段边缘变粗。
+    final stroke = layout.strokeColor;
+    if (layer != LyricsBitmapLayer.top &&
+        stroke != null &&
+        layout.strokeWidth > 0) {
+      final strokePainter = TextPainter(
+        text: TextSpan(
+          text: main.plainText,
+          style: _strokeStyle(main.text!.style!, stroke, layout.strokeWidth),
+        ),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+        ellipsis: '…',
+        textWidthBasis: TextWidthBasis.longestLine,
+      )..layout(maxWidth: main.width);
+      strokePainter.paint(canvas, offset);
+    }
+
+    switch (layer) {
     case LyricsBitmapLayer.top:
       // 覆盖层只画已唱色文字，**不裁剪**：`[0, split)` 的裁剪由原生按
       // progress 做。这里若自己也裁一次，进度就变成「裁剪的裁剪」。
@@ -1070,18 +1220,14 @@ void _paintColumn(
       } else {
         main.paint(canvas, offset);
       }
+    }
+    if (clip != null) canvas.restore();
   }
 
   final sub = column.sub;
   final subOffset = column.subOffset;
   final subDim = column.subDim;
-  if (sub == null || subOffset == null) {
-    // 没有译文时也要还原上面的滚动裁剪。漏掉 restore 会把后续绘制的
-    // 工具栏按钮（以及任何后画内容）一起裁到当前句文字区域内——表现就是
-    // 超长句触发滚动后工具栏完全看不见（Pixel/Honor 都会中招）。
-    if (clip != null) canvas.restore();
-    return;
-  }
+  if (sub == null || subOffset == null) return;
 
   switch (layer) {
     case LyricsBitmapLayer.top:
@@ -1116,8 +1262,6 @@ void _paintColumn(
         sub.paint(canvas, subOffset);
       }
   }
-
-  if (clip != null) canvas.restore();
 }
 
 /// [CustomPaint] 用的绘制器（Android 悬浮层、预览）。
@@ -1181,19 +1325,185 @@ Future<ByteData> renderLyricsBitmapLayer(
   LyricsLayout layout,
   LyricsBitmapLayer layer, {
   double pixelRatio = 1.0,
+  bool omitScrollingMain = false,
 }) async {
   final widthPx = math.max((layout.width * pixelRatio).round(), 1);
   final heightPx = math.max((layout.height * pixelRatio).round(), 1);
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
   canvas.scale(pixelRatio);
-  paintLyricsLayout(canvas, layout, layer: layer);
+  paintLyricsLayout(
+    canvas,
+    layout,
+    layer: layer,
+    omitScrollingMain: omitScrollingMain,
+  );
   final picture = recorder.endRecording();
   final image = await picture.toImage(widthPx, heightPx);
   final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
   image.dispose();
   picture.dispose();
   return data!;
+}
+
+/// 超长当前句的宽条带几何（逻辑像素，全部相对条带左上角）。
+///
+/// 固定底图画其余内容，正文放进这条 [width] × [height] 的透明条带：
+/// - 原生每帧按 [offsetFor] 从条带横向取样到 [destRect]；
+/// - 句首/句尾由滚动量 `0..overflow` 对齐，窗口大小不变；
+/// - 高亮分界由 [bandFor] 给出，仍在条带内容坐标里裁 [top] 层。
+class LyricsScrollStripGeometry {
+  const LyricsScrollStripGeometry({
+    required this.column,
+    required this.destRect,
+    required this.padding,
+  });
+
+  /// 当前滚动栏（完整排版的正文、字边界与镜头几何）。
+  final LyricsColumnBox column;
+
+  /// 栏在面板里的可见矩形（条带像素最终贴到这里）。
+  final Rect destRect;
+
+  /// 条带四周留出的字形溢出余量。
+  final double padding;
+
+  double get width => column.main.width + padding * 2;
+  double get height => destRect.height;
+
+  /// 当前进度下应从条带左侧裁掉多少逻辑像素。
+  double offsetFor({
+    required double lineProgress,
+    required double charProgress,
+  }) =>
+      column.scrollOffsetFor(
+        lineProgress: lineProgress,
+        charProgress: charProgress,
+      );
+
+  /// 高亮带（条带本地坐标）；逐字时带字素边界。
+  LyricsCaughtBand bandFor({
+    required double lineProgress,
+    required double charProgress,
+  }) {
+    return LyricsCaughtBand(
+      left: 0,
+      top: 0,
+      right: width,
+      bottom: height,
+      textLeft: padding,
+      textWidth: column.main.width,
+      charEdges: column.charEdges,
+    ).resolved(
+      lineProgress: lineProgress,
+      charProgress: charProgress,
+    );
+  }
+
+  /// 当前滚动栏里**不滚动**但仍需跟进度高亮的部分（目前是译文）。
+  ///
+  /// 它们留在固定底图/top 图里，坐标是面板坐标；只有逐字高亮的当前栏才
+  /// 需要，下一句栏本身不参与高亮。
+  List<LyricsCaughtBand> fixedBandsFor({
+    required double lineProgress,
+    required double charProgress,
+  }) {
+    if (!column.karaoke) return const [];
+    final sub = column.sub;
+    final subOffset = column.subOffset;
+    if (sub == null || subOffset == null) return const [];
+    return [
+      LyricsCaughtBand(
+        left: subOffset.dx - 1,
+        top: subOffset.dy - 2,
+        right: subOffset.dx + sub.width + 1,
+        bottom: subOffset.dy + sub.height + 2,
+        textLeft: subOffset.dx,
+        textWidth: sub.width,
+      ).resolved(
+        lineProgress: lineProgress,
+        charProgress: charProgress,
+      ),
+    ];
+  }
+}
+
+/// 找出当前布局里需要宽条带的栏；没有超长栏时返回 null。
+LyricsScrollStripGeometry? lyricsScrollStripOf(LyricsLayout layout) {
+  for (final column in layout.columns) {
+    final clip = column.clipRect;
+    if (!column.scrollable || clip == null) continue;
+    return LyricsScrollStripGeometry(
+      column: column,
+      destRect: clip,
+      padding: 2,
+    );
+  }
+  return null;
+}
+
+/// 只光栅化超长当前句的宽条带（底图 + 高亮覆盖层）。
+///
+/// 固定底图另由 `renderLyricsBitmapLayer(..., omitScrollingMain: true)`
+/// 生成。两条路径合起来与整句宽幅滚动等价：换句/改样式才重传像素，
+/// 行内进度只更新镜头偏移与高亮分界。
+Future<({ByteData base, ByteData top})> renderLyricsScrollStrip(
+  LyricsLayout layout, {
+  double pixelRatio = 1.0,
+}) async {
+  final geometry = lyricsScrollStripOf(layout);
+  if (geometry == null) {
+    throw StateError('布局里没有可滚动的超长栏');
+  }
+  final column = geometry.column;
+  final widthPx = math.max((geometry.width * pixelRatio).round(), 1);
+  final heightPx = math.max((geometry.height * pixelRatio).round(), 1);
+  final origin = Offset(geometry.padding, geometry.padding);
+
+  Future<ByteData> rasterize(void Function(Canvas) draw) async {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.scale(pixelRatio);
+    draw(canvas);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(widthPx, heightPx);
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    image.dispose();
+    picture.dispose();
+    return data!;
+  }
+
+  final base = await rasterize((canvas) {
+    // 描边只垫在底图：top 层只负责高亮色覆盖。
+    final stroke = layout.strokeColor;
+    if (stroke != null && layout.strokeWidth > 0) {
+      final strokePainter = TextPainter(
+        text: TextSpan(
+          text: column.main.plainText,
+          style: _strokeStyle(
+            column.main.text!.style!,
+            stroke,
+            layout.strokeWidth,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+        textWidthBasis: TextWidthBasis.longestLine,
+      )..layout(maxWidth: double.infinity);
+      strokePainter.paint(canvas, origin);
+    }
+    if (column.karaoke) {
+      column.mainDim.paint(canvas, origin);
+    } else {
+      column.main.paint(canvas, origin);
+    }
+  });
+
+  final top = await rasterize((canvas) {
+    if (column.karaoke) column.main.paint(canvas, origin);
+  });
+
+  return (base: base, top: top);
 }
 
 /// 只光栅化工具栏那一条窄带（宽度 = 面板宽，高度 = [kLyricsToolbarStripHeight]）。

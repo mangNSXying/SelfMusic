@@ -56,16 +56,7 @@ class _RecordingPlatform implements DesktopLyricsPlatform {
   bool get isSupported => true;
 
   @override
-  bool get supportsHighlightSetting => true;
-
-  @override
-  bool get isSelfDrawn => true;
-
-  @override
-  bool get supportsMultiColumn => true;
-
-  @override
-  bool get supportsTextScroll => true;
+  LyricsCapabilities get capabilities => LyricsCapabilities.selfDrawnScroll;
 
   @override
   Future<bool> hasPermission() async => true;
@@ -385,8 +376,9 @@ void main() {
         },
       );
       await platform.probe();
-      expect(platform.isSelfDrawn, isFalse);
-      expect(platform.supportsHighlightSetting, isFalse);
+      expect(platform.capabilities.selfDrawn, isFalse);
+      expect(platform.capabilities.highlightSelection, isFalse);
+      expect(platform.capabilities.textOverflow, LyricsTextOverflowMode.system);
       expect(platform.isSupported, isTrue);
 
       final c = DesktopLyricsController(platform: platform);

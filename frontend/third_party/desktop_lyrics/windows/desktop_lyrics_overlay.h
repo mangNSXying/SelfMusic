@@ -116,6 +116,24 @@ class DesktopLyricsOverlay {
   /// 只更新已唱分界：用缓存的 base/top 重新合成并贴图。
   void UpdateProgress(const std::vector<CaughtBand>& bands);
 
+  /// 超长句分层下发：`base` 是固定底图（已省略滚动栏正文），
+  /// `scroll_base` / `scroll_top` 是整句宽条带；原生按 `scroll_left`
+  /// 从条带取样到窗口内的目标栏，不改变窗口尺寸。
+  void PresentScrollLayers(const uint8_t* base, const uint8_t* top, int width,
+                           int height, const uint8_t* scroll_base,
+                           const uint8_t* scroll_top, int strip_width,
+                           int strip_height, double dest_left, double dest_top,
+                           double dest_width, double dest_height,
+                           double scroll_left,
+                           const std::vector<CaughtBand>& bands,
+                           const std::vector<CaughtBand>& fixed_bands,
+                           double logical_width, double logical_height);
+
+  /// 超长句只更新镜头偏移与高亮分界，复用缓存的宽条带。
+  void UpdateScrollProgress(double scroll_left,
+                            const std::vector<CaughtBand>& bands,
+                            const std::vector<CaughtBand>& fixed_bands);
+
   /// 更新工具栏独立图层（预乘 RGBA）。
   ///
   /// `rgba == nullptr` 表示只改可见性、沿用上次缓存的像素；工具栏显隐、
@@ -275,6 +293,24 @@ class DesktopLyricsOverlay {
 
   /// 当前已唱带（逻辑像素，来自 Dart；每条自带本帧 `split_x`）。
   std::vector<CaughtBand> caught_bands_;
+
+  /// ── 超长句宽条带缓存 ──
+  ///
+  /// 固定底图仍存 `layer_base_`（尺寸=窗口视口），整句正文另存为更宽的
+  /// 条带。行内进度只改 `scroll_left_` 与 `scroll_bands_`，原生按源坐标
+  /// 取样到目标栏，窗口尺寸和固定内容都不动。颜色同样已转成 BGRA。
+  bool has_scroll_strip_ = false;
+  std::vector<uint8_t> scroll_base_;
+  std::vector<uint8_t> scroll_top_;
+  int scroll_width_ = 0;
+  int scroll_height_ = 0;
+  double scroll_dest_left_ = 0;
+  double scroll_dest_top_ = 0;
+  double scroll_dest_width_ = 0;
+  double scroll_dest_height_ = 0;
+  double scroll_left_ = 0;
+  std::vector<CaughtBand> scroll_bands_;
+  bool pending_scroll_ = false;
 
   /// ── 复用的贴图 DIB ──
   ///

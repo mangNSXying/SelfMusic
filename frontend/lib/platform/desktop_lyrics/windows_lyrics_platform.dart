@@ -34,6 +34,13 @@ class WindowsLyricsPlatform
       presentLayers: _presentBitmapLayers,
       updateProgress: _updateProgress,
       presentToolbar: _presentToolbar,
+      presentScrollingLayers: _presentScrollingLayers,
+      updateScrollingProgress: _updateScrollingProgress,
+      onScrollActive: (active) {
+        if (!_events.isClosed) {
+          _events.add(LyricsPlatformEvent(scrollActive: active));
+        }
+      },
       onLayout: _syncToolbarHitTest,
       showPositionButton: true,
     );
@@ -202,16 +209,7 @@ class WindowsLyricsPlatform
   bool get isSupported => true;
 
   @override
-  bool get supportsHighlightSetting => true;
-
-  @override
-  bool get isSelfDrawn => true;
-
-  @override
-  bool get supportsMultiColumn => true;
-
-  @override
-  bool get supportsTextScroll => false;
+  LyricsCapabilities get capabilities => LyricsCapabilities.selfDrawnScroll;
 
   @override
   Future<bool> hasPermission() async => true;
@@ -383,6 +381,39 @@ class WindowsLyricsPlatform
   Future<void> _updateProgress(List<LyricsCaughtBand> bands) async {
     await _invoke('updateProgress', {
       'bands': [for (final b in bands) b.toMap()],
+    });
+  }
+
+  /// 超长句分层下发：固定底图 + 正文宽条带。
+  Future<void> _presentScrollingLayers(LyricsScrollingLayers layers) async {
+    await _invoke('presentScrollLayers', {
+      'base': layers.base,
+      'top': layers.top,
+      'width': layers.width,
+      'height': layers.height,
+      'scrollBase': layers.scrollBase,
+      'scrollTop': layers.scrollTop,
+      'stripWidth': layers.stripWidth,
+      'stripHeight': layers.stripHeight,
+      'destLeft': layers.destLeft,
+      'destTop': layers.destTop,
+      'destWidth': layers.destWidth,
+      'destHeight': layers.destHeight,
+      'scrollLeft': layers.scrollLeft,
+      'bands': [for (final b in layers.bands) b.toMap()],
+      'fixedBands': [for (final b in layers.fixedBands) b.toMap()],
+      'logicalWidth': layers.logicalWidth,
+      'logicalHeight': layers.logicalHeight,
+    });
+  }
+
+  /// 超长句纯进度更新：原生只重取样，不重传位图。
+  Future<void> _updateScrollingProgress(
+      LyricsScrollingProgress progress) async {
+    await _invoke('updateScrollProgress', {
+      'scrollLeft': progress.scrollLeft,
+      'bands': [for (final b in progress.bands) b.toMap()],
+      'fixedBands': [for (final b in progress.fixedBands) b.toMap()],
     });
   }
 

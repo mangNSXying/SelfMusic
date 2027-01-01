@@ -8,6 +8,70 @@ import '../lyrics_frame.dart';
 import '../lyrics_style.dart';
 import 'lyrics_render.dart';
 
+/// 一次超长句分层下发：固定底图 + 正文宽条带 + 首帧镜头几何。
+///
+/// 全部像素都是预乘 RGBA、物理像素；dest / scrollLeft / bands 是逻辑像素。
+class LyricsScrollingLayers {
+  const LyricsScrollingLayers({
+    required this.base,
+    required this.top,
+    required this.width,
+    required this.height,
+    required this.scrollBase,
+    required this.scrollTop,
+    required this.stripWidth,
+    required this.stripHeight,
+    required this.destLeft,
+    required this.destTop,
+    required this.destWidth,
+    required this.destHeight,
+    required this.scrollLeft,
+    required this.bands,
+    required this.fixedBands,
+    required this.logicalWidth,
+    required this.logicalHeight,
+  });
+
+  final Uint8List base;
+
+  /// 固定内容的已唱覆盖层（视口尺寸）：当前滚动栏的译文等不滚动部分。
+  final Uint8List top;
+  final int width;
+  final int height;
+  final Uint8List scrollBase;
+  final Uint8List scrollTop;
+  final int stripWidth;
+  final int stripHeight;
+  final double destLeft;
+  final double destTop;
+  final double destWidth;
+  final double destHeight;
+
+  /// 条带本地 x：从这一列开始取样到 dest 宽度。已包含左右字形余量。
+  final double scrollLeft;
+
+  /// 滚动条带的已唱带（条带本地坐标）。
+  final List<LyricsCaughtBand> bands;
+
+  /// 固定视口 top 的已唱带（面板坐标）。
+  final List<LyricsCaughtBand> fixedBands;
+  final double logicalWidth;
+  final double logicalHeight;
+}
+
+/// 只改进度时发给原生的镜头偏移与高亮分界（逻辑像素，条带本地坐标）。
+class LyricsScrollingProgress {
+  const LyricsScrollingProgress({
+    required this.scrollLeft,
+    required this.bands,
+    required this.fixedBands,
+  });
+
+  final double scrollLeft;
+  final List<LyricsCaughtBand> bands;
+  final List<LyricsCaughtBand> fixedBands;
+}
+
 /// 桌面端（Windows/Linux）共享的「Dart 出图 → 原生贴图」管线。
 ///
 /// 三端样式代码收敛在 [lyrics_render.dart] 一份；本文件只负责桌面特有的
@@ -43,14 +107,22 @@ class DesktopLyricsBitmapPipeline {
     )? presentLayers,
     Future<void> Function(List<LyricsCaughtBand> bands)? updateProgress,
     Future<void> Function(
-            Uint8List? rgba, int width, int height, bool visible)?
+      Uint8List?
+          rgba, int width, int height, bool visible)?
         presentToolbar,
+    Future<void> Function(LyricsScrollingLayers layers)?
+        presentScrollingLayers,
+    Future<void> Function(LyricsScrollingProgress progress)?
+        updateScrollingProgress,
+    this.onScrollActive,
     this.onLayout,
     this.showPositionButton = false,
   })  : _present = present,
         _presentLayers = presentLayers,
         _updateProgress = updateProgress,
-        _presentToolbar = presentToolbar;
+        _presentToolbar = presentToolbar,
+        _presentScrollingLayers = presentScrollingLayers,
+        _updateScrollingProgress = updateScrollingProgress;
 
   /// 桌面窗口级平台显示常驻的「窗口位置」按钮；Android 独立引擎不显示。
   final bool showPositionButton;
@@ -84,12 +156,23 @@ class DesktopLyricsBitmapPipeline {
           Uint8List? rgba, int width, int height, bool visible)?
       _presentToolbar;
 
+  /// 超长句宽条带下发：固定底图 + 可横向取样的正文条带。
+  final Future<void> Function(LyricsScrollingLayers layers)?
+      _presentScrollingLayers;
+
+  /// 超长句纯进度更新：原生用缓存的条带按新镜头偏移/高亮分界重新合成。
+  final Future<void> Function(LyricsScrollingProgress progress)?
+      _updateScrollingProgress;
+
   /// 上次下发工具栏图片时的签名（动作/锁定/播放/颜色/尺寸）。
   String? _toolbarSignature;
   bool _toolbarPixelsReady = false;
 
   /// 下次内容重绘一定走完整光栅化（分层图缓存失效）。
   bool _layersDirty = true;
+
+  /// 当前分层缓存是否属于「超长句宽条带」路径；是的话进度帧只发镜头。
+  LyricsScrollStripGeometry? _scrollGeometry;
 
   /// 上次真正下发的已唱带（进度更新要复用，避免重复排版）。
   List<LyricsCaughtBand> _caughtBands = const [];
@@ -138,6 +221,20 @@ class DesktopLyricsBitmapPipeline {
 
   /// 每次算出布局后回调（工具栏命中矩形要同步给原生做点击测试）。
   final void Function(LyricsLayout layout)? onLayout;
+
+  /// 当前句是否正由宽条带镜头驱动（变化时回调）。
+  ///
+  /// 整行高亮模式下，主引擎默认忽略纯进度；收到 true 后才会继续推帧，
+  /// 让整行模式下的超长句也能随进度滚动。false 表示当前句不滚动。
+  final void Function(bool active)? onScrollActive;
+
+  bool? _reportedScrollActive;
+
+  void _reportScrollActive(bool active) {
+    if (_reportedScrollActive == active) return;
+    _reportedScrollActive = active;
+    onScrollActive?.call(active);
+  }
 
   /// 缓存的面板逻辑宽度 / 物理像素比（来自显示器信息，惰性刷新）。
   double? _logicalWidth;
@@ -188,6 +285,8 @@ class DesktopLyricsBitmapPipeline {
     _layersDirty = true;
     // 分层缓存要重建，尚未发出的旧进度作废（否则会按旧已唱带合成新图）。
     _pendingProgressFrame = null;
+    _pendingScrollFrame = null;
+    _scrollGeometry = null;
   }
 
   /// 提交一帧。相同时自动跳过；转换期间的新帧会覆盖未完成的旧帧。
@@ -217,21 +316,27 @@ class DesktopLyricsBitmapPipeline {
     // 缓存的两张图合成，完全跳过光栅化与位图传输。
     //
     // urgent / 分层缓存失效 / 未接入分层回调时一律走完整路径。
-    if (karaoke &&
-        !urgent &&
-        !_layersDirty &&
-        _presentLayers != null &&
-        _updateProgress != null &&
+    // 自绘桌面端的快速路径：只要「除进度外的一切」都没变，画面差异就只
+    // 在于镜头偏移/已唱分界。此时只把数值发给原生，完全跳过光栅化与位图
+    // 传输。超长句优先走宽条带；普通伪逐字继续走 base/top 裁剪。
+    final cacheMatches = !_layersDirty &&
         _lastLayerFrame != null &&
         _lastLayerFrame!.sameAs(frame,
             ignoreProgress: true, ignorePlaying: true) &&
-        _layerStyleMatches(style, toolbarActions, fontFamily)) {
-      // **单飞**：原生 updateProgress 在平台线程同步做整图拷贝/合成/贴图。
-      // 若每 33ms 就无条件发一次，而单次耗时超过 33ms，通道消息会无界积压，
-      // 工具栏点击（同一平台线程的消息）就被排在越来越长的队尾。
-      // 这里只保留最新进度，等上一条回包后再补发，丢弃中间值。
-      _enqueueProgress(frame, _caughtBands);
-      return;
+        _layerStyleMatches(style, toolbarActions, fontFamily);
+    if (!urgent && cacheMatches) {
+      if (_scrollGeometry != null && _updateScrollingProgress != null) {
+        // **单飞**：原生 updateProgress 在平台线程同步做整图拷贝/合成/贴图。
+        // 只保留最新进度，等上一条回包后再补发，避免通道消息无界积压。
+        _enqueueScrollingProgress(frame);
+        return;
+      }
+      if (karaoke &&
+          _presentLayers != null &&
+          _updateProgress != null) {
+        _enqueueProgress(frame, _caughtBands);
+        return;
+      }
     }
 
     final signature = _signatureOf(
@@ -260,6 +365,7 @@ class DesktopLyricsBitmapPipeline {
         perChar: frame.perChar,
         playing: frame.playing,
         karaoke: karaoke,
+        textScroll: true,
         currentOnLeft: frame.currentOnLeft,
         fontFamily: fontFamily,
         toolbarVisible: toolbarVisible,
@@ -276,9 +382,10 @@ class DesktopLyricsBitmapPipeline {
       layered: karaoke && _presentLayers != null,
     );
 
-    // 新的内容帧会重建 base/top：此前尚未发出的旧进度必须丢弃，
-    // 否则它会在新图落地后按旧已唱带合成，出现一瞬间的错误裁剪。
+    // 新的内容帧会重建缓存：此前尚未发出的旧进度必须丢弃，
+    // 否则它会在新图落地后按旧几何/旧分界合成，出现一瞬间的错误画面。
     _pendingProgressFrame = null;
+    _pendingScrollFrame = null;
 
     if (urgent) {
       _pendingUrgent = pending;
@@ -408,8 +515,11 @@ class DesktopLyricsBitmapPipeline {
         next: frame.next,
         nextTranslation: frame.nextTranslation,
         lineProgress: frame.lineProgress,
+        charProgress: frame.charProgress,
+        perChar: frame.perChar,
         playing: frame.playing,
         karaoke: style.highlightMode == 1,
+        textScroll: true,
         currentOnLeft: frame.currentOnLeft,
         fontFamily: fontFamily,
         toolbarVisible: toolbarVisible,
@@ -424,15 +534,123 @@ class DesktopLyricsBitmapPipeline {
     callback(layout);
   }
 
+  /// 条带像素上限：单边不超过 16384，双图层总像素不超过 600 万
+  /// （RGBA 两张约 48 MB）。超过后由调用方降级为省略号截断。
+  static const int _kMaxStripDimension = 1 << 14;
+  static const int _kMaxStripPixels = 6000000;
+
+  static bool _scrollStripTooLarge(
+      LyricsScrollStripGeometry scroll, double pixelRatio) {
+    final w = (scroll.width * pixelRatio).ceil();
+    final h = (scroll.height * pixelRatio).ceil();
+    return w > _kMaxStripDimension ||
+        h > _kMaxStripDimension ||
+        w * h > _kMaxStripPixels;
+  }
+
   Future<bool> _renderAndPresent(_PendingFrame job) async {
     try {
-      final layout = buildLyricsLayout(job.spec, width: job.logicalWidth);
+      final presentLayers = _presentLayers;
+      final presentScrolling = _presentScrollingLayers;
+      final updateScrolling = _updateScrollingProgress;
+      var layout = buildLyricsLayout(job.spec, width: job.logicalWidth);
+      var scroll = lyricsScrollStripOf(layout);
+
+      // 像素运输层的兜底：整句条带过大时不做宽条带，改为截断。只有接入
+      // 了宽条带回调的自绘端才需要降级；Android 直接画 Canvas，不受此限。
+      if (scroll != null &&
+          presentScrolling != null &&
+          updateScrolling != null &&
+          _scrollStripTooLarge(scroll, job.pixelRatio)) {
+        layout = buildLyricsLayout(
+          job.spec.withoutTextScroll(),
+          width: job.logicalWidth,
+        );
+        scroll = null;
+      }
       onLayout?.call(layout);
       final widthPx =
           (job.logicalWidth * job.pixelRatio).round().clamp(1, 1 << 14);
       final heightPx =
           (layout.height * job.pixelRatio).round().clamp(1, 1 << 14);
-      final presentLayers = _presentLayers;
+
+      // ── 超长句：固定底图 + 宽条带 ──
+      //
+      // 只要布局里有可滚动栏且原生接入宽条带，就优先走这条路径。换句/改
+      // 样式才重传像素；行内进度只更新 scrollLeft 与高亮分界。
+      if (scroll != null &&
+          presentScrolling != null &&
+          updateScrolling != null) {
+        _reportScrollActive(true);
+        final base = await renderLyricsBitmapLayer(
+          layout,
+          LyricsBitmapLayer.base,
+          pixelRatio: job.pixelRatio,
+          omitScrollingMain: true,
+        );
+        final strip = await renderLyricsScrollStrip(
+          layout,
+          pixelRatio: job.pixelRatio,
+        );
+        final fixedTop = await renderLyricsBitmapLayer(
+          layout,
+          LyricsBitmapLayer.top,
+          pixelRatio: job.pixelRatio,
+          omitScrollingMain: true,
+        );
+        if (_disposed) return false;
+        final stripWidthPx =
+            (scroll.width * job.pixelRatio).round().clamp(1, 1 << 14);
+        final stripHeightPx =
+            (scroll.height * job.pixelRatio).round().clamp(1, 1 << 14);
+        final lineProgress = job.spec.lineProgress;
+        final charProgress = job.spec.charProgress;
+        final resolved = <LyricsCaughtBand>[
+          if (scroll.column.karaoke)
+            scroll.bandFor(
+              lineProgress: lineProgress,
+              charProgress: charProgress,
+            ),
+        ];
+        final fixedBands = scroll.fixedBandsFor(
+          lineProgress: lineProgress,
+          charProgress: charProgress,
+        );
+        await presentScrolling(
+          LyricsScrollingLayers(
+            base: Uint8List.view(base.buffer),
+            top: Uint8List.view(fixedTop.buffer),
+            width: widthPx,
+            height: heightPx,
+            scrollBase: Uint8List.view(strip.base.buffer),
+            scrollTop: Uint8List.view(strip.top.buffer),
+            stripWidth: stripWidthPx,
+            stripHeight: stripHeightPx,
+            destLeft: scroll.destRect.left,
+            destTop: scroll.destRect.top,
+            destWidth: scroll.destRect.width,
+            destHeight: scroll.destRect.height,
+            scrollLeft: scroll.padding +
+                scroll.offsetFor(
+                  lineProgress: lineProgress,
+                  charProgress: charProgress,
+                ),
+            bands: resolved,
+            fixedBands: fixedBands,
+            logicalWidth: layout.width,
+            logicalHeight: layout.height,
+          ),
+        );
+        _lastLayerFrame = job.frame;
+        _layerStyle = job.spec.style;
+        _layerFontFamily = job.spec.fontFamily;
+        _layerActions = job.spec.toolbarActions;
+        _caughtBands = const [];
+        _scrollGeometry = scroll;
+        _layersDirty = false;
+        return true;
+      }
+      _reportScrollActive(false);
 
       if (job.layered && presentLayers != null) {
         final layers =
@@ -461,11 +679,12 @@ class DesktopLyricsBitmapPipeline {
         _layerFontFamily = job.spec.fontFamily;
         _layerActions = job.spec.toolbarActions;
         _caughtBands = layout.caughtBands;
+        _scrollGeometry = null;
         _layersDirty = false;
         return true;
       }
 
-      // 整行模式只需要 base（内容图）；工具栏已独立成层，不在内容图里。
+      // 整行模式且无超长滚动：只需要 base（内容图）；工具栏已独立成层。
       final data = await renderLyricsBitmapLayer(
         layout,
         LyricsBitmapLayer.base,
@@ -473,8 +692,9 @@ class DesktopLyricsBitmapPipeline {
       );
       if (_disposed) return false;
       await _present(Uint8List.view(data.buffer), widthPx, heightPx);
-      // 单图路径下分层缓存失效：下次若切到伪逐字必须重新出双图。
+      // 单图路径下分层缓存失效：下次若切到伪逐字或超长滚动必须重新出图。
       _layersDirty = true;
+      _scrollGeometry = null;
       return true;
     } catch (e) {
       debugPrint('[desktop-lyrics] 位图渲染/下发失败（忽略）：$e');
@@ -533,10 +753,66 @@ class DesktopLyricsBitmapPipeline {
     }
   }
 
+  /// ── 超长句镜头单飞状态 ──
+  ///
+  /// 同一时刻最多只有一条 `updateScrollingProgress` 在途；期间到来的新
+  /// 进度只覆盖待发值。只发数值，原生按缓存的宽条带重新取样合成。
+  LyricsFrame? _pendingScrollFrame;
+  bool _scrollInFlight = false;
+
+  void _enqueueScrollingProgress(LyricsFrame frame) {
+    _pendingScrollFrame = frame;
+    if (_scrollInFlight) return;
+    _scrollInFlight = true;
+    unawaited(_drainScrollingProgress());
+  }
+
+  Future<void> _drainScrollingProgress() async {
+    try {
+      while (!_disposed) {
+        final frame = _pendingScrollFrame;
+        final geometry = _scrollGeometry;
+        final update = _updateScrollingProgress;
+        if (frame == null || geometry == null || update == null) break;
+        _pendingScrollFrame = null;
+        final progress = LyricsScrollingProgress(
+          scrollLeft: geometry.padding +
+              geometry.offsetFor(
+                lineProgress: frame.lineProgress,
+                charProgress: frame.charProgress,
+              ),
+          bands: [
+            if (geometry.column.karaoke)
+              geometry.bandFor(
+                lineProgress: frame.lineProgress,
+                charProgress: frame.charProgress,
+              ),
+          ],
+          fixedBands: geometry.fixedBandsFor(
+            lineProgress: frame.lineProgress,
+            charProgress: frame.charProgress,
+          ),
+        );
+        try {
+          await update(progress);
+        } catch (e) {
+          debugPrint('[desktop-lyrics] 滚动进度更新失败（忽略）: $e');
+        }
+      }
+    } finally {
+      _scrollInFlight = false;
+      if (_pendingScrollFrame != null && !_disposed && _scrollGeometry != null) {
+        _scrollInFlight = true;
+        unawaited(_drainScrollingProgress());
+      }
+    }
+  }
+
   void dispose() {
     _disposed = true;
     _pending = null;
     _pendingProgressFrame = null;
+    _pendingScrollFrame = null;
   }
 
   /// 画面指纹：内容 + 影响显示的样式字段。
