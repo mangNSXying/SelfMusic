@@ -505,10 +505,17 @@ class AppSettings {
   static const String kWeightedCountCooldownRatio =
       'weighted_count_cooldown_ratio';
 
-  /// 表现调权（设置→播放·随机权重）：跳过惩罚 / 完播增益 / 点播增益三档。
+  /// 表现调权（设置→播放·随机权重）：跳过惩罚 / 完播增益 / 点播增益。
+  ///
+  /// 新键 `*_feedback_rule` 存完整规则配置 JSON（开关 + 阶梯表）；旧键
+  /// `*_feedback_tier`（`off/weak/normal/strong`）只用于迁移读取与向旧客户端
+  /// 镜像预设，不再作为主数据。两者都保留在同步白名单里。
   static const String kSkipFeedbackTier = 'skip_feedback_tier';
   static const String kCompleteFeedbackTier = 'complete_feedback_tier';
   static const String kPointFeedbackTier = 'point_feedback_tier';
+  static const String kSkipFeedbackRule = 'skip_feedback_rule';
+  static const String kCompleteFeedbackRule = 'complete_feedback_rule';
+  static const String kPointFeedbackRule = 'point_feedback_rule';
 
   /// 集合页展示形式（列表/卡片）：歌单 / 播放源 / 专辑 / 歌手。
   static const String kViewModePlaylists = 'view_mode_playlists';
@@ -776,18 +783,38 @@ class AppSettings {
         final v = double.tryParse(value);
         if (v == null) return false;
         weightedCountCooldownRatio = v;
-      } else if (key == kSkipFeedbackTier) {
+      } else if (key == kSkipFeedbackTier ||
+          key == kCompleteFeedbackTier ||
+          key == kPointFeedbackTier) {
+        // 旧版档位键：只在对应的新规则键不存在/损坏时作为迁移源接收远端值，
+        // 避免老设备改档位覆写新设备的自定义规则。
+        final (ruleKey, kind) = key == kSkipFeedbackTier
+            ? (kSkipFeedbackRule, WeightFeedbackRuleKind.skip)
+            : key == kCompleteFeedbackTier
+                ? (kCompleteFeedbackRule, WeightFeedbackRuleKind.complete)
+                : (kPointFeedbackRule, WeightFeedbackRuleKind.point);
         final v = _enumByName(WeightFeedbackTier.values, value);
         if (v == null) return false;
-        skipFeedbackTier = v;
-      } else if (key == kCompleteFeedbackTier) {
-        final v = _enumByName(WeightFeedbackTier.values, value);
-        if (v == null) return false;
-        completeFeedbackTier = v;
-      } else if (key == kPointFeedbackTier) {
-        final v = _enumByName(WeightFeedbackTier.values, value);
-        if (v == null) return false;
-        pointFeedbackTier = v;
+        final existing = index.settingsGet(ruleKey);
+        final hasValidRule =
+            existing != null && WeightFeedback.parseRule(kind, existing) != null;
+        if (!hasValidRule) {
+          index.settingsSet(key, value);
+        } else {
+          // 新规则键已存在且有效：旧档位键只是旧客户端回声，不写入也不标记变更。
+          return false;
+        }
+      } else if (key == kSkipFeedbackRule ||
+          key == kCompleteFeedbackRule ||
+          key == kPointFeedbackRule) {
+        final kind = key == kSkipFeedbackRule
+            ? WeightFeedbackRuleKind.skip
+            : key == kCompleteFeedbackRule
+                ? WeightFeedbackRuleKind.complete
+                : WeightFeedbackRuleKind.point;
+        final rule = WeightFeedback.parseRule(kind, value);
+        if (rule == null) return false;
+        setFeedbackRule(rule);
       } else if (key == kCurveWeightEnabled) {
         weightCurveEnabled = value == '1';
       } else if (key == kUnplayedWeightBoost) {
@@ -1751,21 +1778,49 @@ class AppSettings {
   set weightedCountCooldownRatio(double v) =>
       _syncedSet(kWeightedCountCooldownRatio, v.clamp(0.0, 1.0).toString());
 
-  /// 表现调权档位（默认关）：三套规则各自独立调力度。
-  WeightFeedbackTier get skipFeedbackTier =>
-      WeightFeedbackTier.parse(index.settingsGet(kSkipFeedbackTier));
-  set skipFeedbackTier(WeightFeedbackTier v) =>
-      _syncedSet(kSkipFeedbackTier, v.name);
+  /// 表现调权规则（跳过/完播/点播）：优先读新 JSON 键；缺失或损坏时回退
+  /// 旧版三档键并换算成对应预设；两者都没有可识别值时默认启用正常预设。
+  WeightFeedbackRule feedbackRule(WeightFeedbackRuleKind kind) {
+    final (ruleKey, tierKey) = _feedbackRuleKeys(kind);
+    final raw = index.settingsGet(ruleKey);
+    if (raw != null) {
+      final parsed = WeightFeedback.parseRule(kind, raw);
+      if (parsed != null) return parsed;
+    }
+    final legacyRaw = index.settingsGet(tierKey);
+    if (legacyRaw != null) {
+      final legacy = WeightFeedbackTier.values.asNameMap()[legacyRaw];
+      if (legacy != null) return WeightFeedback.ruleFromLegacyTier(kind, legacy);
+    }
+    return WeightFeedback.defaultRule(kind);
+  }
 
-  WeightFeedbackTier get completeFeedbackTier =>
-      WeightFeedbackTier.parse(index.settingsGet(kCompleteFeedbackTier));
-  set completeFeedbackTier(WeightFeedbackTier v) =>
-      _syncedSet(kCompleteFeedbackTier, v.name);
+  /// 写入规则配置，并把旧版档位键镜像为匹配到的预设名（自定义/关闭写 `off`，
+  /// 让不理解新键的旧客户端安全退化）。
+  void setFeedbackRule(WeightFeedbackRule rule) {
+    final normalized = WeightFeedback.normalizeRule(rule);
+    final (ruleKey, tierKey) = _feedbackRuleKeys(normalized.kind);
+    _syncedSet(ruleKey, WeightFeedback.encodeRule(normalized));
+    final tier = normalized.enabled
+        ? (WeightFeedback.matchingPresetTier(
+                normalized.kind, normalized.steps) ??
+            WeightFeedbackTier.off)
+        : WeightFeedbackTier.off;
+    _syncedSet(tierKey, tier.name);
+  }
 
-  WeightFeedbackTier get pointFeedbackTier =>
-      WeightFeedbackTier.parse(index.settingsGet(kPointFeedbackTier));
-  set pointFeedbackTier(WeightFeedbackTier v) =>
-      _syncedSet(kPointFeedbackTier, v.name);
+  static (String, String) _feedbackRuleKeys(WeightFeedbackRuleKind kind) =>
+      switch (kind) {
+        WeightFeedbackRuleKind.skip => (kSkipFeedbackRule, kSkipFeedbackTier),
+        WeightFeedbackRuleKind.complete => (
+            kCompleteFeedbackRule,
+            kCompleteFeedbackTier
+          ),
+        WeightFeedbackRuleKind.point => (
+            kPointFeedbackRule,
+            kPointFeedbackTier
+          ),
+      };
 
   // ---------- 存储分区·封面缓存（settings.md §3.7） ----------
 
@@ -2302,6 +2357,9 @@ class AppSettings {
     kSkipFeedbackTier,
     kCompleteFeedbackTier,
     kPointFeedbackTier,
+    kSkipFeedbackRule,
+    kCompleteFeedbackRule,
+    kPointFeedbackRule,
     kAudioFocusEnabled,
     kNotificationControls,
     kPauseOnZeroVolume,

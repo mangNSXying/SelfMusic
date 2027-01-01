@@ -343,7 +343,7 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.playback,
     group: '随机权重',
     label: '时长增益',
-    aliases: ['时长削弱', '权重曲线', '时长曲线', '长歌', '削弱', '曲线', '分段'],
+    aliases: ['时长削弱', '权重曲线', '时长曲线', '长歌', '削弱', '曲线', '分段', '预设'],
   ),
   SettingsSearchEntry(
     section: SettingsItem.playback,
@@ -355,19 +355,19 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
     section: SettingsItem.playback,
     group: '随机权重',
     label: '跳过惩罚',
-    aliases: ['跳过率', '跳过率惩罚', '权重上限', '表现调权'],
+    aliases: ['跳过率', '跳过率惩罚', '权重上限', '表现调权', '预设'],
   ),
   SettingsSearchEntry(
     section: SettingsItem.playback,
     group: '随机权重',
     label: '完播增益',
-    aliases: ['完播率', '净完播率', '表现调权'],
+    aliases: ['完播率', '净完播率', '表现调权', '预设'],
   ),
   SettingsSearchEntry(
     section: SettingsItem.playback,
     group: '随机权重',
     label: '点播增益',
-    aliases: ['点播率', '表现调权'],
+    aliases: ['点播率', '表现调权', '预设'],
   ),
   SettingsSearchEntry(
     section: SettingsItem.playback,
