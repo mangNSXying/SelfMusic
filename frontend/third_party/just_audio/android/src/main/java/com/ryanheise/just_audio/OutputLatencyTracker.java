@@ -20,6 +20,13 @@ import java.util.Map;
  * instead of guessing their duration.
  */
 final class OutputLatencyTracker {
+    // ExoPlayer offsets renderer presentation timestamps by
+    // MediaPeriodQueue.INITIAL_RENDERER_POSITION_OFFSET_US (package-private in
+    // media3-exoplayer 1.4.1). DecoderAudioRenderer forwards that offset in
+    // outputBuffer.timeUs, so normalize it back to window/media time before
+    // subtracting ExoPlayer's window-relative playback position.
+    private static final long RENDERER_POSITION_OFFSET_US = 1_000_000_000_000L;
+
     private Format format;
     private long lastSubmittedEndUs = C.TIME_UNSET;
     private long lastSubmittedAtMs = 0;
@@ -106,7 +113,11 @@ final class OutputLatencyTracker {
             return;
         }
         final long durationUs = (frames * 1000000L) / f.sampleRate;
-        lastSubmittedEndUs = presentationTimeUs + durationUs;
+        final long mediaPresentationTimeUs =
+            presentationTimeUs >= RENDERER_POSITION_OFFSET_US
+                ? presentationTimeUs - RENDERER_POSITION_OFFSET_US
+                : presentationTimeUs;
+        lastSubmittedEndUs = mediaPresentationTimeUs + durationUs;
         lastSubmittedAtMs = SystemClock.elapsedRealtime();
         invalidReason = null;
     }
