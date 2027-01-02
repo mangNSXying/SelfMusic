@@ -98,28 +98,12 @@ Song? _displaySongFor(BuildContext context, PlayerProvider player) {
   return readPlaybackControl(context)?.displaySong;
 }
 
-bool _isControllerView(BuildContext context) => selectPlaybackControl<bool>(
+LyricsViewSource? _lyricsSourceFor(BuildContext context) =>
+    selectPlaybackControl<LyricsViewSource?>(
       context,
-      (c) => c.isControllerView,
-      fallback: false,
+      (c) => c.isControllerView ? c.displayLyricsSource : null,
+      fallback: null,
     );
-
-class _RemoteLyricsPlaceholder extends StatelessWidget {
-  const _RemoteLyricsPlaceholder();
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Center(
-      child: Text(
-        '歌词仅在播放设备上显示',
-        style: Theme.of(context)
-            .textTheme
-            .bodyMedium
-            ?.copyWith(color: cs.onSurface.withValues(alpha: 0.45)),
-      ),
-    );
-  }
-}
 
 class LandscapePlayer extends StatelessWidget {
   final PlayerProvider player;
@@ -152,6 +136,7 @@ class LandscapePlayer extends StatelessWidget {
     }
     final leftW = (size.width * 0.42).clamp(220.0, 420.0);
     final rightW = (size.width * 0.16).clamp(70.0, 96.0);
+    final lyricsSource = _lyricsSourceFor(context);
     // 桌面宽屏限宽居中（参照稿 max-width: 820），避免三列被拉得过散。
     return Center(
       child: ConstrainedBox(
@@ -181,18 +166,20 @@ class LandscapePlayer extends StatelessWidget {
               child: Stack(
                 children: [
                   Positioned.fill(
-                    child: _isControllerView(context)
-                        ? const _RemoteLyricsPlaceholder()
-                        : EdgeFade(
+                    child: EdgeFade(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 20, vertical: kSpace12),
-                      child: LyricsView(player: player, align: 0.47),
+                      child: LyricsView(
+                          player: player, source: lyricsSource, align: 0.47),
                     ),
                   ),
-                  const Positioned(
+                  Positioned(
                     right: kSpace16,
                     bottom: kSpace16,
-                    child: LyricsContentFab(),
+                    child: LyricsContentFab(
+                      hasTranslation: lyricsSource?.hasTranslation,
+                      hasRomaji: lyricsSource?.hasRomaji,
+                    ),
                   ),
                 ],
               ),
@@ -425,6 +412,7 @@ class DesktopLandscapePlayer extends StatelessWidget {
     final size = MediaQuery.sizeOf(context);
     final m = PlayerMetrics.desktop(size);
     final s = _displaySongFor(context, player);
+    final lyricsSource = _lyricsSourceFor(context);
     if (s == null) {
       return Center(
           child:
@@ -463,14 +451,15 @@ class DesktopLandscapePlayer extends StatelessWidget {
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
                             maxWidth: m.lyricsMaxWidth + m.lyricsPadding * 2),
-                        child: _isControllerView(context)
-                            ? const _RemoteLyricsPlaceholder()
-                            : EdgeFade(
+                        child: EdgeFade(
                           padding: EdgeInsets.symmetric(
                               horizontal: m.lyricsPadding,
                               vertical: 12 * m.uiScale),
                           child: LyricsView(
-                              player: player, scale: m.uiScale, align: 0.47),
+                              player: player,
+                              source: lyricsSource,
+                              scale: m.uiScale,
+                              align: 0.47),
                         ),
                       ),
                     ),
@@ -478,7 +467,11 @@ class DesktopLandscapePlayer extends StatelessWidget {
                   Positioned(
                     right: kSpace16 * m.uiScale,
                     bottom: kSpace16 * m.uiScale,
-                    child: LyricsContentFab(scale: m.uiScale),
+                    child: LyricsContentFab(
+                      scale: m.uiScale,
+                      hasTranslation: lyricsSource?.hasTranslation,
+                      hasRomaji: lyricsSource?.hasRomaji,
+                    ),
                   ),
                 ],
               ),

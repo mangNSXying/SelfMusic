@@ -66,6 +66,11 @@ class LyricsPage extends StatelessWidget {
     final s = controllerView
         ? readPlaybackControl(context)?.displaySong
         : player.current;
+    final lyricsSource = selectPlaybackControl<LyricsViewSource?>(
+      context,
+      (c) => c.isControllerView ? c.displayLyricsSource : null,
+      fallback: null,
+    );
     final size = MediaQuery.sizeOf(context);
     final m = PlayerMetrics.portrait(size);
     final scale = m.uiScale;
@@ -121,20 +126,11 @@ class LyricsPage extends StatelessWidget {
                                       color:
                                           cs.onSurface.withValues(alpha: 0.5))),
                             )
-                          : controllerView
-                              ? Center(
-                                  child: Text(
-                                    '歌词仅在播放设备上显示',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.copyWith(
-                                            color: cs.onSurface
-                                                .withValues(alpha: 0.45)),
-                                  ),
-                                )
-                              : LyricsView(
-                                  player: player, scale: scale, align: 0.42),
+                          : LyricsView(
+                              player: player,
+                              source: lyricsSource,
+                              scale: scale,
+                              align: 0.42),
                     ),
                     SizedBox(height: kSpace8 * scale),
                   ],
@@ -149,7 +145,11 @@ class LyricsPage extends StatelessWidget {
         Positioned(
           right: lyricsContentFabOffset(scale).dx,
           bottom: lyricsContentFabOffset(scale).dy,
-          child: LyricsContentFab(scale: scale),
+          child: LyricsContentFab(
+            scale: scale,
+            hasTranslation: lyricsSource?.hasTranslation,
+            hasRomaji: lyricsSource?.hasRomaji,
+          ),
         ),
       ],
     );
@@ -391,81 +391,100 @@ class ToolRow extends StatelessWidget {
       (c) => c.isRemoteController,
       fallback: false,
     );
-    final mappedLocally =
-        !controllerView || direct.index.songByRef(s.sourceKey, s.sourceRef) != null;
+    final localSong = !controllerView ||
+        direct.index.songByRef(s.sourceKey, s.sourceRef) != null;
+    const missingLocalTip = '当前曲目不在本机曲库中';
+    final localColor = cs.onSurface.withValues(alpha: 0.55);
     final favorite = direct.weight.isFavorite(s);
     final disliked = direct.weight.isDisliked(s);
     final cached = direct.isUserCached(s);
     final icon = kPlayerSecondaryIconSize * scale;
     final buttons = <Widget>[
-      if (mappedLocally)
-        _toolButton(
+      _toolButton(
         context,
         icon: favorite ? AppIconData.heartFilled : AppIconData.heart,
         iconSize: icon,
-        color: favorite ? Colors.pink : cs.onSurface.withValues(alpha: 0.55),
-        tooltip: favorite ? '取消喜欢' : '喜欢',
-        onPressed: () {
-          Haptics.fire(HapticStrength.press);
-          direct.setFavorite(s, !favorite);
-          if (favorite) {
-            context
-                .read<PlayerProvider>()
-                .onAnchorSongRemoved(PlayerProvider.anchorForLiked(), s);
-          }
-          AppToast.show(!favorite ? '已加入喜欢' : '已取消喜欢', isError: false);
-        },
+        color: localSong
+            ? (favorite ? Colors.pink : localColor)
+            : cs.onSurface.withValues(alpha: 0.3),
+        tooltip: localSong ? (favorite ? '取消喜欢' : '喜欢') : missingLocalTip,
+        onPressed: localSong
+            ? () {
+                Haptics.fire(HapticStrength.press);
+                direct.setFavorite(s, !favorite);
+                if (favorite) {
+                  context
+                      .read<PlayerProvider>()
+                      .onAnchorSongRemoved(
+                          PlayerProvider.anchorForLiked(), s);
+                }
+                AppToast.show(!favorite ? '已加入喜欢' : '已取消喜欢',
+                    isError: false);
+              }
+            : null,
       ),
-      if (mappedLocally)
-        _toolButton(
+      _toolButton(
         context,
         icon: disliked ? AppIconData.thumbDownFilled : AppIconData.thumbDown,
         iconSize: icon,
-        color: disliked ? Colors.orange : cs.onSurface.withValues(alpha: 0.55),
-        tooltip: disliked ? '取消不喜欢' : '不喜欢（权重降到 0.1）',
-        onPressed: () {
-          Haptics.fire(HapticStrength.light);
-          direct.setDisliked(s, !disliked);
-          AppToast.show(!disliked ? '已标记不喜欢，权重降到 0.1' : '已取消不喜欢',
-              isError: false);
-        },
+        color: localSong
+            ? (disliked ? Colors.orange : localColor)
+            : cs.onSurface.withValues(alpha: 0.3),
+        tooltip: localSong
+            ? (disliked ? '取消不喜欢' : '不喜欢（权重降到 0.1）')
+            : missingLocalTip,
+        onPressed: localSong
+            ? () {
+                Haptics.fire(HapticStrength.light);
+                direct.setDisliked(s, !disliked);
+                AppToast.show(
+                    !disliked ? '已标记不喜欢，权重降到 0.1' : '已取消不喜欢',
+                    isError: false);
+              }
+            : null,
       ),
-      if (mappedLocally)
-        _toolButton(
+      _toolButton(
         context,
         icon: AppIconData.playlistCheck,
         iconSize: icon,
-        color: cs.onSurface.withValues(alpha: 0.55),
-        tooltip: '编辑歌单',
-        onPressed: () {
-          Haptics.fire(HapticStrength.light);
-          showEditPlaylistsSheet(context, s);
-        },
+        color: localSong ? localColor : cs.onSurface.withValues(alpha: 0.3),
+        tooltip: localSong ? '编辑歌单' : missingLocalTip,
+        onPressed: localSong
+            ? () {
+                Haptics.fire(HapticStrength.light);
+                showEditPlaylistsSheet(context, s);
+              }
+            : null,
       ),
-      if (mappedLocally)
-        _toolButton(
+      _toolButton(
         context,
         icon: AppIconData.download,
         iconSize: icon,
-        color: cached ? cs.primary : cs.onSurface.withValues(alpha: 0.55),
-        tooltip: cached ? '已缓存（可离线播放）' : '缓存歌曲',
-        onPressed: () {
-          // 开始缓存是普通动作；完成后的 press 在 _cache 成功分支里给。
-          Haptics.fire(HapticStrength.light);
-          _cache(context, s);
-        },
+        color: localSong
+            ? (cached ? cs.primary : localColor)
+            : cs.onSurface.withValues(alpha: 0.3),
+        tooltip: localSong
+            ? (cached ? '已缓存（可离线播放）' : '缓存歌曲')
+            : missingLocalTip,
+        onPressed: localSong
+            ? () {
+                // 开始缓存是普通动作；完成后的 press 在 _cache 成功分支里给。
+                Haptics.fire(HapticStrength.light);
+                _cache(context, s);
+              }
+            : null,
       ),
-      // 音量、桌面歌词属于控制端本机项：齐播时隐藏；遥控时音量改为控制目标端。
-      if (!controllerView)
-        AppVolumeButton(
-          player: player,
+      // 遥控控制端调目标端应用音量；本机/齐播时调本机应用音量。
+      if (remoteController)
+        RemoteVolumeButton(
           scale: scale,
           iconSize: kPlayerSecondaryIconSize,
           buttonSize: kPlayerSecondaryButtonSize * scale,
           padding: EdgeInsets.zero,
         )
-      else if (remoteController)
-        RemoteVolumeButton(
+      else
+        AppVolumeButton(
+          player: player,
           scale: scale,
           iconSize: kPlayerSecondaryIconSize,
           buttonSize: kPlayerSecondaryButtonSize * scale,
@@ -474,7 +493,7 @@ class ToolRow extends StatelessWidget {
       // 桌面歌词开关（仅具备能力的平台显示）。Controller 是 ChangeNotifier，
       // 但没进 Provider 树（全局单例），这里用 ListenableBuilder 只重建这一个
       // 按钮，避免整行工具条跟着重建。
-      if (!controllerView && DesktopLyricsController.instance.isSupported)
+      if (DesktopLyricsController.instance.isSupported)
         ListenableBuilder(
           listenable: DesktopLyricsController.instance,
           builder: (context, _) {
@@ -486,19 +505,26 @@ class ToolRow extends StatelessWidget {
               DesktopLyricsButtonState.visible => '锁定桌面歌词（点击穿透）',
               DesktopLyricsButtonState.locked => '隐藏桌面歌词（当前已锁定）',
             };
+            final controllerDisabled = controllerView;
             return _toolButton(
               context,
               icon: iconData,
               iconSize: icon,
-              color: state == DesktopLyricsButtonState.hidden
-                  ? cs.onSurface.withValues(alpha: 0.55)
-                  : cs.primary,
-              tooltip: tooltip,
-              onPressed: () {
-                Haptics.fire(HapticStrength.light);
-                // 播放页三态循环：隐藏 → 显示 → 锁定 → 隐藏。
-                cycleDesktopLyrics();
-              },
+              color: controllerDisabled
+                  ? cs.onSurface.withValues(alpha: 0.28)
+                  : (state == DesktopLyricsButtonState.hidden
+                      ? cs.onSurface.withValues(alpha: 0.55)
+                      : cs.primary),
+              tooltip: controllerDisabled
+                  ? '桌面歌词跟随本机播放，遥控/齐播中不可用'
+                  : tooltip,
+              onPressed: controllerDisabled
+                  ? null
+                  : () {
+                      Haptics.fire(HapticStrength.light);
+                      // 播放页三态循环：隐藏 → 显示 → 锁定 → 隐藏。
+                      cycleDesktopLyrics();
+                    },
             );
           },
         ),
@@ -537,7 +563,7 @@ class ToolRow extends StatelessWidget {
     required double iconSize,
     required Color color,
     required String tooltip,
-    required VoidCallback onPressed,
+    required VoidCallback? onPressed,
   }) {
     return IconButton(
       iconSize: iconSize,
@@ -577,11 +603,6 @@ class ControlRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final controllerView = selectPlaybackControl<bool>(
-      context,
-      (c) => c.isControllerView,
-      fallback: false,
-    );
     final secondary = kPlayerSecondaryButtonSize * scale;
     final skip = kPlayerSkipButtonSize * scale;
     final skipIcon = kPlayerSkipIconSize * scale;
@@ -589,11 +610,8 @@ class ControlRow extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        // 睡眠定时是控制端本机项，遥控/齐播时隐藏，避免误以为定时会停远端。
-        if (!controllerView) ...[
-          SleepButton(player: player, cs: cs, scale: scale),
-          SizedBox(width: kSpace8 * scale),
-        ],
+        SleepButton(player: player, cs: cs, scale: scale),
+        SizedBox(width: kSpace8 * scale),
         Pressable(
           onPressed: player.prev,
           tooltip: '上一首',
@@ -661,10 +679,16 @@ class SleepButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final controllerView = selectPlaybackControl<bool>(
+      context,
+      (c) => c.isControllerView,
+      fallback: false,
+    );
     final active = player.sleepTimerActive;
     final summary = player.sleepSummaryText;
     final size = kPlayerSecondaryButtonSize * scale;
     return IconButton(
+      key: const ValueKey('sleepButton'),
       iconSize: kPlayerSecondaryIconSize * scale,
       color: active ? cs.primary : cs.onSurface.withValues(alpha: 0.7),
       padding: EdgeInsets.zero,
@@ -674,14 +698,18 @@ class SleepButton extends StatelessWidget {
         padding: EdgeInsets.zero,
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
-      tooltip: '睡眠定时${active && summary != null ? '：$summary' : ''}',
+      tooltip: controllerView
+          ? '睡眠定时仅对本站播放生效，遥控/齐播中不可用'
+          : '睡眠定时${active && summary != null ? '：$summary' : ''}',
       icon: AppIcon(
         icon: active ? AppIconData.sleepFilled : AppIconData.sleep,
       ),
-      onPressed: () {
-        Haptics.fire(HapticStrength.light);
-        showSleepTimerDialog(context);
-      },
+      onPressed: controllerView
+          ? null
+          : () {
+              Haptics.fire(HapticStrength.light);
+              showSleepTimerDialog(context);
+            },
     );
   }
 }

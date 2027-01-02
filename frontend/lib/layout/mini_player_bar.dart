@@ -575,17 +575,17 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
                   padding: EdgeInsets.zero,
                   inactiveColor: toolColor,
                 )),
-                if (!controllerView) ...[
+                if (remoteController) ...[
                   const SizedBox(width: kMiniToolGap),
-                  _toolSlot(AppVolumeButton(
-                    player: player,
+                  _toolSlot(RemoteVolumeButton(
                     buttonSize: kMiniToolButtonSize,
                     padding: EdgeInsets.zero,
                     inactiveColor: toolColor,
                   )),
-                ] else if (remoteController) ...[
+                ] else ...[
                   const SizedBox(width: kMiniToolGap),
-                  _toolSlot(RemoteVolumeButton(
+                  _toolSlot(AppVolumeButton(
+                    player: player,
                     buttonSize: kMiniToolButtonSize,
                     padding: EdgeInsets.zero,
                     inactiveColor: toolColor,

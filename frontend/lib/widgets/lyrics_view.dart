@@ -14,10 +14,55 @@ import '../utils/zh_variant.dart';
 import '../theme/app_spacing.dart';
 import 'app_icons.dart';
 
+/// 歌词视图的数据源：本机由 [PlayerProvider] 提供，遥控/齐播控制端
+/// 由会话展示歌曲对应的歌词与时间线位置提供，二者共用同一套渲染/跟焦逻辑。
+class LyricsViewSource {
+  final List<LyricLine> lines;
+  final String? plainLyrics;
+  final List<String> header;
+  final bool loading;
+  final String? contentKey;
+  final Duration Function() currentPosition;
+  final void Function(Duration) onSeek;
+  final bool hasTranslation;
+  final bool hasRomaji;
+
+  const LyricsViewSource({
+    required this.lines,
+    required this.plainLyrics,
+    required this.header,
+    required this.loading,
+    required this.contentKey,
+    required this.currentPosition,
+    required this.onSeek,
+    required this.hasTranslation,
+    required this.hasRomaji,
+  });
+
+  factory LyricsViewSource.fromPlayer(PlayerProvider player) =>
+      LyricsViewSource(
+        lines: player.lyricLines,
+        plainLyrics: player.plainLyrics,
+        header: player.lyricHeader,
+        loading: player.lyricsLoading,
+        contentKey: '${player.current?.sourceKey}|${player.current?.sourceRef}',
+        currentPosition: () => player.lastLyricPosition,
+        onSeek: (d) {
+          player.seek(d);
+        },
+        hasTranslation: player.lyricHasTranslation,
+        hasRomaji: player.lyricHasRomaji,
+      );
+}
+
 /// 歌词视图：LRC 时间轴同步滚动 + 当前行高亮（点击行跳转播放位置）；
 /// 纯文本歌词居中滚动展示；无歌词时显示空态。
 class LyricsView extends StatefulWidget {
   final PlayerProvider player;
+
+  /// 可选的歌词数据源覆盖（遥控/齐播展示会话歌曲歌词时使用）；
+  /// 为空时读取 [player] 的本机当前歌曲歌词与位置流。
+  final LyricsViewSource? source;
 
   /// 字号/行距/内边距缩放：默认 1.0，供 4K 等大屏播放页按视口放大。
   final double scale;
@@ -30,6 +75,7 @@ class LyricsView extends StatefulWidget {
   const LyricsView({
     super.key,
     required this.player,
+    this.source,
     this.scale = 1.0,
     this.align = 0.47,
   });
@@ -110,6 +156,31 @@ class _LyricsViewState extends State<LyricsView> {
   /// （每秒数十次）都触发整表 ListView 重建（R-1/T017）。
   StreamSubscription<Duration>? _posSub;
 
+  /// 控制端歌词使用会话时间线位置，无本机位置流可订阅，用定时采样驱动高亮。
+  Timer? _posPoll;
+
+  LyricsViewSource _source() =>
+      widget.source ?? LyricsViewSource.fromPlayer(widget.player);
+
+  void _bindPosition() {
+    _unbindPosition();
+    if (widget.source != null) {
+      _posPoll = Timer.periodic(const Duration(milliseconds: 80), (_) {
+        if (!mounted) return;
+        _onPosition(_source().currentPosition());
+      });
+    } else {
+      _posSub = widget.player.lyricPositionStream.listen(_onPosition);
+    }
+  }
+
+  void _unbindPosition() {
+    _posSub?.cancel();
+    _posSub = null;
+    _posPoll?.cancel();
+    _posPoll = null;
+  }
+
   /// 最近一次已同步的歌词列表（对象身份变化即视为歌词变了）。
   List<LyricLine>? _syncedLines;
 
@@ -120,10 +191,11 @@ class _LyricsViewState extends State<LyricsView> {
   /// 「时间轴改了但进度没变」）。这里直接写字段、不 setState，可在
   /// initState 与 build 中安全调用。
   void _syncToLastPosition() {
-    final lines = widget.player.lyricLines;
+    final src = _source();
+    final lines = src.lines;
     _syncedLines = lines;
     if (lines.isEmpty) return;
-    final pos = widget.player.lastLyricPosition;
+    final pos = src.currentPosition();
     final idx = lyricIndexAt(lines, pos);
     _current = idx;
     if (idx >= 0 && lines[idx].hasTokens) {
@@ -136,15 +208,38 @@ class _LyricsViewState extends State<LyricsView> {
   @override
   void initState() {
     super.initState();
-    _posSub = widget.player.lyricPositionStream.listen(_onPosition);
+    _bindPosition();
     _syncToLastPosition();
+  }
+
+  @override
+  void didUpdateWidget(covariant LyricsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final modeChanged = (oldWidget.source == null) != (widget.source == null);
+    if (modeChanged) {
+      _bindPosition();
+      _syncedLines = null;
+      _syncToLastPosition();
+    } else if (widget.source != null &&
+        !identical(oldWidget.source, widget.source)) {
+      _syncToLastPosition();
+    }
+  }
+
+  @override
+  void dispose() {
+    _unbindPosition();
+    _idleTimer?.cancel();
+    _recenter?.cancel();
+    _scroll.dispose();
+    super.dispose();
   }
 
   /// 位置事件：仅在「当前高亮行号」或「字内进度」变化时重建；无论是否变化
   /// 都安排一次跟焦（自愈式复核，行号没变也可能因懒构建/页面刚可见而滚丢）。
   void _onPosition(Duration pos) {
     if (!mounted) return;
-    final lines = widget.player.lyricLines;
+    final lines = _source().lines;
     if (lines.isEmpty) return;
     final idx = lyricIndexAt(lines, pos);
     // 逐字进度：只在这一行有 tokens 时计算，否则恒 0（不参与渲染）。
@@ -173,20 +268,11 @@ class _LyricsViewState extends State<LyricsView> {
       ScrollCacheExtent.pixels(12000);
 
   @override
-  void dispose() {
-    _posSub?.cancel();
-    _idleTimer?.cancel();
-    _recenter?.cancel();
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final p = widget.player;
+    final src = _source();
     // 歌词列表换了对象（重新加载/平移后重新解析）就按当前位置重算：
     // 重建出的新实例也能在首帧对齐，不依赖位置事件（暂停时不会再有事件）。
-    if (!identical(p.lyricLines, _syncedLines)) {
+    if (!identical(src.lines, _syncedLines)) {
       _syncToLastPosition();
     }
     final cs = Theme.of(context).colorScheme;
@@ -198,7 +284,7 @@ class _LyricsViewState extends State<LyricsView> {
 
     // 只在「还没有任何歌词可显示」时转圈：同曲重载（调时间轴）保留旧列表
     // 顶着，避免整表拆掉重建导致闪烁与滚动丢失。
-    if (p.lyricsLoading && p.lyricLines.isEmpty) {
+    if (src.loading && src.lines.isEmpty) {
       return Center(
         child: SizedBox(
           width: 26 * baseScale,
@@ -208,9 +294,9 @@ class _LyricsViewState extends State<LyricsView> {
       );
     }
 
-    final lines = p.lyricLines;
+    final lines = src.lines;
     if (lines.isEmpty) {
-      final plain = p.plainLyrics;
+      final plain = src.plainLyrics;
       if (plain != null) {
         return ScrollConfiguration(
           // 桌面端默认 ScrollBehavior 会给垂直滚动视图自动挂 Scrollbar；
@@ -261,9 +347,9 @@ class _LyricsViewState extends State<LyricsView> {
       );
     }
 
-    final key = '${p.current?.sourceKey}|${p.current?.sourceRef}'
+    final key = '${src.contentKey ?? ''}'
         '|${lines.length}|${lines.first.time.inMilliseconds}'
-        '|${p.lyricHeader.length}';
+        '|${src.header.length}';
     if (key != _contentKey) {
       _contentKey = key;
       _current = -1;
@@ -281,7 +367,7 @@ class _LyricsViewState extends State<LyricsView> {
     // 首个时间标签之前的无时间轴块（作词/作曲等）：占列表第 0 项，不参与
     // 高亮与 seek。用独立布尔而不是把 header 塞进 lines，避免索引偏移
     // 波及 _keys / _current / lyricIndexAt 的整套映射。
-    final header = p.lyricHeader;
+    final header = src.header;
     final hasHeader = header.isNotEmpty;
     final showTranslation = direct.settings.lyricShowTranslation;
     final showRomaji = direct.settings.lyricShowRomaji;
@@ -378,7 +464,7 @@ class _LyricsViewState extends State<LyricsView> {
                     borderRadius: BorderRadius.circular(kSpace12 * scale),
                     onTap: () {
                       Haptics.fire(HapticStrength.light);
-                      p.seek(line.time);
+                      src.onSeek(line.time);
                     },
                     child: Padding(
                       padding: EdgeInsets.symmetric(

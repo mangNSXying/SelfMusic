@@ -26,7 +26,17 @@ class LyricsContentFab extends StatelessWidget {
   /// 与歌词视图一致的缩放口径（4K/大屏按视口放大）。
   final double scale;
 
-  const LyricsContentFab({super.key, this.scale = 1.0});
+  /// 遥控/齐播控制端展示会话歌曲歌词时，由歌词数据源覆盖次级内容标记；
+  /// 为空时读取本机播放器的当前歌词。
+  final bool? hasTranslation;
+  final bool? hasRomaji;
+
+  const LyricsContentFab({
+    super.key,
+    this.scale = 1.0,
+    this.hasTranslation,
+    this.hasRomaji,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -38,11 +48,13 @@ class LyricsContentFab extends StatelessWidget {
     // 设置项关掉 → 不显示（用户显式要求隐藏）。
     if (!settings.lyricShowSwitchButton) return const SizedBox.shrink();
     // 当前曲没有可切的次级内容 → 不显示（纯单语下切换无任何视觉差异）。
-    if (!player.lyricHasSecondaryContent) return const SizedBox.shrink();
+    final hasTranslation = this.hasTranslation ?? player.lyricHasTranslation;
+    final hasRomaji = this.hasRomaji ?? player.lyricHasRomaji;
+    if (!hasTranslation && !hasRomaji) return const SizedBox.shrink();
 
     final steps = _LyricsContentStep.availableFor(
-      hasTranslation: player.lyricHasTranslation,
-      hasRomaji: player.lyricHasRomaji,
+      hasTranslation: hasTranslation,
+      hasRomaji: hasRomaji,
     );
     final current = _LyricsContentStep.currentOf(
       steps: steps,

@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart'
     show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 
+import '../data/sources/meta_enrich.dart';
+import '../data/sources/music_source.dart';
 import '../models/song.dart';
 import '../providers/direct_source_manager.dart';
 import '../providers/player_provider.dart';
@@ -18,8 +20,10 @@ import '../services/playback_latency/playback_latency_logger.dart';
 import '../services/playback_latency/playback_latency_probe.dart';
 import '../services/sse_parser.dart';
 import '../services/server_settings.dart';
+import '../utils/lrc_parser.dart';
 import '../utils/platform_info.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/lyrics_view.dart';
 import 'control_clock.dart';
 import 'control_models.dart';
 import 'output_latency_calibration.dart';
@@ -372,6 +376,17 @@ class PlaybackControlProvider extends ChangeNotifier
   int _localStateVersion = 0;
   int _tickCount = 0;
   int _lastRemoteNonZeroVolume = 100;
+
+  // ---------- 控制端展示歌词（按会话展示歌曲读取本机索引） ----------
+  String? _displayLyricsKey;
+  List<LyricLine> _displayLyricLines = const [];
+  String? _displayPlainLyrics;
+  List<String> _displayLyricHeader = const [];
+  bool _displayLyricsLoading = false;
+  bool _displayLyricHasTranslation = false;
+  bool _displayLyricHasRomaji = false;
+  LyricsViewSource? _displayLyricsSourceCache;
+  final Set<String> _displayLyricsFetching = {};
   int _lastPresenceReportTick = -100;
   int _lastLeaseRenewTick = -100;
   int _lastGroupAckTick = -100;
@@ -1262,6 +1277,136 @@ class PlaybackControlProvider extends ChangeNotifier
       s.coverPath,
       s.sourceUrl,
     );
+  }
+
+  /// 控制端歌词数据源：展示会话当前歌曲的歌词（优先本机索引，缺失时后台
+  /// 读取同目录 sidecar 并刷新），位置与高亮由会话时间线驱动。
+  LyricsViewSource? get displayLyricsSource {
+    if (!isControllerView) return null;
+    final song = displaySong;
+    if (song == null) return null;
+    _syncDisplayLyrics(song);
+    final cached = _displayLyricsSourceCache;
+    if (cached != null) return cached;
+    final source = LyricsViewSource(
+      lines: _displayLyricLines,
+      plainLyrics: _displayPlainLyrics,
+      header: _displayLyricHeader,
+      loading: _displayLyricsLoading,
+      contentKey: _displayLyricsKey,
+      currentPosition: () => displayPosition,
+      onSeek: (d) {
+        player.seek(d);
+      },
+      hasTranslation: _displayLyricHasTranslation,
+      hasRomaji: _displayLyricHasRomaji,
+    );
+    _displayLyricsSourceCache = source;
+    return source;
+  }
+
+  void _resetDisplayLyricsState() {
+    _displayLyricsKey = null;
+    _displayLyricsSourceCache = null;
+    _displayLyricsLoading = false;
+    _displayLyricLines = const [];
+    _displayPlainLyrics = null;
+    _displayLyricHeader = const [];
+    _displayLyricHasTranslation = false;
+    _displayLyricHasRomaji = false;
+  }
+
+  void _syncDisplayLyrics(Song song) {
+    final key = '${song.sourceKey}\u0000${song.sourceRef}';
+    if (_displayLyricsKey == key) return;
+    _displayLyricsKey = key;
+    _displayLyricsSourceCache = null;
+    final idx = direct.index;
+    final content = idx.lyricsOf(song.sourceKey, song.sourceRef);
+    final stale = idx.isLyricsStale(song.sourceKey, song.sourceRef);
+    _applyDisplayLyricsContent(song, content);
+    final needFetch =
+        content == null || content.isEmpty || stale;
+    if (needFetch) {
+      final src = direct.sourceByKey(song.sourceKey);
+      if (src != null &&
+          src.supportsDirect &&
+          !_displayLyricsFetching.contains(key)) {
+        if (content == null || content.isEmpty) {
+          _displayLyricsLoading = true;
+          _displayLyricsSourceCache = null;
+        }
+        unawaited(_fetchDisplayLyricsSidecar(song, src, key));
+      }
+    }
+  }
+
+  void _applyDisplayLyricsContent(Song song, String? content) {
+    final idx = direct.index;
+    if (content == null || content.isEmpty) {
+      _displayLyricLines = const [];
+      _displayPlainLyrics = null;
+      _displayLyricHeader = const [];
+      _displayLyricHasTranslation = false;
+      _displayLyricHasRomaji = false;
+      _displayLyricsLoading = false;
+      return;
+    }
+    final parsed = parseLyrics(content);
+    var lines = parsed.lines;
+    lines = mergeRomaji(lines, idx.romajiOf(song.sourceKey, song.sourceRef));
+    lines = mergeEnhancedLrc(lines, idx.tokensOf(song.sourceKey, song.sourceRef));
+    var hasTranslation = false;
+    var hasRomaji = false;
+    for (final line in lines) {
+      if (!hasTranslation && line.translation != null) hasTranslation = true;
+      if (!hasRomaji && line.romaji != null) hasRomaji = true;
+      if (hasTranslation && hasRomaji) break;
+    }
+    _displayLyricLines = lines;
+    _displayPlainLyrics = parsed.plain;
+    _displayLyricHeader = parsed.header;
+    _displayLyricHasTranslation = hasTranslation;
+    _displayLyricHasRomaji = hasRomaji;
+    _displayLyricsLoading = false;
+  }
+
+  Future<void> _fetchDisplayLyricsSidecar(
+      Song song, MusicSource src, String key) async {
+    _displayLyricsFetching.add(key);
+    try {
+      final idx = direct.index;
+      final bundle = await readLyricsSidecarBundle(idx, src, song);
+      if (_disposed) return;
+      if (bundle.lrc != null) {
+        if (idx.lyricsOf(song.sourceKey, song.sourceRef) != bundle.lrc) {
+          await idx.setLyrics(song.sourceKey, song.sourceRef, bundle.lrc!);
+        }
+        if (idx.romajiOf(song.sourceKey, song.sourceRef) != bundle.romaji) {
+          await idx.setRomaji(song.sourceKey, song.sourceRef, bundle.romaji);
+        }
+        if (idx.tokensOf(song.sourceKey, song.sourceRef) != bundle.tokens) {
+          await idx.setTokens(song.sourceKey, song.sourceRef, bundle.tokens);
+        }
+        if (idx.isLyricsStale(song.sourceKey, song.sourceRef)) {
+          await idx.clearLyricsStale(song.sourceKey, song.sourceRef);
+        }
+      } else if (idx.lyricsOf(song.sourceKey, song.sourceRef) == null ||
+          (idx.lyricsOf(song.sourceKey, song.sourceRef) ?? '').isEmpty) {
+        idx.markLyricsMissing(song.sourceKey, song.sourceRef);
+      } else if (idx.isLyricsStale(song.sourceKey, song.sourceRef)) {
+        await idx.clearLyricsStale(song.sourceKey, song.sourceRef);
+      }
+    } catch (_) {
+      // 歌词补充失败不影响播控，保持索引中已有内容或空态。
+    } finally {
+      _displayLyricsFetching.remove(key);
+    }
+    if (_disposed || _displayLyricsKey != key) return;
+    final content = direct.index.lyricsOf(song.sourceKey, song.sourceRef);
+    _applyDisplayLyricsContent(song, content);
+    _displayLyricsSourceCache = null;
+    notifyListeners();
   }
 
   List<Song> get displayQueue {
@@ -4141,6 +4286,7 @@ class PlaybackControlProvider extends ChangeNotifier
   void _onModeChanged(PlaybackControlMode before) {
     final after = mode;
     if (before != after) {
+      _resetDisplayLyricsState();
       _logInfo('mode $before -> $after session=${_session?.sessionId} '
           'controller=${_session?.controllerDeviceId} self=$_selfId '
           'transfer=${_session?.transfer?.phase}');
