@@ -346,4 +346,74 @@ void main() {
       async.flushMicrotasks();
     });
   });
+
+  test('探针快照只读转发给校准订阅，样本/汇总带校准字段', () {
+    fakeAsync((async) {
+      final logger = buildLogger(
+        async,
+        group: () => const PlaybackLatencyGroupContext(
+          sessionId: 'g-1',
+          sessionKind: 'group',
+          timelineVersion: 3,
+          itemId: 'item-1',
+          anchorMs: 1000,
+          expectedPosMs: 5000,
+          phase: 'playing',
+          timelinePlaying: true,
+          calMs: 250,
+          calSource: 'probe_estimated',
+          calResolved: true,
+          calSamples: 3,
+          calAgeMs: 1200,
+        ),
+      );
+      final seen = <ProbeSnapshot>[];
+      logger.attachProbeSnapshotListener((snap, state) {
+        seen.add(snap);
+        expect(state.generation, generation);
+      });
+      syncPos = 5040;
+      logger.onSamplingChanged(active: true);
+      async.elapse(const Duration(milliseconds: 250));
+      async.flushMicrotasks();
+
+      expect(seen, hasLength(1));
+      expect(seen.single.outLatMs, 200);
+      final sample = linesWith('ev=sample').first;
+      expect(sample, contains('calMs=250'));
+      expect(sample, contains('calSrc=probe_estimated'));
+      expect(sample, contains('calValid=1'));
+      expect(sample, contains('calSamples=3'));
+      expect(sample, contains('calAgeMs=1200'));
+      expect(sample, contains('grpDriftMs=40'));
+      expect(sample, contains('grpCalDriftMs=-210'));
+
+      async.elapse(const Duration(seconds: 30));
+      async.flushMicrotasks();
+      final summary = linesWith('ev=summary').last;
+      expect(summary, contains('calMs=250'));
+      expect(summary, contains('calSrc=probe_estimated'));
+      expect(summary, contains('calValid=1'));
+      logger.dispose();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('校准订阅抛异常不影响日志采样', () {
+    fakeAsync((async) {
+      final logger = buildLogger(async);
+      var calls = 0;
+      logger.attachProbeSnapshotListener((_, __) {
+        calls++;
+        throw StateError('listener boom');
+      });
+      logger.onSamplingChanged(active: true);
+      async.elapse(const Duration(milliseconds: 250));
+      async.flushMicrotasks();
+      expect(calls, 1);
+      expect(linesWith('ev=sample'), isNotEmpty);
+      logger.dispose();
+      async.flushMicrotasks();
+    });
+  });
 }

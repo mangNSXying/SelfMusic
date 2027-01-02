@@ -103,6 +103,8 @@ class PlaybackLatencyLogger {
 
   PlaybackLatencyClockSnapshot Function()? _clockReader;
   PlaybackLatencyGroupContext? Function()? _groupReader;
+  void Function(ProbeSnapshot snapshot, PlaybackLatencySampleState state)?
+      _snapshotListener;
 
   int _cmdSeq = 0;
   int _lastCmdId = 0;
@@ -138,6 +140,15 @@ class PlaybackLatencyLogger {
   }) {
     if (clockReader != null) _clockReader = clockReader;
     if (groupReader != null) _groupReader = groupReader;
+  }
+
+  /// 只读订阅每次探针快照（复用采样器的 1Hz 探针，不额外发起探测）。
+  /// 控制层用它做齐播输出延迟校准；回调异常不得影响日志与播放。
+  void attachProbeSnapshotListener(
+    void Function(ProbeSnapshot snapshot, PlaybackLatencySampleState state)?
+        listener,
+  ) {
+    _snapshotListener = listener;
   }
 
   PlaybackLatencySampleState? _readState() {
@@ -449,6 +460,14 @@ class PlaybackLatencyLogger {
           return;
         }
         _lastProbeSampleMono = now;
+        final listener = _snapshotListener;
+        if (listener != null) {
+          try {
+            listener(snapshot, initial);
+          } catch (_) {
+            // 控制层校准订阅异常不能影响日志与播放。
+          }
+        }
         if (snapshot.hasEstimate) {
           final lat = snapshot.outLatMs!;
           if (lat.isFinite && lat >= -250 && lat <= 30000) {
@@ -569,9 +588,18 @@ class PlaybackLatencyLogger {
       fields['outReason'] = 'no_snapshot';
     }
     final group = _readGroup();
+    if (group != null) {
+      fields['calMs'] = group.calMs;
+      fields['calSrc'] = group.calSource;
+      fields['calValid'] = group.calResolved ? 1 : 0;
+      fields['calSamples'] = group.calSamples;
+      if (group.calAgeMs != null) fields['calAgeMs'] = group.calAgeMs;
+    }
     if (group?.expectedPosMs != null) {
       fields['grpExpectedMs'] = group!.expectedPosMs;
       fields['grpDriftMs'] = state.syncPosMs - group.expectedPosMs!;
+      fields['grpCalDriftMs'] =
+          (state.syncPosMs - group.calMs - group.expectedPosMs!).round();
     }
     _emit(fields, monoNow: monoNow);
   }
@@ -591,6 +619,12 @@ class PlaybackLatencyLogger {
     );
     fields['fpTimeout'] = _firstPosTimeouts;
     fields['sampleDrop'] = _droppedSamples;
+    final group = _readGroup();
+    if (group != null) {
+      fields['calMs'] = group.calMs;
+      fields['calSrc'] = group.calSource;
+      fields['calValid'] = group.calResolved ? 1 : 0;
+    }
     _emit(fields, monoNow: monoNow);
   }
 
@@ -701,6 +735,7 @@ class PlaybackLatencyLogger {
     _burstStopTimer?.cancel();
     _burstStopTimer = null;
     _samplingActive = false;
+    _snapshotListener = null;
     unawaited(_probeCall(() => probe.dispose()));
   }
 }

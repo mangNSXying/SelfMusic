@@ -32,6 +32,7 @@ import '../services/playback_latency/monotonic_clock.dart';
 import '../services/playback_latency/output_latency_probe_factory.dart';
 import '../services/playback_latency/playback_latency_context.dart';
 import '../services/playback_latency/playback_latency_logger.dart';
+import '../services/playback_latency/playback_latency_probe.dart';
 import 'playback_fault.dart';
 import 'playback_recovery.dart';
 import 'line_probe.dart';
@@ -203,6 +204,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     probe: createOutputLatencyProbe(),
     sampleStateReader: _latencySampleState,
   );
+
+  /// 只读订阅延迟日志器复用到的探针快照（控制层校准用，不额外探测）。
+  void attachLatencySnapshotListener(
+    void Function(ProbeSnapshot snapshot, PlaybackLatencySampleState state)?
+        listener,
+  ) {
+    _latencyLogger.attachProbeSnapshotListener(listener);
+  }
 
   /// 控制层注入服务端时钟快照与齐播时间线上下文（只读，不改变控制逻辑）。
   void attachPlaybackLatencyContext({

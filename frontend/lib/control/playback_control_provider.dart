@@ -14,12 +14,15 @@ import '../services/api_client.dart';
 import '../services/log_buffer.dart';
 import '../services/playback_latency/monotonic_clock.dart';
 import '../services/playback_latency/playback_latency_context.dart';
+import '../services/playback_latency/playback_latency_logger.dart';
+import '../services/playback_latency/playback_latency_probe.dart';
 import '../services/sse_parser.dart';
 import '../services/server_settings.dart';
 import '../utils/platform_info.dart';
 import '../widgets/app_toast.dart';
 import 'control_clock.dart';
 import 'control_models.dart';
+import 'output_latency_calibration.dart';
 import 'playback_executor.dart';
 import 'playback_ingress_gate.dart';
 
@@ -115,6 +118,10 @@ class PlaybackControlProvider extends ChangeNotifier
       clockReader: _latencyClockSnapshot,
       groupContextReader: _latencyGroupContext,
     );
+    player.attachLatencySnapshotListener(_onLatencyProbeSnapshot);
+    final initialCal = _groupOutputCal.current;
+    _groupSeenCalRevision = initialCal.revision;
+    _groupSeenCalOffsetMs = initialCal.offsetMs;
     player.addListener(_onPlayerChanged);
     serverSettings.addListener(_onServerSettingsChanged);
   }
@@ -235,6 +242,9 @@ class PlaybackControlProvider extends ChangeNotifier
           ? tl.positionAt(serverNowMs, durationMs: durationMs)
           : tl.positionMs;
     }
+    final cal = s.kind == 'group'
+        ? _groupOutputCal.current
+        : ControlOutputLatencySnapshot.unmeasured;
     return PlaybackLatencyGroupContext(
       sessionId: s.sessionId,
       sessionKind: s.kind,
@@ -244,8 +254,59 @@ class PlaybackControlProvider extends ChangeNotifier
       expectedPosMs: expected,
       phase: tl.isArming ? 'arming' : (tl.playing ? 'playing' : 'paused'),
       timelinePlaying: tl.playing,
+      calMs: cal.offsetMs,
+      calSource: cal.source,
+      calResolved: cal.resolved,
+      calSamples: cal.samples,
+      calAgeMs: cal.updatedMonoMs == null || cal.isAssumedZero
+          ? null
+          : math.max(0, _mono.elapsedMilliseconds - cal.updatedMonoMs!),
     );
   }
+
+  /// 只读消费延迟日志器复用到的探针快照，更新齐播校准状态。
+  void _onLatencyProbeSnapshot(
+      ProbeSnapshot snapshot, PlaybackLatencySampleState state) {
+    if (_disposed) return;
+    final s = _session;
+    if (s == null || s.kind != 'group' || !s.isGroupActive) return;
+    final now = _mono.elapsedMilliseconds;
+    final holdOff = _groupCorrectionInFlight ||
+        (_lastGroupCorrectionMs > 0 &&
+            now - _lastGroupCorrectionMs < groupCorrectionSettleMs);
+    final before = _groupOutputCal.current;
+    final after = _groupOutputCal.onSnapshot(
+      snapshot,
+      scopeKey: s.sessionId,
+      routeKey: state.routeKind,
+      speed: state.speed,
+      playing: state.playing,
+      holdOff: holdOff,
+      monoMs: now,
+    );
+    if (identical(after, before)) return;
+    if (after.revision != before.revision ||
+        after.offsetMs != before.offsetMs ||
+        after.source != before.source ||
+        after.resolved != before.resolved) {
+      _logInfo('[timing] ev=group.calibration session=${s.sessionId} '
+          'calMs=${after.offsetMs.toStringAsFixed(1)} src=${after.source} '
+          'resolved=${after.resolved ? 1 : 0} samples=${after.samples} '
+          'method=${after.method ?? '-'}');
+    }
+  }
+
+  void _resetGroupCalibration({String? scopeKey}) {
+    _groupOutputCal.reset(scopeKey: scopeKey);
+    final cal = _groupOutputCal.current;
+    _groupSeenCalRevision = cal.revision;
+    _groupSeenCalOffsetMs = cal.offsetMs;
+    _groupCalRealignPending = false;
+  }
+
+  /// 齐播 seek 的报告位置目标：期望可听位置 + 校准偏移 L，并钳在 [0, dur]。
+  int _groupReportedTargetMs(int expectedAudibleMs, double calMs, int dur) =>
+      controlReportedTargetMs(expectedAudibleMs, calMs, maxMs: dur);
 
   /// 当前校准后的服务端偏移与最优往返时延，用于时间线回执/日志观测。
   int get serverClockOffsetMs => _clock.offsetMs;
@@ -318,18 +379,34 @@ class PlaybackControlProvider extends ChangeNotifier
   String _groupHealth = 'unknown';
   String? _groupActiveSessionId;
 
+  /// 齐播闭环输出延迟校准 `L`（只作用于齐播控制计算；鸿蒙恒 0ms）。
+  final ControlOutputLatencyCalibrator _groupOutputCal =
+      ControlOutputLatencyCalibrator(
+    assumedZero: PlatformInfo.platform == 'ohos',
+  );
+  int _groupSeenCalRevision = 0;
+  double _groupSeenCalOffsetMs = 0;
+  bool _groupCalRealignPending = false;
+
   // 持续偏差采样窗口（每 10 秒汇总一次 p50/p90/p95/max，用于验证 10ms 目标）。
   final List<double> _groupDriftSamples = <double>[];
   int _groupDriftWindowMonoMs = 0;
 
-  /// 齐播漂移分级（毫秒）：支持连续倍率的平台稳定闭环到 6ms 死区，超过
-  /// 450ms 才硬定位兜底；不支持连续倍率的平台回退 320ms 硬定位。
-  static const int groupHardDriftMs = 450;
-  static const int groupHardDriftOhosMs = 320;
+  /// 齐播漂移分级（毫秒）：支持连续倍率的平台稳定闭环到 6ms 死区；可听偏差
+  /// 达到 100ms 即硬定位兜底，不支持连续倍率的平台同样回退 100ms 硬定位。
+  static const int groupHardDriftMs = 100;
+  static const int groupHardDriftOhosMs = 100;
   static const int groupHardCooldownMs = 1500;
   static const int groupSeekLatencyMaxMs = 800;
   static const int groupStartupAlignDelayMs = 150;
   static const int groupStartupAlignThresholdMs = 20;
+
+  /// 非鸿蒙平台起播后等待校准锁定的上限；超时按当前值（0ms/unmeasured）
+  /// 继续，避免无限推迟起播对齐。
+  static const int groupCalResolveWaitMs = 3000;
+
+  /// 齐播硬定位后探针采样的静默期，避免 seek 过渡样本污染校准。
+  static const int groupCorrectionSettleMs = 2000;
 
   // ---------- 齐播控制端规划器（预载 / 自然下一首由控制端计算） ----------
   String? _groupPlannerSessionId;
@@ -3216,6 +3293,7 @@ class PlaybackControlProvider extends ChangeNotifier
       _groupLoadedPlanSig = null;
       _groupRateUnavailable = false;
       _groupSeekLatencyEwmaMs = 0;
+      _resetGroupCalibration(scopeKey: sid);
       _onModeChanged(before);
     }
     s = _session!;
@@ -3380,13 +3458,22 @@ class PlaybackControlProvider extends ChangeNotifier
 
             final expectedNow =
                 tl.positionAt(serverNowMs, durationMs: durationMs);
-            final actual = player.syncPosition.inMilliseconds;
+            final calMs = _groupOutputCal.current.offsetMs;
+            final rawActual = player.syncPosition.inMilliseconds;
+            final actual = tl.playing
+                ? controlAudiblePositionMs(rawActual, calMs).round()
+                : rawActual;
+            final seekTarget = tl.playing
+                ? _groupReportedTargetMs(
+                    expectedNow, calMs, durationMs.toInt())
+                : expectedNow;
             if (needLoad || !tl.playing || (actual - expectedNow).abs() > 400) {
               final res =
-                  await player.seekForSync(Duration(milliseconds: expectedNow));
+                  await player.seekForSync(Duration(milliseconds: seekTarget));
               if (!res.confirmed) {
                 _logError('group timeline apply seek unconfirmed '
-                    'session=$sid v=${tl.version} target=$expectedNow ms '
+                    'session=$sid v=${tl.version} target=$seekTarget ms '
+                    'expected=$expectedNow calMs=${calMs.toStringAsFixed(1)} '
                     'elapsed=${res.elapsedMs}ms');
               }
             }
@@ -3408,12 +3495,18 @@ class PlaybackControlProvider extends ChangeNotifier
                 });
               } else {
                 final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
-                if ((player.syncPosition.inMilliseconds - exp).abs() > 450) {
+                final calNow = _groupOutputCal.current.offsetMs;
+                final audible = controlAudiblePositionMs(
+                    player.syncPosition.inMilliseconds, calNow);
+                if ((audible - exp).abs() > 450) {
+                  final target = _groupReportedTargetMs(
+                      exp, calNow, durationMs.toInt());
                   final res =
-                      await player.seekForSync(Duration(milliseconds: exp));
+                      await player.seekForSync(Duration(milliseconds: target));
                   if (!res.confirmed) {
                     _logError('group timeline immediate seek unconfirmed '
-                        'session=$sid v=${tl.version} target=${exp}ms '
+                        'session=$sid v=${tl.version} target=$target ms '
+                        'expected=$exp calMs=${calNow.toStringAsFixed(1)} '
                         'elapsed=${res.elapsedMs}ms');
                   }
                 }
@@ -3452,6 +3545,7 @@ class PlaybackControlProvider extends ChangeNotifier
   void _markGroupPlaybackStarted() {
     _groupStartupAlignPending = true;
     _groupStartupAlignAttempts = 0;
+    _groupCalRealignPending = false;
     _groupPlayStartedMonoMs = _mono.elapsedMilliseconds;
     _groupControlLastMonoMs = _groupPlayStartedMonoMs;
   }
@@ -3472,11 +3566,18 @@ class PlaybackControlProvider extends ChangeNotifier
           await player.runWithoutIngress(() async {
             if (token != _groupApplyToken || _session?.sessionId != sid) return;
             final exp = tl.positionAt(serverNowMs, durationMs: durationMs);
-            if ((player.syncPosition.inMilliseconds - exp).abs() > 450) {
-              final res = await player.seekForSync(Duration(milliseconds: exp));
+            final calMs = _groupOutputCal.current.offsetMs;
+            final audible = controlAudiblePositionMs(
+                player.syncPosition.inMilliseconds, calMs);
+            if ((audible - exp).abs() > 450) {
+              final target =
+                  _groupReportedTargetMs(exp, calMs, durationMs);
+              final res =
+                  await player.seekForSync(Duration(milliseconds: target));
               if (!res.confirmed) {
                 _logError('group anchor seek unconfirmed '
-                    'session=$sid v=${tl.version} target=${exp}ms '
+                    'session=$sid v=${tl.version} target=$target ms '
+                    'expected=$exp calMs=${calMs.toStringAsFixed(1)} '
                     'elapsed=${res.elapsedMs}ms');
               }
             }
@@ -3535,16 +3636,35 @@ class PlaybackControlProvider extends ChangeNotifier
     if (_groupLoadedItemId != targetId) return;
     if (_groupStartTimer != null) return;
     final dur = plan.items[index].durationMs;
+    final cal = _groupOutputCal.current;
+    final calMs = cal.offsetMs;
+    if (cal.revision != _groupSeenCalRevision) {
+      final offsetChanged = (calMs - _groupSeenCalOffsetMs).abs() > 0.0001;
+      _groupSeenCalRevision = cal.revision;
+      _groupSeenCalOffsetMs = calMs;
+      _groupSync.reset();
+      _groupControlLastMonoMs = 0;
+      _groupDriftSamples.clear();
+      _groupDriftWindowMonoMs = 0;
+      if (offsetChanged && tl.playing) _groupCalRealignPending = true;
+      _logInfo('[timing] ev=group.cal.apply session=${s.sessionId} '
+          'v=${tl.version} calMs=${calMs.toStringAsFixed(1)} src=${cal.source} '
+          'resolved=${cal.resolved ? 1 : 0} '
+          'offsetChanged=${offsetChanged ? 1 : 0}');
+    }
     final expected = tl.positionAt(serverNowMs, durationMs: dur);
-    final actual = player.syncPosition.inMilliseconds;
+    final rawActual = player.syncPosition.inMilliseconds;
+    final actual = controlAudiblePositionMs(rawActual, calMs).round();
     final signed = actual - expected;
     final diff = signed.abs();
+    final rawSigned = rawActual - expected;
     _recordGroupDrift(signed, diff);
     if (!tl.playing) {
       if (_groupSoftRate != 1.0) await _endGroupSoft();
       _groupSync.reset();
       _groupControlLastMonoMs = 0;
       _groupStartupAlignPending = false;
+      _groupCalRealignPending = false;
       _setGroupHealth('ok');
       return;
     }
@@ -3552,9 +3672,13 @@ class PlaybackControlProvider extends ChangeNotifier
     final hardThreshold =
         softSupported ? groupHardDriftMs : groupHardDriftOhosMs;
     if (!softSupported) {
+      final realign = _groupCalRealignPending;
+      _groupCalRealignPending = false;
       if (diff >= hardThreshold) {
         _setGroupHealth('resync');
-        await _hardCorrectGroup(s, tl, dur, hardThreshold, reason: 'drift');
+        await _hardCorrectGroup(s, tl, dur, hardThreshold,
+            reason: realign ? 'calibration' : 'drift',
+            bypassCooldown: realign);
       } else {
         _setGroupHealth('ok');
       }
@@ -3565,10 +3689,16 @@ class PlaybackControlProvider extends ChangeNotifier
     // 连续闭环微调。仅触发一次，且偏差在死区附近时不打扰播放。
     if (_groupStartupAlignPending) {
       final sinceStart = _mono.elapsedMilliseconds - _groupPlayStartedMonoMs;
+      // 非鸿蒙平台先等探针校准锁定（最多 groupCalResolveWaitMs），避免先用
+      // 0ms 对齐一次、几秒后锁定 L 再对齐一次；鸿蒙 assumedZero 立即满足。
+      if (!cal.resolved && sinceStart < groupCalResolveWaitMs) {
+        return;
+      }
       if (diff <= groupStartupAlignThresholdMs) {
         _groupStartupAlignPending = false;
       } else if (sinceStart >= groupStartupAlignDelayMs) {
         _groupStartupAlignAttempts++;
+        _groupCalRealignPending = false;
         _setGroupHealth('resync');
         await _hardCorrectGroup(s, tl, dur, hardThreshold,
             reason: 'startup', bypassCooldown: true);
@@ -3579,6 +3709,16 @@ class PlaybackControlProvider extends ChangeNotifier
         }
         return;
       } else {
+        return;
+      }
+    }
+    if (_groupCalRealignPending) {
+      _groupCalRealignPending = false;
+      if (diff >= hardThreshold) {
+        _setGroupHealth('resync');
+        if (_groupSoftRate != 1.0) await _endGroupSoft();
+        await _hardCorrectGroup(s, tl, dur, hardThreshold,
+            reason: 'calibration', bypassCooldown: true);
         return;
       }
     }
@@ -3615,7 +3755,9 @@ class PlaybackControlProvider extends ChangeNotifier
         _groupSoftRate = rate;
         _logInfo('[timing] ev=group.drift.soft '
             'session=${s.sessionId} v=${tl.version} driftMs=$diff '
-            'signed=$signed rate=${rate.toStringAsFixed(5)} '
+            'signed=$signed rawSigned=$rawSigned '
+            'calMs=${calMs.toStringAsFixed(1)} '
+            'rate=${rate.toStringAsFixed(5)} '
             'integral=${_groupSync.integral.toStringAsFixed(5)}');
       }
       _setGroupHealth('ok');
@@ -3651,10 +3793,13 @@ class PlaybackControlProvider extends ChangeNotifier
     final token = _groupApplyToken;
     final predictedMs =
         _groupSeekLatencyEwmaMs.round().clamp(0, groupSeekLatencyMaxMs);
-    final targetHint =
+    final calMs = _groupOutputCal.current.offsetMs;
+    final expectedHint =
         tl.positionAt(serverNowMs + predictedMs, durationMs: dur);
+    final targetHint = _groupReportedTargetMs(expectedHint, calMs, dur);
     _logInfo('[timing] ev=group.drift.hard session=${s.sessionId} '
-        'v=${tl.version} expected=$targetHint threshold=$thresholdMs '
+        'v=${tl.version} expected=$expectedHint targetReported=$targetHint '
+        'calMs=${calMs.toStringAsFixed(1)} threshold=$thresholdMs '
         'reason=$reason predictedLatencyMs=$predictedMs');
     try {
       await _dispatcher.submit(
@@ -3679,8 +3824,10 @@ class PlaybackControlProvider extends ChangeNotifier
             }
             // 目标位置按“执行时刻 + 预计原生 seek 耗时”重算：硬定位在
             // seekDone 完成时正好落在时间线应在的位置，而不是发起时位置。
-            final target =
+            // 控制闭环内的目标还要加校准偏移 L，让报告位置领先可听位置 L。
+            final expectedTarget =
                 tl.positionAt(serverNowMs + predictedMs, durationMs: dur);
+            final target = _groupReportedTargetMs(expectedTarget, calMs, dur);
             final res =
                 await player.seekForSync(Duration(milliseconds: target));
             if (res.confirmed && res.elapsedMs > 0 && res.elapsedMs < 2000) {
@@ -3692,7 +3839,8 @@ class PlaybackControlProvider extends ChangeNotifier
               _logErrorThrottled(
                 'group_seek_confirm',
                 'group seek unconfirmed session=${s.sessionId} v=${tl.version} '
-                    'target=$target elapsed=${res.elapsedMs}ms',
+                    'target=$target expected=$expectedTarget '
+                    'calMs=${calMs.toStringAsFixed(1)} elapsed=${res.elapsedMs}ms',
               );
               return;
             }
@@ -3870,6 +4018,7 @@ class PlaybackControlProvider extends ChangeNotifier
     _groupDriftSamples.clear();
     _groupDriftWindowMonoMs = 0;
     _groupSync.reset();
+    _resetGroupCalibration();
     unawaited(player.resetPlaybackRate());
     player.cancelPlaybackStages(prefix: 'group:');
     if (_groupPlannerSessionId == sid) _resetGroupPlanner();
@@ -4852,6 +5001,7 @@ class PlaybackControlProvider extends ChangeNotifier
     _clearIncomingGroupPreload();
     serverSettings.removeListener(_onServerSettingsChanged);
     player.removeListener(_onPlayerChanged);
+    player.attachLatencySnapshotListener(null);
     player.attachIngressGate(null);
     player.attachSystemMediaSuppressed(null);
     remotePosition.dispose();

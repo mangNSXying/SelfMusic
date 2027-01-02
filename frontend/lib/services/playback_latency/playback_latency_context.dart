@@ -45,6 +45,11 @@ class PlaybackLatencyGroupContext {
     required this.expectedPosMs,
     required this.phase,
     required this.timelinePlaying,
+    this.calMs = 0,
+    this.calSource = 'unmeasured',
+    this.calResolved = false,
+    this.calSamples = 0,
+    this.calAgeMs,
   });
 
   final String? sessionId;
@@ -57,6 +62,13 @@ class PlaybackLatencyGroupContext {
   final int? expectedPosMs;
   final String? phase;
   final bool? timelinePlaying;
+
+  /// 齐播控制闭环当前使用的输出延迟校准 `L`（毫秒，只读诊断）。
+  final double calMs;
+  final String calSource;
+  final bool calResolved;
+  final int calSamples;
+  final int? calAgeMs;
 
   bool get isGroup => sessionKind == 'group';
 }
