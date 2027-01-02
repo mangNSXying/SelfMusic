@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../../platform/harmonyos/ohos_bootstrap.dart' show isOhos;
 import 'android_output_latency_probe.dart';
 import 'desktop_output_latency_probe.dart';
+import 'ohos_position_probe.dart';
 import 'playback_latency_probe.dart';
 
 /// 按平台选择 Stage 2 输出延迟探针。
@@ -12,7 +13,7 @@ import 'playback_latency_probe.dart';
 /// - Android：ExoPlayer AudioSink 提交位置（estimated）
 /// - Windows：mpv AO 延迟（WASAPI Device delay + audio-buffer，estimated）
 /// - Linux：mpv ashowinfo 帧 PTS 与 audio-pts（estimated）
-/// - HarmonyOS：AVPlayer 桥暂无输出端 timestamp API（unknown）
+/// - HarmonyOS：AVPlayer 原生位置探针（仅诊断位置，outKind=unknown）
 OutputLatencyProbe createOutputLatencyProbe() {
   if (kIsWeb) {
     return UnknownOutputLatencyProbe(
@@ -22,11 +23,7 @@ OutputLatencyProbe createOutputLatencyProbe() {
     );
   }
   if (isOhos) {
-    return UnknownOutputLatencyProbe(
-      engine: 'ohos_avplayer',
-      method: 'avplayer_no_output_latency',
-      reason: 'avplayer_no_output_latency',
-    );
+    return OhosPositionProbe();
   }
   if (Platform.isAndroid) return AndroidOutputLatencyProbe();
   if (Platform.isWindows || Platform.isLinux) {

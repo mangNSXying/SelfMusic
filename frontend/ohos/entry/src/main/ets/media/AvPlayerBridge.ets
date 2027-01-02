@@ -14,7 +14,7 @@ import {
 import { media } from '@kit.MediaKit';
 import { audio } from '@kit.AudioKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 
 const TAG = 'SelfMusicAvPlayer';
 /** 与 Dart 侧（just_audio_avplayer.dart）约定的方法通道。 */
@@ -86,7 +86,8 @@ class PlayerEntry {
  * - 方法 selfmusic/avplayer：
  *   createPlayer{playerId} / load{playerId,url|filePath,headersJson,initialPositionMs}
  *   play / pause / stop / seek{positionMs} / setVolume{volume} /
- *   setPlaybackRate{rate} / reset / dispose / disposeAll（后三者均带 playerId 或空）
+ *   setPlaybackRate{rate} / reset / dispose / disposeAll（后三者均带 playerId 或空）/
+ *   getPlaybackPositionProbe{playerId}（只读位置探针，不改变播放状态）
  * - 事件 selfmusic/avplayer/events：Map 负载，均带 type + playerId：
  *   state / position / duration / buffered / seekDone / ended / error /
  *   audioInterrupt（hint/forced/wasPlaying/positionMs）
@@ -171,6 +172,9 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
         return;
       case 'setPlaybackRate':
         this.handleSetPlaybackRate(call, result);
+        return;
+      case 'getPlaybackPositionProbe':
+        this.handleGetPlaybackPositionProbe(call, result);
         return;
       case 'reset':
         await this.handleReset(call, result);
@@ -486,6 +490,90 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       Log.w(TAG, `${entry.id} setPlaybackRate 失败 rate=${rate}: ${(e as BusinessError).code}`);
       result.error('setPlaybackRate', 'AVPlayer 不支持连续倍率', null);
     }
+  }
+
+  /**
+   * 位置探针：只读取原生位置，不参与播放控制。
+   *
+   * 优先 API 23 的 getCurrentPresentationTimestamp（微秒），再回退 API 18
+   * getPlaybackPosition（毫秒），最后 currentTime。AVPlayer 不暴露输出缓冲
+   * 时间戳，因此这里只能作为诊断位置快照，不能推导 outLatMs。
+   */
+  private handleGetPlaybackPositionProbe(call: MethodCall, result: MethodResult): void {
+    const entry = this.entryOf(call);
+    const player = entry !== null ? entry.player : null;
+    if (entry === null || player === null) {
+      result.success(this.positionProbeUnknown('player_missing', ''));
+      return;
+    }
+    let state = '';
+    try {
+      state = player.state;
+    } catch (e) {
+      result.success(this.positionProbeUnknown('state_error', ''));
+      return;
+    }
+    if (state !== 'prepared' && state !== 'playing' && state !== 'paused' && state !== 'completed') {
+      result.success(this.positionProbeUnknown('invalid_state', state));
+      return;
+    }
+    const api = deviceInfo.sdkApiVersion;
+    // getCurrentPresentationTimestamp 仅 playing/paused/completed 可用。
+    if (api >= 23 && state !== 'prepared') {
+      try {
+        const positionUs = player.getCurrentPresentationTimestamp();
+        if (typeof positionUs === 'number' && Number.isFinite(positionUs) && positionUs >= 0) {
+          result.success(this.positionProbeOk(
+            'ohos_avplayer_presentation_us', positionUs / 1000.0, state));
+          return;
+        }
+      } catch (e) {
+        // 版本判断仍可能遇到运行时不可用/瞬时状态错误，继续回退毫秒接口。
+      }
+    }
+    if (api >= 18) {
+      try {
+        const positionMs = player.getPlaybackPosition();
+        if (typeof positionMs === 'number' && Number.isFinite(positionMs) && positionMs >= 0) {
+          result.success(this.positionProbeOk('ohos_avplayer_position_ms', positionMs, state));
+          return;
+        }
+      } catch (e) {
+        // 继续回退 currentTime。
+      }
+    }
+    try {
+      const positionMs = player.currentTime;
+      if (typeof positionMs === 'number' && Number.isFinite(positionMs) && positionMs >= 0) {
+        result.success(this.positionProbeOk('ohos_avplayer_current_time_ms', positionMs, state));
+        return;
+      }
+    } catch (e) {
+      // 统一走 query_failed。
+    }
+    result.success(this.positionProbeUnknown('query_failed', state));
+  }
+
+  private positionProbeOk(method: string, positionMs: number, state: string): Record<string, Object> {
+    const out: Record<string, Object> = {
+      'valid': true,
+      'method': method,
+      'positionMs': positionMs,
+      'state': state
+    };
+    return out;
+  }
+
+  private positionProbeUnknown(reason: string, state: string): Record<string, Object> {
+    const out: Record<string, Object> = {
+      'valid': false,
+      'method': 'ohos_avplayer_position',
+      'reason': reason
+    };
+    if (state.length > 0) {
+      out['state'] = state;
+    }
+    return out;
   }
 
   private handleSetVolume(call: MethodCall, result: MethodResult): void {
