@@ -529,7 +529,13 @@ void main() {
     expect(find.text('退出'), findsOneWidget);
     expect(find.text('退出遥控'), findsNothing);
     expect(find.text('停止播放'), findsNothing);
-    expect(find.text('在这里继续'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('controlDeviceCard-self')),
+        matching: find.text('接续到这里'),
+      ),
+      findsOneWidget,
+    );
     // 空闲但在线设备同样可以直接遥控；当前目标卡片带远程音量控制。
     expect(
       find.descendant(

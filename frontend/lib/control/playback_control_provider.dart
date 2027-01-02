@@ -388,6 +388,7 @@ class PlaybackControlProvider extends ChangeNotifier
   String? _standbyError;
   final Map<String, _PendingHandoffPrepare> _pendingHandoffs = {};
   bool _handoffApplying = false;
+  bool _handoffRequestHandling = false;
   int _handoffPrepareEpoch = 0;
   final Map<String, int> _groupPrepareGeneration = {};
 
@@ -946,6 +947,10 @@ class PlaybackControlProvider extends ChangeNotifier
         _handleHandoffCancel(data);
       case 'handoff.finalize':
         _handleHandoffFinalize(data);
+      case 'handoff.request':
+        unawaited(_handleHandoffRequest(data));
+      case 'handoff.request.failed':
+        _handleHandoffRequestFailed(data);
       case 'group.prepare':
         await _handleGroupPrepare(data);
       case 'group.timeline':
@@ -4411,8 +4416,23 @@ class PlaybackControlProvider extends ChangeNotifier
 
   /// 控制端「在这里继续」：把当前遥控会话接续回本机。
   Future<void> handoffBackToLocal() async {
+    if (!isRemoteController) return;
+    if (_selfId == null) {
+      throw const ControlFailure('no_device', '缺少本机设备标识，无法接续');
+    }
+    final first = _session;
+    if (first == null) {
+      throw const ControlFailure('no_session', '当前没有可接续的遥控会话');
+    }
+    if (first.transfer?.isActive == true) {
+      throw const ControlFailure('busy', '正在接续，请稍候');
+    }
+    await _syncControlBaseline('handoffRequest');
     final s = _session;
-    if (s == null || !isRemoteController || _selfId == null) return;
+    if (s == null || !isRemoteController) return;
+    if (s.transfer?.isActive == true) {
+      throw const ControlFailure('busy', '正在接续，请稍候');
+    }
     _logInfo('handoffBackToLocal request session=${s.sessionId} self=$_selfId');
     if (!_resolver.isPortablePlan(s.queuePlan)) {
       throw const ControlFailure('not_portable', '队列仅本机可播，无法续播');
@@ -4425,6 +4445,132 @@ class PlaybackControlProvider extends ChangeNotifier
     _logInfo('handoffBackToLocal accepted session=${parsed.sessionId} '
         'transfer=${parsed.transfer?.id}/${parsed.transfer?.phase}');
     _applySnapshot(parsed);
+  }
+
+  /// 本机在本地模式下可从哪台正在本地播放的设备“接续到这里”。
+  /// 排除已受控/齐播/正在接续的设备，只挑一台最近更新的播放源。
+  ControlDevice? get localHandoffPullSource {
+    if (!isLocal ||
+        _session != null ||
+        isStandby ||
+        _pendingHandoffs.isNotEmpty ||
+        isBusySwitching ||
+        reconnecting) {
+      return null;
+    }
+    ControlDevice? best;
+    var bestUpdated = -1;
+    for (final d in otherDevices) {
+      if (!d.online || !d.allowRemote || !d.supports('handoff')) continue;
+      if (d.controlledBy != null || d.groupSessionId != null) continue;
+      if (!d.playing) continue;
+      final updated = _intOrNull(d.playback['updatedAt']) ?? 0;
+      if (best == null || updated > bestUpdated) {
+        best = d;
+        bestUpdated = updated;
+      }
+    }
+    return best;
+  }
+
+  /// 请求正在本地播放的源设备把播放接续到本机。
+  Future<void> requestHandoffFromDevice(ControlDevice source) async {
+    if (!isLocal || _session != null) {
+      throw const ControlFailure('busy', '当前状态不能接续');
+    }
+    if (!_connected) {
+      throw const ControlFailure('disconnected', '控制连接已断开，正在重连…');
+    }
+    if (!direct.settings.allowRemoteControl) {
+      throw const ControlFailure('allow_remote_off', '请先开启“允许其他设备控制本机播放”');
+    }
+    if (!source.online || !source.allowRemote || !source.supports('handoff')) {
+      throw const ControlFailure('source_unavailable', '源设备当前不可接续');
+    }
+    _logInfo('requestHandoffFromDevice source=${source.name}(${source.clientId}) '
+        'self=$_selfId');
+    final data = await _apiPost('/handoff/request', {
+      'sourceDeviceId': source.clientId,
+    });
+    _logInfo('requestHandoffFromDevice accepted source=${source.clientId} '
+        'request=${data['requestId']}');
+  }
+
+  /// 本机作为播放源：收到另一台设备的“接续到这里”请求后，按既有本地 handoff
+  /// 流程把当前队列接续到请求方；失败时回执原因给对方展示。
+  Future<void> _handleHandoffRequest(Map<String, dynamic> data) async {
+    final requestId = (data['requestId'] ?? '').toString();
+    final targetId =
+        (data['targetDeviceId'] ?? data['requesterId'] ?? '').toString();
+    if (requestId.isEmpty || targetId.isEmpty) return;
+    if (_handoffRequestHandling) {
+      _logError('handoff.request busy request=$requestId target=$targetId');
+      try {
+        await _apiPost('/handoff/request-result', {
+          'requestId': requestId,
+          'ok': false,
+          'message': '源设备正在处理另一个接续请求',
+        });
+      } catch (_) {}
+      return;
+    }
+    _handoffRequestHandling = true;
+    try {
+      _logInfo('handoff.request request=$requestId target=$targetId mode=$mode '
+          'playing=${player.playing} session=${_session?.sessionId}');
+      String? error;
+      try {
+        if (!isLocal ||
+            _session != null ||
+            isStandby ||
+            _pendingHandoffs.isNotEmpty ||
+            isBusySwitching ||
+            reconnecting) {
+          throw const ControlFailure('source_busy', '源设备当前状态不能接续');
+        }
+        if (!player.hasCurrent || player.queue.isEmpty) {
+          throw const ControlFailure(
+              'source_no_playing', '源设备当前没有可接续的歌曲');
+        }
+        if (!player.playing) {
+          throw const ControlFailure('source_not_playing', '源设备当前未在播放');
+        }
+        final target = deviceById(targetId) ??
+            ControlDevice(
+              clientId: targetId,
+              name: (data['targetName'] ?? '本机').toString(),
+              platform: (data['targetPlatform'] ?? '').toString(),
+              online: true,
+              allowRemote: true,
+              capabilities: const {'remoteControl', 'handoff'},
+            );
+        await handoffToDevice(target);
+      } catch (e) {
+        error = _failureReason(e);
+        _logError(
+            'handoff.request failed request=$requestId target=$targetId: $error');
+      }
+      try {
+        await _apiPost('/handoff/request-result', {
+          'requestId': requestId,
+          'ok': error == null,
+          if (error != null) 'message': error,
+        });
+      } catch (e) {
+        _logError('handoff.request result failed request=$requestId: $e');
+      }
+    } finally {
+      _handoffRequestHandling = false;
+    }
+  }
+
+  void _handleHandoffRequestFailed(Map<String, dynamic> data) {
+    final message = (data['message'] ?? '').toString();
+    _logError('handoff.request failed: source=${data['sourceDeviceId']} '
+        'request=${data['requestId']} message=$message');
+    AppToast.show(
+        message.isEmpty ? '对方设备无法接续到本机' : '接续失败：$message',
+        isError: true);
   }
 
   /// 待机源端用户手动「继续在本机播放」：不等服务端，先恢复本机并撤销租约。

@@ -37,6 +37,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
   bool _loading = true;
   bool _purging = false;
   bool _startingGroup = false;
+  bool _handoffToLocalBusy = false;
   String? _error;
 
   @override
@@ -315,6 +316,46 @@ class _DevicesScreenState extends State<DevicesScreen> {
     }
   }
 
+  Future<void> _pullHandoffToLocal() async {
+    if (_handoffToLocalBusy) return;
+    final control = readPlaybackControl(context);
+    if (control == null) return;
+    final source = control.localHandoffPullSource;
+    if (source == null) return;
+    setState(() => _handoffToLocalBusy = true);
+    try {
+      await control.requestHandoffFromDevice(source);
+      if (!mounted) return;
+      AppToast.show('已请求「${source.name}」接续到本机', isError: false);
+    } catch (e) {
+      logControlUiError('pull handoff to local', e);
+      if (!mounted) return;
+      AppToast.show(e is ControlFailure ? e.message : '接续失败：$e',
+          isError: true);
+    } finally {
+      if (mounted) setState(() => _handoffToLocalBusy = false);
+    }
+  }
+
+  Future<void> _handoffBackToLocal() async {
+    if (_handoffToLocalBusy) return;
+    final control = readPlaybackControl(context);
+    if (control == null) return;
+    setState(() => _handoffToLocalBusy = true);
+    try {
+      await control.handoffBackToLocal();
+      if (!mounted) return;
+      AppToast.show('已开始接续回本机', isError: false);
+    } catch (e) {
+      logControlUiError('handoff back to local', e);
+      if (!mounted) return;
+      AppToast.show(e is ControlFailure ? e.message : '接续失败：$e',
+          isError: true);
+    } finally {
+      if (mounted) setState(() => _handoffToLocalBusy = false);
+    }
+  }
+
   Future<void> _prepareGroupFromSelection(
       PlaybackControlProvider control) async {
     if (_startingGroup || control.groupSelection.isEmpty) return;
@@ -459,6 +500,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
           bool displayPlaying,
           bool portablePlan,
           bool localHandoff,
+          bool controlBusy,
+          bool reconnecting,
+          String pullSourceName,
           String groupSelection,
           bool groupPreparing,
           bool canStartGroup,
@@ -480,6 +524,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
             c.player.hasCurrent &&
             c.player.queue.isNotEmpty &&
             c.buildPlanForCurrentLocal().portable,
+        controlBusy: c.isBusySwitching,
+        reconnecting: c.reconnecting,
+        pullSourceName: c.localHandoffPullSource?.name ?? '',
         groupSelection: c.groupSelectionSignature,
         groupPreparing: c.groupSetup != null,
         canStartGroup: c.canStartGroupFromCurrent,
@@ -497,6 +544,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
         displayPlaying: false,
         portablePlan: false,
         localHandoff: false,
+        controlBusy: false,
+        reconnecting: false,
+        pullSourceName: '',
         groupSelection: '',
         groupPreparing: false,
         canStartGroup: false,
@@ -585,6 +635,17 @@ class _DevicesScreenState extends State<DevicesScreen> {
     final scheme = Theme.of(context).colorScheme;
     final control = readPlaybackControl(context);
     final controllerName = control?.controllerName ?? '';
+    final pullSource = control?.localHandoffPullSource;
+    final selfHandoffCapable = control?.isRemoteController == true &&
+        control?.session?.queuePlan.portable == true &&
+        (control?.session?.queuePlan.items.isNotEmpty ?? false);
+    final controlActionEnabled = control?.reconnecting != true &&
+        control?.isBusySwitching != true &&
+        !_handoffToLocalBusy;
+    final selfHandoffEnabled = selfHandoffCapable && controlActionEnabled;
+    final pullHandoffEnabled = pullSource != null &&
+        control?.isLocal == true &&
+        controlActionEnabled;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: GestureDetector(
@@ -771,6 +832,15 @@ class _DevicesScreenState extends State<DevicesScreen> {
                                       ?.copyWith(fontWeight: FontWeight.w600),
                                 ),
                               ),
+                              if (selfHandoffCapable)
+                                RowActionTextButton(
+                                  label: '接续到这里',
+                                  color:
+                                      selfHandoffEnabled ? scheme.primary : null,
+                                  onPressed: selfHandoffEnabled
+                                      ? _handoffBackToLocal
+                                      : null,
+                                ),
                               RowActionTextButton(
                                 label: '脱离控制',
                                 color: scheme.primary,
@@ -781,6 +851,46 @@ class _DevicesScreenState extends State<DevicesScreen> {
                           const Padding(
                             padding: EdgeInsets.only(top: kSpace4, right: kSpace4),
                             child: RemoteVolumeSlider(showPercent: true),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                if (pullSource != null && control?.isLocal == true) ...[
+                  const SizedBox(height: kSpace8),
+                  Padding(
+                    padding: const EdgeInsets.only(right: kSpace12),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(
+                          kSpace12, kSpace8, kSpace8, kSpace8),
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.07),
+                        borderRadius: BorderRadius.circular(kRadius12),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.cast_connected_rounded,
+                              size: kRowActionIconSize, color: scheme.primary),
+                          const SizedBox(width: kSpace8),
+                          Expanded(
+                            child: Text(
+                              '「${pullSource.name}」正在播放',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          RowActionTextButton(
+                            label: '接续到这里',
+                            color: pullHandoffEnabled
+                                ? scheme.primary
+                                : scheme.onSurface.withValues(alpha: 0.38),
+                            onPressed:
+                                pullHandoffEnabled ? _pullHandoffToLocal : null,
                           ),
                         ],
                       ),

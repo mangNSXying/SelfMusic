@@ -119,6 +119,18 @@ public class ControlController {
         return ApiResponse.ok(service.handoff(sid, clientId(), body == null ? Map.of() : body));
     }
 
+    /** 本机请求另一台正在本地播放的设备把播放接续过来。 */
+    @PostMapping("/handoff/request")
+    public ApiResponse<Map<String, Object>> requestHandoff(@RequestBody Map<String, Object> body) {
+        return ApiResponse.ok(service.requestHandoff(clientId(), body == null ? Map.of() : body));
+    }
+
+    /** 源端对被请求接续的结果回执（失败时服务端通知请求方）。 */
+    @PostMapping("/handoff/request-result")
+    public ApiResponse<Map<String, Object>> handoffRequestResult(@RequestBody Map<String, Object> body) {
+        return ApiResponse.ok(service.handoffRequestResult(clientId(), body == null ? Map.of() : body));
+    }
+
     @PostMapping("/transfers/{tid}/result")
     public ApiResponse<Map<String, Object>> transferResult(@PathVariable String tid,
                                                            @RequestBody(required = false) Map<String, Object> body) {

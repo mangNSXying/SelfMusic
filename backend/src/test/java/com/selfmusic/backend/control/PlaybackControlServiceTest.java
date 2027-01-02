@@ -396,6 +396,33 @@ class PlaybackControlServiceTest {
     }
 
     @Test
+    void handoffPullRequestRelaysToPlayingSourceAndReportsFailure() {
+        connect("a", true, "remoteControl,handoff,groupPlayback");
+        connect("b", true, "remoteControl,handoff,groupPlayback");
+        service.updateDevice("b", Map.of("playback", Map.of("playing", true)));
+        Map<String, Object> resp = service.requestHandoff("a", Map.of("sourceDeviceId", "b"));
+        assertEquals(true, resp.get("accepted"));
+        Event req = last("b", "handoff.request");
+        assertEquals("a", req.payload().get("targetDeviceId"));
+        String requestId = req.payload().get("requestId").toString();
+        service.handoffRequestResult("b", Map.of(
+                "requestId", requestId, "ok", false, "message", "源设备当前未在播放"));
+        Event failed = last("a", "handoff.request.failed");
+        assertEquals(requestId, failed.payload().get("requestId"));
+        assertEquals("源设备当前未在播放", failed.payload().get("message"));
+    }
+
+    @Test
+    void handoffPullRequestRejectsSourceNotPlaying() {
+        connect("a", true, "remoteControl,handoff,groupPlayback");
+        connect("b", true, "remoteControl,handoff,groupPlayback");
+        BizException e = assertThrows(BizException.class,
+                () -> service.requestHandoff("a", Map.of("sourceDeviceId", "b")));
+        assertEquals(40921, e.code);
+        assertTrue(events("b", "handoff.request").isEmpty());
+    }
+
+    @Test
     void handoffBackToControllerEndsRemoteControl() {
         // 控制器自身默认关闭“允许被遥控”，把会话接回本机不应受此开关影响。
         connect("a", false, "remoteControl,handoff");

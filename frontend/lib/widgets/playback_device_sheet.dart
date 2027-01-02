@@ -680,6 +680,7 @@ typedef _DevicePanelState = ({
   String groupReason,
   bool remoteTarget,
   bool localHandoff,
+  String pullSourceName,
   String setupSignature,
   String groupSelection,
 });
@@ -694,6 +695,7 @@ class _PlaybackDevicePanel extends StatefulWidget {
 
 class _PlaybackDevicePanelState extends State<_PlaybackDevicePanel> {
   bool _starting = false;
+  bool _pullRequesting = false;
   String? _error;
   bool _initialized = false;
   String? _waitingSetupSid;
@@ -772,6 +774,24 @@ class _PlaybackDevicePanelState extends State<_PlaybackDevicePanel> {
     }
   }
 
+  Future<void> _pullHandoffToLocal(
+      BuildContext context, PlaybackControlProvider control) async {
+    if (_pullRequesting) return;
+    final source = control.localHandoffPullSource;
+    if (source == null) return;
+    setState(() => _pullRequesting = true);
+    try {
+      await _runPanelAction(context, () async {
+        await control.requestHandoffFromDevice(source);
+        if (context.mounted) {
+          AppToast.show('已请求「${source.name}」接续到本机', isError: false);
+        }
+      });
+    } finally {
+      if (mounted) setState(() => _pullRequesting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final panel = selectPlaybackControl<_DevicePanelState>(
@@ -800,6 +820,7 @@ class _PlaybackDevicePanelState extends State<_PlaybackDevicePanel> {
           groupReason: c.groupNotAllowedReason,
           remoteTarget: c.isRemoteTarget,
           localHandoff: _localHandoffReady(c),
+          pullSourceName: c.localHandoffPullSource?.name ?? '',
           setupSignature: setupSig,
           groupSelection: c.groupSelectionSignature,
         );
@@ -821,6 +842,7 @@ class _PlaybackDevicePanelState extends State<_PlaybackDevicePanel> {
         groupReason: '',
         remoteTarget: false,
         localHandoff: false,
+        pullSourceName: '',
         setupSignature: '',
         groupSelection: '',
       ),
@@ -960,19 +982,29 @@ class _PlaybackDevicePanelState extends State<_PlaybackDevicePanel> {
 
     final canHandoffSource =
         remote ? (panel.portable && panel.planItems) : panel.localHandoff;
-    final actionsEnabled = !panel.reconnecting && !panel.busy && !prepBusy;
+    final actionsEnabled =
+        !panel.reconnecting && !panel.busy && !prepBusy && !_pullRequesting;
     final sourceNotice = _sourceNotice(panel);
     final selfStatus = remote
         ? '正在遥控「${panel.activeTargetName}」'
         : (panel.localPlaying ? '播放中' : '已暂停');
     final selfActions = <Widget>[];
-    if (remote && !prepBusy) {
-      selfActions.add(_DeviceActionButton(
-        label: '在这里继续',
-        onPressed: actionsEnabled && panel.portable && panel.planItems
-            ? () => _runPanelAction(context, () => control.handoffBackToLocal())
-            : null,
-      ));
+    if (!prepBusy) {
+      if (remote) {
+        selfActions.add(_DeviceActionButton(
+          label: '接续到这里',
+          onPressed: actionsEnabled && panel.portable && panel.planItems
+              ? () => _runPanelAction(context, () => control.handoffBackToLocal())
+              : null,
+        ));
+      } else if (panel.pullSourceName.isNotEmpty) {
+        selfActions.add(_DeviceActionButton(
+          label: '接续到这里',
+          onPressed: actionsEnabled
+              ? () => _pullHandoffToLocal(context, control)
+              : null,
+        ));
+      }
     }
 
     final cards = <Widget>[

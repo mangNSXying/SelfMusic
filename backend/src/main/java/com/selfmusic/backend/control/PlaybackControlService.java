@@ -39,6 +39,8 @@ public class PlaybackControlService {
     static final long COMMAND_RETENTION_MS = 60_000L;
     static final long LEASE_TTL_MS = 30_000L;
     static final long TRANSFER_TTL_MS = 15_000L;
+    /** 跨设备“接续到这里”请求的等待窗口：源端需在此时间内发起 handoff。 */
+    static final long HANDOFF_REQUEST_TTL_MS = 10_000L;
     /** 目标端预载就绪后的独立有效窗口；过期后不拿旧预载直接提交。 */
     static final long HANDOFF_READY_TTL_MS = 10_000L;
     static final long GROUP_MEMBER_GRACE_MS = 10_000L;
@@ -64,6 +66,7 @@ public class PlaybackControlService {
     private final Map<String, Presence> presences = new LinkedHashMap<>();
     private final Map<String, Session> sessions = new LinkedHashMap<>();
     private final Map<String, Transfer> transfers = new LinkedHashMap<>();
+    private final Map<String, HandoffRequest> handoffRequests = new LinkedHashMap<>();
     private final Map<String, PendingCommand> commands = new LinkedHashMap<>();
 
     public PlaybackControlService(ControlStreamHub hub, DeviceRepository deviceRepository) {
@@ -497,6 +500,94 @@ public class PlaybackControlService {
             throw new BizException(40904, "handoff_target_unreachable");
         }
         return sessionSnapshotLocked(s);
+    }
+
+    /**
+     * 跨设备“接续到这里”：本机（target/requester）请求另一台正在本地播放且未受控的设备
+     * 主动发起一次既有 local handoff 到自己。服务端只做资格校验与事件转发，队列/进度等
+     * 仍由源端在拿到请求后按既有 handoff_local 流程上报。
+     */
+    public synchronized Map<String, Object> requestHandoff(String requesterId, Map<String, Object> body) {
+        touchDeviceActivityLocked(requesterId);
+        String sourceId = requireString(body, "sourceDeviceId");
+        if (sourceId.equals(requesterId)) throw new BizException(40002, "cannot handoff to self");
+        requireControllable(sourceId, "handoff");
+        requireControllable(requesterId, "handoff");
+        if (inGroup(requesterId) || inGroup(sourceId)) {
+            throw new BizException(40912, "device_in_group");
+        }
+        if (deviceBusyInSessionLocked(sourceId)) {
+            throw new BizException(40910, "source_busy");
+        }
+        if (deviceBusyInSessionLocked(requesterId)) {
+            throw new BizException(40910, "target_busy");
+        }
+        Presence source = presences.get(sourceId);
+        Presence target = presences.get(requesterId);
+        if (source == null || target == null) {
+            throw new BizException(40904, "source_offline");
+        }
+        if (!Boolean.TRUE.equals(source.playback.get("playing"))) {
+            throw new BizException(40921, "source_not_playing");
+        }
+        long now = now();
+        handoffRequests.entrySet().removeIf(e -> now - e.getValue().createdAtMs > HANDOFF_REQUEST_TTL_MS);
+        HandoffRequest req = new HandoffRequest();
+        req.requestId = UUID.randomUUID().toString();
+        req.sourceDeviceId = sourceId;
+        req.targetDeviceId = requesterId;
+        req.createdAtMs = now;
+        handoffRequests.put(req.requestId, req);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("requestId", req.requestId);
+        payload.put("sourceDeviceId", sourceId);
+        payload.put("sourceName", source.name == null ? sourceId : source.name);
+        payload.put("targetDeviceId", requesterId);
+        payload.put("targetName", target.name == null ? requesterId : target.name);
+        payload.put("targetPlatform", target.platform == null ? "" : target.platform);
+        boolean sent = hub.send(sourceId, "handoff.request", payload);
+        if (!sent) {
+            handoffRequests.remove(req.requestId);
+            throw new BizException(40904, "source_offline");
+        }
+        log.info("control.handoff.request source={} target={} request={}", sourceId, requesterId, req.requestId);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("accepted", true);
+        out.put("requestId", req.requestId);
+        return out;
+    }
+
+    /** 源端回执跨设备接续请求；失败时通知请求方展示原因。 */
+    public synchronized Map<String, Object> handoffRequestResult(String sourceId, Map<String, Object> body) {
+        touchDeviceActivityLocked(sourceId);
+        String requestId = requireString(body, "requestId");
+        HandoffRequest req = handoffRequests.get(requestId);
+        if (req == null) throw new BizException(40401, "handoff_request_not_found");
+        if (!req.sourceDeviceId.equals(sourceId)) {
+            throw new BizException(40301, "wrong device for handoff request");
+        }
+        handoffRequests.remove(requestId);
+        boolean ok = !Boolean.FALSE.equals(body.get("ok"));
+        if (!ok) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("requestId", requestId);
+            payload.put("sourceDeviceId", req.sourceDeviceId);
+            payload.put("message", str(body, "message", "源设备无法接续"));
+            hub.send(req.targetDeviceId, "handoff.request.failed", payload);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("accepted", true);
+        return out;
+    }
+
+    private boolean deviceBusyInSessionLocked(String deviceId) {
+        for (Session s : sessions.values()) {
+            if (s.controller != null && deviceId.equals(s.controller.deviceId)) return true;
+            for (Output o : s.outputs) {
+                if (deviceId.equals(o.deviceId)) return true;
+            }
+        }
+        return false;
     }
 
     public synchronized Map<String, Object> handoff(String sessionId, String controllerId, Map<String, Object> body) {
@@ -1875,6 +1966,7 @@ public class PlaybackControlService {
     @Scheduled(fixedDelay = 200)
     public synchronized void tick() {
         long now = now();
+        handoffRequests.entrySet().removeIf(e -> now - e.getValue().createdAtMs > HANDOFF_REQUEST_TTL_MS);
         // 0) 半开连接/息屏冻结：SSE 未关闭但长时间没有客户端心跳上报，按超时判离线。
         for (Map.Entry<String, Presence> entry : new ArrayList<>(presences.entrySet())) {
             Presence p = entry.getValue();
@@ -2516,6 +2608,7 @@ public class PlaybackControlService {
         }
         sessions.clear();
         transfers.clear();
+        handoffRequests.clear();
         commands.clear();
         presences.clear();
     }
@@ -2572,6 +2665,13 @@ public class PlaybackControlService {
             this.deviceId = deviceId;
             this.role = role;
         }
+    }
+
+    private static final class HandoffRequest {
+        String requestId;
+        String sourceDeviceId;
+        String targetDeviceId;
+        long createdAtMs;
     }
 
     private static final class Transfer {
