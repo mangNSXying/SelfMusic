@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -33,6 +35,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
   String? _selfClientId;
   bool _loading = true;
   bool _purging = false;
+  bool _startingGroup = false;
   String? _error;
 
   @override
@@ -311,6 +314,37 @@ class _DevicesScreenState extends State<DevicesScreen> {
     }
   }
 
+  Future<void> _prepareGroupFromSelection(
+      PlaybackControlProvider control) async {
+    if (_startingGroup || control.groupSelection.isEmpty) return;
+    setState(() => _startingGroup = true);
+    try {
+      await control.prepareAndStartGroup(
+          memberDeviceIds: control.groupSelection.toList());
+    } catch (e) {
+      if (!mounted) return;
+      if (e is ControlFailure && e.code == 'cancelled') return;
+      logControlUiError('prepareGroup', e);
+      AppToast.show(e is ControlFailure ? e.message : '准备齐播失败：$e',
+          isError: true);
+    } finally {
+      if (mounted) setState(() => _startingGroup = false);
+    }
+  }
+
+  Future<void> _exitRemote(Map<String, dynamic> d) async {
+    final control = readPlaybackControl(context);
+    if (control == null) return;
+    try {
+      await control.exitRemote();
+    } catch (e) {
+      logControlUiError('exitRemote', e);
+      if (!mounted) return;
+      AppToast.show(e is ControlFailure ? e.message : '退出失败：$e',
+          isError: true);
+    }
+  }
+
   Future<void> _remoteDevice(Map<String, dynamic> d) async {
     final control = readPlaybackControl(context);
     final dev = control?.deviceById(d['clientId'] as String?);
@@ -424,6 +458,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
           bool displayPlaying,
           bool portablePlan,
           bool localHandoff,
+          String groupSelection,
+          bool groupPreparing,
+          bool canStartGroup,
         })>(
       context,
       (c) => (
@@ -442,6 +479,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
             c.player.hasCurrent &&
             c.player.queue.isNotEmpty &&
             c.buildPlanForCurrentLocal().portable,
+        groupSelection: c.groupSelectionSignature,
+        groupPreparing: c.groupSetup != null,
+        canStartGroup: c.canStartGroupFromCurrent,
       ),
       fallback: (
         devices: '',
@@ -456,6 +496,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
         displayPlaying: false,
         portablePlan: false,
         localHandoff: false,
+        groupSelection: '',
+        groupPreparing: false,
+        canStartGroup: false,
       ),
     );
     final selfDevices = _group(revoked: false, self: true);
@@ -758,11 +801,132 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     ),
                   ),
                 ],
+                if (control != null &&
+                    !control.isGroup &&
+                    (control.groupSelection.isNotEmpty ||
+                        control.groupSetup != null ||
+                        _startingGroup)) ...[
+                  const SizedBox(height: kSpace8),
+                  Padding(
+                    padding: const EdgeInsets.only(right: kSpace12),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(
+                          kSpace12, kSpace8, kSpace8, kSpace8),
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.07),
+                        borderRadius: BorderRadius.circular(kRadius12),
+                      ),
+                      child: _buildGroupSelectionRow(context, control),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildGroupSelectionRow(
+      BuildContext context, PlaybackControlProvider control) {
+    final scheme = Theme.of(context).colorScheme;
+    if (_startingGroup || control.groupSetup != null) {
+      return Row(
+        children: [
+          const SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          const SizedBox(width: kSpace8),
+          Expanded(
+            child: Text(
+              '正在准备齐播…',
+              style: Theme.of(context)
+                  .textTheme
+                  .bodyMedium
+                  ?.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      );
+    }
+    final ids = control.groupSelection;
+    final names = [
+      for (final id in ids)
+        control.deviceById(id)?.name ?? control.nameOf(id)
+    ];
+    final summary = names.isEmpty ? '本机' : '本机、${names.join('、')}';
+    final canStart = control.canStartGroupFromCurrent;
+    final reason = control.groupNotAllowedReason;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.groups_rounded,
+                size: kRowActionIconSize, color: scheme.primary),
+            const SizedBox(width: kSpace8),
+            Expanded(
+              child: Text(
+                '齐播 · 已选 ${ids.length + 1} 台',
+                style: Theme.of(context)
+                    .textTheme
+                    .bodyMedium
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 28, top: kSpace4),
+          child: Text(
+            summary,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ),
+        if (!canStart && reason.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 28, top: kSpace4),
+            child: Text(
+              reason,
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: scheme.error),
+            ),
+          ),
+        const SizedBox(height: kSpace4),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            RowActionTextButton(
+              label: '取消选择',
+              color: scheme.onSurfaceVariant,
+              onPressed: control.clearGroupSelection,
+            ),
+            const SizedBox(width: kSpace4),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 36),
+                padding: const EdgeInsets.symmetric(horizontal: kSpace16),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: canStart
+                  ? () => unawaited(_prepareGroupFromSelection(control))
+                  : null,
+              child: Text('准备齐播（${ids.length + 1} 台）'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -809,41 +973,67 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 .textTheme
                 .bodySmall
                 ?.copyWith(color: scheme.onSurfaceVariant));
-      } else if (dev.playing && dev.supports('remoteControl')) {
-        if (control?.isRemoteController == true &&
-            control?.activeTargetId == dev.clientId) {
-          bottom = Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.check_circle_rounded,
-                  size: kSpace16, color: scheme.primary),
-              const SizedBox(width: kSpace4),
-              Text('遥控中',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.primary, fontWeight: FontWeight.w600)),
-            ],
-          );
-        } else {
-          bottom = RowActionTextButton(
+      } else {
+        final actions = <Widget>[];
+        final isCurrent = control?.isRemoteController == true &&
+            control?.activeTargetId == dev.clientId;
+        if (isCurrent) {
+          actions.add(RowActionTextButton(
+            label: '退出',
+            color: control?.reconnecting == true ? null : scheme.error,
+            onPressed: control?.reconnecting == true
+                ? null
+                : () => _exitRemote(d),
+          ));
+        } else if (dev.playing && dev.supports('remoteControl')) {
+          actions.add(RowActionTextButton(
             label: '遥控',
             color: scheme.primary,
             onPressed: () => _remoteDevice(d),
-          );
+          ));
         }
-      } else if (canHandoff) {
-        bottom = RowActionTextButton(
-          label: '接续到这里',
-          color: scheme.primary,
-          onPressed: () => _handoffTo(d),
-        );
-      } else {
-        bottom = Text('从歌单或歌曲菜单播放到这',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: scheme.onSurfaceVariant));
+        final handoffCapable = control != null &&
+            !control.isRemoteTarget &&
+            !control.isGroup &&
+            dev.supports('handoff') &&
+            dev.clientId != control.activeTargetId;
+        if (handoffCapable) {
+          final enabled = _canHandoffTo(control, d);
+          actions.add(RowActionTextButton(
+            label: '接续到这里',
+            color: enabled ? scheme.primary : null,
+            onPressed: enabled ? () => _handoffTo(d) : null,
+          ));
+        }
+        if (control != null && dev.supports('groupPlayback')) {
+          final selected = control.isGroupSelected(dev.clientId);
+          final enabled = !_startingGroup &&
+              control.groupSetup == null &&
+              !control.reconnecting &&
+              control.canStartGroupFromCurrent;
+          actions.add(RowActionTextButton(
+            label: selected ? '已选齐播' : '加入齐播',
+            color: enabled || selected ? scheme.primary : null,
+            onPressed: enabled
+                ? () => control.toggleGroupSelection(dev.clientId)
+                : null,
+          ));
+        }
+        if (actions.isNotEmpty) {
+          bottom = Wrap(
+            spacing: kSpace4,
+            runSpacing: 0,
+            children: actions,
+          );
+        } else {
+          bottom = Text('从歌单或歌曲菜单播放到这',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: scheme.onSurfaceVariant));
+        }
       }
     }
 

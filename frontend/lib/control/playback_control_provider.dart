@@ -198,12 +198,46 @@ class PlaybackControlProvider extends ChangeNotifier
   ControlSession? _session;
   ControlSession? _groupSetup;
 
+  /// 设备卡片上的齐播候选选择（协同播放面板与已配对设备页共用）。
+  final Set<String> _groupSelectionDraft = {};
+  String? _groupAutoStartSid;
+  Future<void>? _groupAutoStartFuture;
+
   /// 齐播准备期间胶囊/光晕仍保持进入准备前的状态（例如从遥控发起准备时仍显示
   /// 遥控中，不带齐播光晕），但不参与播放控制路由，实际模式仍按 [_session] 计算。
   PlaybackControlMode? _setupChromeMode;
 
   ControlSession? get session => _session;
   ControlSession? get groupSetup => _groupSetup;
+
+  Set<String> get groupSelection => Set.unmodifiable(_groupSelectionDraft);
+  String get groupSelectionSignature =>
+      (_groupSelectionDraft.toList()..sort()).join('\u001e');
+  bool isGroupSelected(String? deviceId) =>
+      deviceId != null && _groupSelectionDraft.contains(deviceId);
+
+  void toggleGroupSelection(String deviceId) {
+    if (_groupSelectionDraft.remove(deviceId)) {
+      notifyListeners();
+      return;
+    }
+    if (deviceId == _selfId || _groupSetup != null) return;
+    final d = deviceById(deviceId);
+    if (d == null ||
+        !d.online ||
+        !d.allowRemote ||
+        !d.supports('groupPlayback')) {
+      return;
+    }
+    _groupSelectionDraft.add(deviceId);
+    notifyListeners();
+  }
+
+  void clearGroupSelection() {
+    if (_groupSelectionDraft.isEmpty) return;
+    _groupSelectionDraft.clear();
+    notifyListeners();
+  }
 
   // ---------- 时钟 ----------
   // 与 PlayerProvider 延迟日志共用进程级单调时钟，保证 monoMs/serverMs 同源。
@@ -4560,7 +4594,101 @@ class PlaybackControlProvider extends ChangeNotifier
         'outputs=${parsed.outputs.map((o) => '${o.deviceId}:${o.role}').toList()}');
     if (_groupSetup?.sessionId == setup.sessionId) _groupSetup = null;
     _setupChromeMode = null;
+    _groupSelectionDraft.clear();
     _applySnapshot(parsed);
+  }
+
+  /// 准备并自动进入齐播：所有成员响应后直接 group/start，不再保留手动开始页。
+  Future<void> prepareAndStartGroup({required List<String> memberDeviceIds}) async {
+    final setup = await prepareGroup(memberDeviceIds: memberDeviceIds);
+    await _waitGroupReadyAndStart(setup.sessionId);
+  }
+
+  /// 面板重新打开时若仍有进行中的准备会话，继续等待并自动进入齐播。
+  Future<void> resumeGroupPreparationStart() async {
+    final setup = _groupSetup;
+    if (setup == null || setup.controllerDeviceId != _selfId) return;
+    await _waitGroupReadyAndStart(setup.sessionId);
+  }
+
+  Future<void> _waitGroupReadyAndStart(String sid) {
+    final existing = _groupAutoStartFuture;
+    if (_groupAutoStartSid == sid && existing != null) return existing;
+    final completer = Completer<void>();
+    var done = false;
+    var starting = false;
+
+    void completeOk() {
+      if (done) return;
+      done = true;
+      if (!completer.isCompleted) completer.complete();
+    }
+
+    void completeError(Object error) {
+      if (done) return;
+      done = true;
+      if (!completer.isCompleted) completer.completeError(error);
+    }
+
+    late void Function() check;
+    check = () {
+      if (done || _disposed) return;
+      final active = _session;
+      if (active != null &&
+          active.sessionId == sid &&
+          active.isGroup &&
+          active.state != 'preparing') {
+        completeOk();
+        return;
+      }
+      final setup = _groupSetup;
+      if (setup == null || setup.sessionId != sid) {
+        completeError(const ControlFailure('cancelled', '齐播准备已取消'));
+        return;
+      }
+      if (starting || !setup.groupPrepared) return;
+      final ready = [
+        for (final o in setup.outputs)
+          if (o.isReady) o
+      ];
+      if (ready.isEmpty || setup.groupCommonCount <= 0) {
+        final msg = ready.isEmpty ? '没有设备准备成功' : '所选设备没有共同可播放的曲目';
+        done = true;
+        unawaited(cancelGroupSetup());
+        if (!completer.isCompleted) {
+          completer.completeError(ControlFailure('group_not_ready', msg));
+        }
+        return;
+      }
+      starting = true;
+      final skipped = [
+        for (final o in setup.outputs)
+          if (!o.isReady) deviceById(o.deviceId)?.name ?? nameOf(o.deviceId)
+      ];
+      startGroup().then((_) {
+        if (skipped.isNotEmpty) {
+          AppToast.show('${skipped.join('、')} 未就绪，已开始其余设备', isError: false);
+        }
+        completeOk();
+      }).catchError((Object e) {
+        unawaited(cancelGroupSetup());
+        completeError(e);
+      });
+    };
+
+    final wrapped = completer.future.whenComplete(() {
+      done = true;
+      removeListener(check);
+      if (_groupAutoStartSid == sid) {
+        _groupAutoStartSid = null;
+        _groupAutoStartFuture = null;
+      }
+    });
+    _groupAutoStartSid = sid;
+    _groupAutoStartFuture = wrapped;
+    addListener(check);
+    check();
+    return wrapped;
   }
 
   void _applyGroupSnapshotWithSetup(ControlSession s) {

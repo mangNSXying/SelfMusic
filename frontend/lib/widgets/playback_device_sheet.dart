@@ -11,7 +11,6 @@ import '../layout/screen_metrics.dart';
 import '../models/song.dart';
 import '../theme/app_metrics.dart';
 import '../theme/app_spacing.dart';
-import '../utils/duration_format.dart';
 import 'app_icons.dart';
 import 'app_panel.dart';
 import 'app_toast.dart';
@@ -22,19 +21,15 @@ import 'row_action_button.dart';
 /// 打开当前上下文对应的协同播放面板（统一拖拽弹层）：
 /// - 被控端：「播放控制」单按钮面板
 /// - 齐播中：同一壳的「齐播」管理面板
-/// - 齐播准备中：齐播准备面板
 /// - 待机源端：接续未完成 + 继续在本机播放
-/// - 其余：协同播放面板（续播 / 播控 / 齐播）
+/// - 其余：设备卡片式协同播放面板（每台设备一张卡，卡片内提供该设备的
+///   续播 / 遥控 / 齐播动作；准备齐播完成后自动进入齐播）
 Future<void> showPlaybackControlPanel(BuildContext context) async {
   final control = readPlaybackControl(context);
   if (control == null || !control.showCapsule) return;
   unawaited(control.refreshDevices());
-  final startGroupSetup = _shouldStartWithGroupSetup(control);
   Widget builder(BuildContext c, ScrollController scrollCtrl) =>
-      _PlaybackControlSheet(
-        scrollCtrl: scrollCtrl,
-        startWithGroupSetup: startGroupSetup,
-      );
+      _PlaybackControlSheet(scrollCtrl: scrollCtrl);
   final launcher = _readSheetLauncher(context);
   if (launcher != null) {
     if (launcher.isShowing) return;
@@ -53,28 +48,9 @@ Future<void> showPlaybackControlPanel(BuildContext context) async {
   await _cleanupPreparedGroup(control);
 }
 
-Future<void> showGroupSetupPanel(BuildContext context) async {
-  final control = readPlaybackControl(context);
-  if (control == null || !control.showCapsule) return;
-  Widget builder(BuildContext c, ScrollController scrollCtrl) =>
-      _GroupSetupSheet(scrollCtrl: scrollCtrl);
-  final launcher = _readSheetLauncher(context);
-  if (launcher != null) {
-    if (launcher.isShowing) return;
-    await launcher.openTap<void>(
-      builder: builder,
-      config: _controlSheetConfig(context),
-      onClose: () => unawaited(_cleanupPreparedGroup(control)),
-    );
-    return;
-  }
-  await showAppDraggableSheet<void>(
-    context,
-    config: _controlSheetConfig(context),
-    builder: builder,
-  );
-  await _cleanupPreparedGroup(control);
-}
+/// 兼容旧入口：准备/管理齐播统一在协同播放面板内完成，不再单独打开准备页。
+Future<void> showGroupSetupPanel(BuildContext context) =>
+    showPlaybackControlPanel(context);
 
 AppSheetLauncher? _readSheetLauncher(BuildContext context) {
   try {
@@ -92,12 +68,8 @@ bool beginPlaybackControlSheetSwipe(BuildContext context) {
   if (control == null || !control.showCapsule) return false;
   final launcher = _readSheetLauncher(context);
   if (launcher == null || launcher.isShowing) return false;
-  final startGroupSetup = _shouldStartWithGroupSetup(control);
   return launcher.beginSwipe<void>(
-    builder: (c, scrollCtrl) => _PlaybackControlSheet(
-      scrollCtrl: scrollCtrl,
-      startWithGroupSetup: startGroupSetup,
-    ),
+    builder: (c, scrollCtrl) => _PlaybackControlSheet(scrollCtrl: scrollCtrl),
     config: _controlSheetConfig(context),
     onClose: () => unawaited(_cleanupPreparedGroup(control)),
   );
@@ -118,8 +90,7 @@ void updatePlaybackControlSheetSwipe(
   if (launcher == null) return;
   final media = MediaQuery.of(context);
   final available = media.size.height - media.padding.top;
-  final sheetHeight =
-      _controlSheetConfig(context).initialChildSize * available;
+  final sheetHeight = _controlSheetConfig(context).initialChildSize * available;
   if (sheetHeight <= 0) return;
   launcher.swipeTo((startY - currentY) / sheetHeight);
 }
@@ -136,15 +107,9 @@ void endPlaybackControlSheetSwipe(
       open: velocity < -700 || launcher.swipeValue > kPlaybackSheetOpenRatio);
 }
 
-bool _shouldStartWithGroupSetup(PlaybackControlProvider control) =>
-    control.groupSetup != null &&
-    !control.isStandby &&
-    !control.isGroup &&
-    !control.isRemoteTarget;
-
 Future<void> _cleanupPreparedGroup(PlaybackControlProvider control) async {
-  // 关闭准备面板时若齐播仍在准备且本机是发起端，撤销服务端准备会话，
-  // 避免其他设备停留在旧准备态。开始/取消后 groupSetup 已清空，不会触发。
+  // 关闭面板时若齐播仍在准备且本机是发起端，撤销服务端准备会话，
+  // 避免其他设备停留在旧准备态。自动开始/取消后 groupSetup 已清空，不会触发。
   if (control.groupSetup != null &&
       control.groupSetup!.controllerDeviceId == control.selfId &&
       control.isGroupPreparingView) {
@@ -177,7 +142,8 @@ Future<void> showPlayToDeviceSheet(
   }
   final chosen = await _showControlSurface<ControlDevice>(
     context,
-    (c) => _PlayToDevicePanel(songs: songs, index: index, positionMs: positionMs),
+    (c) =>
+        _PlayToDevicePanel(songs: songs, index: index, positionMs: positionMs),
   );
   if (chosen != null && context.mounted) {
     try {
@@ -192,16 +158,14 @@ Future<void> showPlayToDeviceSheet(
     } catch (e) {
       logControlUiError('play-to-device', e);
       if (context.mounted) {
-        AppToast.show(
-            e is ControlFailure ? e.message : '播放到设备失败：$e',
+        AppToast.show(e is ControlFailure ? e.message : '播放到设备失败：$e',
             isError: true);
       }
     }
   }
 }
 
-Future<T?> _showControlSurface<T>(
-    BuildContext context, WidgetBuilder builder) {
+Future<T?> _showControlSurface<T>(BuildContext context, WidgetBuilder builder) {
   final size = MediaQuery.sizeOf(context);
   final wide = isWideWindow(size);
   if (wide) {
@@ -262,7 +226,6 @@ class _PlayToDevicePanel extends StatelessWidget {
     );
     final control = readPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
-    final cs = Theme.of(context).colorScheme;
     final current = songs[index.clamp(0, songs.length - 1)];
     final targets = [
       for (final d in control.otherDevices)
@@ -286,7 +249,7 @@ class _PlayToDevicePanel extends StatelessWidget {
         ),
         Flexible(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: kSpace12),
+            padding: const EdgeInsets.only(top: kSpace4, bottom: kSpace8),
             child: Column(
               children: [
                 if (targets.isEmpty)
@@ -295,42 +258,24 @@ class _PlayToDevicePanel extends StatelessWidget {
                         kSpace16, kSpace8, kSpace16, kSpace8),
                     child: Align(
                       alignment: Alignment.centerLeft,
-                      child: Text('没有在线且允许遥控的设备',
-                          style: _rowSubStyle(context)),
+                      child: Text('没有在线且允许遥控的设备', style: _rowSubStyle(context)),
                     ),
                   ),
                 for (final d in targets)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: kSpace16, vertical: kSpace4),
-                    child: Row(
-                      children: [
-                        _deviceIcon(d.platform),
-                        const SizedBox(width: kSpace12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(d.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: _rowTitleStyle(context)),
-                              if (d.playing)
-                                Text('正在播放 ${d.playingTitle}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: _rowSubStyle(context)),
-                            ],
-                          ),
-                        ),
-                        RowActionTextButton(
-                          label: '播放到这',
-                          color: cs.primary,
-                          onPressed: () => Navigator.of(context).pop(d),
-                        ),
-                      ],
-                    ),
+                  _DeviceCard(
+                    platform: d.platform,
+                    name: d.name,
+                    subtitle: d.playing
+                        ? (d.playingTitle.isEmpty
+                            ? '正在播放'
+                            : '正在播放 ${d.playingTitle}')
+                        : '空闲',
+                    actions: [
+                      _DeviceActionButton(
+                        label: '播放到这',
+                        onPressed: () => Navigator.of(context).pop(d),
+                      ),
+                    ],
                   ),
               ],
             ),
@@ -411,35 +356,24 @@ class _ControlSheetFrame extends StatelessWidget {
               ),
               ...slivers,
               SliverToBoxAdapter(
-                child: SizedBox(height: (footer == null ? bottomInset : 0) + kSpace8),
+                child: SizedBox(
+                    height: (footer == null ? bottomInset : 0) + kSpace8),
               ),
             ],
           ),
         ),
-        if (footer != null)
-          SafeArea(top: false, child: footer!),
+        if (footer != null) SafeArea(top: false, child: footer!),
       ],
     );
   }
 }
 
-/// 协同播放弹层内容宿主：按当前播控状态选择面板，并允许「选择设备」在同一
-/// 弹层内原位切到齐播准备面板（无需关层重开，路由/悬浮层共用）。
-class _PlaybackControlSheet extends StatefulWidget {
-  const _PlaybackControlSheet({
-    required this.scrollCtrl,
-    required this.startWithGroupSetup,
-  });
+/// 协同播放弹层内容宿主：按当前播控状态选择面板。准备齐播在设备面板内自动完成，
+/// 不再单独进入「准备页 / 开始按钮」。
+class _PlaybackControlSheet extends StatelessWidget {
+  const _PlaybackControlSheet({required this.scrollCtrl});
 
   final ScrollController scrollCtrl;
-  final bool startWithGroupSetup;
-
-  @override
-  State<_PlaybackControlSheet> createState() => _PlaybackControlSheetState();
-}
-
-class _PlaybackControlSheetState extends State<_PlaybackControlSheet> {
-  late bool _groupSetup = widget.startWithGroupSetup;
 
   @override
   Widget build(BuildContext context) {
@@ -450,16 +384,10 @@ class _PlaybackControlSheetState extends State<_PlaybackControlSheet> {
     );
     final control = readPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
-    if (_groupSetup) return _GroupSetupSheet(scrollCtrl: widget.scrollCtrl);
-    if (mode.$1) return _StandbyPanel(scrollCtrl: widget.scrollCtrl);
-    if (mode.$2) return _GroupManagePanel(scrollCtrl: widget.scrollCtrl);
-    if (mode.$3) {
-      return _TargetControlPanel(scrollCtrl: widget.scrollCtrl);
-    }
-    return _PlaybackDevicePanel(
-      scrollCtrl: widget.scrollCtrl,
-      onOpenGroupSetup: () => setState(() => _groupSetup = true),
-    );
+    if (mode.$1) return _StandbyPanel(scrollCtrl: scrollCtrl);
+    if (mode.$2) return _GroupManagePanel(scrollCtrl: scrollCtrl);
+    if (mode.$3) return _TargetControlPanel(scrollCtrl: scrollCtrl);
+    return _PlaybackDevicePanel(scrollCtrl: scrollCtrl);
   }
 }
 
@@ -485,21 +413,6 @@ Widget _sheetHeader(BuildContext context, String title) {
           onPressed: () => Navigator.of(context).maybePop(),
         ),
       ],
-    ),
-  );
-}
-
-Widget _sectionTitle(BuildContext context, String text) {
-  final cs = Theme.of(context).colorScheme;
-  return Padding(
-    padding: const EdgeInsets.fromLTRB(kSpace16, kSpace12, kSpace16, kSpace4),
-    child: Text(
-      text,
-      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-            color: cs.onSurfaceVariant,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.4,
-          ),
     ),
   );
 }
@@ -541,10 +454,202 @@ TextStyle? _rowSubStyle(BuildContext context, {Color? color}) =>
         color: color ?? Theme.of(context).colorScheme.onSurfaceVariant);
 
 TextStyle? _badgeTextStyle(BuildContext context, Color color) =>
-    Theme.of(context).textTheme.labelSmall?.copyWith(
-        color: color, fontWeight: FontWeight.w700);
+    Theme.of(context)
+        .textTheme
+        .labelSmall
+        ?.copyWith(color: color, fontWeight: FontWeight.w700);
 
-String _rowReason(BuildContext context, String text) => text;
+String _platformLabel(String platform) {
+  final p = platform.toLowerCase();
+  if (p.isEmpty) return '未知平台';
+  if (p.contains('android')) return 'Android';
+  if (p.contains('ios') || p.contains('iphone') || p.contains('ipad')) {
+    return 'iOS';
+  }
+  if (p.contains('mac')) return 'macOS';
+  if (p.contains('windows')) return 'Windows';
+  if (p.contains('linux')) return 'Linux';
+  if (p.contains('ohos') || p.contains('harmony') || p.contains('hongmeng')) {
+    return '鸿蒙';
+  }
+  return platform;
+}
+
+class _InlineBadge extends StatelessWidget {
+  const _InlineBadge(this.text, this.color);
+
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(left: kSpace8),
+      padding: kChipInset,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(kRadius8),
+      ),
+      child: Text(text, style: _badgeTextStyle(context, color)),
+    );
+  }
+}
+
+/// 设备卡片：一台设备一张卡，设备信息只展示一次，可用功能作为卡片底部动作。
+class _DeviceCard extends StatelessWidget {
+  const _DeviceCard({
+    super.key,
+    required this.platform,
+    required this.name,
+    required this.subtitle,
+    this.badge,
+    this.subtitleColor,
+    this.note,
+    this.noteColor,
+    this.highlighted = false,
+    this.trailing,
+    this.actions = const <Widget>[],
+  });
+
+  final String platform;
+  final String name;
+  final String subtitle;
+  final String? badge;
+  final Color? subtitleColor;
+  final String? note;
+  final Color? noteColor;
+  final bool highlighted;
+  final Widget? trailing;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding:
+          const EdgeInsets.symmetric(horizontal: kSpace16, vertical: kSpace4),
+      child: AppPanel(
+        tone: AppPanelTone.flat,
+        radius: kRadius12,
+        color: highlighted ? cs.primary.withValues(alpha: 0.08) : null,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(kSpace12, kSpace12, kSpace8,
+              actions.isEmpty ? kSpace12 : kSpace8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _deviceIcon(platform),
+                  const SizedBox(width: kSpace12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: _rowTitleStyle(context),
+                              ),
+                            ),
+                            if (badge != null && badge!.isNotEmpty)
+                              _InlineBadge(badge!, cs.primary),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: _rowSubStyle(context, color: subtitleColor),
+                        ),
+                        if (note != null && note!.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              note!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: _rowSubStyle(context,
+                                  color: noteColor ?? cs.onSurfaceVariant),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (trailing != null)
+                    Padding(
+                      padding: const EdgeInsets.only(left: kSpace8),
+                      child: trailing!,
+                    ),
+                ],
+              ),
+              if (actions.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: kSpace4, right: kSpace4),
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: kSpace4,
+                    runSpacing: 0,
+                    children: actions,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DeviceActionButton extends StatelessWidget {
+  const _DeviceActionButton({
+    required this.label,
+    required this.onPressed,
+    this.color,
+    this.selected = false,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final Color? color;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final textStyle = Theme.of(context)
+        .textTheme
+        .labelLarge
+        ?.copyWith(fontWeight: FontWeight.w500);
+    return TextButton(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(0, kRowActionTextButtonHeight),
+        padding: const EdgeInsets.symmetric(horizontal: kSpace8),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        foregroundColor: color ?? cs.primary,
+        textStyle: textStyle,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (selected) ...[
+            const Icon(Icons.check_rounded, size: 16),
+            const SizedBox(width: kSpace4),
+          ],
+          Text(label),
+        ],
+      ),
+    );
+  }
+}
 
 // ============================================================================
 // 协同播放面板（本地 / 控制端）
@@ -552,10 +657,12 @@ String _rowReason(BuildContext context, String text) => text;
 
 typedef _DevicePanelState = ({
   String? selfId,
+  String selfPlatform,
   String devices,
   bool remote,
+  String activeTargetName,
   String? currentTarget,
-  bool local,
+  bool localPlaying,
   String? transient,
   bool reconnecting,
   bool busy,
@@ -565,42 +672,138 @@ typedef _DevicePanelState = ({
   String groupReason,
   bool remoteTarget,
   bool localHandoff,
+  String setupSignature,
+  String groupSelection,
 });
 
-class _PlaybackDevicePanel extends StatelessWidget {
-  const _PlaybackDevicePanel({
-    required this.scrollCtrl,
-    required this.onOpenGroupSetup,
-  });
+class _PlaybackDevicePanel extends StatefulWidget {
+  const _PlaybackDevicePanel({required this.scrollCtrl});
   final ScrollController scrollCtrl;
-  final VoidCallback onOpenGroupSetup;
+
+  @override
+  State<_PlaybackDevicePanel> createState() => _PlaybackDevicePanelState();
+}
+
+class _PlaybackDevicePanelState extends State<_PlaybackDevicePanel> {
+  bool _starting = false;
+  String? _error;
+  bool _initialized = false;
+  String? _waitingSetupSid;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
+    final control = readPlaybackControl(context);
+    final setup = control?.groupSetup;
+    if (control != null &&
+        setup != null &&
+        !_starting &&
+        setup.controllerDeviceId == control.selfId &&
+        _waitingSetupSid != setup.sessionId) {
+      _waitingSetupSid = setup.sessionId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final c = readPlaybackControl(context);
+        if (c == null || c.groupSetup?.sessionId != setup.sessionId) return;
+        unawaited(_resumePreparing(c));
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _waitingSetupSid = null;
+    super.dispose();
+  }
+
+  Future<void> _resumePreparing(PlaybackControlProvider control) async {
+    if (!mounted) return;
+    setState(() {
+      _starting = true;
+      _error = null;
+    });
+    try {
+      await control.resumeGroupPreparationStart();
+    } catch (e) {
+      if (!mounted) return;
+      if (e is ControlFailure && e.code == 'cancelled') return;
+      logControlUiError('prepareGroup.resume', e);
+      setState(() {
+        _error = e is ControlFailure ? e.message : '准备齐播失败：$e';
+      });
+    } finally {
+      _waitingSetupSid = null;
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  Future<void> _prepareAndStart(PlaybackControlProvider control) async {
+    if (_starting) return;
+    setState(() {
+      _starting = true;
+      _error = null;
+    });
+    try {
+      await control.prepareAndStartGroup(
+          memberDeviceIds: control.groupSelection.toList());
+    } catch (e) {
+      if (!mounted) return;
+      if (e is ControlFailure && e.code == 'cancelled') return;
+      logControlUiError('prepareGroup', e);
+      setState(() {
+        _error = e is ControlFailure ? e.message : '准备齐播失败：$e';
+      });
+      if (control.groupSetup != null) {
+        unawaited(control.cancelGroupSetup());
+      }
+    } finally {
+      _waitingSetupSid = null;
+      if (mounted) setState(() => _starting = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final panel = selectPlaybackControl<_DevicePanelState>(
       context,
-      (c) => (
-        selfId: c.selfId,
-        devices: c.devicesUiSignature,
-        remote: c.isRemoteController,
-        currentTarget: c.activeTargetId,
-        local: c.isLocal,
-        transient: c.transientStatusLine,
-        reconnecting: c.reconnecting,
-        busy: c.isBusySwitching,
-        portable: c.session?.queuePlan.portable == true,
-        planItems: c.session?.queuePlan.items.isNotEmpty ?? false,
-        canStartGroup: c.canStartGroupFromCurrent,
-        groupReason: c.groupNotAllowedReason,
-        remoteTarget: c.isRemoteTarget,
-        localHandoff: _localHandoffReady(c),
-      ),
+      (c) {
+        final setup = c.groupSetup;
+        final setupSig = setup == null
+            ? ''
+            : '${setup.sessionId}:${setup.state}:${setup.groupPrepared}:'
+                '${setup.groupCommonCount}:${setup.groupExcludedCount}:'
+                '${setup.outputs.map((o) => '${o.deviceId}/${o.role}/${o.error ?? ''}/${o.online ? 1 : 0}').join(',')}';
+        return (
+          selfId: c.selfId,
+          selfPlatform: c.deviceById(c.selfId)?.platform ?? '',
+          devices: c.devicesUiSignature,
+          remote: c.isRemoteController,
+          activeTargetName: c.activeTargetName,
+          currentTarget: c.activeTargetId,
+          localPlaying: c.player.playing,
+          transient: c.transientStatusLine,
+          reconnecting: c.reconnecting,
+          busy: c.isBusySwitching,
+          portable: c.session?.queuePlan.portable == true,
+          planItems: c.session?.queuePlan.items.isNotEmpty ?? false,
+          canStartGroup: c.canStartGroupFromCurrent,
+          groupReason: c.groupNotAllowedReason,
+          remoteTarget: c.isRemoteTarget,
+          localHandoff: _localHandoffReady(c),
+          setupSignature: setupSig,
+          groupSelection: c.groupSelectionSignature,
+        );
+      },
       fallback: (
         selfId: null,
+        selfPlatform: '',
         devices: '',
         remote: false,
+        activeTargetName: '',
         currentTarget: null,
-        local: false,
+        localPlaying: false,
         transient: null,
         reconnecting: false,
         busy: false,
@@ -610,44 +813,67 @@ class _PlaybackDevicePanel extends StatelessWidget {
         groupReason: '',
         remoteTarget: false,
         localHandoff: false,
+        setupSignature: '',
+        groupSelection: '',
       ),
     );
     final control = readPlaybackControl(context);
     if (control == null) return const SizedBox.shrink();
+    final setup = control.groupSetup;
+    if (setup != null) {
+      return _buildPreparing(context, control, setup, panel);
+    }
+    return _buildDeviceList(context, control, panel);
+  }
+
+  Widget _buildPreparing(
+    BuildContext context,
+    PlaybackControlProvider control,
+    ControlSession setup,
+    _DevicePanelState panel,
+  ) {
     final cs = Theme.of(context).colorScheme;
     final selfId = panel.selfId;
-    final others = control.otherDevices;
-    final remote = panel.remote;
-    final currentTarget = panel.currentTarget;
-
-    final handoffTargets = <ControlDevice>[
-      for (final d in others)
-        if (d.online && d.allowRemote && d.supports('handoff') && d.clientId != currentTarget)
-          d,
+    final outputs = setup.outputs;
+    final children = <Widget>[];
+    final ordered = <String>[
+      if (selfId != null) selfId,
+      for (final o in outputs)
+        if (o.deviceId != selfId) o.deviceId,
     ];
-    final playableControl = <ControlDevice>[
-      for (final d in others)
-        if (d.online && d.allowRemote && d.supports('remoteControl') && d.playing)
-          d,
-    ];
-    // 当前遥控目标即使状态摘要稍晚也保留在播控组，避免列表跳动。
-    if (remote) {
-      final t = control.deviceById(currentTarget);
-      if (t != null && !playableControl.any((d) => d.clientId == t.clientId)) {
-        playableControl.insert(0, t);
-      }
+    for (final id in ordered) {
+      final o = setup.outputOf(id);
+      if (o == null) continue;
+      final isSelf = id == selfId;
+      final d = control.deviceById(id);
+      final platform = d?.platform ?? (isSelf ? panel.selfPlatform : '');
+      final name = isSelf ? (d?.name ?? '本机') : (d?.name ?? control.nameOf(id));
+      final status = _prepStatus(o, cs);
+      final trailing = o.role == 'preparing'
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2))
+          : o.isReady
+              ? Icon(Icons.check_rounded,
+                  size: kRowActionIconSize, color: cs.primary)
+              : Icon(Icons.error_outline_rounded,
+                  size: kRowActionIconSize, color: cs.error);
+      children.add(_DeviceCard(
+        key: ValueKey('controlDeviceCard-$id'),
+        platform: platform,
+        name: name,
+        badge: isSelf ? '本机' : null,
+        subtitle: _joinPlatform(platform, status.$1),
+        subtitleColor: status.$2,
+        note: o.isFailed ? (o.error ?? '准备失败') : null,
+        noteColor: cs.error,
+        trailing: trailing,
+      ));
     }
-    final uncontrollable = <ControlDevice>[
-      for (final d in others)
-        if (d.clientId != currentTarget && (!d.online || !d.allowRemote))
-          d,
-    ];
-
-    final localCanHandoff = !remote && panel.local && panel.localHandoff;
-
     return _ControlSheetFrame(
       title: '协同播放',
-      scrollCtrl: scrollCtrl,
+      scrollCtrl: widget.scrollCtrl,
       slivers: [
         SliverToBoxAdapter(
           child: Column(
@@ -663,107 +889,289 @@ class _PlaybackDevicePanel extends StatelessWidget {
                     style: _rowSubStyle(context),
                   ),
                 ),
-              _sectionTitle(context, '续播'),
-              if (remote)
-                _deviceRow(
-                  context,
-                  iconPlatform: control.deviceById(selfId)?.platform ?? '',
-                  name: '本机',
-                  detail: null,
-                  actionLabel: '在这里继续',
-                  enabled: !panel.reconnecting &&
-                      !panel.busy &&
-                      panel.portable &&
-                      panel.planItems,
-                  reason: panel.portable ? null : '队列仅本机可播',
-                  onAction: () => _runPanelAction(
-                      context, () => control.handoffBackToLocal()),
-                ),
-              for (final d in handoffTargets.take(4))
-                _deviceRow(
-                  context,
-                  iconPlatform: d.platform,
-                  name: d.name,
-                  detail: null,
-                  actionLabel: remote ? '接续到这里' : '接续到这里',
-                  enabled: !panel.reconnecting &&
-                      !panel.busy &&
-                      (remote || localCanHandoff),
-                  reason: !remote && !localCanHandoff
-                      ? (panel.remoteTarget
-                          ? '当前不能续播'
-                          : _localReason(control))
-                      : null,
-                  onAction: () => _runPanelAction(
-                      context, () => control.handoffToDevice(d)),
-                ),
-              if (!remote && !localCanHandoff)
-                _deviceRow(
-                  context,
-                  iconPlatform: control.deviceById(selfId)?.platform ?? '',
-                  name: '本机',
-                  detail: null,
-                  actionLabel: '在这里继续',
-                  enabled: false,
-                  reason: _localReason(control),
-                  onAction: null,
-                ),
-              if (!remote && handoffTargets.isEmpty && localCanHandoff)
-                _mutedRow(context, '没有其他在线且允许遥控的设备'),
-
-              _sectionTitle(context, '播控'),
-              if (playableControl.isEmpty)
-                _mutedRow(context, '没有正在播放的可控设备')
-              else
-                for (final d in playableControl.take(6))
-                  _controlRow(
-                    context,
-                    control,
-                    d,
-                    isCurrent: remote && d.clientId == currentTarget,
-                  ),
-
-              _sectionTitle(context, '齐播'),
-              _deviceRow(
-                context,
-                iconPlatform: control.deviceById(selfId)?.platform ?? '',
-                name: '新建齐播',
-                detail: null,
-                actionLabel: '选择设备',
-                enabled: !panel.reconnecting &&
-                    !panel.busy &&
-                    panel.canStartGroup,
-                reason: panel.canStartGroup ? null : panel.groupReason,
-                onAction: onOpenGroupSetup,
-              ),
+              ...children,
             ],
           ),
         ),
       ],
       footer: Padding(
-        padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace12, kSpace12),
+        padding:
+            const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace12),
         child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Spacer(),
-            if (uncontrollable.isNotEmpty)
-              TextButton(
-                style: TextButton.styleFrom(
-                    foregroundColor: cs.onSurfaceVariant),
-                onPressed: () =>
-                    _showUncontrollableDialog(context, uncontrollable),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('${uncontrollable.length} 台不可控'),
-                    const SizedBox(width: kSpace4),
-                    const Icon(Icons.chevron_right_rounded, size: 16),
-                  ],
-                ),
-              ),
+            const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: kSpace8),
+            Text('正在准备齐播…', style: _rowSubStyle(context)),
           ],
         ),
       ),
     );
+  }
+
+  Widget _buildDeviceList(
+    BuildContext context,
+    PlaybackControlProvider control,
+    _DevicePanelState panel,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    final selfId = panel.selfId;
+    final others = control.otherDevices;
+    final remote = panel.remote;
+    final currentTarget = panel.currentTarget;
+    final prepBusy = _starting;
+
+    final actionable = <ControlDevice>[];
+    final uncontrollable = <ControlDevice>[];
+    for (final d in others) {
+      final isCurrent = remote && d.clientId == currentTarget;
+      if (isCurrent || (d.online && d.allowRemote)) {
+        actionable.add(d);
+      } else {
+        uncontrollable.add(d);
+      }
+    }
+    final order = {
+      for (var i = 0; i < actionable.length; i++) actionable[i].clientId: i
+    };
+    actionable.sort((a, b) {
+      int rank(ControlDevice d) {
+        if (remote && d.clientId == currentTarget) return 0;
+        if (d.playing) return 1;
+        return 2;
+      }
+
+      final r = rank(a).compareTo(rank(b));
+      if (r != 0) return r;
+      return order[a.clientId]!.compareTo(order[b.clientId]!);
+    });
+
+    final canHandoffSource =
+        remote ? (panel.portable && panel.planItems) : panel.localHandoff;
+    final actionsEnabled = !panel.reconnecting && !panel.busy && !prepBusy;
+    final sourceNotice = _sourceNotice(panel);
+    final selfStatus = remote
+        ? '正在遥控「${panel.activeTargetName}」'
+        : (panel.localPlaying ? '播放中' : '已暂停');
+    final selfActions = <Widget>[];
+    if (remote && !prepBusy) {
+      selfActions.add(_DeviceActionButton(
+        label: '在这里继续',
+        onPressed: actionsEnabled && panel.portable && panel.planItems
+            ? () => _runPanelAction(context, () => control.handoffBackToLocal())
+            : null,
+      ));
+    }
+
+    final cards = <Widget>[
+      _DeviceCard(
+        key: ValueKey('controlDeviceCard-${selfId ?? 'self'}'),
+        platform: panel.selfPlatform,
+        name: control.deviceById(selfId)?.name ?? '本机',
+        badge: '本机',
+        subtitle: _joinPlatform(panel.selfPlatform, selfStatus),
+        actions: selfActions,
+      ),
+    ];
+
+    for (final d in actionable) {
+      final isCurrentTarget = remote && d.clientId == currentTarget;
+      final selected = control.isGroupSelected(d.clientId);
+      final actions = <Widget>[];
+      if (!prepBusy) {
+        if (isCurrentTarget) {
+          actions.add(_DeviceActionButton(
+            label: '退出',
+            color: cs.error,
+            onPressed: panel.reconnecting
+                ? null
+                : () => _runPanelAction(context, () => control.exitRemote()),
+          ));
+        } else if (d.playing && d.supports('remoteControl')) {
+          actions.add(_DeviceActionButton(
+            label: '遥控',
+            onPressed: actionsEnabled
+                ? () => _switchRemoteTarget(context, control, d)
+                : null,
+          ));
+        }
+        if (!isCurrentTarget &&
+            d.supports('handoff') &&
+            !(remote && d.clientId == currentTarget)) {
+          actions.add(_DeviceActionButton(
+            label: '接续到这里',
+            onPressed: actionsEnabled && canHandoffSource
+                ? () =>
+                    _runPanelAction(context, () => control.handoffToDevice(d))
+                : null,
+          ));
+        }
+        if (d.supports('groupPlayback')) {
+          actions.add(_DeviceActionButton(
+            label: selected ? '已选齐播' : '加入齐播',
+            selected: selected,
+            onPressed: actionsEnabled && panel.canStartGroup
+                ? () => control.toggleGroupSelection(d.clientId)
+                : null,
+          ));
+        }
+      }
+      final status = d.playing
+          ? (d.playingTitle.isEmpty ? '正在播放' : '正在播放 ${d.playingTitle}')
+          : '空闲';
+      cards.add(_DeviceCard(
+        key: ValueKey('controlDeviceCard-${d.clientId}'),
+        platform: d.platform,
+        name: d.name,
+        badge: isCurrentTarget ? '遥控中' : null,
+        subtitle: _joinPlatform(d.platform, status),
+        highlighted: isCurrentTarget || selected,
+        actions: actions,
+      ));
+    }
+
+    final footerChildren = <Widget>[];
+    if (uncontrollable.isNotEmpty) {
+      footerChildren.add(TextButton(
+        style: TextButton.styleFrom(foregroundColor: cs.onSurfaceVariant),
+        onPressed: () => _showUncontrollableDialog(context, uncontrollable),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('${uncontrollable.length} 台不可控'),
+            const SizedBox(width: kSpace4),
+            const Icon(Icons.chevron_right_rounded, size: 16),
+          ],
+        ),
+      ));
+    }
+    if (control.groupSelection.isNotEmpty && !prepBusy) {
+      footerChildren.add(const Spacer());
+      footerChildren.add(_DeviceActionButton(
+        label: '取消选择',
+        color: cs.onSurfaceVariant,
+        onPressed: control.clearGroupSelection,
+      ));
+      footerChildren.add(const SizedBox(width: kSpace4));
+      footerChildren.add(FilledButton(
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 36),
+          padding: const EdgeInsets.symmetric(horizontal: kSpace16),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: () => unawaited(_prepareAndStart(control)),
+        child: Text('准备齐播（${control.groupSelection.length + 1} 台）'),
+      ));
+    } else if (prepBusy) {
+      footerChildren.add(const Spacer());
+      footerChildren.add(const SizedBox(
+        width: 16,
+        height: 16,
+        child: CircularProgressIndicator(strokeWidth: 2),
+      ));
+      footerChildren.add(const SizedBox(width: kSpace8));
+      footerChildren.add(Text('正在准备齐播…', style: _rowSubStyle(context)));
+    }
+
+    final footer = footerChildren.isEmpty
+        ? null
+        : Padding(
+            padding: const EdgeInsets.fromLTRB(
+                kSpace16, kSpace4, kSpace12, kSpace12),
+            child: Row(children: footerChildren),
+          );
+
+    return _ControlSheetFrame(
+      title: '协同播放',
+      scrollCtrl: widget.scrollCtrl,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (panel.transient != null)
+                Padding(
+                  padding:
+                      const EdgeInsets.fromLTRB(kSpace16, 0, kSpace16, kSpace4),
+                  child: Text(
+                    panel.transient!,
+                    key: const ValueKey('control-transient-line'),
+                    style: _rowSubStyle(context),
+                  ),
+                ),
+              if (sourceNotice != null)
+                Padding(
+                  padding:
+                      const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, 0),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.info_outline_rounded,
+                          size: 16, color: cs.onSurfaceVariant),
+                      const SizedBox(width: kSpace8),
+                      Expanded(
+                        child: Text(sourceNotice, style: _rowSubStyle(context)),
+                      ),
+                    ],
+                  ),
+                ),
+              if (_error != null)
+                Padding(
+                  padding:
+                      const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, 0),
+                  child: Text(_error!,
+                      style: _rowSubStyle(context, color: cs.error)),
+                ),
+              ...cards,
+            ],
+          ),
+        ),
+      ],
+      footer: footer,
+    );
+  }
+
+  String _joinPlatform(String platform, String status) {
+    final label = _platformLabel(platform);
+    if (platform.isEmpty) return status;
+    return '$label · $status';
+  }
+
+  (String, Color?) _prepStatus(ControlOutput o, ColorScheme cs) {
+    switch (o.role) {
+      case 'preparing':
+        return ('正在准备…', null);
+      case 'ready':
+        return ('已准备好', null);
+      case 'failed':
+        return ('准备失败', cs.error);
+      case 'active':
+        return ('齐播中', cs.primary);
+      default:
+        return ('等待准备', null);
+    }
+  }
+
+  String? _sourceNotice(_DevicePanelState panel) {
+    if (panel.remote) {
+      if (panel.groupReason.isEmpty) return null;
+      if (panel.groupReason == '队列仅本机可播') {
+        return '当前队列仅本机可播，无法接续或齐播';
+      }
+      return panel.groupReason;
+    }
+    if (panel.localHandoff || panel.canStartGroup) return null;
+    if (panel.groupReason == '没有正在播放的内容') {
+      return '没有正在播放的内容';
+    }
+    if (panel.groupReason == '队列仅本机可播') {
+      return '当前队列仅本机可播，无法接续或齐播';
+    }
+    return panel.groupReason.isEmpty ? null : panel.groupReason;
   }
 
   static bool _localHandoffReady(PlaybackControlProvider c) {
@@ -774,140 +1182,8 @@ class _PlaybackDevicePanel extends StatelessWidget {
     return plan.portable && plan.items.isNotEmpty;
   }
 
-  static String _localReason(PlaybackControlProvider c) {
-    if (!c.player.hasCurrent || c.player.queue.isEmpty) return '没有正在播放的内容';
-    return '队列仅本机可播';
-  }
-
-  Widget _mutedRow(BuildContext context, String text) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace4),
-      child: Text(text, style: _rowSubStyle(context)),
-    );
-  }
-
-  Widget _deviceRow(
-    BuildContext context, {
-    required String iconPlatform,
-    required String name,
-    required String? detail,
-    required String actionLabel,
-    required bool enabled,
-    required String? reason,
-    required VoidCallback? onAction,
-  }) {
-    final cs = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: kSpace16, vertical: kSpace4),
-      child: Row(
-        children: [
-          _deviceIcon(iconPlatform),
-          const SizedBox(width: kSpace12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: _rowTitleStyle(context),
-                ),
-                if (reason != null && !enabled && onAction != null)
-                  Text(
-                    _rowReason(context, reason),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: _rowSubStyle(context),
-                  )
-                else if (detail != null)
-                  Text(
-                    detail,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: _rowSubStyle(context),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(width: kSpace8),
-          RowActionTextButton(
-            label: actionLabel,
-            color: enabled && onAction != null ? cs.primary : null,
-            onPressed: enabled && onAction != null ? onAction : null,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _controlRow(
-    BuildContext context,
-    PlaybackControlProvider control,
-    ControlDevice d, {
-    required bool isCurrent,
-  }) {
-    final cs = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: kSpace16, vertical: kSpace4),
-      child: Container(
-        decoration: isCurrent
-            ? BoxDecoration(
-                color: cs.primary.withValues(alpha: 0.075),
-                borderRadius: BorderRadius.circular(kRadius12),
-              )
-            : null,
-        child: Row(
-          children: [
-            _deviceIcon(d.platform),
-            const SizedBox(width: kSpace12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    d.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: _rowTitleStyle(context),
-                  ),
-                  Text(
-                    d.playingTitle.isEmpty ? '正在播放' : d.playingTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: _rowSubStyle(context),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: kSpace8),
-            if (isCurrent)
-              RowActionTextButton(
-                label: '退出',
-                color: control.reconnecting ? null : cs.error,
-                onPressed: control.reconnecting
-                    ? null
-                    : () => _runPanelAction(
-                        context, () => control.exitRemote()),
-              )
-            else
-              RowActionTextButton(
-                label: '遥控',
-                color: control.reconnecting ? null : cs.primary,
-                onPressed: control.reconnecting
-                    ? null
-                    : () => _switchRemoteTarget(context, control, d),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _switchRemoteTarget(
-      BuildContext context, PlaybackControlProvider control, ControlDevice d) async {
+  Future<void> _switchRemoteTarget(BuildContext context,
+      PlaybackControlProvider control, ControlDevice d) async {
     if (control.isRemoteController) {
       final ok = await showConfirmDialog(
         context,
@@ -1045,8 +1321,8 @@ class _TargetControlPanel extends StatelessWidget {
                       AppSheetScope.closeOf(context);
                       unawaited(control.targetStopAndTakeBack());
                     },
-                    icon:
-                        const Icon(Icons.stop_rounded, size: kRowActionIconSize),
+                    icon: const Icon(Icons.stop_rounded,
+                        size: kRowActionIconSize),
                     label: const Text('停止播放并拿回控制'),
                   ),
                 ),
@@ -1157,481 +1433,8 @@ class _StandbyPanel extends StatelessWidget {
 }
 
 // ============================================================================
-// 齐播准备 / 管理面板
+// 齐播管理面板
 // ============================================================================
-
-class _GroupSetupSheet extends StatefulWidget {
-  const _GroupSetupSheet({required this.scrollCtrl});
-  final ScrollController scrollCtrl;
-
-  @override
-  State<_GroupSetupSheet> createState() => _GroupSetupSheetState();
-}
-
-class _GroupSetupSheetState extends State<_GroupSetupSheet> {
-  final Set<String> _selected = {};
-  bool _busy = false;
-  String? _error;
-  bool _initialized = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final control = readPlaybackControl(context);
-    if (control == null) return;
-    if (!_initialized) {
-      _initialized = true;
-      final setup = control.groupSetup;
-      if (setup != null) {
-        for (final o in setup.outputs) {
-          if (o.deviceId != control.selfId) _selected.add(o.deviceId);
-        }
-      } else {
-        for (final d in control.otherDevices) {
-          if (d.online && d.allowRemote && d.supports('groupPlayback')) {
-            _selected.add(d.clientId);
-          }
-        }
-      }
-    }
-  }
-
-  Future<void> _prepare(PlaybackControlProvider control) async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await control.prepareGroup(memberDeviceIds: _selected.toList());
-      if (!mounted) return;
-      final setup = control.groupSetup;
-      if (setup != null) {
-        _selected
-          ..clear()
-          ..addAll([
-            for (final o in setup.outputs)
-              if (o.deviceId != control.selfId) o.deviceId
-          ]);
-      }
-    } catch (e) {
-      logControlUiError('prepareGroup', e);
-      if (mounted) {
-        setState(() =>
-            _error = e is ControlFailure ? e.message : '准备齐播失败：$e');
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _start(PlaybackControlProvider control) async {
-    final setup = control.groupSetup;
-    if (setup == null) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final ready = [
-        for (final o in setup.outputs)
-          if (o.isReady && (o.deviceId == control.selfId || _selected.contains(o.deviceId)))
-            o.deviceId
-      ];
-      await control.startGroup(memberDeviceIds: ready);
-      if (mounted) AppSheetScope.closeOf(context);
-    } catch (e) {
-      logControlUiError('startGroup', e);
-      if (mounted) {
-        setState(() =>
-            _error = e is ControlFailure ? e.message : '开始齐播失败：$e');
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final setupState = selectPlaybackControl<
-        ({
-          String? selfId,
-          String devices,
-          String? sessionId,
-          String? state,
-          String setupOutputs,
-          bool prepared,
-          int commonCount,
-          int excludedCount,
-          Object? songKey,
-          Duration position,
-        })>(
-      context,
-      (c) {
-        final setup = c.groupSetup;
-        return (
-          selfId: c.selfId,
-          devices: c.devicesUiSignature,
-          sessionId: setup?.sessionId,
-          state: setup?.state,
-          setupOutputs: setup == null
-              ? ''
-              : setup.outputs.map((o) => o.structureSignature).join('\u001e'),
-          prepared: setup?.groupPrepared ?? false,
-          commonCount: setup?.groupCommonCount ?? 0,
-          excludedCount: setup?.groupExcludedCount ?? 0,
-          songKey: c.displaySongKey,
-          position: c.displayPosition,
-        );
-      },
-      fallback: (
-        selfId: null,
-        devices: '',
-        sessionId: null,
-        state: null,
-        setupOutputs: '',
-        prepared: false,
-        commonCount: 0,
-        excludedCount: 0,
-        songKey: null,
-        position: Duration.zero,
-      ),
-    );
-    final control = readPlaybackControl(context);
-    if (control == null) return const SizedBox.shrink();
-    final cs = Theme.of(context).colorScheme;
-    final setup = control.groupSetup;
-    final selfId = setupState.selfId;
-    final song = control.displaySong;
-    final startPos = setupState.position;
-    final devices = control.otherDevices
-        .where((d) =>
-            d.clientId == selfId ||
-            (d.online && d.allowRemote && d.supports('groupPlayback')))
-        .toList();
-
-    final rows = <Widget>[];
-    // 本机行永远排第一（发起设备）。
-    rows.add(_memberRow(
-      context,
-      platform: control.deviceById(selfId)?.platform ?? '',
-      name: '这台设备',
-      isSelf: true,
-      selected: true,
-      onToggle: null,
-      output: setup?.outputOf(selfId ?? ''),
-      canEditSelection: setup == null && !_busy,
-    ));
-    for (final d in devices) {
-      if (d.clientId == selfId) continue;
-      final output = setup?.outputOf(d.clientId);
-      final selected = _selected.contains(d.clientId);
-      rows.add(_memberRow(
-        context,
-        platform: d.platform,
-        name: d.name,
-        isSelf: false,
-        selected: selected,
-        onToggle: setup == null && !_busy
-            ? () => setState(() {
-                  if (_selected.contains(d.clientId)) {
-                    _selected.remove(d.clientId);
-                  } else {
-                    _selected.add(d.clientId);
-                  }
-                })
-            : null,
-        output: output,
-        canEditSelection: false,
-        onRetry: output != null && output.isFailed && setup != null
-            ? () => _retry(control, d.clientId)
-            : null,
-      ));
-    }
-    // 若 setup 中存在但 presence 暂未列出的成员也显示出来。
-    if (setup != null) {
-      for (final o in setup.outputs) {
-        if (o.deviceId == selfId) continue;
-        if (devices.any((d) => d.clientId == o.deviceId)) continue;
-        rows.add(_memberRow(
-          context,
-          platform: control.deviceById(o.deviceId)?.platform ?? '',
-          name: control.deviceById(o.deviceId)?.name ?? o.deviceId,
-          isSelf: false,
-          selected: _selected.contains(o.deviceId),
-          onToggle: null,
-          output: o,
-          canEditSelection: false,
-          onRetry: o.isFailed ? () => _retry(control, o.deviceId) : null,
-        ));
-      }
-    }
-
-    final readyOutputs = setup == null
-        ? const <ControlOutput>[]
-        : [
-            for (final o in setup.outputs)
-              if (o.isReady &&
-                  (o.deviceId == selfId || _selected.contains(o.deviceId)))
-                o
-          ];
-    final readyCount = setup == null ? (_selected.length + 1) : readyOutputs.length;
-    final allResponded = setup != null && setup.groupPrepared;
-    final preparing = setup != null && !allResponded;
-    final commonCount = setup?.groupCommonCount ?? 0;
-    final excludedCount = setup?.groupExcludedCount ?? 0;
-    final primaryLabel = setup == null
-        ? '准备齐播（${_selected.length + 1} 台）'
-        : preparing
-            ? '正在准备 ${setup.outputs.length} 台…'
-            : readyCount == 0
-                ? '没有准备好的设备'
-                : '开始齐播（$readyCount 台 · $commonCount 首）';
-    final canPrimary = !_busy &&
-        (setup == null
-            ? true
-            : (!preparing && allResponded && readyCount > 0 && commonCount > 0));
-
-    return _ControlSheetFrame(
-      title: '齐播',
-      scrollCtrl: widget.scrollCtrl,
-      slivers: [
-        SliverToBoxAdapter(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                    kSpace16, kSpace4, kSpace16, kSpace4),
-                child: Row(
-                  children: [
-                    Container(
-                      width: kButtonHeight,
-                      height: kButtonHeight,
-                      decoration: BoxDecoration(
-                        color: cs.primary.withValues(alpha: 0.10),
-                        borderRadius: BorderRadius.circular(kRadius8),
-                      ),
-                      child: AppIcon(
-                        icon: AppIconData.musicNoteFilled,
-                        size: kRowActionIconSize,
-                        color: cs.primary,
-                      ),
-                    ),
-                    const SizedBox(width: kSpace12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            song == null
-                                ? '暂无歌曲'
-                                : '${song.title}${song.artist == null ? '' : ' · ${song.artist}'}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: _rowTitleStyle(context),
-                          ),
-                          const SizedBox(height: kSpace4),
-                          Text('从 ${formatClock(startPos)} 开始',
-                              style: _rowSubStyle(context)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              ...rows,
-              if (excludedCount > 0)
-                Padding(
-                  padding:
-                      const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, 0),
-                  child: Row(
-                    children: [
-                      Icon(Icons.info_outline_rounded,
-                          size: 16, color: cs.onSurfaceVariant),
-                      const SizedBox(width: kSpace8),
-                      Expanded(
-                        child: Text('$excludedCount 首仅本机可播，不加入齐播',
-                            style: _rowSubStyle(context)),
-                      ),
-                    ],
-                  ),
-                ),
-              if (_error != null)
-                Padding(
-                  padding:
-                      const EdgeInsets.fromLTRB(kSpace16, kSpace8, kSpace16, 0),
-                  child: Text(_error!,
-                      style: _rowSubStyle(context, color: cs.error)),
-                ),
-            ],
-          ),
-        ),
-      ],
-      footer: Padding(
-        padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace16),
-        child: SizedBox(
-          width: double.infinity,
-          height: kButtonHeight,
-          child: FilledButton(
-            onPressed: !canPrimary || _busy
-                ? null
-                : () {
-                    if (setup == null) {
-                      unawaited(_prepare(control));
-                    } else {
-                      unawaited(_start(control));
-                    }
-                  },
-            child: _busy
-                ? const SizedBox(
-                    width: kRowActionIconSize,
-                    height: kRowActionIconSize,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : Text(primaryLabel),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _retry(PlaybackControlProvider control, String deviceId) async {
-    setState(() => _error = null);
-    try {
-      await control.retryGroupDevice(deviceId);
-    } catch (e) {
-      logControlUiError('retryGroupDevice', e);
-      if (mounted) {
-        setState(() =>
-            _error = e is ControlFailure ? e.message : '重试失败：$e');
-      }
-    }
-  }
-
-  Widget _memberRow(
-    BuildContext context, {
-    required String platform,
-    required String name,
-    required bool isSelf,
-    required bool selected,
-    required VoidCallback? onToggle,
-    required ControlOutput? output,
-    required bool canEditSelection,
-    VoidCallback? onRetry,
-  }) {
-    final cs = Theme.of(context).colorScheme;
-    String? status;
-    Color? statusColor;
-    if (output != null) {
-      switch (output.role) {
-        case 'ready':
-          status = '已准备好';
-          break;
-        case 'failed':
-          status = output.error ?? '准备失败';
-          statusColor = cs.error;
-          break;
-        case 'preparing':
-          status = '正在准备…';
-          break;
-        case 'active':
-          status = '齐播中';
-          break;
-        default:
-          status = '等待准备';
-      }
-    } else if (!isSelf) {
-      status = selected ? null : '未选择';
-    }
-
-    final trailing = onRetry != null
-        ? RowActionTextButton(
-            label: '重试',
-            color: cs.primary,
-            onPressed: onRetry,
-          )
-        : output?.isReady == true
-            ? Icon(Icons.check_rounded, size: kRowActionIconSize, color: cs.primary)
-            : output?.role == 'preparing' || output?.role == 'active'
-                ? const SizedBox(
-                    width: kSpace16,
-                    height: kSpace16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : output?.isFailed == true
-                    ? Icon(Icons.error_outline_rounded,
-                        size: kRowActionIconSize, color: cs.error)
-                    : Icon(Icons.radio_button_unchecked,
-                        size: kRowActionIconSize,
-                        color: cs.onSurfaceVariant.withValues(alpha: 0.5));
-
-    return InkWell(
-      onTap: onToggle,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: kSpace16, vertical: kSpace8),
-        child: Row(
-          children: [
-            if (onToggle != null)
-              Padding(
-                padding: const EdgeInsets.only(right: kSpace8),
-                child: Icon(
-                  selected
-                      ? Icons.check_box_rounded
-                      : Icons.check_box_outline_blank_rounded,
-                  size: kRowActionIconSize,
-                  color: selected ? cs.primary : cs.onSurfaceVariant,
-                ),
-              )
-            else
-              const SizedBox(width: kSpace4),
-            _deviceIcon(platform),
-            const SizedBox(width: kSpace12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: _rowTitleStyle(context),
-                        ),
-                      ),
-                      if (isSelf) ...[
-                        const SizedBox(width: kSpace8),
-                        Container(
-                          padding: kChipInset,
-                          decoration: BoxDecoration(
-                            color: cs.primary.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(kRadius8),
-                          ),
-                          child: Text('发起',
-                              style: _badgeTextStyle(context, cs.primary)),
-                        ),
-                      ],
-                    ],
-                  ),
-                  if (status != null)
-                    Text(
-                      status,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: _rowSubStyle(context, color: statusColor),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(width: kSpace8),
-            trailing,
-          ],
-        ),
-      ),
-    );
-  }
-}
 
 class _GroupManagePanel extends StatelessWidget {
   const _GroupManagePanel({required this.scrollCtrl});
@@ -1757,7 +1560,8 @@ class _GroupManagePanel extends StatelessWidget {
         ),
       ],
       footer: Padding(
-        padding: const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace16),
+        padding:
+            const EdgeInsets.fromLTRB(kSpace16, kSpace4, kSpace16, kSpace16),
         child: Row(
           children: [
             if (isController)
@@ -1814,7 +1618,9 @@ class _GroupManagePanel extends StatelessWidget {
   }) {
     final cs = Theme.of(context).colorScheme;
     final d = control.deviceById(o.deviceId);
-    final name = isSelf ? '本机' : (d?.name ?? control.nameOf(o.deviceId));
+    final name =
+        isSelf ? (d?.name ?? '本机') : (d?.name ?? control.nameOf(o.deviceId));
+    final platform = d?.platform ?? '';
     final bool offline = !o.online;
     String status;
     Color? color;
@@ -1831,45 +1637,33 @@ class _GroupManagePanel extends StatelessWidget {
     } else {
       status = o.error ?? o.role;
     }
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: kSpace16, vertical: kSpace8),
-      child: Row(
-        children: [
-          _deviceIcon(d?.platform ?? ''),
-          const SizedBox(width: kSpace12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: _rowTitleStyle(context)),
-                Text(status, style: _rowSubStyle(context, color: color)),
-              ],
-            ),
+    final subtitle =
+        platform.isEmpty ? status : '${_platformLabel(platform)} · $status';
+    return _DeviceCard(
+      key: ValueKey('groupMemberCard-${o.deviceId}'),
+      platform: platform,
+      name: name,
+      badge: isSelf ? '本机' : null,
+      subtitle: subtitle,
+      subtitleColor: color,
+      highlighted: isSelf,
+      actions: [
+        if (canRemove)
+          _DeviceActionButton(
+            label: '移出',
+            onPressed: () {
+              AppSheetScope.closeOf(context);
+              unawaited(control.removeGroupMember(o.deviceId).catchError((e) {
+                logControlUiError('removeGroupMember', e);
+                AppToast.show('移出失败：$e', isError: true);
+              }));
+            },
           ),
-          if (canRemove)
-            RowActionTextButton(
-              label: '移出',
-              color: cs.primary,
-              onPressed: () {
-                AppSheetScope.closeOf(context);
-                unawaited(control.removeGroupMember(o.deviceId).catchError((e) {
-                  logControlUiError('removeGroupMember', e);
-                  AppToast.show('移出失败：$e', isError: true);
-                }));
-              },
-            )
-          else if (isSelf)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: kSpace8),
-              child: Icon(Icons.check_rounded,
-                  size: kRowActionIconSize, color: cs.primary),
-            ),
-        ],
-      ),
+      ],
+      trailing: isSelf && !canRemove
+          ? Icon(Icons.check_rounded,
+              size: kRowActionIconSize, color: cs.primary)
+          : null,
     );
   }
 }

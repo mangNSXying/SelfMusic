@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show DynamicLibrary;
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -101,8 +100,16 @@ class _MemStorage extends FlutterSecureStorage {
 class _FakeAdapter implements HttpClientAdapter {
   final requests = <String>[];
   List<Map<String, dynamic>> devices = [];
+  List<String> groupPrepareIds = [];
   String? failContains;
   int failStatus = 500;
+
+  static Map<String, dynamic> _mapOf(Object? data) {
+    if (data is Map) {
+      return data.map((k, v) => MapEntry(k.toString(), v));
+    }
+    return const <String, dynamic>{};
+  }
 
   static ResponseBody _json(Object body, {int status = 200}) =>
       ResponseBody.fromString(
@@ -130,6 +137,27 @@ class _FakeAdapter implements HttpClientAdapter {
     }
     if (method == 'PUT' && path.endsWith('/control/device')) {
       return _json({'data': {'clientId': 'self', 'serverTime': 1000}});
+    }
+    if (method == 'POST' && path.endsWith('/control/sessions')) {
+      final body = _mapOf(options.data);
+      if (body['intent'] == 'group_prepare') {
+        final ids = <String>['self'];
+        final raw = body['memberDeviceIds'];
+        if (raw is List) {
+          for (final e in raw) {
+            final id = e.toString();
+            if (id != 'self' && !ids.contains(id)) ids.add(id);
+          }
+        }
+        groupPrepareIds = ids;
+        return _json({'data': _groupSnapshot(prepared: false, ids: ids)});
+      }
+    }
+    if (method == 'POST' && path.endsWith('/group/start')) {
+      return _json({
+        'data': _groupSnapshot(
+            prepared: true, ids: groupPrepareIds, active: true)
+      });
     }
     if (method == 'GET' && path.contains('/control/sessions/')) {
       return _json({'data': {'sessionId': 's1', 'kind': 'remote', 'state': 'active'}});
@@ -336,6 +364,54 @@ Map<String, dynamic> _snapshot({required String controllerId}) => {
       'serverTime': 1000,
     };
 
+Map<String, dynamic> _groupSnapshot({
+  required bool prepared,
+  required List<String> ids,
+  bool active = false,
+}) {
+  final base = _snapshot(controllerId: 'self');
+  final members = ids.isEmpty ? const ['self', 'b'] : ids;
+  return {
+    ...base,
+    'sessionId': 'g1',
+    'kind': 'group',
+    'state': active ? 'active' : 'preparing',
+    'revision': 4,
+    'outputs': [
+      for (final id in members)
+        {
+          'deviceId': id,
+          'role': active ? 'active' : (prepared ? 'ready' : 'preparing'),
+          'online': true,
+        }
+    ],
+    'controller': {
+      'deviceId': 'self',
+      'name': '我的电脑',
+      'leaseEpoch': 3,
+    },
+    'group': active
+        ? {
+            'prepared': true,
+            'preparing': false,
+            'commonCount': 1,
+            'excludedCount': 0,
+            'active': true,
+          }
+        : {
+            'prepared': prepared,
+            'preparing': !prepared,
+            'commonCount': prepared ? 1 : 0,
+            'excludedCount': 0,
+          },
+    'timeline': {
+      ...(base['timeline'] as Map<String, dynamic>),
+      'authority': 'coordinator',
+      'version': 25,
+    },
+  };
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -434,19 +510,22 @@ void main() {
     expect(find.text('光年之外'), findsWidgets);
     expect(find.text('邓紫棋'), findsWidgets);
 
-    // 统一拖拽弹层打开「协同播放」面板：头部有拖拽把手与关闭按钮。
+    // 统一拖拽弹层打开「协同播放」面板：头部有拖拽把手与关闭按钮；
+    // 设备卡片替代旧「续播 / 播控 / 齐播」分组，一台设备只出现一次。
     await tester.tap(find.text('open-collab'));
     await tester.pumpAndSettle();
     expect(find.byType(DraggableScrollableSheet), findsOneWidget);
     expect(find.byKey(const ValueKey('app_sheet_handle')), findsOneWidget);
     expect(find.text('协同播放'), findsOneWidget);
-    expect(find.text('续播'), findsOneWidget);
-    expect(find.text('播控'), findsOneWidget);
-    expect(find.text('齐播'), findsOneWidget);
+    expect(find.text('续播'), findsNothing);
+    expect(find.text('播控'), findsNothing);
+    expect(find.text('齐播'), findsNothing);
+    expect(find.byKey(const ValueKey('controlDeviceCard-self')), findsOneWidget);
+    expect(find.byKey(const ValueKey('controlDeviceCard-b')), findsOneWidget);
+    expect(find.text('客厅音箱'), findsOneWidget);
     expect(find.text('退出'), findsOneWidget);
     expect(find.text('退出遥控'), findsNothing);
     expect(find.text('停止播放'), findsNothing);
-    expect(find.byIcon(Icons.check_rounded), findsNothing);
     expect(find.text('在这里继续'), findsOneWidget);
     // 离线设备不进入可操作列表，只在「N 台不可控」里折叠说明原因。
     expect(find.text('1 台不可控'), findsOneWidget);
@@ -471,12 +550,17 @@ void main() {
         reason: '拖标题栏向上可把弹层拉高');
     expect(find.text('协同播放'), findsOneWidget);
 
-    // 「选择设备」关闭当前弹层并进入同一拖拽壳的齐播准备面板。
-    await tester.tap(find.text('选择设备'));
+    // 齐播功能挂在设备卡片上：点选设备后底部出现准备按钮，可取消选择。
+    await tester.tap(find.text('加入齐播'));
     await tester.pumpAndSettle();
-    expect(find.byType(DraggableScrollableSheet), findsOneWidget);
-    expect(find.text('齐播'), findsOneWidget);
-    expect(find.textContaining('准备齐播'), findsOneWidget);
+    expect(find.text('已选齐播'), findsOneWidget);
+    expect(find.text('准备齐播（2 台）'), findsOneWidget);
+    expect(find.text('取消选择'), findsOneWidget);
+    await tester.tap(find.text('取消选择'));
+    await tester.pumpAndSettle();
+    expect(find.text('加入齐播'), findsOneWidget);
+    expect(find.text('准备齐播（2 台）'), findsNothing);
+    // 关闭后重开回到普通设备列表。
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
     expect(find.byType(DraggableScrollableSheet), findsNothing);
@@ -485,10 +569,10 @@ void main() {
     expect(find.text('协同播放'), findsOneWidget);
 
     // 当前目标行的红色「退出」直接结束遥控关系并回到本机播放。
-    final exitButton = find.widgetWithText(RowActionTextButton, '退出');
+    final exitButton = find.widgetWithText(TextButton, '退出');
     expect(exitButton, findsOneWidget);
     expect(
-      tester.widget<RowActionTextButton>(exitButton).color,
+      tester.widget<TextButton>(exitButton).style?.foregroundColor?.resolve({}),
       Theme.of(tester.element(exitButton)).colorScheme.error,
     );
     await tester.tap(exitButton);
@@ -653,7 +737,7 @@ void main() {
     expect(find.byType(DraggableScrollableSheet), findsOneWidget);
     expect(find.text('协同播放'), findsOneWidget);
     expect(find.byKey(const ValueKey('app_sheet_handle')), findsOneWidget);
-    expect(find.text('新建齐播'), findsOneWidget);
+    expect(find.text('加入齐播'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
     expect(find.byType(DraggableScrollableSheet), findsNothing);
