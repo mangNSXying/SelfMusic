@@ -10,7 +10,8 @@ import 'playback_latency_probe.dart';
 /// 按平台选择 Stage 2 输出延迟探针。
 ///
 /// - Android：ExoPlayer AudioSink 提交位置（estimated）
-/// - Windows/Linux：mpv ashowinfo 帧 PTS 与 audio-pts（estimated）
+/// - Windows：mpv AO 延迟（WASAPI Device delay + audio-buffer，estimated）
+/// - Linux：mpv ashowinfo 帧 PTS 与 audio-pts（estimated）
 /// - HarmonyOS：AVPlayer 桥暂无输出端 timestamp API（unknown）
 OutputLatencyProbe createOutputLatencyProbe() {
   if (kIsWeb) {

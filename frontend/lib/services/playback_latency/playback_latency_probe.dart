@@ -5,7 +5,8 @@ import 'monotonic_clock.dart';
 /// 输出延迟数据来源/可信度。
 ///
 /// - [estimated]：平台公开扩展点可观测的软件估算（Android AudioSink 提交
-///   位置与 ExoPlayer 当前位置之差 / 桌面 mpv 滤镜帧 PTS 与 audio-pts 之差）。
+///   位置与 ExoPlayer 当前位置之差 / Windows mpv WASAPI 驱动延迟 + soft
+///   buffer / Linux 桌面 mpv 滤镜帧 PTS 与 audio-pts 之差）。
 /// - [unknown]：当前平台/状态无法观测，或样本不合法；不输出伪造值。
 ///
 /// 两类都不包含扬声器/DAC/蓝牙编解码等物理声学延迟。

@@ -3,6 +3,7 @@ package com.ryanheise.just_audio;
 import android.os.SystemClock;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.audio.AudioSink;
 import java.util.LinkedHashMap;
@@ -62,14 +63,20 @@ final class OutputLatencyTracker {
             resetLocked("no_format");
             return;
         }
-        if (encodedAccessUnitCount > 0) {
+        // Media3's DecoderAudioRenderer passes encodedAccessUnitCount=1 even for
+        // PCM buffers (see AudioSink#handleBuffer docs), so use the configured
+        // format (not encodedAccessUnitCount) to distinguish PCM from encoded
+        // offload/passthrough.
+        final boolean pcm = f.pcmEncoding != Format.NO_VALUE &&
+            (f.sampleMimeType == null ||
+                MimeTypes.AUDIO_RAW.equals(f.sampleMimeType));
+        if (!pcm) {
             resetLocked("encoded_offload_unsupported");
             lastBufferOffload = true;
             return;
         }
-        final boolean offload = offloadMode != AudioSink.OFFLOAD_MODE_DISABLED ||
-            (trackConfig != null && trackConfig.offload);
-        lastBufferOffload = offload;
+        final boolean offloaded = trackConfig != null && trackConfig.offload;
+        lastBufferOffload = offloaded;
         if (presentationTimeUs == C.TIME_UNSET || presentationTimeUs < -1000000L) {
             resetLocked("invalid_pts");
             return;
@@ -78,7 +85,7 @@ final class OutputLatencyTracker {
             resetLocked("empty_buffer");
             return;
         }
-        if (f.sampleRate <= 0 || f.channelCount <= 0 || f.pcmEncoding == Format.NO_VALUE) {
+        if (f.sampleRate <= 0 || f.channelCount <= 0) {
             resetLocked("not_pcm");
             return;
         }
@@ -115,8 +122,10 @@ final class OutputLatencyTracker {
             ? format.channelCount : null);
         out.put("encoding", format != null && format.pcmEncoding != Format.NO_VALUE
             ? format.pcmEncoding : null);
+        // Only report offload when the active AudioTrack or handled buffer is
+        // actually encoded/offloaded; offloadMode alone is enabled by
+        // just_audio's AudioOffloadPreferences even for PCM playback.
         out.put("offload", lastBufferOffload ||
-            offloadMode != AudioSink.OFFLOAD_MODE_DISABLED ||
             (trackConfig != null && trackConfig.offload));
         if (trackConfig != null) {
             out.put("trackSampleRate", trackConfig.sampleRate);

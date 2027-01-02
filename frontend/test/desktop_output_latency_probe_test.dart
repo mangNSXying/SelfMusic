@@ -40,4 +40,57 @@ void main() {
     expect(parseMpvAudioPtsSeconds('nan'), isNull);
     expect(parseMpvAudioPtsSeconds('inf'), isNull);
   });
+
+  test('解析 mpv WASAPI Device delay trace 日志', () {
+    expect(
+      parseMpvDeviceDelayMs('Device delay: 70861.5 us'),
+      closeTo(70.8615, 1e-9),
+    );
+    expect(
+        parseMpvDeviceDelayMs('Device delay: -0.2 us'), closeTo(-0.0002, 1e-9));
+    expect(parseMpvDeviceDelayMs('Frame to fill: 441. Padding: 1764'), isNull);
+    expect(parseMpvDeviceDelayMs('Device delay: nan us'), isNull);
+    expect(parseMpvDeviceDelayMs('Device delay: 1.5 ms'), isNull);
+  });
+
+  test('mpv AO 提交领先量按 audio-buffer + 驱动延迟估算', () {
+    final lat = estimateMpvAoOutputLatencyMs(
+      audioBufferSec: 0.2,
+      deviceDelayMs: 70.9,
+      speed: 1.0,
+    );
+    expect(lat, closeTo(270.9, 1e-9));
+
+    final faster = estimateMpvAoOutputLatencyMs(
+      audioBufferSec: 0.2,
+      deviceDelayMs: 70.9,
+      speed: 1.05,
+    );
+    expect(faster, closeTo(270.9 * 1.05, 1e-9));
+
+    expect(
+      estimateMpvAoOutputLatencyMs(
+        audioBufferSec: 0.2,
+        deviceDelayMs: -1,
+        speed: 1,
+      ),
+      isNull,
+    );
+    expect(
+      estimateMpvAoOutputLatencyMs(
+        audioBufferSec: -0.2,
+        deviceDelayMs: 70,
+        speed: 1,
+      ),
+      isNull,
+    );
+    expect(
+      estimateMpvAoOutputLatencyMs(
+        audioBufferSec: 0.2,
+        deviceDelayMs: 70,
+        speed: 0,
+      ),
+      isNull,
+    );
+  });
 }

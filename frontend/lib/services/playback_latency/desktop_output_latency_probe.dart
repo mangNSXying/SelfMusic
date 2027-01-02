@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 import 'package:just_audio/just_audio.dart';
@@ -69,21 +70,64 @@ double? parseMpvAudioPtsSeconds(String raw) {
   return value;
 }
 
-/// Windows/Linux 桌面探针：
-/// - 在当前活跃 mpv 的 `af` 链尾追加 `lavfi=[ashowinfo]`（通过
-///   [MpvAfChainCoordinator] 与均衡器链共存）；
-/// - 仅诊断窗口内把 libmpv 客户端日志级别临时调到 v（运行期
-///   `mpv_request_log_messages`），从日志流读取每帧的
-///   `pts_time/rate/nb_samples` 得到最后提交帧结束 PTS；窗口外恢复 error，
-///   逐帧日志不会进入 Dart 侧；
-/// - 与 mpv `audio-pts`（已扣除 AO delay 的正在播放位置）相减得到估计的
-///   已提交未播放间隔。
+/// 解析 mpv WASAPI 驱动的 trace 日志 `Device delay: 12345.6 us`，返回毫秒。
 ///
-/// 采样失败（无帧、audio-pts 不可用、值明显不合理）一律返回 unknown。
+/// Windows 随 media_kit 分发的精简 libmpv 没有编译 lavfi 的 FFmpeg 滤镜
+/// （`ashowinfo` 会直接报 `No such filter`，甚至导致音轨初始化失败），改用
+/// WASAPI 驱动延迟 + `audio-buffer` 估算 mpv 的 AO 提交领先量。
+double? parseMpvDeviceDelayMs(String text) {
+  if (!text.contains('Device delay:')) return null;
+  final raw = RegExp(r'Device delay:\s*([-+]?\d+(?:\.\d+)?)\s*us')
+      .firstMatch(text)
+      ?.group(1);
+  if (raw == null) return null;
+  final us = double.tryParse(raw);
+  if (us == null || !us.isFinite) return null;
+  return us / 1000.0;
+}
+
+/// mpv `ao_get_delay` 估算（提交到 AO 的音频领先当前播放位置的时间，毫秒）。
+///
+/// `written_audio_pts - playing_audio_pts = speed * ao_get_delay`，
+/// 其中 `ao_get_delay = soft buffer（audio-buffer） + WASAPI 驱动延迟`。
+/// soft buffer 在稳定播放时按配置容量估算；仅用于诊断，不参与播放控制。
+double? estimateMpvAoOutputLatencyMs({
+  required double audioBufferSec,
+  required double deviceDelayMs,
+  required double speed,
+}) {
+  if (!audioBufferSec.isFinite || audioBufferSec < 0 || audioBufferSec > 30) {
+    return null;
+  }
+  if (!deviceDelayMs.isFinite || deviceDelayMs < 0 || deviceDelayMs > 10000) {
+    return null;
+  }
+  if (!speed.isFinite || speed <= 0 || speed > 16) return null;
+  final outLatMs = (audioBufferSec + deviceDelayMs / 1000.0) * speed * 1000.0;
+  if (!outLatMs.isFinite || outLatMs < -100 || outLatMs > 30000) return null;
+  return outLatMs;
+}
+
+/// Windows/Linux 桌面探针：
+/// - Linux 等完整 mpv 使用 `lavfi=[ashowinfo]` 尾过滤器读取每帧结束 PTS；
+/// - Windows 的 media_kit 精简 libmpv 没有 lavfi 滤镜（`ashowinfo` 不存在，
+///   挂上还会导致音轨初始化失败），改用 `ao/wasapi` trace 的 `Device delay`
+///   加 `audio-buffer` 估算 mpv AO 提交领先量；
+/// - 两种路径都读取 mpv `audio-pts`（已扣除 AO delay 的播放位置）计算
+///   `outLatMs = submittedMs - playingMs`；
+/// - 采样失败（无帧/无驱动延迟、audio-pts 不可用、值明显不合理）一律返回
+///   unknown。
+///
+/// 注意：mpv `time-pos/audio-pts` 本身已经扣除了 AO delay，`outLatMs` 是
+/// 缓冲领先量，不等同于“报告进度领先真实出声”的校准偏移。
 class DesktopOutputLatencyProbe implements OutputLatencyProbe {
   static const String _method = 'mpv_filter_pts';
+  static const String _methodWindowsAo = 'mpv_ao_delay';
   static const Duration _frameWaitTimeout = Duration(milliseconds: 450);
   static const Duration _maxFrameAgeForFallback = Duration(milliseconds: 500);
+  static const Duration _delayWaitTimeout = Duration(milliseconds: 300);
+  static const Duration _maxDeviceDelayAge = Duration(milliseconds: 1000);
+  static const String _windowsMsgLevel = 'all=status,ao/wasapi=trace';
 
   @override
   String get engine => 'mpv';
@@ -95,6 +139,10 @@ class DesktopOutputLatencyProbe implements OutputLatencyProbe {
   double? _prevRawEndMs;
   int _frameVersion = 0;
   Completer<void>? _frameWaiter;
+  double? _deviceDelayMs;
+  int? _deviceDelayMonoMs;
+  int _deviceDelayVersion = 0;
+  Completer<void>? _delayWaiter;
   bool _windowActive = false;
   bool _disposed = false;
   Future<void> _op = Future<void>.value();
@@ -122,14 +170,21 @@ class DesktopOutputLatencyProbe implements OutputLatencyProbe {
     await _detach();
     final mpv = target.player;
     try {
-      await MpvAfChainCoordinator.setProbeTail(mpv, true);
+      // Windows 精简版 libmpv 未编译 lavfi 滤镜，挂 ashowinfo 会失败并可能让
+      // 音轨初始化失败，因此 Windows 不再修改 af 链，改用 AO 延迟日志。
+      if (!Platform.isWindows) {
+        await MpvAfChainCoordinator.setProbeTail(mpv, true);
+      }
       _logSub = mpv.stream.log.listen(_onMpvLog);
       _attached = target;
       _mpv = mpv;
       _lastFrame = null;
       _prevRawEndMs = null;
       _frameVersion++;
-      await _setVerbose(mpv, false);
+      _deviceDelayMs = null;
+      _deviceDelayMonoMs = null;
+      _deviceDelayVersion++;
+      await _setLogWindow(mpv, false);
       return target;
     } catch (_) {
       await _detach();
@@ -147,9 +202,17 @@ class DesktopOutputLatencyProbe implements OutputLatencyProbe {
     _lastFrame = null;
     _prevRawEndMs = null;
     _frameVersion++;
+    _deviceDelayMs = null;
+    _deviceDelayMonoMs = null;
+    _deviceDelayVersion++;
     final waiter = _frameWaiter;
     _frameWaiter = null;
     if (waiter != null && !waiter.isCompleted) waiter.complete();
+    final delayWaiter = _delayWaiter;
+    _delayWaiter = null;
+    if (delayWaiter != null && !delayWaiter.isCompleted) {
+      delayWaiter.complete();
+    }
     if (sub != null) {
       try {
         await sub.cancel();
@@ -157,22 +220,43 @@ class DesktopOutputLatencyProbe implements OutputLatencyProbe {
     }
     if (mpv != null) {
       try {
-        await _setVerbose(mpv, false);
+        await _setLogWindow(mpv, false);
       } catch (_) {}
-      try {
-        await MpvAfChainCoordinator.setProbeTail(mpv, false);
-      } catch (_) {}
+      if (!Platform.isWindows) {
+        try {
+          await MpvAfChainCoordinator.setProbeTail(mpv, false);
+        } catch (_) {}
+      }
     }
   }
 
-  Future<void> _setVerbose(Player mpv, bool enabled) async {
+  Future<void> _setLogWindow(Player mpv, bool enabled) async {
     final native = mpv.platform;
     if (native is! NativePlayer) return;
-    // 运行期切换 libmpv 客户端日志级别：非诊断窗口只收 error，窗口内临时
-    // 请求 v 级日志以拿到 FFmpeg ashowinfo 帧信息。用 libmpv 自身的
-    // mpv_request_log_messages，而不是 msg-level（后者不控制 libmpv 客户端
-    // 日志）。
     await native.handle;
+    if (Platform.isWindows) {
+      // Windows：临时只让 ao/wasapi 输出 trace 日志，读取 `Device delay`；
+      // msg-level 过滤掉 FFmpeg/解封装 trace，避免诊断窗口把日志流打爆。
+      if (enabled) {
+        try {
+          await native.setProperty('msg-level', _windowsMsgLevel);
+        } catch (_) {}
+      }
+      final level = (enabled ? 'trace' : 'error').toNativeUtf8();
+      try {
+        native.mpv.mpv_request_log_messages(native.ctx, level.cast());
+      } finally {
+        malloc.free(level);
+      }
+      if (!enabled) {
+        try {
+          await native.setProperty('msg-level', 'all=status');
+        } catch (_) {}
+      }
+      return;
+    }
+    // 桌面非 Windows：运行期切换 libmpv 客户端日志级别：非诊断窗口只收 error，
+    // 窗口内临时请求 v 级日志以拿到 FFmpeg ashowinfo 帧信息。
     final level = (enabled ? 'v' : 'error').toNativeUtf8();
     try {
       native.mpv.mpv_request_log_messages(native.ctx, level.cast());
@@ -182,6 +266,16 @@ class DesktopOutputLatencyProbe implements OutputLatencyProbe {
   }
 
   void _onMpvLog(PlayerLog event) {
+    if (event.prefix.startsWith('ao/wasapi')) {
+      final delayMs = parseMpvDeviceDelayMs(event.text);
+      if (delayMs == null) return;
+      _deviceDelayMs = delayMs;
+      _deviceDelayMonoMs = PlaybackLatencyMonotonic.nowMs;
+      _deviceDelayVersion++;
+      final waiter = _delayWaiter;
+      if (waiter != null && !waiter.isCompleted) waiter.complete();
+      return;
+    }
     if (!event.prefix.startsWith('ffmpeg')) return;
     final frame = parseMpvAshowinfoLog(event.text);
     if (frame == null) return;
@@ -212,6 +306,20 @@ class DesktopOutputLatencyProbe implements OutputLatencyProbe {
     }
   }
 
+  Future<void> _awaitNextDeviceDelay(int startVersion) async {
+    final waiter = Completer<void>();
+    _delayWaiter = waiter;
+    try {
+      if (_deviceDelayVersion == startVersion) {
+        await waiter.future.timeout(_delayWaitTimeout, onTimeout: () {});
+      } else {
+        waiter.complete();
+      }
+    } finally {
+      if (identical(_delayWaiter, waiter)) _delayWaiter = null;
+    }
+  }
+
   @override
   Future<void> startDiagnosticWindow(AudioPlayer player) {
     return _serialize(() async {
@@ -223,7 +331,7 @@ class DesktopOutputLatencyProbe implements OutputLatencyProbe {
       _lastFrame = null;
       _prevRawEndMs = null;
       _frameVersion++;
-      await _setVerbose(mpv, true);
+      await _setLogWindow(mpv, true);
       _windowActive = true;
     });
   }
@@ -236,7 +344,7 @@ class DesktopOutputLatencyProbe implements OutputLatencyProbe {
       final mpv = _mpv;
       if (mpv == null) return;
       try {
-        await _setVerbose(mpv, false);
+        await _setLogWindow(mpv, false);
       } catch (_) {}
     });
   }
@@ -245,123 +353,269 @@ class DesktopOutputLatencyProbe implements OutputLatencyProbe {
   Future<ProbeSnapshot> snapshot(AudioPlayer player) {
     return _serialize(() async {
       if (_disposed) {
-        return ProbeSnapshot.unknown(method: _method, reason: 'disposed');
+        return ProbeSnapshot.unknown(
+          method: Platform.isWindows ? _methodWindowsAo : _method,
+          reason: 'disposed',
+        );
       }
       final target = await _ensureAttached(player);
       if (target == null) {
         return ProbeSnapshot.unknown(
-            method: _method, reason: 'player_not_found');
+          method: Platform.isWindows ? _methodWindowsAo : _method,
+          reason: 'player_not_found',
+        );
       }
       final mpv = target.player;
       final openedMicroWindow = !_windowActive;
       if (openedMicroWindow) {
         try {
-          await _setVerbose(mpv, true);
+          await _setLogWindow(mpv, true);
         } catch (_) {
           return ProbeSnapshot.unknown(
-            method: _method,
+            method: Platform.isWindows ? _methodWindowsAo : _method,
             reason: 'log_level_unavailable',
           );
         }
       }
       try {
-        final startVersion = _frameVersion;
-        await _awaitNextFrame(startVersion);
-        final now = PlaybackLatencyMonotonic.nowMs;
-        final frame = _lastFrame;
-        final audioParams = mpv.state.audioParams;
-        final deviceName = mpv.state.audioDevice.name.trim();
-        final device = deviceName.isEmpty ? null : deviceName;
-        final format = frame?.format ?? audioParams.format;
-        final sampleRate = frame?.sampleRate ?? audioParams.sampleRate;
-        final channels = frame?.channels ?? audioParams.channelCount;
-
-        if (frame == null || now - frame.monoMs > 2000) {
-          return ProbeSnapshot.unknown(
-            method: _method,
-            reason: 'no_fresh_frame',
-            format: format,
-            sampleRate: sampleRate,
-            channels: channels,
-            device: device,
-          );
+        if (Platform.isWindows) {
+          return await _snapshotWindowsAoDelay(target, mpv);
         }
-        if (_frameVersion == startVersion &&
-            now - frame.monoMs > _maxFrameAgeForFallback.inMilliseconds) {
-          return ProbeSnapshot.unknown(
-            method: _method,
-            reason: 'stale_frame',
-            format: format,
-            sampleRate: sampleRate,
-            channels: channels,
-            device: device,
-          );
-        }
-
-        final native = mpv.platform;
-        if (native is! NativePlayer) {
-          return ProbeSnapshot.unknown(
-            method: _method,
-            reason: 'native_player_unavailable',
-            format: format,
-            sampleRate: sampleRate,
-            channels: channels,
-            device: device,
-          );
-        }
-        String rawPts;
-        try {
-          rawPts = await native.getProperty('audio-pts');
-        } catch (_) {
-          rawPts = '';
-        }
-        final playingSeconds = parseMpvAudioPtsSeconds(rawPts);
-        if (playingSeconds == null) {
-          return ProbeSnapshot.unknown(
-            method: _method,
-            reason: 'audio_pts_unavailable',
-            format: format,
-            sampleRate: sampleRate,
-            channels: channels,
-            device: device,
-          );
-        }
-        final startMs = target.currentMediaStart.inMilliseconds.toDouble();
-        final submittedMs = frame.endPtsMs - startMs;
-        final playingMs = playingSeconds * 1000.0 - startMs;
-        final outLatMs = submittedMs - playingMs;
-        if (!outLatMs.isFinite || outLatMs < -100 || outLatMs > 30000) {
-          return ProbeSnapshot.unknown(
-            method: _method,
-            reason: 'implausible_out_lat',
-            format: format,
-            sampleRate: sampleRate,
-            channels: channels,
-            device: device,
-            submittedMs: submittedMs,
-            playingMs: playingMs,
-          );
-        }
-        return ProbeSnapshot(
-          kind: OutputLatencyKind.estimated,
-          method: _method,
-          monoMs: now,
-          submittedMs: submittedMs,
-          playingMs: playingMs,
-          outLatMs: outLatMs,
-          format: format,
-          sampleRate: sampleRate,
-          channels: channels,
-          device: device,
-        );
+        return await _snapshotMpvFilterPts(target, mpv);
       } finally {
         if (openedMicroWindow) {
           try {
-            await _setVerbose(mpv, false);
+            await _setLogWindow(mpv, false);
           } catch (_) {}
         }
       }
     });
+  }
+
+  Future<ProbeSnapshot> _snapshotWindowsAoDelay(
+    MediaKitPlayer target,
+    Player mpv,
+  ) async {
+    final audioParams = mpv.state.audioParams;
+    final deviceName = mpv.state.audioDevice.name.trim();
+    final device = deviceName.isEmpty ? null : deviceName;
+    final format = audioParams.format;
+    final sampleRate = audioParams.sampleRate;
+    final channels = audioParams.channelCount;
+
+    final now = PlaybackLatencyMonotonic.nowMs;
+    final lastDelayMono = _deviceDelayMonoMs;
+    final fresh = _deviceDelayMs != null &&
+        lastDelayMono != null &&
+        now - lastDelayMono <= _maxDeviceDelayAge.inMilliseconds;
+    if (!fresh) {
+      await _awaitNextDeviceDelay(_deviceDelayVersion);
+    }
+    final monoNow = PlaybackLatencyMonotonic.nowMs;
+    final delayMs = _deviceDelayMs;
+    final delayMono = _deviceDelayMonoMs;
+    if (delayMs == null ||
+        delayMono == null ||
+        monoNow - delayMono > _maxDeviceDelayAge.inMilliseconds) {
+      return ProbeSnapshot.unknown(
+        method: _methodWindowsAo,
+        reason: 'no_device_delay',
+        format: format,
+        sampleRate: sampleRate,
+        channels: channels,
+        device: device,
+      );
+    }
+    if (!delayMs.isFinite || delayMs < 0) {
+      return ProbeSnapshot.unknown(
+        method: _methodWindowsAo,
+        reason: 'implausible_device_delay',
+        format: format,
+        sampleRate: sampleRate,
+        channels: channels,
+        device: device,
+      );
+    }
+
+    final native = mpv.platform;
+    if (native is! NativePlayer) {
+      return ProbeSnapshot.unknown(
+        method: _methodWindowsAo,
+        reason: 'native_player_unavailable',
+        format: format,
+        sampleRate: sampleRate,
+        channels: channels,
+        device: device,
+      );
+    }
+    String rawPts;
+    try {
+      rawPts = await native.getProperty('audio-pts');
+    } catch (_) {
+      rawPts = '';
+    }
+    final playingSeconds = parseMpvAudioPtsSeconds(rawPts);
+    if (playingSeconds == null) {
+      return ProbeSnapshot.unknown(
+        method: _methodWindowsAo,
+        reason: 'audio_pts_unavailable',
+        format: format,
+        sampleRate: sampleRate,
+        channels: channels,
+        device: device,
+      );
+    }
+    String rawBuffer;
+    try {
+      rawBuffer = await native.getProperty('audio-buffer');
+    } catch (_) {
+      rawBuffer = '';
+    }
+    final audioBufferSec = parseMpvAudioPtsSeconds(rawBuffer);
+    if (audioBufferSec == null) {
+      return ProbeSnapshot.unknown(
+        method: _methodWindowsAo,
+        reason: 'audio_buffer_unavailable',
+        format: format,
+        sampleRate: sampleRate,
+        channels: channels,
+        device: device,
+      );
+    }
+    String rawSpeed;
+    try {
+      rawSpeed = await native.getProperty('speed');
+    } catch (_) {
+      rawSpeed = '';
+    }
+    final speed = parseMpvAudioPtsSeconds(rawSpeed) ?? 1.0;
+    final outLatMs = estimateMpvAoOutputLatencyMs(
+      audioBufferSec: audioBufferSec,
+      deviceDelayMs: delayMs,
+      speed: speed,
+    );
+    final startMs = target.currentMediaStart.inMilliseconds.toDouble();
+    final playingMs = playingSeconds * 1000.0 - startMs;
+    final submittedMs = playingMs + (outLatMs ?? 0.0);
+    if (outLatMs == null) {
+      return ProbeSnapshot.unknown(
+        method: _methodWindowsAo,
+        reason: 'implausible_out_lat',
+        format: format,
+        sampleRate: sampleRate,
+        channels: channels,
+        device: device,
+        submittedMs: submittedMs,
+        playingMs: playingMs,
+      );
+    }
+    return ProbeSnapshot(
+      kind: OutputLatencyKind.estimated,
+      method: _methodWindowsAo,
+      monoMs: monoNow,
+      submittedMs: submittedMs,
+      playingMs: playingMs,
+      outLatMs: outLatMs,
+      format: format,
+      sampleRate: sampleRate,
+      channels: channels,
+      device: device,
+    );
+  }
+
+  Future<ProbeSnapshot> _snapshotMpvFilterPts(
+    MediaKitPlayer target,
+    Player mpv,
+  ) async {
+    final startVersion = _frameVersion;
+    await _awaitNextFrame(startVersion);
+    final now = PlaybackLatencyMonotonic.nowMs;
+    final frame = _lastFrame;
+    final audioParams = mpv.state.audioParams;
+    final deviceName = mpv.state.audioDevice.name.trim();
+    final device = deviceName.isEmpty ? null : deviceName;
+    final format = frame?.format ?? audioParams.format;
+    final sampleRate = frame?.sampleRate ?? audioParams.sampleRate;
+    final channels = frame?.channels ?? audioParams.channelCount;
+
+    if (frame == null || now - frame.monoMs > 2000) {
+      return ProbeSnapshot.unknown(
+        method: _method,
+        reason: 'no_fresh_frame',
+        format: format,
+        sampleRate: sampleRate,
+        channels: channels,
+        device: device,
+      );
+    }
+    if (_frameVersion == startVersion &&
+        now - frame.monoMs > _maxFrameAgeForFallback.inMilliseconds) {
+      return ProbeSnapshot.unknown(
+        method: _method,
+        reason: 'stale_frame',
+        format: format,
+        sampleRate: sampleRate,
+        channels: channels,
+        device: device,
+      );
+    }
+
+    final native = mpv.platform;
+    if (native is! NativePlayer) {
+      return ProbeSnapshot.unknown(
+        method: _method,
+        reason: 'native_player_unavailable',
+        format: format,
+        sampleRate: sampleRate,
+        channels: channels,
+        device: device,
+      );
+    }
+    String rawPts;
+    try {
+      rawPts = await native.getProperty('audio-pts');
+    } catch (_) {
+      rawPts = '';
+    }
+    final playingSeconds = parseMpvAudioPtsSeconds(rawPts);
+    if (playingSeconds == null) {
+      return ProbeSnapshot.unknown(
+        method: _method,
+        reason: 'audio_pts_unavailable',
+        format: format,
+        sampleRate: sampleRate,
+        channels: channels,
+        device: device,
+      );
+    }
+    final startMs = target.currentMediaStart.inMilliseconds.toDouble();
+    final submittedMs = frame.endPtsMs - startMs;
+    final playingMs = playingSeconds * 1000.0 - startMs;
+    final outLatMs = submittedMs - playingMs;
+    if (!outLatMs.isFinite || outLatMs < -100 || outLatMs > 30000) {
+      return ProbeSnapshot.unknown(
+        method: _method,
+        reason: 'implausible_out_lat',
+        format: format,
+        sampleRate: sampleRate,
+        channels: channels,
+        device: device,
+        submittedMs: submittedMs,
+        playingMs: playingMs,
+      );
+    }
+    return ProbeSnapshot(
+      kind: OutputLatencyKind.estimated,
+      method: _method,
+      monoMs: now,
+      submittedMs: submittedMs,
+      playingMs: playingMs,
+      outLatMs: outLatMs,
+      format: format,
+      sampleRate: sampleRate,
+      channels: channels,
+      device: device,
+    );
   }
 
   @override
