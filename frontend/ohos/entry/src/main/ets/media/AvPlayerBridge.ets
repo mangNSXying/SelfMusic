@@ -56,12 +56,6 @@ class PlayerEntry {
   /** seek 看门狗的定时器（-1 = 无）与目标位置（-1 = 无）。 */
   seekWatchdog: number = -1;
   pendingSeekMs: number = -1;
-  /**
-   * play 已请求但原生尚未进入 playing 时到达的 seek 目标（-1 = 无）。
-   * 鸿蒙 AVPlayer 在 prepared→playing 过渡期收到 seek 会永不回调 seekDone，
-   * 先暂存到 playing 后再下发，避免起播被卡死无声。
-   */
-  queuedSeekMs: number = -1;
   /** 连续倍率（API 20+ setPlaybackRate）；prepared 前先暂存，就绪后补发。 */
   pendingRate: number = -1;
   /** error 态 reset 不可靠，下次 load 直接 release + 重建。 */
@@ -408,15 +402,6 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       result.success(null);
       return;
     }
-    // play 已发出但原生还没进入 playing：先挂起，等 stateChange('playing')
-    // 再真正 seek；否则 AVPlayer 会卡在过渡态且永不回调 seekDone。
-    if (entry.playingIntent && state !== 'playing') {
-      entry.queuedSeekMs = ms;
-      this.armSeekWatchdog(entry, ms);
-      Log.w(TAG, `seek 排队等待起播 ${entry.id} state=${state} target=${ms}ms`);
-      result.success(null);
-      return;
-    }
     try {
       player.seek(ms, media.SeekMode.SEEK_CLOSEST);
       // seek 看门狗：AVPlayer 对远程源（尤其大 FLAC）的 seek 可能永不回调
@@ -427,38 +412,6 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     } catch (e) {
       result.error(`${(e as BusinessError).code}`, (e as BusinessError).message, null);
     }
-  }
-
-  /** 起播确认后补发挂起的 seek，并重新布防看门狗。 */
-  private flushQueuedSeek(entry: PlayerEntry): void {
-    const target = entry.queuedSeekMs;
-    if (target < 0) {
-      return;
-    }
-    entry.queuedSeekMs = -1;
-    const player = entry.player;
-    if (player === null || entry.released) {
-      return;
-    }
-    try {
-      Log.w(TAG, `补发挂起 seek ${entry.id} target=${target}ms`);
-      player.seek(target, media.SeekMode.SEEK_CLOSEST);
-      this.armSeekWatchdog(entry, target);
-    } catch (e) {
-      Log.w(TAG, `${entry.id} 补发 seek 失败: ${(e as BusinessError).code}`);
-      this.emitSeekTimeout(entry.id, target);
-    }
-  }
-
-  /** 起播前被取消/暂停：让等待中的 seek 立即以超时收口，避免 Dart 侧干等。 */
-  private failQueuedSeek(entry: PlayerEntry): void {
-    const target = entry.queuedSeekMs;
-    if (target < 0) {
-      return;
-    }
-    entry.queuedSeekMs = -1;
-    this.clearSeekWatchdog(entry);
-    this.emitSeekTimeout(entry.id, target);
   }
 
   /**
@@ -476,9 +429,6 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
           entry.seekWatchdog = -1;
           const pending = entry.pendingSeekMs;
           entry.pendingSeekMs = -1;
-          if (entry.queuedSeekMs === pending) {
-            entry.queuedSeekMs = -1;
-          }
           if (pending < 0 || entry.released) {
             return;
           }
@@ -701,8 +651,6 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     if (state === 'playing') {
       entry.playingIntent = true;
       this.emitStateEvent(entry.id, 'playing');
-      // 起播过渡期到达的 seek 现在才真正下发，避免 AVPlayer 被卡死。
-      this.flushQueuedSeek(entry);
       return;
     }
     if (state === 'paused') {
@@ -712,23 +660,19 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       if (!entry.pausing && !entry.pendingPlay) {
         entry.playingIntent = false;
       }
-      this.failQueuedSeek(entry);
       this.emitStateEvent(entry.id, 'paused', this.readCurrentTime(entry.player));
       return;
     }
     if (state === 'completed') {
       entry.playingIntent = false;
-      this.failQueuedSeek(entry);
       this.emitStateEvent(entry.id, 'completed');
       return;
     }
     if (state === 'stopped') {
-      this.failQueuedSeek(entry);
       this.emitStateEvent(entry.id, 'stopped');
       return;
     }
     if (state === 'idle') {
-      this.failQueuedSeek(entry);
       this.emitStateEvent(entry.id, 'idle');
       return;
     }
@@ -860,7 +804,6 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     entry.onLoadError = null;
     entry.preparing = false;
     entry.pendingPlay = false;
-    entry.queuedSeekMs = -1;
     if (reject !== null) {
       reject('装载已被新请求取代');
     }
@@ -883,7 +826,6 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     entry.onPrepared = null;
     entry.preparing = false;
     entry.pendingPlay = false;
-    entry.queuedSeekMs = -1;
     if (reject !== null) {
       reject(message);
     }
@@ -1021,7 +963,6 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     entry.onLoadError = null;
     entry.pendingPlay = false;
     entry.pendingRate = -1;
-    entry.queuedSeekMs = -1;
     if (player === null) {
       return;
     }
@@ -1049,7 +990,6 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     entry.preparing = false;
     entry.onPrepared = null;
     entry.pendingRate = -1;
-    entry.queuedSeekMs = -1;
     if (entry.onLoadError !== null) {
       const reject = entry.onLoadError;
       entry.onLoadError = null;

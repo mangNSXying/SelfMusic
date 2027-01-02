@@ -497,8 +497,6 @@ class AvPlayerHandle extends AudioPlayerPlatform {
           message: '原生 seek 未在预期时间内完成'
               '${target is num ? '（目标 ${target.toInt()}ms）' : ''}',
         );
-        final hadPending =
-            _pendingSeekCompleter != null || _pendingSeekTarget != null;
         final pending = _pendingSeekCompleter;
         _pendingSeekGuardTimer?.cancel();
         _pendingSeekGuardTimer = null;
@@ -508,11 +506,7 @@ class AvPlayerHandle extends AudioPlayerPlatform {
         if (pending != null && !pending.isCompleted) {
           pending.completeError(timeoutError);
         }
-        // Dart 侧自身超时已收口（例如原生排队后迟到）的旧看门狗事件不再
-        // 误投到全局错误流触发额外恢复。
-        if (hadPending) {
-          _events.addError(timeoutError);
-        }
+        _events.addError(timeoutError);
         break;
       case 'audioInterrupt':
         _onAudioInterrupt(event);

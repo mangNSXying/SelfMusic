@@ -56,6 +56,10 @@ class MediaKitPlayer extends AudioPlayerPlatform {
   /// `setProperty/command` 设置 mpv `af` 链。
   Player get player => _player;
 
+  /// 当前媒体裁剪起点（SelfMusic 延迟探针补丁）：探针报告的用户时间轴
+  /// 位置与 MediaKitPlayer 的 position 口径保持一致。
+  Duration get currentMediaStart => _currentMedia?.start ?? Duration.zero;
+
   /// [LoadRequest.initialPosition] or [seek] request before [Player.play] was called and/or finished loading.
   Duration? _setPosition;
 
@@ -65,6 +69,11 @@ class MediaKitPlayer extends AudioPlayerPlatform {
     return medias[_player.state.playlist.index];
   }
 
+  /// 诊断窗口开关：仅窗口内请求 verbose 日志，非窗口只保留 error 级日志，
+  /// 避免逐帧 ashowinfo 事件全天候进入 Dart 侧。
+  ///
+  /// 注意不能改 `msg-level`：libmpv 客户端日志级别由
+  /// `mpv_request_log_messages` 独立控制（见桌面探针 `_setVerbose`）。
   MediaKitPlayer(super.id) {
     _player = Player(
         configuration: PlayerConfiguration(
@@ -72,6 +81,8 @@ class MediaKitPlayer extends AudioPlayerPlatform {
       protocolWhitelist: JustAudioMediaKit.protocolWhitelist,
       title: JustAudioMediaKit.title,
       bufferSize: JustAudioMediaKit.bufferSize,
+      // SelfMusic 延迟探针：初始只请求 error 级日志；诊断窗口内由桌面探针
+      // 通过 libmpv 的 mpv_request_log_messages 临时切到 v 读取 ashowinfo。
       logLevel: JustAudioMediaKit.mpvLogLevel,
       ready: () => _readyCompleter.complete(),
     ));
@@ -189,6 +200,9 @@ class MediaKitPlayer extends AudioPlayerPlatform {
         _dataController.add(PlayerDataMessage(speed: rate));
       }),
       _player.stream.log.listen((event) {
+        // 延迟探针会临时打开 ffmpeg=v 逐帧日志，不能全部 print 到控制台/
+        // LogBuffer；仅保留原默认 error 级别输出，其余交给探针订阅者过滤。
+        if (event.level != 'error') return;
         // ignore: avoid_print
         print("MPV: [${event.level}] ${event.prefix}: ${event.text}");
       }),

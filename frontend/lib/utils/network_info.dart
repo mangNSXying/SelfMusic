@@ -30,11 +30,9 @@ class NetworkInterfaceInfo {
 
 /// 一次性网络接口快照：接口名 + 地址 + 分类，以及稳定排序后的指纹。
 ///
-/// 指纹表达「当前实际使用的网络身份」，而不是接口明细列表：
-/// - 传输类型变化（WiFi ↔ 蜂窝/有线）一定变化；
-/// - 同一 IPv4 子网只取排序最靠前接口（主接口）的地址，次级接口（如 wlan1）
-///   短暂出现/消失、同网段多接口不改变指纹；主接口 IPv4 变化仍会变化；
-/// - IPv6 按 /64 前缀参与计算并去重，忽略临时地址后缀与 link-local；
+/// 指纹变化覆盖：
+/// - WiFi ↔ 蜂窝/有线 切换（接口名与类型变化）；
+/// - 同一接口下 IP 变化（地址变化）；
 /// - 无可用接口 / 枚举失败（分别落为 `none` / `probe-failed`）。
 class NetworkSnapshot {
   final NetworkKind kind;
@@ -81,54 +79,13 @@ class NetworkSnapshot {
       if (c != 0) return c;
       return a.name.compareTo(b.name);
     });
-    final kind = NetworkInfo.classifyInterfaces(entries.map((e) => e.name));
-    final tokens = <String>{};
-    if (entries.isNotEmpty) {
-      // 只取占主导地位的传输类型：WiFi 在线时蜂窝/次级接口的地址变化与
-      // 当前媒体连接无关，不能触发切网重载。
-      // IPv4 按 /24 子网分组，每个子网只取主接口（接口名排序最靠前）的地址，
-      // 避免同网段次级接口闪断；IPv6 仅保留 /64 前缀（去重）以忽略临时后缀。
-      final v4BySubnet = <String, Map<String, Set<String>>>{};
-      final v6Prefixes = <String>{};
-      final rawTokens = <String>{};
-      for (final e in entries) {
-        if (e.kind != kind) continue;
-        for (final a in e.addresses) {
-          final info = _networkAddressInfo(a);
-          if (info == null) continue;
-          switch (info.family) {
-            case _AddressFamily.v4:
-              v4BySubnet
-                  .putIfAbsent(info.subnet, () => {})
-                  .putIfAbsent(e.name, () => {})
-                  .add(info.token);
-            case _AddressFamily.v6:
-              v6Prefixes.add(info.token);
-            case _AddressFamily.raw:
-              rawTokens.add(info.token);
-          }
-        }
-      }
-      for (final subnet in v4BySubnet.keys.toList()..sort()) {
-        final byInterface = v4BySubnet[subnet]!;
-        final names = byInterface.keys.toList()
-          ..sort((a, b) {
-            final c = a.toLowerCase().compareTo(b.toLowerCase());
-            return c != 0 ? c : a.compareTo(b);
-          });
-        final chosen = byInterface[names.first]!.toList()..sort();
-        for (final addr in chosen) {
-          tokens.add('v4:$addr');
-        }
-      }
-      for (final prefix in v6Prefixes) {
-        tokens.add('v6:$prefix/64');
-      }
-      tokens.addAll(rawTokens);
-    }
-    final sortedTokens = tokens.toList()..sort();
-    final fingerprint =
-        entries.isEmpty ? 'none' : '${kind.name}|${sortedTokens.join(',')}';
+    final kind =
+        NetworkInfo.classifyInterfaces(entries.map((e) => e.name));
+    final fingerprint = entries.isEmpty
+        ? 'none'
+        : entries
+            .map((e) => '${e.name}|${e.kind.name}|${e.addresses.join(',')}')
+            .join('|');
     return NetworkSnapshot(
       kind: kind,
       interfaces: List.unmodifiable(entries),
@@ -136,63 +93,6 @@ class NetworkSnapshot {
       fingerprint: fingerprint,
     );
   }
-}
-
-enum _AddressFamily { v4, v6, raw }
-
-class _NetworkAddressInfo {
-  const _NetworkAddressInfo(this.family, this.subnet, this.token);
-
-  final _AddressFamily family;
-
-  /// IPv4 /24 子网标识；IPv6/raw 不使用。
-  final String subnet;
-
-  /// 归一化后的地址/前缀标识。
-  final String token;
-}
-
-/// 把单个地址归一为稳定网络身份：
-/// - IPv4 保留精确地址（主接口换 IP 必须触发切网），子网用于挑选主接口；
-/// - IPv6 取 /64 前缀，忽略 link-local、回环、未指定与组播地址；
-/// - 非法地址降级为原始字符串（保持大小写归一），避免悄悄丢失信息。
-_NetworkAddressInfo? _networkAddressInfo(String raw) {
-  var addr = raw.trim();
-  if (addr.isEmpty) return null;
-  final zone = addr.indexOf('%');
-  if (zone >= 0) addr = addr.substring(0, zone);
-  final parsed = InternetAddress.tryParse(addr);
-  if (parsed == null) {
-    return _NetworkAddressInfo(
-        _AddressFamily.raw, '', 'raw:${addr.toLowerCase()}');
-  }
-  final bytes = parsed.rawAddress;
-  if (parsed.type == InternetAddressType.IPv4 && bytes.length == 4) {
-    // 回环/未指定地址没有网络切换语义。
-    if (bytes[0] == 127 ||
-        (bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 0)) {
-      return null;
-    }
-    final ip = '${bytes[0]}.${bytes[1]}.${bytes[2]}.${bytes[3]}';
-    return _NetworkAddressInfo(
-        _AddressFamily.v4, '${bytes[0]}.${bytes[1]}.${bytes[2]}', ip);
-  }
-  if (parsed.type == InternetAddressType.IPv6 && bytes.length == 16) {
-    final allZeroPrefix = bytes.sublist(0, 15).every((b) => b == 0);
-    // ::（未指定）与 ::1（回环）。
-    if (allZeroPrefix && (bytes[15] == 0 || bytes[15] == 1)) return null;
-    // fe80::/10 link-local。
-    if (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80) return null;
-    // ff00::/8 multicast。
-    if (bytes[0] == 0xff) return null;
-    final prefix = bytes
-        .sublist(0, 8)
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join();
-    return _NetworkAddressInfo(_AddressFamily.v6, '', prefix);
-  }
-  return _NetworkAddressInfo(
-      _AddressFamily.raw, '', 'raw:${addr.toLowerCase()}');
 }
 
 /// 零依赖网络探测：唯一 WiFi/非流量判定入口。
@@ -288,8 +188,9 @@ class NetworkInfo {
   static Future<NetworkSnapshot> _snapshotFresh() async {
     final loader = debugInterfaceLoader;
     try {
-      final raw =
-          loader != null ? await loader() : await _loadSystemInterfaces();
+      final raw = loader != null
+          ? await loader()
+          : await _loadSystemInterfaces();
       return NetworkSnapshot.fromRaw(raw);
     } catch (_) {
       return NetworkSnapshot.fromRaw(const [], probeFailed: true);

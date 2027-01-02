@@ -40,6 +40,9 @@ class ServerClock {
 
   bool get calibrated => _selected != null;
 
+  /// 是否已有 SSE 兜底偏移（尚未 REST 校准）。
+  bool get hasFallback => _hasFallback;
+
   /// 当前生效的服务端时间偏移（server - mono）；没有任何样本时为 0。
   int get offsetMs =>
       _selected?.offsetMs ?? (_hasFallback ? _fallbackOffsetMs : 0);

@@ -12,6 +12,8 @@ dependencies:
   flutter:
     sdk: flutter
   cupertino_icons: ^1.0.8
+  # 桌面延迟探针：运行期通过 libmpv 客户端 API 开关 verbose 日志（toNativeUtf8）。
+  ffi: ^2.1.0
   # 逐字歌词按字素簇切分（避免 emoji 组合/代理对被劈开）。
   # Flutter SDK 内置该包，但直接 import 需显式声明。
   characters: ^1.4.0
@@ -92,11 +94,14 @@ dev_dependencies:
   # 定时器类逻辑（预热退避重试）的确定性测试。
   fake_async: ^1.3.3
 
-# 本地 fork 覆盖：audio_service 补丁（通知栏 5 键）、just_audio_media_kit
-# 暴露 mpv Player（桌面均衡器 af 链）见各目录 PATCHES.md。
+# 本地 fork 覆盖：audio_service 补丁（通知栏 5 键）、just_audio 补丁
+# （Android AudioSink 提交位置探针）、just_audio_media_kit 暴露 mpv Player
+# 见各目录 PATCHES.md。
 dependency_overrides:
   audio_service:
     path: third_party/audio_service
+  just_audio:
+    path: third_party/just_audio
   just_audio_media_kit:
     path: third_party/just_audio_media_kit
   # Linux 安全存储 fork：libsecret 调用下沉到工作线程，避免 keyring 解锁弹窗

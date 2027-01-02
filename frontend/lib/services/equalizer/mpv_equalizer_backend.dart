@@ -6,6 +6,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'equalizer_backend.dart';
 import 'equalizer_types.dart';
+import 'mpv_af_chain.dart';
 
 /// Windows/Linux：通过 vendored just_audio_media_kit 暴露的 mpv Player，
 /// 设置 `af` 链（10 个命名 lavfi-equalizer + 可选 preamp volume）。
@@ -18,7 +19,6 @@ class MpvEqualizerBackend extends EqualizerBackend {
   Player? _mpv;
   Timer? _commitTimer;
   Timer? _liveTimer;
-  Future<void> _op = Future<void>.value();
   bool _disposed = false;
   bool _enabled = false;
   List<double> _gains = List.of(kDefaultEqBands);
@@ -111,22 +111,19 @@ class MpvEqualizerBackend extends EqualizerBackend {
         : '';
     _liveGains = List.of(_gains);
     _livePreampDb = _preampDb;
-    return _command(<String>['af', 'set', chain]);
+    final player = _mpv;
+    if (player == null) return Future<void>.value();
+    return MpvAfChainCoordinator.setEqChain(player, chain).catchError(
+      (Object e) => debugPrint('[eq] mpv af set 失败: $e'),
+    );
   }
 
   Future<void> _command(List<String> args) {
     final player = _mpv;
-    final native = player?.platform;
-    if (native is! NativePlayer) return Future<void>.value();
-    final next = _op.then((_) async {
-      try {
-        await native.command(args);
-      } catch (e) {
-        debugPrint('[eq] mpv 命令失败 ${args.join(' ')}: $e');
-      }
-    });
-    _op = next;
-    return next;
+    if (player == null) return Future<void>.value();
+    return MpvAfChainCoordinator.command(player, args).catchError(
+      (Object e) => debugPrint('[eq] mpv 命令失败 ${args.join(' ')}: $e'),
+    );
   }
 
   void _setCaps(EqualizerCapabilities caps) {

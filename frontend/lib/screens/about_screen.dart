@@ -9,7 +9,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../platform/android_file_bridge.dart';
 import '../platform/email_share.dart';
-import '../platform/windows_native.dart' show ensureWindowsSta;
 import '../layout/screen_metrics.dart' show contentBottomInsetOf;
 import '../platform/harmonyos/ohos_bootstrap.dart' show isOhos;
 import '../platform/harmonyos/ohos_platform_bridge.dart';
@@ -18,7 +17,6 @@ import '../services/log_buffer.dart';
 import '../services/update_checker.dart';
 import '../utils/app_version.dart';
 import '../utils/build_stamp.dart';
-import '../utils/platform_info.dart';
 import '../widgets/app_dialog_actions.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/app_toast.dart';
@@ -173,9 +171,8 @@ class AboutScreen extends StatelessWidget {
     if (!context.mounted) return;
 
     final appVersion = await AppVersion.load();
-    final osVersion = PlatformInfo.operatingSystemVersion;
     final meta =
-        'SelfMusic $appVersion${kBuildStamp.isNotEmpty ? '（$kBuildStamp）' : ''} · ${Platform.operatingSystem} $osVersion';
+        'SelfMusic $appVersion${kBuildStamp.isNotEmpty ? '（$kBuildStamp）' : ''} · ${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
 
     String extraBody = '';
     if (includeLogs == true) {
@@ -329,8 +326,6 @@ class AboutScreen extends StatelessWidget {
       }
       String targetPath;
       if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-        // 防御：若主线程 STA 已被其它路径拆掉，先恢复，避免 IFileDialog 死锁。
-        ensureWindowsSta();
         final saveLocation = await getSaveLocation(
           suggestedName: fileName,
           confirmButtonText: '保存',

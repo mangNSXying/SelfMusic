@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -15,7 +14,6 @@ import 'package:selfmusic/data/local/local_index.dart';
 import 'package:selfmusic/data/local/song_weight_store.dart';
 import 'package:selfmusic/data/sources/music_source.dart';
 import 'package:selfmusic/models/song.dart';
-import 'package:selfmusic/playback/playback_runtime.dart';
 import 'package:selfmusic/providers/player_provider.dart';
 import 'package:sqlite3/open.dart';
 
@@ -57,9 +55,6 @@ class _FakePlatformPlayer extends AudioPlayerPlatform {
   _FakePlatformPlayer(super.id);
 
   final _events = StreamController<PlaybackEventMessage>.broadcast();
-  int loadCalls = 0;
-  bool failSeekTimeout = false;
-  final seeks = <int>[];
 
   @override
   Stream<PlaybackEventMessage> get playbackEventMessageStream => _events.stream;
@@ -78,12 +73,8 @@ class _FakePlatformPlayer extends AudioPlayerPlatform {
     ));
   }
 
-  /// 测试注入一条真实原生位置推进事件。
-  void emitProgress(Duration position) => _emit(position);
-
   @override
   Future<LoadResponse> load(LoadRequest request) async {
-    loadCalls++;
     _emit(request.initialPosition ?? Duration.zero);
     return LoadResponse(duration: const Duration(minutes: 3));
   }
@@ -96,15 +87,6 @@ class _FakePlatformPlayer extends AudioPlayerPlatform {
 
   @override
   Future<SeekResponse> seek(SeekRequest request) async {
-    seeks.add((request.position ?? Duration.zero).inMilliseconds);
-    if (failSeekTimeout) {
-      final error = PlatformException(
-        code: 'seekTimeout',
-        message: '原生 seek 未在预期时间内完成',
-      );
-      _events.addError(error);
-      throw error;
-    }
     _emit(request.position ?? Duration.zero);
     return SeekResponse();
   }
@@ -582,245 +564,6 @@ void main() {
     expect(player.playbackRate, closeTo(1.02, 1e-9));
     await player.resetPlaybackRate();
     expect(player.playbackRate, 1.0);
-  });
-
-  test('seekForSync：未就绪/超时返回明确状态，且超时不触发恢复重建', () async {
-    final audio = JustAudioPlatform.instance as _FakeJustAudio;
-    final (_, player, uuid, executor) = await setup();
-    final notReady = await player.seekForSync(const Duration(seconds: 1));
-    expect(notReady.status, SyncSeekStatus.notReady);
-    expect(notReady.confirmed, isFalse);
-
-    final plan = _plan(uuid);
-    await executor.execute(
-      PlaybackAction.startQueue({
-        'queuePlan': plan.toJson(),
-        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
-        'startIndex': 0,
-        'positionMs': 5000,
-        'play': false,
-        'playMode': 'sequence',
-      }),
-      origin,
-    );
-    await _settle();
-    expect(player.syncReady, isTrue);
-    expect(audio.players.values.single.loadCalls, 1);
-    final epochBefore = player.playbackEpoch;
-
-    audio.players.values.single.failSeekTimeout = true;
-    final res = await player.seekForSync(const Duration(seconds: 12));
-    expect(res.confirmed, isFalse);
-    expect(res.status, SyncSeekStatus.timeout);
-    expect(res.epoch, epochBefore);
-    // 给错误流和恢复协调器留出调度时间：不得因此重建/重新装载。
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(player.debugRecoveryInFlight, isFalse);
-    expect(player.syncReady, isTrue);
-    expect(audio.players.length, 1);
-    expect(audio.players.values.single.loadCalls, 1);
-
-    // 平台恢复正常后，同步 seek 仍可确认且不改变播放 epoch。
-    audio.players.values.single.failSeekTimeout = false;
-    final ok = await player.seekForSync(const Duration(seconds: 12));
-    expect(ok.confirmed, isTrue);
-    expect(ok.status, SyncSeekStatus.confirmed);
-    expect(ok.epoch, epochBefore);
-  });
-
-  test('期望状态协调：先起播并等待原生动推进，150ms 延迟后才执行定位', () async {
-    final audio = JustAudioPlatform.instance as _FakeJustAudio;
-    final (_, player, uuid, executor) = await setup();
-    final plan = _plan(uuid);
-    await executor.execute(
-      PlaybackAction.startQueue({
-        'queuePlan': plan.toJson(),
-        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
-        'startIndex': 0,
-        'positionMs': 0,
-        'play': false,
-        'playMode': 'sequence',
-      }),
-      origin,
-    );
-    await _settle();
-    final fake = audio.players.values.single;
-    expect(fake.seeks, isEmpty);
-    expect(player.nativePlaybackAdvancing, isFalse);
-
-    final rev = player.submitPlaybackDesired(PlaybackDesiredState(
-      revision: 1,
-      itemId: 'a',
-      playing: true,
-      target: PlaybackPositionTarget(
-        positionMs: 30000,
-        anchorMonoMs: DateTime.now().millisecondsSinceEpoch,
-      ),
-      rate: 1.0,
-      expectedEpoch: player.playbackEpoch,
-      allowSeek: true,
-      seekThresholdMs: 100,
-      startupAlign: true,
-      startupDelayMs: 50,
-    ));
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(player.playing, isTrue);
-    expect(fake.seeks, isEmpty, reason: '原生位置未确认推进前不能 seek');
-    expect(player.nativePlaybackAdvancing, isFalse);
-
-    fake.emitProgress(const Duration(milliseconds: 200));
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(fake.seeks, isNotEmpty, reason: '确认推进并经过启动延迟后应定位');
-    expect(fake.seeks.single, greaterThanOrEqualTo(30000));
-    await rev;
-  });
-
-  test('起播看门狗：play 后原生长期不推进只触发一次协调恢复', () async {
-    final audio = JustAudioPlatform.instance as _FakeJustAudio;
-    final (_, player, uuid, executor) = await setup();
-    final plan = _plan(uuid);
-    final epochBefore = player.playbackEpoch;
-    await executor.execute(
-      PlaybackAction.startQueue({
-        'queuePlan': plan.toJson(),
-        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
-        'startIndex': 0,
-        'positionMs': 0,
-        'play': true,
-        'playMode': 'sequence',
-      }),
-      origin,
-    );
-    await _settle();
-    final firstId = audio.players.keys.single;
-    expect(player.playing, isTrue);
-    expect(player.nativePlaybackAdvancing, isFalse);
-    await Future<void>.delayed(const Duration(milliseconds: 1900));
-    expect(player.playbackEpoch, greaterThan(epochBefore));
-    expect(audio.players.keys.single, isNot(firstId));
-  });
-
-  test('nativePlaybackAdvancing 只在真实原生位置推进后置位，暂停/seek 后复位', () async {
-    final audio = JustAudioPlatform.instance as _FakeJustAudio;
-    final (_, player, uuid, executor) = await setup();
-    final plan = _plan(uuid);
-    await executor.execute(
-      PlaybackAction.startQueue({
-        'queuePlan': plan.toJson(),
-        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
-        'startIndex': 0,
-        'positionMs': 0,
-        'play': true,
-        'playMode': 'sequence',
-      }),
-      origin,
-    );
-    await _settle();
-    expect(player.playing, isTrue, reason: 'just_audio 的 playing 是乐观值');
-    expect(player.syncReady, isTrue);
-    expect(player.nativePlaybackAdvancing, isFalse,
-        reason: '原生尚未上报位置推进，不能允许同步控制 seek');
-
-    final fake = audio.players.values.single;
-    fake.emitProgress(const Duration(milliseconds: 240));
-    await _settle();
-    expect(player.nativePlaybackAdvancing, isTrue);
-
-    final res = await player.seekForSync(const Duration(seconds: 5));
-    expect(res.confirmed, isTrue);
-    expect(player.nativePlaybackAdvancing, isFalse,
-        reason: 'seek 后必须重新等待原生位置推进');
-    fake.emitProgress(const Duration(milliseconds: 5200));
-    await _settle();
-    expect(player.nativePlaybackAdvancing, isTrue);
-
-    await executor.execute(const PlaybackAction('PAUSE'), origin);
-    await _settle();
-    expect(player.playing, isFalse);
-    expect(player.nativePlaybackAdvancing, isFalse);
-  });
-
-  test('同步 seek 超时且原生不推进时，触发一次协调恢复而不是反复 seek', () async {
-    final audio = JustAudioPlatform.instance as _FakeJustAudio;
-    final (_, player, uuid, executor) = await setup();
-    final plan = _plan(uuid);
-    await executor.execute(
-      PlaybackAction.startQueue({
-        'queuePlan': plan.toJson(),
-        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
-        'startIndex': 0,
-        'positionMs': 0,
-        'play': true,
-        'playMode': 'sequence',
-      }),
-      origin,
-    );
-    await _settle();
-    final first = audio.players.values.single;
-    final firstId = audio.players.keys.single;
-    first.emitProgress(const Duration(milliseconds: 300));
-    await _settle();
-    expect(player.nativePlaybackAdvancing, isTrue);
-
-    final epochBefore = player.playbackEpoch;
-    final instanceBefore = player.playbackInstanceEpoch;
-    first.failSeekTimeout = true;
-    final res = await player.seekForSync(const Duration(seconds: 9));
-    expect(res.status, SyncSeekStatus.timeout);
-    expect(res.confirmed, isFalse);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    expect(player.playbackInstanceEpoch, greaterThan(instanceBefore),
-        reason: '超时且原生未推进应协调重建原生实例');
-    expect(player.playbackEpoch, greaterThan(epochBefore));
-    expect(audio.players.length, 1);
-    expect(audio.players.keys.single, isNot(firstId), reason: '旧原生实例应被重建替换');
-  });
-
-  test('生命周期 epoch/实例代次在装载与停止时变化，预载租约随之失效', () async {
-    final (_, player, uuid, executor) = await setup();
-    final plan = _plan(uuid);
-    await executor.execute(
-      PlaybackAction.startQueue({
-        'queuePlan': plan.toJson(),
-        '_songs': [_song('/x/a.flac'), _song('/x/b.flac')],
-        'startIndex': 1,
-        'positionMs': 0,
-        'play': true,
-        'playMode': 'sequence',
-      }),
-      origin,
-    );
-    await _settle();
-    expect(player.syncReady, isTrue);
-    final epochBefore = player.playbackEpoch;
-    final instanceBefore = player.playbackInstanceEpoch;
-
-    final preloaded = await player.preparePlaybackStage(
-      key: 'handoff:t-lease',
-      song: _song('/x/a.flac'),
-      positionMs: 4000,
-    );
-    expect(preloaded.state, 'ready');
-    expect(player.debugPreparedStageCount, 1);
-
-    // 网络失效标记：实例代次递增且旧预载租约立即失效。
-    player.onSyncNetworkLost();
-    expect(player.debugNetworkStale, isTrue);
-    expect(player.playbackInstanceEpoch, greaterThan(instanceBefore));
-    expect(player.debugPreparedStageCount, 0);
-
-    // 停止同样递增 epoch 并让后续预载失效。
-    final preloaded2 = await player.preparePlaybackStage(
-      key: 'handoff:t-lease2',
-      song: _song('/x/a.flac'),
-      positionMs: 4000,
-    );
-    expect(preloaded2.state, 'ready');
-    await player.stopFromNotifier(clearResume: false);
-    await _settle();
-    expect(player.playbackEpoch, greaterThan(epochBefore));
-    expect(player.debugPreparedStageCount, 0);
-    expect(player.syncReady, isFalse);
   });
 
   test('准备阶段预载独立会话，命中后 START_QUEUE 直接接管且不打断原播放', () async {

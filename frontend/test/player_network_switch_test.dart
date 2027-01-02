@@ -44,17 +44,15 @@ class _FakeSource extends MusicSource {
   final String? _key;
 
   @override
-  String get key =>
-      _key ?? (kind == SourceKind.local ? 'local:test' : 'webdav:test');
+  String get key => _key ?? (kind == SourceKind.local ? 'local:test' : 'webdav:test');
   @override
   String get name => 'test';
   @override
   bool get supportsDirect => true;
 
   @override
-  DirectStream? directStream(Song song) => DirectStream(kind == SourceKind.local
-      ? 'file:///tmp/a.mp3'
-      : 'https://example.com/a.mp3');
+  DirectStream? directStream(Song song) => DirectStream(
+      kind == SourceKind.local ? 'file:///tmp/a.mp3' : 'https://example.com/a.mp3');
 
   bool probeFails = false;
 
@@ -182,8 +180,7 @@ class _FakeJustAudio extends JustAudioPlatform {
   }
 }
 
-Song _song({String sourceKey = 'webdav:test', String source = 'webdav'}) =>
-    Song(
+Song _song({String sourceKey = 'webdav:test', String source = 'webdav'}) => Song(
       id: 0,
       sourceKey: sourceKey,
       title: '歌',
@@ -192,8 +189,7 @@ Song _song({String sourceKey = 'webdav:test', String source = 'webdav'}) =>
       fileSize: 0,
     );
 
-Future<void> _settle() =>
-    Future<void>.delayed(const Duration(milliseconds: 20));
+Future<void> _settle() => Future<void>.delayed(const Duration(milliseconds: 20));
 
 Future<void> _waitFor(bool Function() cond,
     {Duration timeout = const Duration(seconds: 3)}) async {
@@ -248,10 +244,8 @@ void main() {
       const NetworkInterfaceData('rmnet_data0', ['10.20.30.40']),
     ];
     await p.resumeFromNotifier();
-    await _waitFor(
-        () => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
-    await _waitFor(
-        () => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
+    await _waitFor(() => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
+    await _waitFor(() => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
     final second = fake.all.last;
 
     expect(second, isNot(same(first)), reason: '切网后必须重建播放器实例');
@@ -279,10 +273,8 @@ void main() {
       const NetworkInterfaceData('rmnet_data0', ['10.20.30.40']),
     ];
     await p.onSyncNetworkRecovered();
-    await _waitFor(
-        () => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
-    await _waitFor(
-        () => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
+    await _waitFor(() => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
+    await _waitFor(() => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
     final second = fake.all.last;
 
     expect(first.seeks.length, oldSeeks, reason: '旧连接不得再 seek');
@@ -313,10 +305,8 @@ void main() {
 
     p.onSyncNetworkLost();
     await p.onSyncNetworkRecovered();
-    await _waitFor(
-        () => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
-    await _waitFor(
-        () => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
+    await _waitFor(() => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
+    await _waitFor(() => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
     final second = fake.all.last;
 
     expect(first.seeks.length, oldSeeks);
@@ -382,10 +372,8 @@ void main() {
       const NetworkInterfaceData('rmnet_data0', ['10.20.30.40']),
     ];
     await p.seek(const Duration(seconds: 70));
-    await _waitFor(
-        () => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
-    await _waitFor(
-        () => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
+    await _waitFor(() => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
+    await _waitFor(() => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
     final second = fake.all.last;
 
     expect(first.seeks.length, oldSeeks, reason: '旧连接上不得原生 seek');
@@ -412,8 +400,7 @@ void main() {
       const NetworkInterfaceData('rmnet_data0', ['10.20.30.40']),
     ];
     await p.seek(const Duration(seconds: 12));
-    await _waitFor(
-        () => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
+    await _waitFor(() => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
     await _waitFor(() => fake.all.last.seeks.isNotEmpty);
     await _settle();
     final second = fake.all.last;
@@ -428,10 +415,8 @@ void main() {
       const NetworkInterfaceData('wlan0', ['192.168.1.99']),
     ];
     await p.resumeFromNotifier();
-    await _waitFor(
-        () => fake.all.length == 3 && fake.all.last.loads.isNotEmpty);
-    await _waitFor(
-        () => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
+    await _waitFor(() => fake.all.length == 3 && fake.all.last.loads.isNotEmpty);
+    await _waitFor(() => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
     final third = fake.all.last;
     expect(_seekMs(third.seeks.last), inInclusiveRange(11000, 13000));
     expect(second.seeks.length, 1, reason: '第二次重载的实例不得再被旧连接 seek');
@@ -455,10 +440,8 @@ void main() {
       p.onSyncNetworkRecovered(),
       p.onSyncNetworkRecovered(),
     ]);
-    await _waitFor(
-        () => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
-    await _waitFor(
-        () => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
+    await _waitFor(() => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
+    await _waitFor(() => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
     await _settle();
 
     expect(fake.all.length, 2, reason: '并发恢复只应重建一个新实例');
@@ -503,10 +486,8 @@ void main() {
 
       // 淡出尚未完成，用户反向打断恢复播放：旧连接已失效，必须先重建重载。
       await p.toggle();
-      await _waitFor(
-          () => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
-      await _waitFor(
-          () => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
+      await _waitFor(() => fake.all.length == 2 && fake.all.last.loads.isNotEmpty);
+      await _waitFor(() => fake.all.last.seeks.isNotEmpty && fake.all.last.playCalls > 0);
       final second = fake.all.last;
       expect(_seekMs(second.seeks.last), inInclusiveRange(19000, 21000));
       expect(p.playing, isTrue);
@@ -518,47 +499,6 @@ void main() {
         await dir.delete(recursive: true);
       } catch (_) {}
     }
-  });
-
-  test('IPv6 临时地址与次级接口闪断不触发切网指纹失效', () async {
-    rawNetwork = [
-      const NetworkInterfaceData('wlan0', [
-        '192.168.1.10',
-        '2409:8a55:2630:4441:c789:696f:5bed:44a0',
-        '2409:8a55:2630:4441:e05d:c3ff:fefb:73d0',
-      ]),
-      const NetworkInterfaceData('wlan1', [
-        '192.168.1.99',
-        '2409:8a55:2630:4441:291f:962c:74:3608',
-      ]),
-    ];
-    final fake = JustAudioPlatform.instance as _FakeJustAudio;
-    final p = PlayerProvider();
-    addTearDown(p.dispose);
-
-    await p.playQueue([_song()], source: _FakeSource());
-    await _settle();
-    final first = fake.current;
-    first.emitProgress(const Duration(seconds: 10));
-    await _waitFor(() => p.position.inSeconds >= 10);
-    final epochBefore = p.playbackEpoch;
-    final instanceBefore = p.playbackInstanceEpoch;
-
-    // 日志中的典型噪声：wlan1 消失 + IPv6 临时后缀轮换。
-    rawNetwork = [
-      const NetworkInterfaceData('wlan0', [
-        '192.168.1.10',
-        '2409:8a55:2630:4441:1111:2222:3333:4444',
-        'fe80::1',
-      ]),
-    ];
-    await p.onSyncNetworkRecovered();
-    await _settle();
-    expect(p.debugNetworkStale, isFalse);
-    expect(p.playbackEpoch, epochBefore);
-    expect(p.playbackInstanceEpoch, instanceBefore);
-    expect(fake.all.length, 1);
-    expect(first.loads.length, 1);
   });
 
   test('切网重载失败时保留失效标记，网络恢复后再次重载并清除', () async {
@@ -587,7 +527,8 @@ void main() {
       ];
       await p.onSyncNetworkRecovered();
       expect(attempts, 3, reason: '单线路失败应走完既有装载重试');
-      expect(p.debugNetworkStale, isTrue, reason: '重载失败后不得清除失效标记，否则下次恢复会误信旧连接');
+      expect(p.debugNetworkStale, isTrue,
+          reason: '重载失败后不得清除失效标记，否则下次恢复会误信旧连接');
       expect(p.player.playing, isFalse);
 
       // 线路恢复：等待态探针（或下一次恢复）重载成功后才解除失效标记。

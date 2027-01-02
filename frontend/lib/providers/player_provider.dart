@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter/widgets.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:just_audio/just_audio.dart';
@@ -17,9 +16,6 @@ import '../data/sources/direct_audio_source.dart';
 import '../data/sources/media_proxy.dart';
 import '../data/sources/meta_enrich.dart';
 import '../data/sources/webdav_url.dart';
-import '../playback/playback_route.dart';
-import '../playback/playback_runtime.dart';
-import '../playback/playback_session.dart';
 import '../data/local/local_index.dart';
 import '../data/local/app_settings.dart';
 import '../data/local/song_weight_store.dart';
@@ -32,6 +28,10 @@ import '../services/audio_focus_monitor.dart';
 import '../services/equalizer/equalizer_service.dart';
 import '../services/equalizer/equalizer_types.dart';
 import '../services/playback_guard.dart';
+import '../services/playback_latency/monotonic_clock.dart';
+import '../services/playback_latency/output_latency_probe_factory.dart';
+import '../services/playback_latency/playback_latency_context.dart';
+import '../services/playback_latency/playback_latency_logger.dart';
 import 'playback_fault.dart';
 import 'playback_recovery.dart';
 import 'line_probe.dart';
@@ -158,17 +158,6 @@ typedef LineLoadResult = ({
 /// 播放模式（stage2.md §3）。
 enum PlayMode { sequence, loopList, loopOne, weighted }
 
-/// 同步 seek 结果状态。与普通用户 seek/恢复 seek 不同，同步 seek 不允许隐式
-/// 触发切网重载或播放故障恢复。
-enum SyncSeekStatus {
-  confirmed,
-  notReady,
-  timeout,
-  superseded,
-  failed,
-  notPerformed,
-}
-
 /// 睡眠定时模式（播放页「睡眠」弹窗）。
 enum SleepTimerKind { time, duration, count, endOfList }
 
@@ -187,120 +176,117 @@ extension PlayModeParse on PlayMode {
 /// - 事件采集：本轮进度 >95% 记完播、<30% 记跳过、30%~95% 不记 → SongWeightStore 调权。
 /// - 断点：节流持久化 play_state，启动恢复为暂停态。
 class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
-  /// 物理播放运行时唯一持有活动/备用/预载会话。这里只读当前活动会话，
-  /// 所有创建、替换、释放与事件订阅均由 [PlaybackRuntime] 完成。
-  late final PlaybackRuntime _runtime;
-  PlaybackSession? get _activeSession => _runtime.active;
-  PlaybackSession? get _standbySession => _runtime.standby;
+  /// 当前活动播放会话。播放器实例、路由、代次与直播转码偏移都挂在这里；
+  /// 过渡期保留 [_player] getter 让既有逻辑零改动读取活动实例。
+  _PlaybackSession? _activeSession;
+
+  /// 切网/路由变化后的备用预热会话（未就绪前绝不驱动 UI/统计/断点）。
+  _PlaybackSession? _standbySession;
+
+  /// 续播/齐播准备阶段独立预载的会话，按阶段键隔离；不占用活动播放器。
+  final Map<String, _PreparedPlaybackStage> _preparedStages = {};
 
   /// 软对齐变速后的当前倍率；1.0 表示未变速。
   double _playbackRate = 1.0;
-
-  void _cancelSyncSeekRecovery() {
-    _syncSeekRecoverySeq++;
-    _syncSeekRecoveryTimer?.cancel();
-    _syncSeekRecoveryTimer = null;
-  }
-
-  void _scheduleSyncSeekStuckRecovery({
-    required PlaybackSession session,
-    required int epoch,
-    required Duration target,
-  }) {
-    _cancelSyncSeekRecovery();
-    final seq = _syncSeekRecoverySeq;
-    _syncSeekRecoveryTimer = Timer(const Duration(milliseconds: 300), () {
-      _syncSeekRecoveryTimer = null;
-      if (_shuttingDown || _disposed) return;
-      if (seq != _syncSeekRecoverySeq) return;
-      if (_playbackEpoch != epoch || !identical(_activeSession, session)) {
-        return;
-      }
-      if (_runtime.nativeAdvancing) return;
-      if (!session.player.playing) return;
-      if (_recovery.inFlight) return;
-      final cur = _current;
-      if (cur == null) return;
-      debugPrint('[play] 同步 seek 超时且原生未推进→协调恢复 '
-          'target=${target.inMilliseconds}ms epoch=$epoch');
-      _sourceInvalid = true;
-      unawaited(_handleFailure(
-        song: cur,
-        error: PlatformException(
-          code: 'seekTimeout',
-          message: '同步 seek 超时后原生未恢复播放',
-        ),
-        at: target > Duration.zero ? target : _recoverAnchor(cur),
-        allowSkip: !_startedManual,
-        skipCheapSteps: true,
-        notifyError: false,
-      ));
-    });
-  }
-
-  /// 播放生命周期代次：装载、预载接管、恢复重建、切网重载、交接、停止时递增。
-  /// 外部控制只对发起时 epoch 仍有效的目标执行 seek/倍率；epoch 变化即视为
-  /// 旧意图作废，等待新会话就绪后按最新时间线重新提交。
-  int _playbackEpoch = 0;
-
-  /// 原生实例/连接代次：实例被重建、网络失效或停止时递增。与播放 epoch 分开，
-  /// 便于控制层只在真正需要重建/换网的场景下清空 seek 延迟学习样本。
-  int _playbackInstanceEpoch = 0;
 
   /// 齐播闭环控制使用的本地播放时钟：单调时钟外推 + 原生位置低通校正。
   /// 与展示用 `position` getter 分开：展示保留断点恢复/未确认 seek 的乐观值，
   /// 控制环只信经过确认的播放位置。
   final PlaybackSyncClock _syncClock = PlaybackSyncClock();
 
+  int? _lastNativeEventMonoMs;
+  int? _lastNativeEventPosMs;
+  int _lastLatencyRateLogMonoMs = 0;
+  double _lastLatencyRateLogged = 1.0;
+
+  late final PlaybackLatencyLogger _latencyLogger = PlaybackLatencyLogger(
+    probe: createOutputLatencyProbe(),
+    sampleStateReader: _latencySampleState,
+  );
+
+  /// 控制层注入服务端时钟快照与齐播时间线上下文（只读，不改变控制逻辑）。
+  void attachPlaybackLatencyContext({
+    required PlaybackLatencyClockSnapshot Function() clockReader,
+    PlaybackLatencyGroupContext? Function()? groupContextReader,
+  }) {
+    _latencyLogger.attachContext(
+      clockReader: clockReader,
+      groupReader: groupContextReader,
+    );
+  }
+
+  String _latencySource({bool system = false}) {
+    if (system) return 'system';
+    if (_isIngressBypassed) {
+      final gate = _ingressGate;
+      if (gate != null && gate.groupTimelineOwnsQueue) return 'group';
+      return 'control';
+    }
+    return 'user';
+  }
+
+  PlaybackLatencySampleState? _latencySampleState() {
+    final s = _activeSession;
+    if (s == null || s.disposed) return null;
+    final p = s.player;
+    final now = PlaybackLatencyMonotonic.nowMs;
+    final lastNative = _lastNativeEventMonoMs;
+    return PlaybackLatencySampleState(
+      player: p,
+      generation: s.generation,
+      nativePosMs: _lastNativeEventPosMs ?? s.lastNativeAbs.inMilliseconds,
+      nativeAgeMs: lastNative == null ? null : max(0, now - lastNative),
+      syncPosMs: syncPosition.inMilliseconds,
+      routeKind: s.route.kind.name,
+      engine: _latencyLogger.probe.engine,
+      speed: _playbackRate,
+      state: p.processingState.name,
+      playing: p.playing,
+    );
+  }
+
+  /// 暂停、无曲目或会话切换后停止采样并作废旧探针；仅播放且已装载时开启。
+  void _syncLatencySampling() {
+    final s = _activeSession;
+    final p = s?.player;
+    final active = s != null &&
+        !s.disposed &&
+        _current != null &&
+        p != null &&
+        p.playing &&
+        (p.processingState == ProcessingState.ready ||
+            p.processingState == ProcessingState.buffering);
+    _latencyLogger.onSamplingChanged(active: active);
+  }
+
+  void _logLatencySpeed(double rate) {
+    final now = PlaybackLatencyMonotonic.nowMs;
+    final backToOne = rate == 1.0 && _lastLatencyRateLogged != 1.0;
+    final changed = (rate - _lastLatencyRateLogged).abs() >= 0.002;
+    final due = now - _lastLatencyRateLogMonoMs >= 5000;
+    if (!backToOne && !changed && !due) return;
+    _lastLatencyRateLogged = rate;
+    _lastLatencyRateLogMonoMs = now;
+    _latencyLogger.recordCommand(
+      type: 'speed',
+      source: 'group',
+      rate: rate,
+      expectAck: false,
+      startBurst: false,
+    );
+  }
+
   /// 正在执行原生 seek（挂起期间的乐观位置事件不能把控制时钟拉走）。
   bool _syncSeekInFlight = false;
-
-  /// 专门标记 `seekForSync` 发起的同步控制 seek：其超时/取代仅返回给控制层，
-  /// 不进入普通播放故障恢复。
-  bool _controlSeekInFlight = false;
-
-  /// 同步 seek 超时/被取代时短暂压制平台错误流里的同源错误，避免被当成
-  /// 普通播放故障送入 `_handleFailure` 恢复阶梯。
-  DateTime? _syncSeekErrorGuardUntil;
 
   /// 真正下发到原生播放器的 seek 次数（供齐播 seek 确认判断是否实际执行）。
   int _nativeSeekSeq = 0;
 
-  /// 原生播放确认：play() 是乐观状态（just_audio 立即置 playing=true），
-  /// 鸿蒙 AVPlayer 在真正进入 playing 前被 seek 会卡死无回调。这里只在收到
-  /// 真实原生位置推进后才置位，控制层据此才允许启动对齐/闭环/hard seek。
-  int get predictedActiveSeekLatencyMs => _runtime.predictedActiveSeekLatencyMs;
-
-  bool get nativePlaybackAdvancing => _runtime.nativeAdvancing;
-
-  void _resetNativePlaybackProgress({int? anchorMs}) {
-    _runtime.resetNativePlaybackProgress(anchorMs: anchorMs);
-  }
-
-  void _noteNativePlaybackProgress(Duration nativePos) {
-    if (_runtime.nativeAdvancing) return;
-    if (_syncSeekInFlight || _pendingSeekTarget != null) return;
-    _runtime.noteNativePlaybackProgress(nativePos);
-  }
-
-  /// 同步 seek 超时后，若原生仍不推进则延迟做一次协调恢复（只一次）。
-  Timer? _syncSeekRecoveryTimer;
-  int _syncSeekRecoverySeq = 0;
-
-  /// 起播看门狗由运行时内部计时；这里只转发当前会话/代次，超时后由
-  /// 运行时回调 [_onRuntimePlayStuck] 触发一次协调恢复。
-  void _cancelPlayStartWatchdog() => _runtime.cancelPlayStuckWatchdog();
-
-  void _armPlayStartWatchdog(PlaybackSession session) {
-    if (_shuttingDown || _disposed) return;
-    _runtime.armPlayStuckWatchdog(session, _playbackEpoch, _lastPlatformPos);
-  }
-
-  /// 预载租约代次：恢复重建/切网/停止会递增并使旧预载全部失效。
-  int _preloadLifecycleGeneration = 0;
-
   /// 最近一次 _loadTrack 是否命中准备阶段预载（用于齐播 armed 回执）。
   String? _lastPreloadHitKey;
+
+  /// 会话身份代次：每次新建（含备用）递增，迟到流事件据此丢弃。
+  int _sessionGeneration = 0;
 
   AudioPlayer? get _player => _activeSession?.player;
 
@@ -1312,7 +1298,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _pauseNowForSleep() async {
-    if (player.playing) await _fadeOutThenPause();
+    if (player.playing) {
+      await _fadeOutThenPause(latencySource: 'auto');
+    }
     notifyListeners();
     _syncSystemMedia();
   }
@@ -1360,105 +1348,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     return false;
   }
 
-  /// 播放器延迟到首次使用才构造（见 [player]），构造后把物理会话所有权
-  /// 交给播放运行时。
+  /// 播放器延迟到首次使用才构造（见 [player]），故构造器不建实例。
   PlayerProvider({Random? rng})
       : _rng = rng ?? Random(DateTime.now().microsecondsSinceEpoch) {
-    _runtime = PlaybackRuntime(PlaybackRuntimeHooks(
-      buildPlayer: ({required bool standby}) => _buildPlayer(standby: standby),
-      onActiveState: _onActivePlayerState,
-      onActivePosition: _onActivePosition,
-      onActivePlaybackEvent: _onActivePlaybackEvent,
-      onActiveError: (session, e) => _onPlaybackError(e),
-      onStandbyState: _onStandbyPlayerState,
-      onStandbyProgress: _onStandbyProgress,
-      onStandbyPlaybackEvent: _onStandbyPlaybackEvent,
-      onStandbyError: _onStandbyError,
-      onStageState: (stage, st) => _onPreparedStageState(stage, st),
-      onStagePlaybackEvent: (stage, e) =>
-          _onPreparedStagePlaybackEvent(stage, e),
-      onStageError: _onPreparedStageError,
-      onPlayStuck: _onRuntimePlayStuck,
-    ));
-    _runtime.updateLifecycleEpochs(_playbackEpoch, _playbackInstanceEpoch);
     if (!kIsWeb) WidgetsBinding.instance.addObserver(this);
-  }
-
-  /// 运行时起播看门狗触发：只协调恢复一次，随后由恢复链递增 epoch。
-  void _onRuntimePlayStuck(
-      PlaybackSession session, Duration anchor, int epoch) {
-    if (_shuttingDown || _disposed) return;
-    if (_playbackEpoch != epoch || !identical(_activeSession, session)) return;
-    if (_syncSeekInFlight ||
-        _controlSeekInFlight ||
-        _recovery.inFlight ||
-        _loadingToken != null) {
-      return;
-    }
-    final cur = _current;
-    if (cur == null) return;
-    final at = anchor > Duration.zero ? anchor : _recoverAnchor(cur);
-    debugPrint('[play] 起播看门狗：请求播放后原生未推进→协调恢复 '
-        'pos=${at.inMilliseconds}ms epoch=$epoch');
-    _sourceInvalid = true;
-    unawaited(_handleFailure(
-      song: cur,
-      error: PlatformException(
-        code: 'playStuck',
-        message: '请求播放后原生迟迟未开始推进',
-      ),
-      at: at,
-      allowSkip: !_startedManual,
-      skipCheapSteps: true,
-      notifyError: false,
-    ));
-  }
-
-  /// 期望状态提交入口：控制层只描述“何时应处于何位置、是否播放、倍率”，
-  /// 由运行时按状态机顺序执行并校验 epoch。返回本修订被协调处理完的 Future。
-  Future<void> submitPlaybackDesired(PlaybackDesiredState desired) {
-    _runtime.submitDesiredState(
-      desired,
-      seekSync: (target) async {
-        final res = await seekForSync(target);
-        return (
-          confirmed: res.confirmed,
-          elapsedMs: res.elapsedMs,
-          epoch: res.epoch,
-          timeout: res.status == SyncSeekStatus.timeout,
-        );
-      },
-      applyRate: (rate) => setPlaybackRate(rate),
-      startPlayback: () async {
-        if (!playing) {
-          await runWithoutIngress(() => toggle());
-        }
-      },
-      pausePlayback: () async {
-        if (playing) {
-          await runWithoutIngress(() async {
-            await _pauseSafe();
-          });
-        }
-      },
-      recoverStuck: (target) async {
-        final cur = _current;
-        if (cur == null || _recovery.inFlight) return;
-        _sourceInvalid = true;
-        await _handleFailure(
-          song: cur,
-          error: PlatformException(
-            code: 'playStuck',
-            message: '期望状态起播超时，原生未推进',
-          ),
-          at: target,
-          allowSkip: !_startedManual,
-          skipCheapSteps: true,
-          notifyError: false,
-        );
-      },
-    );
-    return _runtime.waitForDesired(desired.revision);
   }
 
   /// 按用户设置构造播放器：音频焦点在构造时注入（settings.md §3.6），
@@ -1511,9 +1404,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _cancelFadeAndComplete();
       _fadingPause = false;
       final old = _activeSession;
-      _runtime.takeActive();
+      _activeSession = null;
       _syncClock.clear();
-      _notePlaybackInstanceInvalidated('audioConfigClear');
       unawaited(_disposeEqualizer());
       unawaited(_disposeSession(old));
       _buildAndWire();
@@ -1523,7 +1415,61 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(applyAudioConfig());
   }
 
-  void _onActivePlayerState(PlaybackSession session, PlayerState st) {
+  void _setupPlayerStreams(_PlaybackSession session) {
+    final p = session.player;
+    session.addSubscription(p.playerStateStream.listen((st) {
+      if (session.disposed) return;
+      if (identical(_activeSession, session)) {
+        _onActivePlayerState(session, st);
+      } else if (identical(_standbySession, session)) {
+        _onStandbyPlayerState(session, st);
+      } else {
+        final stage = _stageOfSession(session);
+        if (stage != null) _onPreparedStageState(stage, st);
+      }
+    }));
+    // 播放时长采集挂在这里：位置流在播放中持续跳动，暂停/停止时停止。
+    // 备用会话的位置流不驱动任何全局状态，只用于就绪/边界判定。
+    session.addSubscription(p.positionStream.listen((pos) {
+      if (session.disposed) return;
+      if (identical(_standbySession, session)) {
+        _onStandbyProgress(session);
+        return;
+      }
+      if (!identical(_activeSession, session)) return;
+      _onActivePosition(session, pos);
+    }));
+    // just_audio 0.9.x 没有 errorStream：平台侧错误只从 playbackEventStream 的
+    // onError 冒出来（playerStateStream 内部 handleError 吞掉，见包的
+    // `_processingStateSubject.addStream(...handleError(noop))`）。此前无人监听，
+    // ExoPlayer 任何源错误都表现为「playing 仍为 true、界面显示播放中、却没声音」。
+    // 同时记录平台上报的**原生**播放位置（非 just_audio 的墙钟插值），用于
+    // 位置回拨诊断与 seek 确认。事件流只在平台状态变化时发事件，不能当心跳：
+    // 看门狗只依据持续 buffering 且缓冲不前进，恢复落点由停滞入口快照。
+    session.addSubscription(p.playbackEventStream.listen((e) {
+      if (session.disposed) return;
+      if (identical(_activeSession, session)) {
+        _onActivePlaybackEvent(session, e);
+      } else if (identical(_standbySession, session)) {
+        _onStandbyPlaybackEvent(session, e);
+      } else {
+        final stage = _stageOfSession(session);
+        if (stage != null) _onPreparedStagePlaybackEvent(stage, e);
+      }
+    }, onError: (Object e, StackTrace st) {
+      if (session.disposed) return;
+      if (identical(_activeSession, session)) {
+        _onPlaybackError(e);
+      } else if (identical(_standbySession, session)) {
+        _onStandbyError(session, e);
+      } else {
+        final stage = _stageOfSession(session);
+        if (stage != null) _onPreparedStageError(stage, e);
+      }
+    }));
+  }
+
+  void _onActivePlayerState(_PlaybackSession session, PlayerState st) {
     final p = session.player;
     // 播放门控同步引擎：后台播放中仍同步，暂停/停止回落到前台门控。
     _onPlayingChanged?.call(st.playing);
@@ -1531,26 +1477,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _lastPlayerStatePlaying = st.playing;
     if (st.playing) {
       _startNetworkFingerprintWatch();
-      if (playingChanged) {
-        // play() 是乐观状态：等下一拍真实原生位置推进后才允许同步控制下手。
-        _resetNativePlaybackProgress(anchorMs: _lastPlatformPos.inMilliseconds);
-      }
-      if (!_runtime.nativeAdvancing &&
-          st.processingState == ProcessingState.ready) {
-        _armPlayStartWatchdog(session);
-      } else if (st.processingState != ProcessingState.ready) {
-        _cancelPlayStartWatchdog();
-      }
     } else {
       _stopNetworkFingerprintWatch();
-      _cancelSyncSeekRecovery();
-      _resetNativePlaybackProgress();
     }
     // 暂停/停止：结清当前挂钟窗口（positionStream 停止跳动，不再有 tick）。
     if (!st.playing) {
       _handoverStartTimer?.cancel();
       _handoverStartTimer = null;
-      _cancelPlayStartWatchdog();
       _disarmStallWatchdog();
       _resetRecoveryHealthyWindow();
       _lyricPositionStream?.cancelBoundary();
@@ -1598,6 +1531,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
     }
+    _syncLatencySampling();
     if (st.processingState != ProcessingState.completed) return;
     // 到点暂停会把 playing 置 false 并再发一次 completed：
     // 这种「已暂停」的完成事件不再处理，否则暂停后又被自动切歌。
@@ -1634,7 +1568,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _advance(autoAdvanceOnFailure: true);
   }
 
-  void _onActivePosition(PlaybackSession session, Duration pos) {
+  void _onActivePosition(_PlaybackSession session, Duration pos) {
     final p = session.player;
     // 直播转码态：流内位置叠加服务端偏移才是绝对位置（断点/权重同口径）。
     final offsetMs = session.liveTranscode && session.transcodeStartSec > 0
@@ -1692,13 +1626,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _onActivePlaybackEvent(PlaybackSession session, PlaybackEvent e) {
+  void _onActivePlaybackEvent(_PlaybackSession session, PlaybackEvent e) {
     final p = session.player;
-    if (identical(_activeSession, session) &&
-        p.playing &&
-        e.processingState == ProcessingState.ready) {
-      _noteNativePlaybackProgress(e.updatePosition);
-    }
+    _lastNativeEventMonoMs = PlaybackLatencyMonotonic.nowMs;
+    final nativeAbsMs =
+        _sessionAbsolutePosition(session, e.updatePosition).inMilliseconds;
+    _lastNativeEventPosMs = nativeAbsMs;
+    _latencyLogger.onNativePosition(nativeAbsMs);
     if (e.updatePosition > Duration.zero) {
       // 原生上报位置回退：声音「回到开头」而 UI 仍正常时，这里是关键证据。
       if (_lastPlatformPos > Duration.zero &&
@@ -1732,44 +1666,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// 同步控制 seek 自身的超时/被取代错误：不按平台播放故障分类。
-  bool _isSyncSeekControlError(Object e) {
-    String? code;
-    try {
-      final dynamic d = e;
-      final c = d.code;
-      if (c is String) code = c;
-    } catch (_) {}
-    if (code == 'seekTimeout' || code == 'seekSuperseded') return true;
-    final text = e.toString();
-    return text.contains('seekTimeout') ||
-        text.contains('seekSuperseded') ||
-        text.contains('seek 被新的请求取代');
-  }
-
-  void _armSyncSeekErrorGuard() {
-    _syncSeekErrorGuardUntil =
-        DateTime.now().add(const Duration(milliseconds: 800));
-  }
-
   /// 播放错误（ExoPlayer 源错误/网络中断）统一入口。
   ///
   /// 只做三件事：归类故障、过滤迟到的旧音源错误、交给统一失败处置。
   /// 探测分诊、换线、缓存、挂起、跳歌都在 [_handleFailure] 决策。
   void _onPlaybackError(dynamic e) {
-    if (_shuttingDown || _disposed) return;
-    // 同步控制 seek 的超时/取代是控制命令自身的结果，不进入普通播放故障链；
-    // 超时后若原生确实未推进，由 seekForSync 的延迟协调恢复兜底（只恢复一次），
-    // 避免这里与齐播控制互相打断。
-    final guardUntil = _syncSeekErrorGuardUntil;
-    if (_isSyncSeekControlError(e) &&
-        (_controlSeekInFlight ||
-            (guardUntil != null && DateTime.now().isBefore(guardUntil)))) {
-      debugPrint('[play] 同步 seek 超时/取代不进入播放故障恢复');
-      return;
-    }
     final fault = classifyFault(e);
     debugPrint('[play] 播放错误: ${fault.kind.name} ${fault.message}');
+    if (_shuttingDown || _disposed) return;
     final cur = _current;
     if (cur == null) return;
     // 音源正在切换：这是旧音源的迟到错误，不能在这里再发起一次恢复装载，
@@ -1793,7 +1697,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         p.playing &&
         !_fadingPause &&
         _hasPlayableBuffer()) {
-      _markNetworkStale('playbackError');
+      _networkStale = true;
       final now = DateTime.now();
       _bufferProtection.deferError(
         e,
@@ -1840,8 +1744,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final src = _curSource;
     if (_current == null || src == null || src.kind == SourceKind.local) return;
     final kind = _activeSession?.route.kind;
-    if (kind != PlaybackRouteKind.direct &&
-        kind != PlaybackRouteKind.transcode) {
+    if (kind != _PlaybackRouteKind.direct &&
+        kind != _PlaybackRouteKind.transcode) {
       return;
     }
     _stallTimer = Timer.periodic(stallCheckInterval, (_) => _checkStall());
@@ -1933,8 +1837,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // src.kind 仍是 webdav 不代表当前走的是网络。
     final routeKind = _activeSession?.route.kind;
     final networkRoute = _tracksNetworkSource &&
-        (routeKind == PlaybackRouteKind.direct ||
-            routeKind == PlaybackRouteKind.transcode);
+        (routeKind == _PlaybackRouteKind.direct ||
+            routeKind == _PlaybackRouteKind.transcode);
     if (!networkRoute) {
       _resetStallDetection();
       return;
@@ -2015,9 +1919,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> _seekAndConfirm(Duration at, Duration deadline) async {
     final p = _player;
     if (p == null) return false;
-    final token = _playToken;
-    final epoch = _playbackEpoch;
-    final session = _activeSession;
     _pendingSeekTarget = at;
     try {
       await p.seek(at);
@@ -2030,13 +1931,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final until = DateTime.now().add(deadline);
     while (DateTime.now().isBefore(until)) {
       if (_shuttingDown || _disposed) return false;
-      // 恢复期间被新的装载/重建接管：旧恢复不得继续确认或等待。
-      if (_playToken != token ||
-          _playbackEpoch != epoch ||
-          !identical(_activeSession, session)) {
-        _pendingSeekTarget = null;
-        return false;
-      }
       // 位置越过目标才算恢复（seek 到位后仍在推进 = 音频真的在流动）。
       final now = _lastPlatformPos;
       if (now > at + const Duration(milliseconds: 300)) {
@@ -2058,7 +1952,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 才能清掉（本次事故就是第一次 seek 挂在旧连接上，reset 后秒好）。
   Future<bool> _reopenAt(Duration at, {required bool forceRecreate}) async {
     if (_shuttingDown || _disposed) return false;
-    final tokenAtStart = _playToken;
     final s = _current;
     final src = _curSource;
     if (s == null || src == null) return false;
@@ -2077,10 +1970,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         debugPrint('[rec] 重建播放器失败: $e');
       }
     }
-    if (_shuttingDown || _disposed) return false;
-    // 重建等待期间若已有更新的切歌/齐播装载接管（_playToken 已递增），
-    // 旧恢复不得再调用 _play 把新装载顶掉。
-    if (_playToken != tokenAtStart) return false;
     // 恢复重开默认留在当前线路；显式换线方已提前写入 _preferredLine，
     // 此处不可覆盖。否则候选表首项（主源）会把当前备源又切回主源。
     _preferredLine ??= _curLine;
@@ -2115,10 +2004,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _recreatePlayerNow() async {
     if (_disposed || _shuttingDown) return;
-    _notePlaybackInstanceInvalidated('recreate');
     _cancelBufferHandover(reason: 'recreate');
     final old = _activeSession;
-    _runtime.takeActive();
+    _activeSession = null;
     _pendingSeekTarget = null;
     _disarmStallWatchdog();
     if (old != null) {
@@ -2585,7 +2473,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final tag = mediaItemOf(song, title: displayTitle(song));
       await player.setFilePath(path, tag: tag);
-      _recordActiveSessionRoute(PlaybackRoute.cached(path));
+      _recordActiveSessionRoute(_PlaybackRoute.cached(path));
       final active = _activeSession;
       if (active != null) active.lastNativeAbs = at;
       if (at > Duration.zero) {
@@ -2593,6 +2481,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           await player.seek(at);
         } catch (_) {}
       }
+      _latencyLogger.recordCommand(
+        type: 'play',
+        source: 'cache_fallback',
+        targetMs: at.inMilliseconds,
+      );
       unawaited(player.play().catchError((Object e) {
         debugPrint('[play] 缓存兜底 play 异常: $e');
       }));
@@ -2698,7 +2591,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get _tracksNetworkSource =>
       _isRemoteSource(_curSource) &&
       !_cacheFallbackPlaying &&
-      _activeSession?.route.kind != PlaybackRouteKind.cached;
+      _activeSession?.route.kind != _PlaybackRouteKind.cached;
 
   Future<String?> _readNetworkFingerprint({bool bypassCache = false}) async {
     try {
@@ -2707,19 +2600,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {
       return null;
     }
-  }
-
-  /// 标记旧连接失效：首次进入失效态时递增实例代次并作废旧预载租约。
-  void _markNetworkStale(String reason) {
-    final wasStale = _networkStale;
-    _networkStale = true;
-    if (wasStale) return;
-    _playbackEpoch++;
-    _playbackInstanceEpoch++;
-    _runtime.updateLifecycleEpochs(_playbackEpoch, _playbackInstanceEpoch);
-    _invalidatePreparedStages(reason);
-    debugPrint('[play] lifecycle network stale epoch=$_playbackEpoch '
-        'instance=$_playbackInstanceEpoch reason=$reason');
   }
 
   /// 比对当前网络指纹与装载基线；变化则标记旧实例失效。
@@ -2734,7 +2614,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _loadedNetworkFingerprint = snap.fingerprint;
     } else if (snap.fingerprint != baseline) {
       _loadedNetworkFingerprint = snap.fingerprint;
-      _markNetworkStale('fingerprintRefresh');
+      _networkStale = true;
       debugPrint('[play] 网络指纹变化→旧播放实例失效 '
           'base=$baseline now=${snap.fingerprint}');
     }
@@ -2828,7 +2708,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   void onSyncNetworkLost() {
     if (_shuttingDown || _disposed) return;
     if (!_tracksNetworkSource) return;
-    _markNetworkStale('syncNetworkLost');
+    _networkStale = true;
     final cur = _current;
     final src = _curSource;
     if (cur == null || src == null) return;
@@ -2889,7 +2769,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         src == null ||
         src.kind == SourceKind.local ||
         _cacheFallbackPlaying ||
-        _activeSession?.route.kind == PlaybackRouteKind.cached) {
+        _activeSession?.route.kind == _PlaybackRouteKind.cached) {
       _clearNetOutageHold();
       return;
     }
@@ -2982,7 +2862,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   // ---------- 缓冲保护：路由规划、巡检、备用预热与边界交接 ----------
 
   /// 把会话原生位置换算成对外绝对位置（直播转码叠加 start_sec）。
-  Duration _sessionAbsolutePosition(PlaybackSession s, Duration raw) {
+  Duration _sessionAbsolutePosition(_PlaybackSession s, Duration raw) {
     return absolutePositionForStream(
       raw,
       liveTranscode: s.liveTranscode,
@@ -3001,7 +2881,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (s != null) s.lastNativeAbs = abs.isNegative ? Duration.zero : abs;
   }
 
-  Duration? _sessionTotalDuration(PlaybackSession s) {
+  Duration? _sessionTotalDuration(_PlaybackSession s) {
     final loaded = s.player.duration;
     final song = s.song ?? _current;
     final meta = (song?.duration != null && song!.duration! > 0)
@@ -3039,7 +2919,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     return p.bufferedPosition > p.position + bufferMinRunway;
   }
 
-  Duration? _computeHandoverBoundary(PlaybackSession s) {
+  Duration? _computeHandoverBoundary(_PlaybackSession s) {
     if (_isFullyBufferedActive()) return null;
     final p = s.player;
     if (p.bufferedPosition <= p.position + bufferMinRunway) return null;
@@ -3055,7 +2935,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     return boundary;
   }
 
-  bool _bufferSessionAlive(PlaybackSession s) =>
+  bool _bufferSessionAlive(_PlaybackSession s) =>
       !_disposed &&
       !_shuttingDown &&
       !s.disposed &&
@@ -3131,7 +3011,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (snap.fingerprint == base) return;
       _loadedNetworkFingerprint = snap.fingerprint;
-      _markNetworkStale('poll');
+      _networkStale = true;
       final lost = snap.probeFailed || snap.interfaces.isEmpty;
       debugPrint('[play] 巡检测得网络指纹变化 '
           'base=$base now=${snap.fingerprint} lost=$lost');
@@ -3275,7 +3155,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       _cancelStandbySession('unsupportedRoute');
       return;
     }
-    if (route.kind == PlaybackRouteKind.cached && s.route.sameRoute(route)) {
+    if (route.kind == _PlaybackRouteKind.cached && s.route.sameRoute(route)) {
       _cancelStandbySession('alreadyCached');
       return;
     }
@@ -3306,10 +3186,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     standby.boundaryAt = boundary;
     standby.targetFingerprint = targetFp;
     standby.networkFingerprint = targetFp;
-    standby.liveTranscode = route.kind == PlaybackRouteKind.transcode;
+    standby.liveTranscode = route.kind == _PlaybackRouteKind.transcode;
     standby.transcodeStartSec =
-        route.kind == PlaybackRouteKind.transcode ? route.startSec : 0;
-    _runtime.setStandby(standby);
+        route.kind == _PlaybackRouteKind.transcode ? route.startSec : 0;
+    _standbySession = standby;
+    _setupPlayerStreams(standby);
     // 预热期保持静音，避免任何平台差异导致备用会话漏音。
     _setVolumeOn(standby.player, 0.0);
     _ensureBufferGuardTimer();
@@ -3318,7 +3199,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(_prepareStandbySession(standby));
   }
 
-  Future<void> _prepareStandbySession(PlaybackSession session) async {
+  Future<void> _prepareStandbySession(_PlaybackSession session) async {
     final p = session.player;
     final route = session.targetRoute;
     final song = session.song;
@@ -3338,7 +3219,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     bool alive() => guard.isCurrent(this);
     try {
       final tag = mediaItemOf(song, title: displayTitle(song));
-      final isTranscode = route.kind == PlaybackRouteKind.transcode;
+      final isTranscode = route.kind == _PlaybackRouteKind.transcode;
       await _applyPlaybackRoute(
         p,
         route,
@@ -3361,7 +3242,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _maybeMarkStandbyReady(PlaybackSession session) {
+  void _maybeMarkStandbyReady(_PlaybackSession session) {
     if (!_bufferSessionAlive(session) ||
         session.failed ||
         session.ready ||
@@ -3378,7 +3259,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _tickBufferProtectionGuard();
   }
 
-  void _onStandbyPlayerState(PlaybackSession session, PlayerState st) {
+  void _onStandbyPlayerState(_PlaybackSession session, PlayerState st) {
     if (session.disposed || !identical(_standbySession, session)) return;
     if (st.processingState == ProcessingState.completed) {
       _onStandbyError(session, StateError('备用会话提前结束'));
@@ -3387,17 +3268,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _maybeMarkStandbyReady(session);
   }
 
-  void _onStandbyProgress(PlaybackSession session) {
+  void _onStandbyProgress(_PlaybackSession session) {
     if (session.disposed || !identical(_standbySession, session)) return;
     _maybeMarkStandbyReady(session);
   }
 
-  void _onStandbyPlaybackEvent(PlaybackSession session, PlaybackEvent e) {
+  void _onStandbyPlaybackEvent(_PlaybackSession session, PlaybackEvent e) {
     if (session.disposed || !identical(_standbySession, session)) return;
     _maybeMarkStandbyReady(session);
   }
 
-  void _onStandbyError(PlaybackSession session, Object e) {
+  void _onStandbyError(_PlaybackSession session, Object e) {
     if (session.disposed || !identical(_standbySession, session)) return;
     session.failed = true;
     debugPrint('[play] 备用会话预热失败/取消: $e');
@@ -3407,7 +3288,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _cancelStandbySession(String reason) {
     final st = _standbySession;
     if (st == null) return;
-    _runtime.takeStandby();
+    _standbySession = null;
     st.disposed = true;
     debugPrint('[play] 取消备用会话 reason=$reason');
     unawaited(_disposeSession(st));
@@ -3415,48 +3296,23 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   // ----------------------------------------------------------------------
-  // 播放生命周期：epoch / 预载租约 / 状态查询
-  // ----------------------------------------------------------------------
-
-  void _bumpPlaybackEpoch(String reason) {
-    final next = ++_playbackEpoch;
-    _runtime.updateLifecycleEpochs(_playbackEpoch, _playbackInstanceEpoch);
-    debugPrint('[play] lifecycle epoch=$next reason=$reason');
-  }
-
-  /// 原生实例或网络连接被判定失效：递增 epoch、记录实例代次并让所有预载
-  /// 租约立即失效，避免恢复/切网后仍消费旧连接上的预载播放器。
-  void _notePlaybackInstanceInvalidated(String reason) {
-    _playbackEpoch++;
-    _playbackInstanceEpoch++;
-    _runtime.updateLifecycleEpochs(_playbackEpoch, _playbackInstanceEpoch);
-    _cancelSyncSeekRecovery();
-    _resetNativePlaybackProgress(anchorMs: 0);
-    final stages = _runtime.stageCount;
-    _invalidatePreparedStages(reason);
-    debugPrint('[play] lifecycle invalidated epoch=$_playbackEpoch '
-        'instance=$_playbackInstanceEpoch reason=$reason stages=$stages');
-  }
-
-  void _invalidatePreparedStages(String reason) {
-    _preloadLifecycleGeneration++;
-    final stages = _runtime.stages.toList();
-    for (final stage in stages) {
-      _disposePreparedStage(stage, reason);
-    }
-  }
-
-  // ----------------------------------------------------------------------
   // 准备阶段预载会话（续播 / 齐播 / 齐播下一首共用）
   // ----------------------------------------------------------------------
 
-  bool _stageAlive(PreparedPlaybackStage stage) =>
+  _PreparedPlaybackStage? _stageOfSession(_PlaybackSession session) {
+    for (final stage in _preparedStages.values) {
+      if (identical(stage.session, session)) return stage;
+    }
+    return null;
+  }
+
+  bool _stageAlive(_PreparedPlaybackStage stage) =>
       !_disposed &&
       !_shuttingDown &&
-      stage.leaseGeneration == _preloadLifecycleGeneration &&
-      _runtime.stageAlive(stage);
+      !stage.cancelled &&
+      identical(_preparedStages[stage.key], stage);
 
-  void _onPreparedStageState(PreparedPlaybackStage stage, PlayerState st) {
+  void _onPreparedStageState(_PreparedPlaybackStage stage, PlayerState st) {
     if (!_stageAlive(stage)) return;
     if (st.processingState == ProcessingState.completed) {
       _onPreparedStageError(stage, StateError('预载会话提前结束'));
@@ -3464,11 +3320,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _onPreparedStagePlaybackEvent(
-      PreparedPlaybackStage stage, PlaybackEvent event) {
+      _PreparedPlaybackStage stage, PlaybackEvent event) {
     if (!_stageAlive(stage)) return;
   }
 
-  void _onPreparedStageError(PreparedPlaybackStage stage, Object error) {
+  void _onPreparedStageError(_PreparedPlaybackStage stage, Object error) {
     if (!_stageAlive(stage)) return;
     stage.error = error;
     stage.state = 'resolvedOnly';
@@ -3477,7 +3333,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _disposePreparedStage(stage, 'stageError');
   }
 
-  Future<void> _waitPreparedStageReady(PreparedPlaybackStage stage) async {
+  Future<void> _waitPreparedStageReady(_PreparedPlaybackStage stage) async {
     final p = stage.session.player;
     if (p.processingState == ProcessingState.ready) return;
     if (stage.error != null) throw stage.error!;
@@ -3486,9 +3342,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         .timeout(const Duration(seconds: 4));
   }
 
-  void _disposePreparedStage(PreparedPlaybackStage stage, String reason) {
+  void _disposePreparedStage(_PreparedPlaybackStage stage, String reason) {
     stage.cancelled = true;
-    _runtime.removeStage(stage.key, only: stage);
+    if (identical(_preparedStages[stage.key], stage)) {
+      _preparedStages.remove(stage.key);
+    }
     stage.session.disposed = true;
     debugPrint('[play] 丢弃预载会话 key=${stage.key} reason=$reason');
     unawaited(_disposeSession(stage.session));
@@ -3511,16 +3369,16 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 同一控制域/作用域的“下一首”预载只保留最新一个，避免模式切换后堆积旧会话。
     if (key.contains(':queue:')) {
       final scopePrefix = key.substring(0, key.indexOf(':queue:') + ':'.length);
-      final staleKeys = _runtime.stageKeys
+      final stale = _preparedStages.keys
           .where((k) =>
               k != key && k.contains(':queue:') && k.startsWith(scopePrefix))
           .toList();
-      for (final k in staleKeys) {
-        final old = _runtime.stage(k);
+      for (final k in stale) {
+        final old = _preparedStages[k];
         if (old != null) _disposePreparedStage(old, 'queueStale');
       }
     }
-    final previous = _runtime.removeStage(key);
+    final previous = _preparedStages.remove(key);
     if (previous != null) _disposePreparedStage(previous, 'replace');
     final src = _resolver?.call(song.sourceKey) ?? _curSource;
     if (src == null || !src.supportsDirect) {
@@ -3530,32 +3388,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           'ms=${r.elapsedMs} reason=${r.reason}');
       return r;
     }
-    // 预载租约：记下发起时的生命周期代次与网络身份；若期间发生恢复重建、
-    // 切网或停止，代次/指纹不再匹配，消费时直接丢弃而不是复用旧会话。
-    final leaseGeneration = _preloadLifecycleGeneration;
-    String? leaseFp;
-    if (_isRemoteSource(src)) {
-      leaseFp = await _readNetworkFingerprint();
-      if (_disposed ||
-          _shuttingDown ||
-          leaseGeneration != _preloadLifecycleGeneration) {
-        return PlaybackPreloadResult.resolvedOnly(
-            reason: 'lease_invalidated', elapsedMs: sw.elapsedMilliseconds);
-      }
-    }
     final session = _spawnSession(standby: true);
     session.song = song;
     session.source = src;
-    final stage = PreparedPlaybackStage(
+    final stage = _PreparedPlaybackStage(
       key: key,
       song: song,
       source: src,
       positionMs: positionMs,
       session: session,
-      leaseGeneration: leaseGeneration,
-      networkFingerprint: leaseFp,
     );
-    _runtime.putStage(stage);
+    _preparedStages[key] = stage;
+    _setupPlayerStreams(session);
     _setVolumeOn(session.player, 0.0);
     try {
       final injected = loadOverride;
@@ -3581,7 +3425,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (route == null) {
           stage.state = 'resolvedOnly';
           stage.reason = 'no_preload_route';
-        } else if (route.kind == PlaybackRouteKind.transcode) {
+        } else if (route.kind == _PlaybackRouteKind.transcode) {
           // 直播转码流随时间推进，预载位置不保值，留给 commit 时重开。
           stage.state = 'resolvedOnly';
           stage.reason = 'live_transcode';
@@ -3659,33 +3503,33 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 当前预载会话状态（调试/时机日志用）。
-  String preloadStageState(String key) => _runtime.stage(key)?.state ?? 'none';
+  String preloadStageState(String key) => _preparedStages[key]?.state ?? 'none';
 
-  int preloadStageMs(String key) => _runtime.stage(key)?.elapsedMs ?? 0;
+  int preloadStageMs(String key) => _preparedStages[key]?.elapsedMs ?? 0;
 
   bool get lastLoadUsedPreload =>
       _lastPreloadHitKey != null && _lastPreloadHitKey!.isNotEmpty;
 
-  bool hasReadyPreload(String key) => _runtime.stage(key)?.state == 'ready';
+  bool hasReadyPreload(String key) => _preparedStages[key]?.state == 'ready';
 
   void cancelPlaybackStage(String key) {
-    final stage = _runtime.stage(key);
+    final stage = _preparedStages[key];
     if (stage == null) return;
     _disposePreparedStage(stage, 'cancel');
   }
 
   void cancelPlaybackStages({String? prefix}) {
-    final keys = _runtime.stageKeys
+    final keys = _preparedStages.keys
         .where((k) => prefix == null || k.startsWith(prefix))
         .toList();
     for (final k in keys) {
-      final stage = _runtime.stage(k);
+      final stage = _preparedStages[k];
       if (stage != null) _disposePreparedStage(stage, 'cancelAll');
     }
   }
 
-  PreparedPlaybackStage? _takeMatchingPreparedStage(Song song,
-      {String? scope, String? networkFingerprint}) {
+  _PreparedPlaybackStage? _takeMatchingPreparedStage(Song song,
+      {String? scope}) {
     bool inScope(String key) {
       switch (scope) {
         case 'handoff':
@@ -3703,36 +3547,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
-    PreparedPlaybackStage? found;
-    final stale = <PreparedPlaybackStage>[];
-    for (final stage in _runtime.stages) {
-      if (stage.state != 'ready' ||
-          stage.cancelled ||
-          stage.consumed ||
-          !inScope(stage.key) ||
-          !_same(stage.song, song)) {
-        continue;
+    _PreparedPlaybackStage? found;
+    for (final stage in _preparedStages.values) {
+      if (stage.state == 'ready' &&
+          !stage.cancelled &&
+          !stage.consumed &&
+          inScope(stage.key) &&
+          _same(stage.song, song)) {
+        found = stage;
+        break;
       }
-      if (stage.leaseGeneration != _preloadLifecycleGeneration) {
-        stale.add(stage);
-        continue;
-      }
-      final leaseFp = stage.networkFingerprint;
-      if (leaseFp != null &&
-          networkFingerprint != null &&
-          leaseFp != networkFingerprint) {
-        stale.add(stage);
-        continue;
-      }
-      found = stage;
-      break;
-    }
-    for (final stage in stale) {
-      _disposePreparedStage(stage, 'leaseStale');
     }
     if (found == null) return null;
-    final consumed = _runtime.stageSession(found);
-    if (consumed == null) return null;
+    _preparedStages.remove(found.key);
     found.consumed = true;
     return found;
   }
@@ -3756,9 +3583,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (!supportsPlaybackRate) return false;
     final session = _activeSession;
     if (session == null || session.disposed) return false;
-    final r = rate.clamp(0.88, 1.12).toDouble();
+    final r = rate.clamp(0.95, 1.05).toDouble();
+    _logLatencySpeed(r);
     try {
-      await _runtime.setSpeed(session, r);
+      await session.player.setSpeed(r);
       _playbackRate = r;
       _syncClock.setRate(r);
       return true;
@@ -3770,11 +3598,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> resetPlaybackRate() async {
     final session = _activeSession;
+    if (_playbackRate != 1.0) _logLatencySpeed(1.0);
     _playbackRate = 1.0;
     _syncClock.setRate(1.0);
     if (session == null || session.disposed) return;
     try {
-      await _runtime.setSpeed(session, 1.0);
+      await session.player.setSpeed(1.0);
     } catch (_) {}
   }
 
@@ -3794,6 +3623,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _cancelBufferHandover(reason: 'handoffPause');
     _cancelFadeAndComplete();
     _fadingPause = false;
+    _latencyLogger.recordCommand(
+      type: 'pause',
+      source: 'handoff',
+      targetMs: position.inMilliseconds,
+    );
     final fadeOn = _appSettings?.fadeEnabled ?? false;
     final fadeMs = fadeOn ? handoffFadeMs : 0;
     if (fadeMs > 0) {
@@ -3990,7 +3824,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
-  void _startStandbyHandover(PlaybackSession standby) {
+  void _startStandbyHandover(_PlaybackSession standby) {
     if (_handoverSwitching || _disposed || _shuttingDown) return;
     final old = _activeSession;
     if (old == null || !identical(_standbySession, standby)) return;
@@ -4004,7 +3838,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _performStandbyHandover(
-      PlaybackSession old, PlaybackSession standby, int opId) async {
+      _PlaybackSession old, _PlaybackSession standby, int opId) async {
     final switchGuard = _PlaybackAsyncGuard(
       playToken: _playToken,
       handoverOpId: opId,
@@ -4027,14 +3861,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       // 提升备用会话为活动会话：迁移路由/转码偏移/位置锚点/看门狗。
-      _runtime.takeStandby();
-      _runtime.setActive(standby);
-      _bumpPlaybackEpoch('handover');
+      _standbySession = null;
+      _activeSession = standby;
       _syncClock.clear();
+      _lastNativeEventMonoMs = null;
+      _lastNativeEventPosMs = null;
+      _latencyLogger.onSessionChanged(
+        generation: standby.generation,
+        reason: 'handover',
+      );
       standby.standby = false;
       final targetRoute = standby.targetRoute ?? standby.route;
-      standby.route = targetRoute.kind == PlaybackRouteKind.transcode
-          ? PlaybackRoute.transcode(
+      standby.route = targetRoute.kind == _PlaybackRouteKind.transcode
+          ? _PlaybackRoute.transcode(
               targetRoute.identity,
               bitrate: targetRoute.bitrate,
               format: targetRoute.format,
@@ -4075,6 +3914,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       // 先起播 B（从 0 音量淡入），随后停掉并释放 A。
       _setVolumeOn(standby.player, 0.0);
+      _latencyLogger.recordCommand(
+        type: 'play',
+        source: 'handover',
+        targetMs: _positionForPersist.inMilliseconds,
+      );
       unawaited(standby.player.play().catchError((Object e) {
         if (_disposed || _shuttingDown || !identical(_activeSession, standby)) {
           return;
@@ -4115,6 +3959,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       unawaited(_rebindEqualizerToSessionPlayer(standby.player));
       _lyricPositionStream?.bind();
       _lyricPositionStream?.refreshBoundary();
+      _syncLatencySampling();
       notifyListeners();
       _syncSystemMedia();
       _onSyncPoke?.call();
@@ -4127,7 +3972,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _armHandoverPostStartConfirm(
-      PlaybackSession session, Duration anchorAbs) {
+      _PlaybackSession session, Duration anchorAbs) {
     _handoverStartTimer?.cancel();
     _handoverStartAnchor = anchorAbs;
     _handoverStartTimer = Timer(bufferErrorConfirmWindow, () {
@@ -4159,8 +4004,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
-  Future<PlaybackSession> _pauseAndDisposeRetiredSession(
-      PlaybackSession old) async {
+  Future<_PlaybackSession> _pauseAndDisposeRetiredSession(
+      _PlaybackSession old) async {
     old.disposed = true;
     try {
       await old.player.pause();
@@ -4492,18 +4337,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   @visibleForTesting
   bool get debugNetworkStale => _networkStale;
 
-  /// 测试入口：恢复协调器是否在途。
-  @visibleForTesting
-  bool get debugRecoveryInFlight => _recovery.inFlight;
-
-  /// 测试入口：当前存活的准备阶段预载数量。
-  @visibleForTesting
-  int get debugPreparedStageCount => _runtime.stageCount;
-
-  /// 测试入口：某预载 key 是否仍在（租约有效）。
-  @visibleForTesting
-  bool get debugStagesInvalidated => _preloadLifecycleGeneration > 0;
-
   /// 测试入口：是否处于缓冲保护过渡态。
   @visibleForTesting
   bool get debugBufferProtected => _bufferProtected;
@@ -4701,7 +4534,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _cancelFadeAndComplete();
     _fadingPause = false;
     final token = ++_playToken;
-    _notePlaybackInstanceInvalidated('reloadRoute');
     bool alive() => token == _playToken;
     String? loadNetworkFp;
     if (_isRemoteSource(fresh)) {
@@ -4749,6 +4581,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             await player.pause();
           } catch (_) {}
         }
+        _latencyLogger.recordCommand(
+          type: 'play',
+          source: _latencySource(),
+          targetMs: position.inMilliseconds,
+        );
+        _syncLatencySampling();
         unawaited(player.play().catchError((Object e) {
           if (!alive() || _shuttingDown) return;
           debugPrint('[play] 重载后 play 异常《${cur.title}》: $e');
@@ -4799,8 +4637,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _stopNetworkFingerprintWatch();
     await _disposeEqualizer();
     final old = _activeSession;
-    _runtime.takeActive();
+    _activeSession = null;
     _syncClock.clear();
+    _lastNativeEventMonoMs = null;
+    _lastNativeEventPosMs = null;
+    _syncLatencySampling();
     await _disposeSession(old);
   }
 
@@ -4957,7 +4798,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 返回的 Future 到**实际暂停完成**时才完成（睡眠定时/通知栏暂停依赖此
   /// 语义）；渐变被清理路径（切歌/停止/退出/重建）或反向打断取消时，Future
   /// 同样会完成——但**不**执行暂停，由接管方决定后续状态。
-  Future<void> _fadeOutThenPause() async {
+  Future<void> _fadeOutThenPause({String latencySource = 'user'}) async {
+    _latencyLogger.recordCommand(
+      type: 'pause',
+      source: latencySource,
+      targetMs: _player?.position.inMilliseconds,
+    );
     // 启动恢复期已有待播放目标时，主动暂停直接取消它；恢复尾看到 false
     // 就不会再补一次 play。
     if (_restoreResumeTarget != null) _restoreResumeTarget = false;
@@ -5090,8 +4936,14 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     return _activeSession!.player;
   }
 
-  PlaybackSession _spawnSession({bool standby = false}) =>
-      _runtime.spawnSession(standby: standby);
+  _PlaybackSession _spawnSession({bool standby = false}) {
+    final p = _buildPlayer(standby: standby);
+    return _PlaybackSession(
+      generation: ++_sessionGeneration,
+      player: p,
+      standby: standby,
+    );
+  }
 
   AudioPlayer _buildAndWire() {
     // 播放器实例变化会丢位置/重新 prepare：任何意外重建都应留下时间点。
@@ -5101,17 +4953,35 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _audioFocusSavePending = false;
     _syncClock.clear();
     final session = _spawnSession();
-    _runtime.setActive(session);
+    _activeSession = session;
     _lastPlayerStatePlaying = session.player.playing;
+    _lastNativeEventMonoMs = null;
+    _lastNativeEventPosMs = null;
+    _latencyLogger.onSessionChanged(
+      generation: session.generation,
+      reason: 'build',
+    );
+    _setupPlayerStreams(session);
     // 新实例音量默认 1.0：立即落到应用基准音量，避免暂停态重建后突然变响。
     _setVolumeOn(session.player, _baseVolume);
     _ensureEqualizer(session.player);
     if (_lyricPositionStream != null) _lyricPositionStream!.bind();
+    _syncLatencySampling();
     return session.player;
   }
 
-  Future<void> _disposeSession(PlaybackSession? session) =>
-      _runtime.disposeSession(session);
+  Future<void> _disposeSession(_PlaybackSession? session) {
+    if (session == null) return Future<void>.value();
+    return session.cleanupFuture ??= _disposeSessionNow(session);
+  }
+
+  Future<void> _disposeSessionNow(_PlaybackSession session) async {
+    session.disposed = true;
+    await session.cancelSubscriptions();
+    try {
+      await session.player.dispose();
+    } catch (_) {}
+  }
 
   /// 播放器就绪后挂载均衡器后端（设置尚未注入时留到 attachAppSettings）。
   ///
@@ -5375,7 +5245,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (!p.playing) return false;
     _userTookOver = true;
-    await _fadeOutThenPause();
+    await _fadeOutThenPause(latencySource: 'auto');
     notifyListeners();
     _syncSystemMedia();
     _saveForcedAndPoke();
@@ -5442,46 +5312,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       liveTranscode: _liveTranscode,
       transcodeStartSec: _transcodeStartSec,
     );
-  }
-
-  /// 当前播放生命周期代次：装载/接管/恢复/切网/停止时递增。控制层据此判断
-  /// 之前发出的定位/倍率意图是否仍可作用于当前会话。
-  int get playbackEpoch => _playbackEpoch;
-
-  /// 原生实例或网络连接代次：仅在重建、切网失效、停止时递增。
-  int get playbackInstanceEpoch => _playbackInstanceEpoch;
-
-  /// 当前播放会话是否可接受齐播闭环控制（seek/倍率/采样）。
-  ///
-  /// 装载、恢复、切网失效、等待态、缓冲保护/交接和未确认延迟恢复期间都为
-  /// false：这些阶段由恢复/装载链推进，控制层不得采样偏差或下发硬修正，
-  /// 等新 epoch 就绪后再按最新时间线重新提交。
-  bool get syncReady {
-    if (_disposed || _shuttingDown) return false;
-    final s = _activeSession;
-    if (s == null || s.disposed) return false;
-    if (_current == null || _curSource == null) return false;
-    // 测试注入 loadOverride 时不会驱动原生 processingState（保持 idle），
-    // 生产路径必须以平台 ready 为准。
-    if (loadOverride == null &&
-        s.player.processingState != ProcessingState.ready) {
-      return false;
-    }
-    if (_loadingToken != null ||
-        _recovery.inFlight ||
-        _recreateInFlight != null ||
-        _waiting != null ||
-        _hasDeferredRestore) {
-      return false;
-    }
-    if (_bufferProtected ||
-        _standbySession != null ||
-        _handoverSwitching ||
-        _pendingSeekTarget != null) {
-      return false;
-    }
-    if (_networkStale || _sourceInvalid || _fadingPause) return false;
-    return true;
   }
 
   /// 齐播闭环控制使用的播放位置：单调时钟外推 + 原生位置低通校正。
@@ -5562,7 +5392,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 为 false。路由更新后的通知由会话交接/重载/装载流程触发。
   PlaybackTranscodeSnapshot get playbackTranscode {
     final route = _activeSession?.route;
-    if (route == null || route.kind != PlaybackRouteKind.transcode) {
+    if (route == null || route.kind != _PlaybackRouteKind.transcode) {
       return const PlaybackTranscodeSnapshot.none();
     }
     return PlaybackTranscodeSnapshot.transcoding(
@@ -6324,7 +6154,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 队列被清空/当前曲被删光时收尾：停播、清当前曲与断点残留，通知 + 回推媒体会话。
   Future<void> _clearStoppedState() async {
-    _notePlaybackInstanceInvalidated('clearStopped');
     _cancelBufferHandover(reason: 'clearStopped');
     _stopNetworkFingerprintWatch();
     // 清理路径：取消渐变 + 收口挂起的淡出 Future（不暂停）+ 复位意图位。
@@ -6601,7 +6430,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _transcodeStartSec = 0;
     final active = _activeSession;
     if (active != null) {
-      active.route = const PlaybackRoute.unknown();
+      active.route = const _PlaybackRoute.unknown();
       active.targetRoute = null;
       active.liveTranscode = false;
       active.transcodeStartSec = 0;
@@ -6622,8 +6451,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (startAt == null) _clearRestorePosition();
     _lastKnownPos = startAt ?? Duration.zero;
     _lastPlatformPos = startAt ?? Duration.zero;
-    _resetNativePlaybackProgress(anchorMs: _lastPlatformPos.inMilliseconds);
-    _cancelSyncSeekRecovery();
     // 用户手动起播新曲：恢复期等待中的播放/暂停目标态作废，避免旧意图
     // 在恢复收尾后又对新曲补一次 play。恢复自身的 `_play(play:false)` 不能
     // 取消——用户可能在恢复的异步前缀期间已经点过播放。
@@ -6664,7 +6491,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     //（更新的切歌已接管），静默丢弃，不报错、不覆盖、不触发副作用。
     // 解决了快速 next/prev 时旧 setUrl 的 connection abort / source error  toast 刷屏。
     final token = ++_playToken;
-    _bumpPlaybackEpoch('load');
     bool alive() => token == _playToken;
     // 切歌/重载：作废上一首的起播后补读任务；同曲重载保留已完成标记。
     _postStartMediaEpoch++;
@@ -6679,6 +6505,17 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugPrint('[play] 装载《${s.title}》'
         'startAt=${startAt?.inMilliseconds ?? -1}ms play=$play '
         'preload=$preloadOnly emitBp=$emitBreakpoint');
+    if (!preloadOnly) {
+      _latencyLogger.recordCommand(
+        type: 'load',
+        source: fromRecovery
+            ? 'recovery'
+            : (manual
+                ? 'user'
+                : (_isIngressBypassed ? _latencySource() : 'auto')),
+        targetMs: startAt?.inMilliseconds,
+      );
+    }
     // 深层/队列现场（排查「切歌在两首之间打转」）：每次装载都记录队列形态，
     // 便于把「谁调用的 _play」与「当时队列长什么样」对上。
     _logDeepState('play',
@@ -6742,8 +6579,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             await _readNetworkFingerprint(bypassCache: _networkStale);
         if (!alive()) return false;
       }
-      final preloaded = _takeMatchingPreparedStage(cur,
-          scope: preloadScope, networkFingerprint: loadNetworkFp);
+      final preloaded = _takeMatchingPreparedStage(cur, scope: preloadScope);
       _lastPreloadHitKey = preloaded?.key;
       var usedPreloadedStage = false;
       LineLoadResult r;
@@ -6752,16 +6588,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         usedPreloadedStage = true;
         // 命中准备阶段预载：直接接管已装载好的独立播放器，跳过 setUrl/缓冲等待。
         // 旧活动会话立即暂停并释放，保证同一时刻只有一个输出实例。
-        // 校验（租约/网络）已在 _takeMatchingPreparedStage 完成；此处同步完成
-        // 活动会话交换与 epoch 递增，再进入异步暂停/释放，旧意图随 epoch 作废。
         final oldActive = _activeSession;
         final nextSession = preloaded.session;
         nextSession.standby = false;
         nextSession.song = cur;
         nextSession.source = preloaded.source;
-        _runtime.setActive(nextSession);
-        _bumpPlaybackEpoch('promote');
+        _activeSession = nextSession;
         _syncClock.clear();
+        _lastNativeEventMonoMs = null;
+        _lastNativeEventPosMs = null;
+        _latencyLogger.onSessionChanged(
+          generation: nextSession.generation,
+          reason: 'preload',
+        );
         _setVolumeOn(nextSession.player, _baseVolume);
         if (nextSession.player.playing) {
           try {
@@ -6781,7 +6620,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         _curSource = preloaded.source;
         _recordActiveSessionRoute(nextSession.route);
         final desired = startAt ?? Duration(milliseconds: preloaded.positionMs);
-        if (nextSession.route.kind != PlaybackRouteKind.unknown) {
+        if (nextSession.route.kind != _PlaybackRouteKind.unknown) {
           if ((nextSession.player.position - desired).abs() >
               const Duration(milliseconds: 20)) {
             try {
@@ -6853,6 +6692,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             'pos=${(targetPos ?? Duration.zero).inMilliseconds}ms '
             '装载总耗时=${loadWatch.elapsedMilliseconds}ms '
             '预载=$preloadOnly 恢复=$fromRecovery');
+        _latencyLogger.recordCommand(
+          type: 'play',
+          source:
+              fromRecovery ? 'recovery' : (manual ? 'user' : _latencySource()),
+          targetMs: (targetPos ?? Duration.zero).inMilliseconds,
+        );
         // just_audio 的 play() 在内部 playing==true 时空转。上一首自然播完
         // 时 playing 不会自动复位，直接 play() 会静默跳过：平台层（ohos 的
         // mdk 停在 prepare 后的 paused、Android 的 ExoPlayer 也不发 play）
@@ -6949,11 +6794,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final loadedSession = _activeSession;
       if (loadedSession != null) {
         loadedSession.lastNativeAbs = targetPos ?? Duration.zero;
-        if (loadedSession.route.kind == PlaybackRouteKind.unknown) {
+        if (loadedSession.route.kind == _PlaybackRouteKind.unknown) {
           final ds = _curSource?.directStream(cur);
           if (ds != null) {
             loadedSession.route =
-                PlaybackRoute.direct(ds.url, headers: ds.headers);
+                _PlaybackRoute.direct(ds.url, headers: ds.headers);
           }
         }
         loadedSession.liveTranscode = _liveTranscode;
@@ -7208,7 +7053,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 按当前设置与起播位置构造转码路由（唯一构造入口，供首次装载/重载/直播
   /// 转码 seek 共用，避免设置解析与路由参数在两处漂移）。
-  Future<PlaybackRoute?> _resolveTranscodeRoute(
+  Future<_PlaybackRoute?> _resolveTranscodeRoute(
     MusicSource src,
     String originUrl,
     Duration startAt, {
@@ -7219,7 +7064,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     final settings = _appSettings;
     if (settings == null) return null;
     final q = settings.transcodeQuality;
-    return PlaybackRoute.transcode(
+    return _PlaybackRoute.transcode(
       originUrl,
       bitrate: q.bitrate,
       format: q.codec,
@@ -7367,7 +7212,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
-  Future<PlaybackRoute?> _planStandbyRoute(
+  Future<_PlaybackRoute?> _planStandbyRoute(
     Song song,
     MusicSource src, {
     required Duration startPosition,
@@ -7388,7 +7233,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       for (final candidate in plan.candidates) {
         final route = candidate.route;
         final kind = route.kind;
-        if (kind == PlaybackRouteKind.cached) {
+        if (kind == _PlaybackRouteKind.cached) {
           final path = route.cachePath!;
           try {
             if (!await File(path).exists()) continue;
@@ -7397,8 +7242,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           }
           return route;
         }
-        if (kind == PlaybackRouteKind.direct ||
-            kind == PlaybackRouteKind.transcode) {
+        if (kind == _PlaybackRouteKind.direct ||
+            kind == _PlaybackRouteKind.transcode) {
           return route;
         }
       }
@@ -7433,7 +7278,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 活动装载与备用预热共用这一处，避免转码头/转码 URL/seek 逻辑漂移。
   Future<void> _applyPlaybackRoute(
     AudioPlayer target,
-    PlaybackRoute route, {
+    _PlaybackRoute route, {
     required Song song,
     required MusicSource src,
     required dynamic tag,
@@ -7445,7 +7290,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     _ensureLoadAlive(alive);
     switch (route.kind) {
-      case PlaybackRouteKind.cached:
+      case _PlaybackRouteKind.cached:
         final path = route.cachePath!;
         debugPrint('[play] ${src.kind} 缓存文件: $path');
         final load = target.setFilePath(path, tag: tag);
@@ -7468,7 +7313,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           }
         }
         return;
-      case PlaybackRouteKind.direct:
+      case _PlaybackRouteKind.direct:
         final headers = route.headers;
         debugPrint('[play] ${src.kind} URL: ${route.url}'
             '${headers != null && headers.isNotEmpty ? ' (headers: ${headers.keys.join(",")})' : ' (无 headers)'}');
@@ -7497,7 +7342,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           }
         }
         return;
-      case PlaybackRouteKind.transcode:
+      case _PlaybackRouteKind.transcode:
         final api = _transcodeApi;
         final settings = _appSettings;
         if (api == null || settings == null) {
@@ -7544,15 +7389,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
               status: TrafficStatus.unknown);
         }
         return;
-      case PlaybackRouteKind.mediaProxy:
-      case PlaybackRouteKind.byteStream:
-      case PlaybackRouteKind.unknown:
+      case _PlaybackRouteKind.mediaProxy:
+      case _PlaybackRouteKind.byteStream:
+      case _PlaybackRouteKind.unknown:
         throw UnsupportedError('路由 ${route.kind.name} 不能直接应用到播放器');
     }
   }
 
-  void _recordActiveSessionRoute(PlaybackRoute route) {
-    final isTranscode = route.kind == PlaybackRouteKind.transcode;
+  void _recordActiveSessionRoute(_PlaybackRoute route) {
+    final isTranscode = route.kind == _PlaybackRouteKind.transcode;
     _liveTranscode = isTranscode;
     _transcodeStartSec = isTranscode ? route.startSec : 0;
     final active = _activeSession;
@@ -7563,11 +7408,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (isTranscode) {
         active.lastNativeAbs = transcodeOffsetForStartSec(route.startSec);
       }
+      if (!active.standby) {
+        _latencyLogger.recordCommand(
+          type: 'route',
+          source: 'load',
+          routeOverride: route.kind.name,
+          expectAck: false,
+        );
+      }
     }
   }
 
   Future<bool> _tryLoadCachedRoute(
-    PlaybackRoute route,
+    _PlaybackRoute route,
     MusicSource src,
     dynamic tag, {
     required bool Function() alive,
@@ -7604,7 +7457,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> _loadTranscodeRoute(
     Song song,
     MusicSource src,
-    PlaybackRoute route,
+    _PlaybackRoute route,
     dynamic tag, {
     required bool Function() alive,
   }) async {
@@ -7705,7 +7558,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             '[play] ${src.kind} MediaProxy: 127.0.0.1:${proxyUrl.port}/${proxyUrl.pathSegments.last}');
         await player.setUrl(proxyUrl.toString(), tag: tag);
         _ensureLoadAlive(alive);
-        _recordActiveSessionRoute(PlaybackRoute.direct(proxyUrl.toString()));
+        _recordActiveSessionRoute(_PlaybackRoute.direct(proxyUrl.toString()));
         return const _MediaProxyRouteResult.loaded();
       } catch (e) {
         if (!alive() || _shuttingDown || e is PlayerInterruptedException) {
@@ -7750,7 +7603,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         .setAudioSource(DirectAudioSource(source: src, song: song, tag: tag));
     _ensureLoadAlive(alive);
     _recordActiveSessionRoute(
-        PlaybackRoute.direct('stream:${src.key}:${song.uid}'));
+        _PlaybackRoute.direct('stream:${src.key}:${song.uid}'));
   }
 
   /// 单次装载（按统一候选计划执行）：
@@ -7776,7 +7629,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (activeReset != null) {
       activeReset.liveTranscode = false;
       activeReset.transcodeStartSec = 0;
-      activeReset.route = const PlaybackRoute.unknown();
+      activeReset.route = const _PlaybackRoute.unknown();
     }
     final plan = await _planPlaybackRouteForLoad(
       s,
@@ -7833,7 +7686,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     final route = candidate.route;
     switch (route.kind) {
-      case PlaybackRouteKind.cached:
+      case _PlaybackRouteKind.cached:
         return _tryLoadCachedRoute(
           route,
           src,
@@ -7843,9 +7696,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
               candidate.seekOnApply && startAt > Duration.zero ? startAt : null,
           debugLabel: candidate.debugLabel,
         );
-      case PlaybackRouteKind.transcode:
+      case _PlaybackRouteKind.transcode:
         return _loadTranscodeRoute(s, src, route, tag, alive: alive);
-      case PlaybackRouteKind.direct:
+      case _PlaybackRouteKind.direct:
         final sw = Stopwatch()..start();
         try {
           await _probeDirectSourceBeforeLoad(s, src,
@@ -7867,7 +7720,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
         _recordActiveSessionRoute(route);
         return true;
-      case PlaybackRouteKind.mediaProxy:
+      case _PlaybackRouteKind.mediaProxy:
         final result = await _tryLoadMediaProxyRoute(
           s,
           src,
@@ -7880,7 +7733,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           throw MediaProxyUnavailableException(unavailable);
         }
         return result.loaded;
-      case PlaybackRouteKind.byteStream:
+      case _PlaybackRouteKind.byteStream:
         await _loadByteStreamRoute(
           s,
           src,
@@ -7889,7 +7742,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           preloadOnly: preloadOnly,
         );
         return true;
-      case PlaybackRouteKind.unknown:
+      case _PlaybackRouteKind.unknown:
         return false;
     }
   }
@@ -8878,6 +8731,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _setActiveNativeAbs(Duration.zero);
     await player.seek(Duration.zero);
     if (play) {
+      _latencyLogger.recordCommand(
+        type: 'play',
+        source: _latencySource(),
+        targetMs: 0,
+      );
       await player.play();
       if (replaying != null) _recordStartIfNeeded(replaying);
       if (_breakpointV2) {
@@ -9351,6 +9209,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           _onSyncPoke?.call();
           return;
         }
+        _latencyLogger.recordCommand(
+          type: 'play',
+          source: _latencySource(),
+          targetMs: position.inMilliseconds,
+        );
         _fadeIn(fromZero: false);
         notifyListeners();
         return;
@@ -9362,7 +9225,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
       // 暂停即时同步：先推一次积压，实际暂停完成后强制落最终断点再推一次。
       _onSyncPoke?.call();
-      unawaited(_fadeOutThenPause().then((_) {
+      unawaited(_fadeOutThenPause(latencySource: _latencySource()).then((_) {
         // 实际暂停完成后（或渐变被清理路径/反向打断取消）再通知与回推
         // 系统媒体：通知栏/媒体中心以**实际**状态为准（规格假设），
         // 不随按钮提前翻转。
@@ -9563,6 +9426,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       _restoreResumeTarget = null;
+      _latencyLogger.recordCommand(
+        type: 'play',
+        source: _latencySource(),
+        targetMs: _restorePositionMs ?? position.inMilliseconds,
+      );
       unawaited(player.play().catchError((Object e) {
         debugPrint('[play] play 调用异常（忽略）：$e');
       }));
@@ -9588,6 +9456,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 同 [_play]：play() 的 Future 到播完/暂停才 complete，不能 await，否则
     // toggle()/通知栏「播放」的 _syncSystemMedia() 被推迟（前台服务/唤醒锁
     // 起不来，后台播放不成立）。
+    _latencyLogger.recordCommand(
+      type: 'play',
+      source: _latencySource(),
+      targetMs: position.inMilliseconds,
+    );
     unawaited(player.play().catchError((Object e) {
       debugPrint('[play] play 调用异常（忽略）：$e');
     }));
@@ -9667,7 +9540,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _pauseFromNotifierLocal() async {
     _userTookOver = true;
     _cancelBufferHandover(reason: 'pauseNotifier');
-    await _fadeOutThenPause();
+    await _fadeOutThenPause(latencySource: _latencySource(system: true));
     notifyListeners();
     _syncSystemMedia();
     _saveForcedAndPoke();
@@ -9690,7 +9563,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _stopFromNotifierLocal({bool clearResume = true}) async {
     ++_playToken;
-    _notePlaybackInstanceInvalidated('stop');
     _cancelBufferHandover(reason: 'stopNotifier');
     _stopNetworkFingerprintWatch();
     // 显式停止：取消网络挂起与停滞看门狗，避免恢复探针在停止后又把播放拉起来。
@@ -9708,6 +9580,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 显式停止：恢复期的乐观位置一并失效（停后位置恒为 0）。
     _clearRestorePosition();
     unawaited(_mediaProxyClient?.stop());
+    _latencyLogger.recordCommand(
+      type: 'stop',
+      source: _latencySource(system: true),
+      targetMs: position.inMilliseconds,
+    );
     try {
       await player.stop();
     } catch (_) {
@@ -9729,170 +9606,53 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     await _seekLocal(d);
   }
 
-  /// 齐播/自动对齐专用 seek：只对当前就绪会话执行定位并等待平台确认，
-  /// 返回明确状态、耗时与 epoch；不经过 ingress，不触发切网重载，也不把
-  /// 超时/被取代升级成普通播放故障恢复。
-  Future<
-      ({
-        bool confirmed,
-        SyncSeekStatus status,
-        int epoch,
-        Duration position,
-        int elapsedMs,
-      })> seekForSync(
+  /// 齐播/自动对齐专用 seek：等待平台 seek 完成并返回耗时，供控制层学习
+  /// 该设备的 seek 延迟、按未来时间点补偿硬定位目标。
+  ///
+  /// 不经过 ingress（调用方已在 runWithoutIngress 中），失败/超时返回
+  /// `confirmed=false` 而不是向 UI 抛错；实际原生异常由平台层恢复链路收口。
+  Future<({bool confirmed, Duration position, int elapsedMs})> seekForSync(
     Duration target, {
     Duration? timeout,
   }) async {
     final sw = Stopwatch()..start();
-    final startEpoch = _playbackEpoch;
-    final session = _activeSession;
-    final p = session?.player;
-
-    ({
-      bool confirmed,
-      SyncSeekStatus status,
-      int epoch,
-      Duration position,
-      int elapsedMs,
-    }) result(SyncSeekStatus status, bool confirmed) => (
-          confirmed: confirmed,
-          status: status,
-          epoch: _playbackEpoch,
-          position: syncPosition,
-          elapsedMs: sw.elapsedMilliseconds,
-        );
-
-    if (_disposed ||
-        _shuttingDown ||
-        session == null ||
-        p == null ||
-        !syncReady) {
-      return result(SyncSeekStatus.notReady, false);
-    }
-    final d = target.isNegative ? Duration.zero : target;
-    Duration toStreamClock(Duration absPos) {
-      if (!_liveTranscode || _transcodeStartSec <= 0) return absPos;
-      final rawMs = absPos.inMilliseconds - (_transcodeStartSec * 1000).round();
-      return Duration(milliseconds: rawMs < 0 ? 0 : rawMs);
-    }
-
-    _userTookOver = true;
-    _lyricPositionStream?.cancelBoundary();
-    _clearRestorePosition();
-    _resetStallAnchor();
-    _lastPlatformPos = d;
-    _cancelSyncSeekRecovery();
-    _resetNativePlaybackProgress(anchorMs: d.inMilliseconds);
     final seqBefore = _nativeSeekSeq;
-    var performed = false;
     var ok = false;
-    var status = SyncSeekStatus.confirmed;
-
-    _syncSeekInFlight = true;
-    _controlSeekInFlight = true;
-    _syncClock.seekTo(toStreamClock(d), playing: false, rate: _playbackRate);
     try {
-      if (_liveTranscode) {
-        final liveOk = await _seekLiveTranscode(d);
-        if (liveOk) {
-          ok = true;
-          performed = true;
-        } else {
-          status = SyncSeekStatus.failed;
-        }
-      } else {
-        _setActiveNativeAbs(d);
-        _nativeSeekSeq++;
-        performed = true;
-        final future = p.seek(d);
-        await (timeout == null ? future : future.timeout(timeout));
-        ok = true;
-      }
-    } on TimeoutException catch (e) {
-      status = SyncSeekStatus.timeout;
-      _armSyncSeekErrorGuard();
-      debugPrint('[play] seekForSync 超时 '
-          'target=${d.inMilliseconds}ms epoch=$startEpoch: $e');
+      final future = _seekLocal(target,
+          latencyType: 'seekForSync', latencySource: 'group');
+      await (timeout == null ? future : future.timeout(timeout));
+      ok = true;
     } catch (e) {
-      String? code;
-      try {
-        final dynamic de = e;
-        final c = de.code;
-        if (c is String) code = c;
-      } catch (_) {}
-      if (code == 'seekTimeout') {
-        status = SyncSeekStatus.timeout;
-      } else if (code == 'seekSuperseded' ||
-          code == 'released' ||
-          _isSyncSeekControlError(e)) {
-        status = SyncSeekStatus.superseded;
-      } else {
-        status = SyncSeekStatus.failed;
-      }
-      if (status == SyncSeekStatus.timeout) _armSyncSeekErrorGuard();
-      debugPrint('[play] seekForSync ${status.name} '
-          'target=${d.inMilliseconds}ms epoch=$startEpoch: $e');
-    } finally {
-      _syncSeekInFlight = false;
-      _controlSeekInFlight = false;
-      final curP = _player;
-      final sameSession = identical(_activeSession, session);
-      if (sameSession && curP != null) {
-        final playingNow =
-            curP.playing && curP.processingState == ProcessingState.ready;
-        _syncClock.seekTo(
-          toStreamClock(ok ? d : curP.position),
-          playing: playingNow,
-          rate: _playbackRate,
-        );
-      }
+      debugPrint('[play] seekForSync 失败/超时 '
+          'target=${target.inMilliseconds}ms: $e');
     }
-
-    final sameEpoch =
-        _playbackEpoch == startEpoch && identical(_activeSession, session);
-    if (!sameEpoch) status = SyncSeekStatus.superseded;
     final pos = syncPosition;
-    final landed = (pos - d).abs() <= const Duration(milliseconds: 200);
-    final confirmed = status == SyncSeekStatus.confirmed &&
-        ok &&
-        performed &&
-        _nativeSeekSeq != seqBefore &&
-        sameEpoch &&
-        landed;
-    if (status == SyncSeekStatus.confirmed && !confirmed) {
-      status = SyncSeekStatus.notPerformed;
-    }
-    if (confirmed) {
-      // v2：seek 是真实操作，参与 head 仲裁；进度心跳不能代替它。
-      _saveForcedAndPoke(intent: 'seek');
-      _syncSystemMedia();
-    } else if (status == SyncSeekStatus.timeout &&
-        sameEpoch &&
-        session.player.playing) {
-      // 同步 seek 超时后不能无限重试把卡死的原生实例继续覆盖；延迟确认
-      // 原生是否仍在推进，不推进则只触发一次协调恢复。
-      _scheduleSyncSeekStuckRecovery(
-        session: session,
-        epoch: startEpoch,
-        target: d,
-      );
-    }
+    final performed = _nativeSeekSeq != seqBefore;
+    final landed = (pos - target).abs() <= const Duration(milliseconds: 200);
     return (
-      confirmed: confirmed,
-      status: status,
-      epoch: _playbackEpoch,
+      confirmed: ok && performed && landed,
       position: pos,
       elapsedMs: sw.elapsedMilliseconds,
     );
   }
 
-  Future<void> _seekLocal(Duration d) async {
+  Future<void> _seekLocal(
+    Duration d, {
+    String latencyType = 'seek',
+    String? latencySource,
+  }) async {
     _userTookOver = true;
     _cancelBufferHandover(reason: 'seek');
     debugPrint('[play] seek 请求 target=${d.inMilliseconds}ms '
         'playing=${_player?.playing ?? false} '
         'state=${_player?.processingState.name ?? '-'} '
         'deferred=$_hasDeferredRestore live=$_liveTranscode');
+    _latencyLogger.recordCommand(
+      type: latencyType,
+      source: latencySource ?? _latencySource(),
+      targetMs: d.inMilliseconds,
+    );
     // seek 改变了换句位置：丢掉按旧进度排好的主动补发定时器，等新位置事件重排。
     _lyricPositionStream?.cancelBoundary();
     // 等待态（无缓存挂起）：只用目标位置更新等待进度，等探针/用户播放时从那续播。
@@ -10008,8 +9768,6 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _resetStallAnchor();
     final seekTarget = d.isNegative ? Duration.zero : d;
     _lastPlatformPos = seekTarget;
-    _cancelSyncSeekRecovery();
-    _resetNativePlaybackProgress(anchorMs: seekTarget.inMilliseconds);
     // seek 期间位置事件可能是原生乐观回写/旧位置回退，控制时钟先冻结在目标，
     // 等平台 seek 完成（鸿蒙 seek Future 会等 seekDone）后再按实际播放态重锚；
     // 否则 300~500ms 的 seek 耗时会全被外推成“播放位置已前进”。
@@ -10103,6 +9861,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             await player.pause();
           } catch (_) {}
         }
+        _latencyLogger.recordCommand(
+          type: 'play',
+          source: _latencySource(),
+          targetMs: player.position.inMilliseconds,
+        );
         unawaited(player.play().catchError((Object e) {
           if (!alive() || _shuttingDown) return;
           debugPrint('[play] seek 后 play 异常《${cur.title}》: $e');
@@ -12453,6 +12216,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 退出软件前清理：保存断点、停止并释放播放器（确保 mpv 等外部子进程退出）。
   Future<void> shutdown() async {
     _shuttingDown = true;
+    _latencyLogger.dispose();
+    _lastNativeEventMonoMs = null;
+    _lastNativeEventPosMs = null;
     final standbyAtShutdown = _standbySession;
     cancelPlaybackStages();
     _cancelBufferHandover(reason: 'shutdown');
@@ -12520,12 +12286,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   void dispose() {
     if (!kIsWeb) WidgetsBinding.instance.removeObserver(this);
     _disposed = true;
+    _latencyLogger.dispose();
+    _lastNativeEventMonoMs = null;
+    _lastNativeEventPosMs = null;
     ++_playToken;
     cancelPlaybackStages();
     _cancelBufferHandover(reason: 'dispose');
     _stopNetworkFingerprintWatch();
-    _cancelSyncSeekRecovery();
-    _cancelPlayStartWatchdog();
     _bufferGuardTimer?.cancel();
     _bufferGuardTimer = null;
     // 先中止恢复，再撤看门狗：否则 _verify/_probe 的轮询会在释放后继续跑，
@@ -12555,16 +12322,23 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _mediaProxyClient = null;
     unawaited(proxy?.close());
     final active = _activeSession;
-    _runtime.takeActive();
+    _activeSession = null;
     if (active != null) {
       active.disposed = true;
       unawaited(_saveState(_positionForPersist, src: 'exit'));
-      unawaited(_runtime.disposeAll());
-    } else {
-      unawaited(_runtime.disposeAll());
+      unawaited(_disposeSession(active));
     }
     super.dispose();
   }
+}
+
+enum _PlaybackRouteKind {
+  unknown,
+  direct,
+  transcode,
+  cached,
+  mediaProxy,
+  byteStream,
 }
 
 /// 绝对播放位置 → 转码接口 `start_sec`（秒，唯一换算入口）。
@@ -12590,22 +12364,94 @@ Duration absolutePositionForStream(
 }
 
 /// 路由的日志可读描述（排查首播卡在哪个候选/哪种格式）。
-String _describePlaybackRoute(PlaybackRoute route, {String? debugLabel}) {
+String _describePlaybackRoute(_PlaybackRoute route, {String? debugLabel}) {
   switch (route.kind) {
-    case PlaybackRouteKind.cached:
+    case _PlaybackRouteKind.cached:
       return debugLabel ?? '缓存';
-    case PlaybackRouteKind.transcode:
+    case _PlaybackRouteKind.transcode:
       final rate = route.bitrate > 0 ? '${route.bitrate}k' : 'lossless';
       return '转码(${route.format}/$rate loudnorm=${route.loudnorm} start_sec=${route.startSec})';
-    case PlaybackRouteKind.direct:
+    case _PlaybackRouteKind.direct:
       return '直连';
-    case PlaybackRouteKind.mediaProxy:
+    case _PlaybackRouteKind.mediaProxy:
       return 'MediaProxy';
-    case PlaybackRouteKind.byteStream:
+    case _PlaybackRouteKind.byteStream:
       return '字节流';
-    case PlaybackRouteKind.unknown:
+    case _PlaybackRouteKind.unknown:
       return '未知';
   }
+}
+
+/// 一次装载实际/期望走的路由描述。比较路由时忽略转码的 startSec（边界
+/// 交接点不同仍属同一条链路，需要按新连接预热）。
+class _PlaybackRoute {
+  const _PlaybackRoute._({
+    required this.kind,
+    this.identity = '',
+    this.startSec = 0,
+    this.bitrate = 0,
+    this.format = '',
+    this.loudnorm = '',
+    this.url,
+    this.headers,
+    this.cachePath,
+  });
+
+  const _PlaybackRoute.unknown() : this._(kind: _PlaybackRouteKind.unknown);
+  const _PlaybackRoute.direct(String url, {Map<String, String>? headers})
+      : this._(
+            kind: _PlaybackRouteKind.direct,
+            identity: url,
+            url: url,
+            headers: headers);
+  const _PlaybackRoute.transcode(
+    String origin, {
+    required int bitrate,
+    required String format,
+    required String loudnorm,
+    required double startSec,
+  }) : this._(
+          kind: _PlaybackRouteKind.transcode,
+          identity: origin,
+          startSec: startSec,
+          bitrate: bitrate,
+          format: format,
+          loudnorm: loudnorm,
+        );
+  const _PlaybackRoute.cached(String path)
+      : this._(
+            kind: _PlaybackRouteKind.cached, identity: path, cachePath: path);
+  const _PlaybackRoute.mediaProxy(String identity)
+      : this._(kind: _PlaybackRouteKind.mediaProxy, identity: identity);
+  const _PlaybackRoute.byteStream(String identity)
+      : this._(kind: _PlaybackRouteKind.byteStream, identity: identity);
+
+  final _PlaybackRouteKind kind;
+  final String identity;
+  final double startSec;
+  final int bitrate;
+  final String format;
+  final String loudnorm;
+  final String? url;
+  final Map<String, String>? headers;
+  final String? cachePath;
+
+  bool get isRemote =>
+      kind == _PlaybackRouteKind.direct || kind == _PlaybackRouteKind.transcode;
+
+  /// 同路由：不含 startSec（转码在不同边界点仍是同一路）。
+  bool sameRoute(_PlaybackRoute? other) {
+    if (other == null) return false;
+    return kind == other.kind &&
+        identity == other.identity &&
+        bitrate == other.bitrate &&
+        format == other.format &&
+        loudnorm == other.loudnorm;
+  }
+
+  @override
+  String toString() =>
+      '${kind.name}($identity${kind == _PlaybackRouteKind.transcode ? '@start=${startSec.toStringAsFixed(1)}' : ''})';
 }
 
 /// MediaProxy 候选执行结果：显式区分已装载 / 可回落下一候选 / 源永久不可用，
@@ -12670,7 +12516,7 @@ class _PlaybackRouteCandidate {
     this.debugLabel,
   });
 
-  final PlaybackRoute route;
+  final _PlaybackRoute route;
 
   /// 命中转码变体缓存时沿用旧行为：装载即按保位置目标 seek。
   final bool seekOnApply;
@@ -12692,7 +12538,7 @@ List<_PlaybackRouteCandidate> _buildPlaybackRouteCandidates(
   final out = <_PlaybackRouteCandidate>[];
   if (!c.preferNetwork && c.userCachedPath != null) {
     out.add(_PlaybackRouteCandidate(
-      PlaybackRoute.cached(c.userCachedPath!),
+      _PlaybackRoute.cached(c.userCachedPath!),
       debugLabel: '用户缓存',
     ));
   }
@@ -12701,13 +12547,13 @@ List<_PlaybackRouteCandidate> _buildPlaybackRouteCandidates(
       !c.skipTranscode &&
       c.variantCachePath != null) {
     out.add(_PlaybackRouteCandidate(
-      PlaybackRoute.cached(c.variantCachePath!),
+      _PlaybackRoute.cached(c.variantCachePath!),
       seekOnApply: true,
       debugLabel: '转码变体缓存',
     ));
   }
   if (!c.skipTranscode && c.transcodeOn && c.proxyOrigin != null) {
-    out.add(_PlaybackRouteCandidate(PlaybackRoute.transcode(
+    out.add(_PlaybackRouteCandidate(_PlaybackRoute.transcode(
       c.proxyOrigin!,
       bitrate: c.transcodeBitrate,
       format: c.transcodeFormat,
@@ -12719,23 +12565,23 @@ List<_PlaybackRouteCandidate> _buildPlaybackRouteCandidates(
       c.fallbackCachedPath != null &&
       c.fallbackCachedPath != c.userCachedPath) {
     out.add(_PlaybackRouteCandidate(
-      PlaybackRoute.cached(c.fallbackCachedPath!),
+      _PlaybackRoute.cached(c.fallbackCachedPath!),
       debugLabel: '预载原文件缓存',
     ));
   }
   final direct = c.directStream;
   if (direct != null) {
-    out.add(_PlaybackRouteCandidate(PlaybackRoute.direct(
+    out.add(_PlaybackRouteCandidate(_PlaybackRoute.direct(
       direct.url,
       headers: direct.headers,
     )));
   } else if (!c.standbyOnly) {
     if (c.allowMediaProxy) {
       out.add(const _PlaybackRouteCandidate(
-          PlaybackRoute.mediaProxy('mediaProxy')));
+          _PlaybackRoute.mediaProxy('mediaProxy')));
     }
     out.add(
-        const _PlaybackRouteCandidate(PlaybackRoute.byteStream('byteStream')));
+        const _PlaybackRouteCandidate(_PlaybackRoute.byteStream('byteStream')));
   }
   return out;
 }
@@ -12882,7 +12728,7 @@ class _PlaybackAsyncGuard {
   final int handoverOpId;
   final int? activeGeneration;
   final int? standbyGeneration;
-  final PlaybackSession? standbyIdentity;
+  final _PlaybackSession? standbyIdentity;
   final String? songKey;
 
   bool isCurrent(PlayerProvider p) {
@@ -12901,6 +12747,78 @@ class _PlaybackAsyncGuard {
       }
     }
     return true;
+  }
+}
+
+class _PreparedPlaybackStage {
+  _PreparedPlaybackStage({
+    required this.key,
+    required this.song,
+    required this.source,
+    required this.positionMs,
+    required this.session,
+  });
+
+  final String key;
+  final Song song;
+  final MusicSource source;
+  final int positionMs;
+  final _PlaybackSession session;
+  String state = 'preparing';
+  int elapsedMs = 0;
+  String? reason;
+  Object? error;
+  bool cancelled = false;
+  bool consumed = false;
+}
+
+class _PlaybackSession {
+  _PlaybackSession({
+    required this.generation,
+    required this.player,
+    this.standby = false,
+  });
+
+  final int generation;
+  final AudioPlayer player;
+  bool standby;
+  bool disposed = false;
+  Future<void>? cleanupFuture;
+
+  // 活动会话迁移/备用预热共用的路由与位置锚点。
+  _PlaybackRoute route = const _PlaybackRoute.unknown();
+  _PlaybackRoute? targetRoute;
+  bool liveTranscode = false;
+  double transcodeStartSec = 0;
+
+  /// 会话对外绝对时间轴上的最近原生位置（直播转码已叠加 start_sec）。
+  /// 与既有 `_lastPlatformPos`（部分路径仍写绝对落点/原始流位置）分开存，
+  /// 避免转码会话二次叠加偏移。
+  Duration lastNativeAbs = Duration.zero;
+  String? networkFingerprint;
+  Song? song;
+  MusicSource? source;
+
+  // 备用会话专用状态。
+  bool prepared = false;
+  bool ready = false;
+  bool failed = false;
+  Duration boundaryAt = Duration.zero;
+  Duration targetRelativeStart = Duration.zero;
+  String? targetFingerprint;
+
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  void addSubscription(StreamSubscription<dynamic> sub) =>
+      _subscriptions.add(sub);
+
+  Future<void> cancelSubscriptions() async {
+    for (final s in _subscriptions) {
+      try {
+        await s.cancel();
+      } catch (_) {}
+    }
+    _subscriptions.clear();
   }
 }
 

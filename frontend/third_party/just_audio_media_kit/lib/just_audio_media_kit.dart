@@ -23,6 +23,9 @@ class JustAudioMediaKit extends JustAudioPlatform {
   static JustAudioMediaKit? get instance => _instance;
 
   /// The internal MPV player's logLevel
+  ///
+  /// SelfMusic 补丁：保持默认 error。桌面延迟探针在诊断窗口内通过 libmpv
+  /// 客户端 API 临时提升到 v 读取 FFmpeg ashowinfo 帧日志，窗口结束恢复 error。
   static MPVLogLevel mpvLogLevel = MPVLogLevel.error;
 
   /// Sets the demuxer's cache size (in bytes)
@@ -66,6 +69,9 @@ class JustAudioMediaKit extends JustAudioPlatform {
     if (_players.isEmpty) return null;
     return _players.values.last;
   }
+
+  /// 按 just_audio 播放器 id 定位对应的桌面适配实例（延迟探针用）。
+  MediaKitPlayer? playerById(String id) => _players[id];
 
   /// Players that are disposing (player id -> future that completes when the player is disposed)
   final _disposingPlayers = HashMap<String, Future<void>>();
