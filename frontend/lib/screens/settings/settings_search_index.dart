@@ -55,6 +55,12 @@ final List<SettingsSearchEntry> settingsSearchEntries = [
   SettingsSearchEntry(
     section: SettingsItem.appearance,
     group: '主题',
+    label: '纯净深色',
+    aliases: ['纯黑', '纯黑模式', '深色模式', '暗色', '黑色背景', 'AMOLED'],
+  ),
+  SettingsSearchEntry(
+    section: SettingsItem.appearance,
+    group: '主题',
     label: '强调色',
     aliases: ['主题色', '配色', '颜色'],
   ),

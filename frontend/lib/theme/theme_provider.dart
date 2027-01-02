@@ -14,9 +14,11 @@ class ThemeProvider extends ChangeNotifier {
   static const String syncKeyAccent = 'theme_accent';
   static const String syncKeyBackground = 'theme_background';
   static const String syncKeyMode = 'theme_mode';
+  static const String syncKeyPureDark = 'theme_pure_dark';
   static const _kAccent = syncKeyAccent;
   static const _kBackground = syncKeyBackground;
   static const _kMode = syncKeyMode;
+  static const _kPureDark = syncKeyPureDark;
 
   /// 本地主题变更回调（SyncEngine 注入；远端应用时抑制）。
   void Function(String key, String value)? onSettingChanged;
@@ -26,9 +28,11 @@ class ThemeProvider extends ChangeNotifier {
   ThemeMode _mode = ThemeMode.system;
   Color _accent = AppTheme.defaultAccent;
   Color? _background;
+  bool _pureDark = true;
   bool _modeSet = false;
   bool _accentSet = false;
   bool _backgroundSet = false;
+  bool _pureDarkSet = false;
   String? _fontFamily;
   AppTheme? _cachedLight;
   AppTheme? _cachedDark;
@@ -47,6 +51,9 @@ class ThemeProvider extends ChangeNotifier {
   Color get accent => _accent;
   Color? get background => _background;
 
+  /// 深色模式是否使用纯黑底（默认开启）。
+  bool get pureDark => _pureDark;
+
   /// 当前自定义字体家族（null=平台默认）。
   /// 字体选择由 CustomFontService 持久化，本类只负责即时应用到主题。
   String? get fontFamily => _fontFamily;
@@ -62,7 +69,8 @@ class ThemeProvider extends ChangeNotifier {
     if (cached != null &&
         cached.accentValue == _accent.toARGB32() &&
         cached.customBackground == (_background != null) &&
-        cached.fontFamily == _fontFamily) {
+        cached.fontFamily == _fontFamily &&
+        cached.pureDark == _pureDark) {
       return cached;
     }
     final t = AppTheme.build(
@@ -70,6 +78,7 @@ class ThemeProvider extends ChangeNotifier {
       background: _background,
       brightness: b,
       fontFamily: _fontFamily,
+      pureDark: _pureDark,
     );
     if (b == Brightness.light) {
       _cachedLight = t;
@@ -94,11 +103,14 @@ class ThemeProvider extends ChangeNotifier {
       final a = await _storage.read(key: _kAccent);
       final b = await _storage.read(key: _kBackground);
       final m = await _storage.read(key: _kMode);
+      final p = await _storage.read(key: _kPureDark);
       _accentSet = a != null;
       _backgroundSet = b != null;
       _modeSet = m != null;
+      _pureDarkSet = p != null;
       if (a != null) _accent = Color(int.parse(a));
       if (b != null) _background = Color(int.parse(b));
+      if (p != null) _pureDark = _parseBool(p) ?? true;
       switch (m) {
         case 'dark':
           _mode = ThemeMode.dark;
@@ -165,6 +177,23 @@ class ThemeProvider extends ChangeNotifier {
     }
   }
 
+  Future<void> setPureDark(bool value) async {
+    await _loading;
+    if (value == _pureDark) return;
+    _pureDark = value;
+    _pureDarkSet = true;
+    _cachedLight = null;
+    _cachedDark = null;
+    notifyListeners();
+    final encoded = value ? '1' : '0';
+    _emit(syncKeyPureDark, encoded);
+    try {
+      await _storage.write(key: _kPureDark, value: encoded);
+    } catch (e) {
+      debugPrint('persist pureDark failed: $e');
+    }
+  }
+
   Future<void> setThemeMode(ThemeMode mode) async {
     await _loading;
     if (mode == _mode) return;
@@ -195,6 +224,9 @@ class ThemeProvider extends ChangeNotifier {
       case syncKeyBackground:
         if (!_backgroundSet) return null;
         return _background?.toARGB32().toString() ?? '';
+      case syncKeyPureDark:
+        if (!_pureDarkSet) return null;
+        return _pureDark ? '1' : '0';
       default:
         return null;
     }
@@ -236,6 +268,11 @@ class ThemeProvider extends ChangeNotifier {
           }
           await setBackground(color);
           return true;
+        case syncKeyPureDark:
+          final pureDark = _parseBool(value);
+          if (pureDark == null || pureDark == _pureDark) return false;
+          await setPureDark(pureDark);
+          return true;
         default:
           return false;
       }
@@ -249,6 +286,12 @@ class ThemeProvider extends ChangeNotifier {
     if (v == null || v < 0 || v > 0xFFFFFFFF) return null;
     return Color(v);
   }
+
+  static bool? _parseBool(String value) => switch (value) {
+        '1' || 'true' => true,
+        '0' || 'false' => false,
+        _ => null,
+      };
 
   /// 即时切换界面字体（null=平台默认）。字体文件与持久化由 CustomFontService
   /// 管理，这里只负责让 MaterialApp 用新字体重建主题。
@@ -275,26 +318,30 @@ class ThemeProvider extends ChangeNotifier {
     return setThemeMode(next);
   }
 
-  /// 恢复默认主题（teal 强调色 + 跟随系统 + 自动背景）。
+  /// 恢复默认主题（teal 强调色 + 跟随系统 + 自动背景 + 纯净深色开启）。
   Future<void> resetDefaults() async {
     await _loading;
     _accent = AppTheme.defaultAccent;
     _background = null;
     _mode = ThemeMode.system;
+    _pureDark = true;
     _accentSet = true;
     _backgroundSet = true;
     _modeSet = true;
+    _pureDarkSet = true;
     _cachedLight = null;
     _cachedDark = null;
     notifyListeners();
-    // 恢复默认是显式意图：三键都推，覆盖云端旧的自定义值。
+    // 恢复默认是显式意图：各键都推，覆盖云端旧的自定义值。
     _emit(syncKeyAccent, _accent.toARGB32().toString());
     _emit(syncKeyBackground, '');
     _emit(syncKeyMode, _mode.name);
+    _emit(syncKeyPureDark, '1');
     try {
       await _storage.delete(key: _kAccent);
       await _storage.delete(key: _kBackground);
       await _storage.delete(key: _kMode);
+      await _storage.delete(key: _kPureDark);
     } catch (e) {
       debugPrint('reset theme failed: $e');
     }

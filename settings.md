@@ -37,7 +37,7 @@
 
 | 分区 | 键 | 当前状态 | 内容与规划 |
 |------|----|---------|-----------|
-| 界面 | `appearance` | ✅ 已实现 | 主题（明暗 / 强调色 / 背景色 / 恢复默认）/ 文字（自定义字体、歌词行数，§3.7）/ 显示（标题格式、歌手格式、歌手显示方式、简繁转换、播放页信息栏、歌词页显示封面、播放页控件隐藏）/ 动效（切换动画）/ 交互（长按组头 / 震动反馈，§3.8） |
+| 界面 | `appearance` | ✅ 已实现 | 主题（明暗 / 纯净深色 / 强调色 / 背景色 / 恢复默认）/ 文字（自定义字体、歌词行数，§3.7）/ 显示（标题格式、歌手格式、歌手显示方式、简繁转换、播放页信息栏、歌词页显示封面、播放页控件隐藏）/ 动效（切换动画）/ 交互（长按组头 / 震动反馈，§3.8） |
 | 播放 | `playback` | ✅ 已实现 | 播放行为（默认模式 / 断点续播 / 预载下一首 / 定时行为 / 歌词追焦 / 屏幕常亮 + 限定蓝牙）/ 随机权重（加权随机、次数冷却、曲数冷却、时长削弱、权重曲线）/ 音效（淡入淡出、应用音量、均衡器）/ 播放保护（焦点自动暂停、静音暂停、断连暂停）（§3.2） |
 | 歌曲 | `songs` | ✅ 已实现 | 扫描过滤（时长/大小过滤、仅 Wi-Fi、扫描间隔，**已入库歌曲即时生效**）/ 元数据（歌词与封面来源、保存方式、歌词目录、歌手解析）/ 播放源（备用源同步）（§3.4） |
 | 存储 | `storage` | ✅ 已实现 | 离线缓存（收藏自动缓存）/ 缓存容量（自定义 / 跟随服务端，§3.3）/ 缓存位置（目录展示与迁移）/ 封面缓存（压缩画质、清理缩略图）/ 备份与迁移（设置 / 歌单导出导入、本机备份，§3.5） |
@@ -161,7 +161,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 播放偏好 | `play_mode_default`、`resume_on_startup`、`preload_next`、`sleep_play_through_default`、`sleep_default_duration_minutes`、`sleep_default_count`、`lyric_focus_idle_sec`、`weighted_random_enabled`、`weighted_draw_cooldown`、`weighted_count_cooldown_ratio`、`curve_weight_enabled`、`curve_weight_points`、`curve_weight_max_sec`、`curve_weight_segments`、`unplayed_weight_boost`、`fade_enabled`、`fade_duration_ms` |
 | 媒体库规则 | `scan_ignore_min_duration_sec`、`scan_ignore_min_size_bytes`、`online_meta_lyric_source`、`online_meta_cover_source`、`online_meta_save_mode`、`lyric_shift_step_ms`、`artist_resolve_auto`、`fallback_auto_repair`、`server_embed_enabled` |
 | 界面偏好（v2，默认关） | `song_title_format`、`song_artist_format`、`artist_display_mode`、`zh_variant`、`player_transition`、`player_show_weight`、`player_info_bar_items`、`lyrics_show_cover`、`lyric_show_translation`、`lyric_show_romaji`、`lyric_show_switch_button`、`lyric_show_per_char`、`player_auto_hide_idle_sec`、`long_press_collapse_groups` |
-| 主题外观（v2，默认关） | `theme_mode`、`theme_accent`、`theme_background`（自动背景=`''`） |
+| 主题外观（v2，默认关） | `theme_mode`、`theme_accent`、`theme_background`（自动背景=`''`）、`theme_pure_dark`（`1`/`0`，默认开启） |
 
 **始终本机（不进入同步白名单）**：缓存容量/位置/收藏自动缓存/封面压缩、应用音量、均衡器、焦点/静音/断连暂停、屏幕常亮/限定蓝牙、歌词行数、界面字体/歌词目录、仅 Wi-Fi/扫描间隔、配对与网络凭据、HTTP/自签名、转码、通知栏/托盘、日志、快捷键、视图/排序/筛选/分组/列宽、导航状态、同步总开关/cursor/上次同步。
 
@@ -251,6 +251,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 
 | 设置项 | 键 | 默认 | 说明 |
 |--------|----|------|------|
+| 纯净深色 | `theme_pure_dark`（`flutter_secure_storage`，`ThemeProvider`） | `true`（开） | 设置 → 界面 → 主题：开启后深色模式下的背景、面板、输入框与弹层底色统一为纯黑（`#000000`），描边/分割线/文字保持原有语义色；浅色模式不受影响。默认开启 |
 | 切换动画 | `player_transition` | `slide` | 播放页、分组、设置、源内、歌单详情等全部页面切换效果：`none` 关闭 / `fade` 淡入 / `slide` 整页滑动（前进从右进、返回从左进，类似抽屉） / `scale` 缩放 |
 | 播放页信息栏 | `player_info_bar_items` | 5 项默认（`sourceName`/`format`/`quality`/`line`/`weight`） | 设置 → 界面 → 显示：自定义播放页歌曲信息栏的字段与顺序（16 个字段，已选 1～6 项；支持添加/移除/拖动排序/实时预览/恢复默认）；配置为字段 ID 的 JSON 字符串数组，未知/重复 ID 丢弃、最多保留前 6 项、清洗后为空回退默认；旧键 `player_show_weight` 仅用于迁移（旧开关为关时迁移为不含 `weight` 的 4 项默认）与镜像兼容（写入新键时同步反映配置是否包含 `weight`） |
 | 歌词页显示封面 | `lyrics_show_cover` | `true`（开） | 设置 → 界面 → 显示：竖屏歌词页（第 2 页）顶部是否显示当前曲目专辑封面；关闭时保持原「标题 + 歌词」布局。封面尺寸同时受宽、高与缩放口径约束，不会挤占歌词区 |
@@ -266,7 +267,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 自定义字体（「文字」） | `custom_font_family` / `custom_font_file` / `custom_font_label` | 空（系统默认） | 设置 → 界面 → 文字：导入 TTF/OTF/TTC。**TTC 先选择字面**（集合内可能是 JP/SC/KR 等不同语言或字重），再提取为独立单字体文件复制到应用支持目录 `selfmusic/fonts/`；`FontLoader` 运行时注册并写入 `ThemeData.fontFamily`，**全局界面与歌词生效**；恢复系统字体会删除字体文件并清空三键。**设备本地**：三键不进 `knownKeys`，不随设置导出/同步；文件缺失/损坏自动回退系统字体；缺字由系统字体回退。播放页时间与来源/格式/时长的等宽显示仍保留 `monospace` |
 | 歌词行数 | `lyric_max_lines` | `0`（不限制） | 设置 → 界面 → 文字：`0`=沿用当前字号；`6~30`=按歌词区实际可用高度把字号放大（**只放大不缩小**），使屏幕最多约显示 N 行。数字滚轮可选 0 或 6~30 行（步进 1，键盘 ↑/↓ 可调）。当前行字号更大、译文和长句折行只会让可见行数更少；仅影响 LRC 同步歌词，纯文本歌词不变 |
 
-> 明暗主题 / 强调色 / 背景色存主题偏好（`flutter_secure_storage`，见 §4），不进 `app_settings`；自定义字体是设备本地资源，走 `app_settings` 三键 + 应用支持目录字体文件，同样不随备份导出。
+> 明暗主题 / 纯净深色 / 强调色 / 背景色存主题偏好（`flutter_secure_storage`，见 §4），不进 `app_settings`；自定义字体是设备本地资源，走 `app_settings` 三键 + 应用支持目录字体文件，同样不随备份导出。
 
 ### 3.8 界面 · 交互 / 系统 · 诊断（已实现）
 
@@ -286,7 +287,7 @@ mode == follow_server → 有服务端镜像用镜像，无镜像回退本地自
 | 配置 | 存储 | 说明 |
 |------|------|------|
 | 服务端地址 `baseUrl` | 应用支持目录 `.server/server_settings.json`（`ServerSettings`） | `设置 → 网络 → 服务端` 配对时修改；空串=未配置。优先级高于编译期 `API_BASE_URL` |
-| 主题偏好 | `flutter_secure_storage`（`ThemeProvider`） | 亮/暗模式、强调色 |
+| 主题偏好 | `flutter_secure_storage`（`ThemeProvider`） | 亮/暗模式、纯净深色、强调色、背景色 |
 | 访问/刷新令牌 | `flutter_secure_storage`（`AuthProvider`） | `access_token` + `refresh_token` + `client_id` |
 | 直连源凭据索引 | SQLite `sources.credential_ref` → `flutter_secure_storage` | WebDAV/SMB 密码不落库，只存引用键 |
 

@@ -25,6 +25,7 @@ class SyncableSettingsTest {
         assertTrue(SyncableSettings.isSyncable("lyrics_show_cover"));
         assertTrue(SyncableSettings.isSyncable("theme_mode"));
         assertTrue(SyncableSettings.isSyncable("theme_accent"));
+        assertTrue(SyncableSettings.isSyncable("theme_pure_dark"));
 
         assertFalse(SyncableSettings.isSyncable("app_volume"));
         assertFalse(SyncableSettings.isSyncable("lyric_max_lines"));
@@ -81,7 +82,8 @@ class SyncableSettingsTest {
                 "long_press_collapse_groups",
                 "theme_mode",
                 "theme_accent",
-                "theme_background"
+                "theme_background",
+                "theme_pure_dark"
         ), SyncableSettings.KEYS);
     }
 

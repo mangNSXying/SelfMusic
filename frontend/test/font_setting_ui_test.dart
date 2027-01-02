@@ -2,6 +2,7 @@ import 'dart:ffi' hide Size;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:provider/provider.dart';
@@ -12,6 +13,7 @@ import 'package:selfmusic/providers/navigation_provider.dart';
 import 'package:selfmusic/screens/settings/appearance_section.dart';
 import 'package:selfmusic/theme/app_theme.dart' show SettingsItem;
 import 'package:selfmusic/theme/theme_provider.dart';
+import 'package:selfmusic/widgets/settings_tile.dart';
 import 'package:sqlite3/open.dart';
 
 DynamicLibrary _openOnLinux() {
@@ -94,6 +96,27 @@ void main() {
     expect(groupX, 16, reason: '组标题统一 16px 左边距');
     expect(tester.getTopLeft(find.text('界面字体')).dx, groupX,
         reason: '设置行与组标题同一条左基线');
+  });
+
+  testWidgets('主题包含「纯净深色」开关，默认开启且可切换', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final theme = ThemeProvider(autoLoad: false);
+    await pumpAppearance(tester, theme: theme);
+
+    expect(find.text('纯净深色'), findsOneWidget);
+    final toggle = find.descendant(
+      of: find.ancestor(
+        of: find.text('纯净深色'),
+        matching: find.byType(SettingsTile),
+      ),
+      matching: find.byType(Switch),
+    );
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+
+    await tester.tap(find.text('纯净深色'));
+    await tester.pump();
+    expect(theme.pureDark, isFalse);
+    expect(tester.widget<Switch>(toggle).value, isFalse);
   });
 
   testWidgets('已导入字体时显示当前字体、更换与恢复入口', (tester) async {

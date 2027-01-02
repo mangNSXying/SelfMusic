@@ -65,6 +65,7 @@ abstract final class SyncableSettings {
     'theme_mode',
     'theme_accent',
     'theme_background',
+    'theme_pure_dark',
   };
 
   static final Set<String> keys = {

@@ -46,24 +46,35 @@ class AppColorPalette {
     required Color accent,
     Color? background,
     Brightness brightness = Brightness.light,
+    bool pureDark = false,
   }) {
     final hsl = HSLColor.fromColor(accent);
     final isLight = brightness == Brightness.light;
+    // 纯净深色：深色模式下所有大面积深色底（背景/面板/输入框）统一压成纯黑；
+    // 描边、分割线与文字仍沿用原有语义色，避免纯黑把层次全部吃掉。
+    final isPureDark = !isLight && pureDark;
 
-    final bg = background ??
-        (isLight
-            ? HSLColor.fromAHSL(1, hsl.hue, 0.30, 0.985).toColor()
-            : HSLColor.fromAHSL(1, hsl.hue, 0.25, 0.08).toColor());
+    final bg = isPureDark
+        ? Colors.black
+        : background ??
+            (isLight
+                ? HSLColor.fromAHSL(1, hsl.hue, 0.30, 0.985).toColor()
+                : HSLColor.fromAHSL(1, hsl.hue, 0.25, 0.08).toColor());
 
-    final surface = isLight
-        ? Color.alphaBlend(
-            Color.alphaBlend(accent.withValues(alpha: 0.05), Colors.white), bg)
-        : Color.alphaBlend(accent.withValues(alpha: 0.08), bg);
+    final surface = isPureDark
+        ? Colors.black
+        : isLight
+            ? Color.alphaBlend(
+                Color.alphaBlend(accent.withValues(alpha: 0.05), Colors.white),
+                bg)
+            : Color.alphaBlend(accent.withValues(alpha: 0.08), bg);
 
     // 输入框比面板再淡一档：强调色 5% → 2%（深色 8% → 4%）。
-    final fieldSurface = isLight
-        ? Color.alphaBlend(accent.withValues(alpha: 0.02), Colors.white)
-        : Color.alphaBlend(accent.withValues(alpha: 0.04), bg);
+    final fieldSurface = isPureDark
+        ? Colors.black
+        : isLight
+            ? Color.alphaBlend(accent.withValues(alpha: 0.02), Colors.white)
+            : Color.alphaBlend(accent.withValues(alpha: 0.04), bg);
 
     final onAccent = isLight ? Colors.white : const Color(0xFF00190F);
 
@@ -159,12 +170,16 @@ class AppTheme {
   /// 全局字体家族（null=平台默认）；用于主题缓存失效判断。
   final String? fontFamily;
 
+  /// 深色模式是否使用纯黑底（设置 → 界面 → 主题 → 纯净深色）。
+  final bool pureDark;
+
   AppTheme._({
     required this.palette,
     required this.themeData,
     required this.accentValue,
     required this.customBackground,
     required this.fontFamily,
+    required this.pureDark,
   });
 
   /// 构建完整主题。
@@ -176,14 +191,16 @@ class AppTheme {
     Color? background,
     Brightness brightness = Brightness.light,
     String? fontFamily,
+    bool pureDark = false,
   }) {
     final pal = AppColorPalette.derive(
       accent: accent,
       background: background,
       brightness: brightness,
+      pureDark: pureDark,
     );
 
-    final colorScheme = ColorScheme.fromSeed(
+    var colorScheme = ColorScheme.fromSeed(
       seedColor: accent,
       brightness: brightness,
       primary: pal.accent,
@@ -200,6 +217,25 @@ class AppTheme {
       // 统一到调色板里显式定义的 `textSecondary`（浅色 #6B7270 / 深色 #9BA5A1）。
       onSurfaceVariant: pal.textSecondary,
     );
+
+    final isPureDarkMode = brightness == Brightness.dark && pureDark;
+    if (isPureDarkMode) {
+      // Material 的弹窗/菜单/底部弹层取 surfaceContainer*，不一起压黑会残留
+      // 深色浮层；surfaceTint 也会在高程叠加时把纯黑染回主题色。
+      colorScheme = colorScheme.copyWith(
+        surface: Colors.black,
+        surfaceTint: Colors.transparent,
+        surfaceContainerLowest: Colors.black,
+        surfaceContainerLow: Colors.black,
+        surfaceContainer: Colors.black,
+        surfaceContainerHigh: Colors.black,
+        surfaceContainerHighest: Colors.black,
+      );
+    }
+    // 纯黑浮层与纯黑背景同色，阴影也是黑上加黑；补一条 hairline 描边，
+    // 否则弹窗/菜单/底部弹层在空内容区上看不出边界。
+    final floatingSide =
+        isPureDarkMode ? BorderSide(color: pal.hairline) : BorderSide.none;
 
     // 全 App 按钮统一 12px 圆角矩形（与卡片/输入框一致），不再使用
     // Material 3 默认的胶囊形；文字按钮也统一高度，避免同一行里
@@ -280,16 +316,21 @@ class AppTheme {
       dialogTheme: DialogThemeData(
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(kRadius16),
+          side: floatingSide,
         ),
       ),
       popupMenuTheme: PopupMenuThemeData(
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(kRadius12),
+          side: floatingSide,
         ),
       ),
-      bottomSheetTheme: const BottomSheetThemeData(
+      bottomSheetTheme: BottomSheetThemeData(
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(kRadius16)),
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(kRadius16),
+          ),
+          side: floatingSide,
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -350,6 +391,7 @@ class AppTheme {
       accentValue: accent.toARGB32(),
       customBackground: background != null,
       fontFamily: fontFamily,
+      pureDark: pureDark,
     );
   }
 }

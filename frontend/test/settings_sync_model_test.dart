@@ -110,8 +110,9 @@ void main() {
       ThemeProvider.syncKeyMode,
       ThemeProvider.syncKeyAccent,
       ThemeProvider.syncKeyBackground,
+      ThemeProvider.syncKeyPureDark,
     });
-    expect(SyncableSettings.keys, hasLength(49));
+    expect(SyncableSettings.keys, hasLength(50));
 
     for (final key in SyncableSettings.keys) {
       // 主题存在 ThemeProvider(secure storage)，不在 app_settings.knownKeys。

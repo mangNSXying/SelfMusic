@@ -64,7 +64,8 @@ public final class SyncableSettings {
             // 主题外观（v2，客户端经 ThemeProvider 桥接）
             "theme_mode",
             "theme_accent",
-            "theme_background"
+            "theme_background",
+            "theme_pure_dark"
     );
 
     public static boolean isSyncable(String key) {

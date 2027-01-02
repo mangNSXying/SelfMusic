@@ -102,6 +102,15 @@ class _AppearanceSettingsState extends State<AppearanceSection> {
             ),
           ),
         ),
+        _anchor(
+          '纯净深色',
+          SettingsTile.toggle(
+            title: '纯净深色',
+            description: '深色模式下将深色背景与面板变为纯黑',
+            value: theme.pureDark,
+            onChanged: theme.setPureDark,
+          ),
+        ),
         const SettingsSubgroupHeader('强调色'),
         _anchor(
           '强调色',

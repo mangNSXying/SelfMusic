@@ -214,6 +214,7 @@ class BackupService {
         'mode': theme.mode.name,
         'accent': theme.accent.toARGB32(),
         'background': theme.background?.toARGB32(),
+        'pureDark': theme.pureDark,
       };
 
   List<Map<String, dynamic>> _exportPlaylists() {
@@ -555,6 +556,8 @@ class BackupService {
     final mode = themeMap['mode'] as String?;
     final accent = themeMap['accent'] as int?;
     final background = themeMap['background'] as int?;
+    final pureDark = themeMap['pureDark'];
+    if (pureDark is bool) await theme.setPureDark(pureDark);
     if (accent != null) await theme.setAccent(Color(accent));
     if (background != null) {
       await theme.setBackground(Color(background));

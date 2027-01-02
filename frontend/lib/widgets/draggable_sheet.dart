@@ -720,9 +720,10 @@ class _SheetOverlayState extends State<_SheetOverlay> {
           // bottomSheetTheme 对齐同一套暗部语言），这里不再单独调。
           elevation: 8,
           clipBehavior: Clip.antiAlias,
-          shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-          ),
+          shape: Theme.of(context).bottomSheetTheme.shape ??
+              const RoundedRectangleBorder(
+                borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+              ),
           child: AppSheetScope(
             close: launcher.close,
             controller: _sheet,
