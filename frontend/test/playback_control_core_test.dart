@@ -380,6 +380,11 @@ void main() {
     final dispatcher = PlaybackDispatcher();
     // 仅验证模型层白名单构造与动作序列化。
     expect(PlaybackAction.seek(-5).payload['positionMs'], 0);
+    expect(PlaybackAction.setVolume(120).toJson(), {
+      'type': 'SET_VOLUME',
+      'payload': {'volume': 100}
+    });
+    expect(PlaybackAction.setVolume(-5).payload['volume'], 0);
     expect(PlaybackAction.playItem(3).toJson(), {
       'type': 'PLAY_ITEM',
       'payload': {'index': 3}

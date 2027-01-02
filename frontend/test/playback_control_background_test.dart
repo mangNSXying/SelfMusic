@@ -1201,6 +1201,134 @@ void main() {
     await _disposeHarness(tester, h);
   });
 
+  _testControlWidgets('遥控目标音量：读取状态并通过 SET_VOLUME 下发与静音', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+
+    h.api.emit('session.snapshot', {
+      'sessionId': 'r-vol',
+      'kind': 'remote',
+      'state': 'active',
+      'revision': 1,
+      'stateVersion': 1,
+      'queuePlan': {},
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': false,
+        'rate': 1.0,
+        'version': 0,
+        'authority': 'output',
+        'itemIndex': 0,
+        'itemId': '',
+        'itemCount': 0,
+      },
+      'playback': {'playing': false, 'appVolume': 42},
+      'outputs': [
+        {'deviceId': 'b', 'role': 'active', 'online': true},
+      ],
+      'controller': {'deviceId': 'self', 'name': '我的电脑', 'leaseEpoch': 1},
+      'transfer': null,
+      'group': {},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.remoteController);
+    expect(h.control.remoteTargetVolume, 42);
+
+    h.adapter.requests.clear();
+    await tester.runAsync(() async {
+      await h.control.setRemoteVolume(35);
+    });
+    expect(
+      h.adapter.requests.any((r) =>
+          r.startsWith('POST /api/v1/control/sessions/r-vol/commands') &&
+          r.contains('SET_VOLUME') &&
+          r.contains('volume: 35')),
+      isTrue,
+      reason: '拖动远程音量应下发 SET_VOLUME 命令',
+    );
+
+    h.api.emit('session.state', {
+      'sessionId': 'r-vol',
+      'state': 'active',
+      'stateVersion': 2,
+      'playback': {'playing': false, 'appVolume': 35},
+      'timeline': {
+        'anchorServerTimeMs': 1000,
+        'positionMs': 0,
+        'playing': false,
+        'rate': 1.0,
+        'version': 0,
+        'authority': 'output',
+        'itemIndex': 0,
+        'itemId': '',
+        'itemCount': 0,
+      },
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.remoteTargetVolume, 35);
+
+    h.adapter.requests.clear();
+    await tester.runAsync(() async {
+      await h.control.toggleRemoteVolumeMute();
+    });
+    expect(
+      h.adapter.requests.any((r) =>
+          r.contains('SET_VOLUME') && r.contains('volume: 0')),
+      isTrue,
+      reason: '静音应把目标端音量调到 0',
+    );
+
+    await _disposeHarness(tester, h);
+  });
+
+  _testControlWidgets('被控端收到 SET_VOLUME 调整本机音量并回报状态', (tester) async {
+    final h = await _createHarness(tester);
+    await _startAndReady(tester, h);
+
+    h.api.emit('session.attach', {
+      'sessionId': 's-vol-target',
+      'kind': 'remote',
+      'state': 'active',
+      'leaseEpoch': 1,
+      'controller': {'deviceId': 'b', 'name': '客厅音箱', 'leaseEpoch': 1},
+      'outputs': [
+        {'deviceId': 'self', 'role': 'active', 'online': true},
+      ],
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.control.mode, PlaybackControlMode.remoteTarget);
+
+    h.adapter.requests.clear();
+    h.api.emit('command', {
+      'sessionId': 's-vol-target',
+      'commandId': 'vol-1',
+      'leaseEpoch': 1,
+      'type': 'SET_VOLUME',
+      'payload': {'volume': 37},
+      'serverTime': 1000,
+    });
+    await _flushEvents(tester);
+    expect(h.player.appVolume, 37);
+    expect(
+      h.adapter.requests.any((r) =>
+          r.contains('/commands/vol-1/result') && r.contains('applied')),
+      isTrue,
+    );
+    expect(
+      h.adapter.requests.any((r) =>
+          r.contains('/sessions/s-vol-target/state') &&
+          r.contains('appVolume: 37')),
+      isTrue,
+      reason: '被控端执行后应把本机应用音量回报给控制端',
+    );
+
+    await _disposeHarness(tester, h);
+  });
+
   _testControlWidgets('续播源端不进入遥控模式：本端停播待机，完成后保持本机且不自动恢复', (tester) async {
     final h = await _createHarness(tester);
     await _startAndReady(tester, h);

@@ -215,6 +215,11 @@ class PlaybackExecutor {
                 'preload_failed', result.reason ?? '预载失败');
           }
         });
+      case 'SET_VOLUME':
+        final volume = (action.payload['volume'] as num?)?.toInt() ?? 0;
+        await player.runWithoutIngress(() async {
+          player.setAppVolume(volume.clamp(0, 100));
+        });
       case 'SET_PLAY_MODE':
         final mode = playModeFromName(action.payload['playMode'] as String?);
         await player.runWithoutIngress(() async {

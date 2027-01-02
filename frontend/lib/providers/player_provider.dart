@@ -4790,6 +4790,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _fadeIn({bool fromZero = true}) {
     _cancelFade();
     final target = _baseVolume;
+    debugPrint('[play] 淡入开始 fromZero=$fromZero '
+        'fade=$_fadeOn target=${target.toStringAsFixed(3)} '
+        'playerVolume=${player.volume.toStringAsFixed(3)}');
     if (!_fadeOn) {
       _setVolumeSafe(target);
       return;
@@ -4985,11 +4988,15 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _disposeSessionNow(_PlaybackSession session) async {
+    final sw = Stopwatch()..start();
+    final gen = session.generation;
+    debugPrint('[play] dispose 会话开始 gen=$gen');
     session.disposed = true;
     await session.cancelSubscriptions();
     try {
       await session.player.dispose();
     } catch (_) {}
+    debugPrint('[play] dispose 会话完成 gen=$gen ms=${sw.elapsedMilliseconds}');
   }
 
   /// 播放器就绪后挂载均衡器后端（设置尚未注入时留到 attachAppSettings）。
@@ -6610,6 +6617,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           generation: nextSession.generation,
           reason: 'preload',
         );
+        debugPrint('[stage] 接管 gen=${nextSession.generation} '
+            'oldGen=${oldActive?.generation ?? -1} '
+            'baseVolume=${_baseVolume.toStringAsFixed(3)} fade=$_fadeOn '
+            'oldPlaying=${oldActive?.player.playing ?? false} '
+            'newPlaying=${nextSession.player.playing} '
+            'newVolume=${nextSession.player.volume.toStringAsFixed(3)}');
         _setVolumeOn(nextSession.player, _baseVolume);
         if (nextSession.player.playing) {
           try {
@@ -6622,6 +6635,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
           } catch (_) {}
           unawaited(_disposeSession(oldActive));
         }
+        debugPrint('[stage] 接管已切旧会话 gen=${nextSession.generation} '
+            'newVolume=${nextSession.player.volume.toStringAsFixed(3)}');
         _lastPlayerStatePlaying = nextSession.player.playing;
         // 活动播放器已换实例：均衡器与歌词位置流跟随到新会话。
         unawaited(_rebindEqualizerToSessionPlayer(nextSession.player));
@@ -9461,7 +9476,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _restoreResumeTarget = null;
     debugPrint('[play] 续播分支：直接 play() '
         'pos=${player.position.inMilliseconds}ms '
-        'state=${player.processingState.name}');
+        'state=${player.processingState.name} '
+        'baseVolume=${_baseVolume.toStringAsFixed(3)} '
+        'fade=$_fadeOn '
+        'playerVolume=${player.volume.toStringAsFixed(3)}');
     // 同 [_play]：play() 的 Future 到播完/暂停才 complete，不能 await，否则
     // toggle()/通知栏「播放」的 _syncSystemMedia() 被推迟（前台服务/唤醒锁
     // 起不来，后台播放不成立）。

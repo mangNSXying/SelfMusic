@@ -11,6 +11,7 @@ import '../../services/api_client.dart';
 import '../../theme/app_metrics.dart';
 import '../../widgets/app_icons.dart';
 import '../../widgets/app_toast.dart';
+import '../../widgets/app_volume_control.dart';
 import '../../widgets/app_panel.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/context_menu.dart';
@@ -750,26 +751,36 @@ class _DevicesScreenState extends State<DevicesScreen> {
                         color: scheme.primary.withValues(alpha: 0.07),
                         borderRadius: BorderRadius.circular(kRadius12),
                       ),
-                      child: Row(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Icon(Icons.cast_connected_rounded,
-                              size: kRowActionIconSize, color: scheme.primary),
-                          const SizedBox(width: kSpace8),
-                          Expanded(
-                            child: Text(
-                              '正在遥控「${control!.activeTargetName}」 · ${control.displayPlaying ? '播放中' : '已暂停'}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodyMedium
-                                  ?.copyWith(fontWeight: FontWeight.w600),
-                            ),
+                          Row(
+                            children: [
+                              Icon(Icons.cast_connected_rounded,
+                                  size: kRowActionIconSize,
+                                  color: scheme.primary),
+                              const SizedBox(width: kSpace8),
+                              Expanded(
+                                child: Text(
+                                  '正在遥控「${control!.activeTargetName}」 · ${control.displayPlaying ? '播放中' : '已暂停'}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodyMedium
+                                      ?.copyWith(fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                              RowActionTextButton(
+                                label: '脱离控制',
+                                color: scheme.primary,
+                                onPressed: () => control.exitRemote(),
+                              ),
+                            ],
                           ),
-                          RowActionTextButton(
-                            label: '脱离控制',
-                            color: scheme.primary,
-                            onPressed: () => control.exitRemote(),
+                          const Padding(
+                            padding: EdgeInsets.only(top: kSpace4, right: kSpace4),
+                            child: RemoteVolumeSlider(showPercent: true),
                           ),
                         ],
                       ),
@@ -985,7 +996,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 ? null
                 : () => _exitRemote(d),
           ));
-        } else if (dev.playing && dev.supports('remoteControl')) {
+        } else if (dev.supports('remoteControl')) {
           actions.add(RowActionTextButton(
             label: '遥控',
             color: scheme.primary,

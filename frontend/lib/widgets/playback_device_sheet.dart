@@ -14,6 +14,7 @@ import '../theme/app_spacing.dart';
 import 'app_icons.dart';
 import 'app_panel.dart';
 import 'app_toast.dart';
+import 'app_volume_control.dart';
 import 'confirm_dialog.dart';
 import 'draggable_sheet.dart';
 import 'row_action_button.dart';
@@ -508,6 +509,7 @@ class _DeviceCard extends StatelessWidget {
     this.noteColor,
     this.highlighted = false,
     this.trailing,
+    this.extra,
     this.actions = const <Widget>[],
   });
 
@@ -520,6 +522,7 @@ class _DeviceCard extends StatelessWidget {
   final Color? noteColor;
   final bool highlighted;
   final Widget? trailing;
+  final Widget? extra;
   final List<Widget> actions;
 
   @override
@@ -599,6 +602,11 @@ class _DeviceCard extends StatelessWidget {
                     runSpacing: 0,
                     children: actions,
                   ),
+                ),
+              if (extra != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: kSpace4, right: kSpace4),
+                  child: extra!,
                 ),
             ],
           ),
@@ -991,7 +999,7 @@ class _PlaybackDevicePanelState extends State<_PlaybackDevicePanel> {
                 ? null
                 : () => _runPanelAction(context, () => control.exitRemote()),
           ));
-        } else if (d.playing && d.supports('remoteControl')) {
+        } else if (d.supports('remoteControl')) {
           actions.add(_DeviceActionButton(
             label: '遥控',
             onPressed: actionsEnabled
@@ -1031,6 +1039,9 @@ class _PlaybackDevicePanelState extends State<_PlaybackDevicePanel> {
         subtitle: _joinPlatform(d.platform, status),
         highlighted: isCurrentTarget || selected,
         actions: actions,
+        extra: isCurrentTarget
+            ? const RemoteVolumeSlider(showPercent: true)
+            : null,
       ));
     }
 

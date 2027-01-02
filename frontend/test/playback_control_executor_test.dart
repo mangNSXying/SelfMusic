@@ -368,6 +368,13 @@ void main() {
     await _settle();
     expect(player.mode, PlayMode.weighted);
 
+    await executor.execute(PlaybackAction.setVolume(35), origin);
+    await _settle();
+    expect(player.appVolume, 35);
+    await executor.execute(PlaybackAction.setVolume(120), origin);
+    await _settle();
+    expect(player.appVolume, 100);
+
     await executor.execute(const PlaybackAction('NEXT'), origin);
     await _settle();
     expect(player.current?.sourceRef, '/x/b.flac');

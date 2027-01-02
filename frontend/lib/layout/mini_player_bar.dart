@@ -258,6 +258,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
     final controlState = selectPlaybackControl<
         ({
           bool controllerView,
+          bool remoteController,
           bool standby,
           bool standbyUncertain,
           String? standbyError,
@@ -267,6 +268,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
       context,
       (c) => (
         controllerView: c.isControllerView,
+        remoteController: c.isRemoteController,
         standby: c.isStandby,
         standbyUncertain: c.isStandby && c.standbyUncertain,
         standbyError: c.isStandby ? c.standbyError : null,
@@ -275,6 +277,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
       ),
       fallback: (
         controllerView: false,
+        remoteController: false,
         standby: false,
         standbyUncertain: false,
         standbyError: null,
@@ -346,8 +349,16 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
               final wide =
                   wideWindow && constraints.maxWidth >= kMiniWideMinWidth;
               return wide
-                  ? _buildWide(context, player, nav, song,
-                      settings.songTitleFormat, cs, queueOpen, controllerView)
+                  ? _buildWide(
+                      context,
+                      player,
+                      nav,
+                      song,
+                      settings.songTitleFormat,
+                      cs,
+                      queueOpen,
+                      controllerView,
+                      controlState.remoteController)
                   : _buildCompact(
                       context,
                       player,
@@ -469,7 +480,8 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
       SongTitleFormat titleFormat,
       ColorScheme cs,
       bool queueOpen,
-      bool controllerView) {
+      bool controllerView,
+      bool remoteController) {
     final toolColor = cs.onSurface.withValues(alpha: 0.62);
     return Container(
       height: kMiniPlayerBarHeight,
@@ -567,6 +579,13 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
                   const SizedBox(width: kMiniToolGap),
                   _toolSlot(AppVolumeButton(
                     player: player,
+                    buttonSize: kMiniToolButtonSize,
+                    padding: EdgeInsets.zero,
+                    inactiveColor: toolColor,
+                  )),
+                ] else if (remoteController) ...[
+                  const SizedBox(width: kMiniToolGap),
+                  _toolSlot(RemoteVolumeButton(
                     buttonSize: kMiniToolButtonSize,
                     padding: EdgeInsets.zero,
                     inactiveColor: toolColor,

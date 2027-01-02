@@ -208,9 +208,11 @@ class PlaybackControlServiceTest {
         state.put("queuePlan", plan(2));
         state.put("song", song("track0", "曲目0"));
         state.put("playMode", "sequence");
+        state.put("appVolume", 42);
         service.reportState(sid, "b", state);
         Event stateEvent = last("a", "session.state");
         assertEquals("曲目0", map(map(stateEvent.payload().get("playback")).get("song")).get("title"));
+        assertEquals(42, map(stateEvent.payload().get("playback")).get("appVolume"));
         assertEquals(2, list(map(stateEvent.payload().get("queuePlan")).get("items")).size());
 
         Map<String, Object> accepted = service.submitCommand("a", sid,
@@ -218,6 +220,16 @@ class PlaybackControlServiceTest {
         assertEquals("cmd-1", accepted.get("commandId"));
         Event cmd = last("b", "command");
         assertEquals("PAUSE", cmd.payload().get("type"));
+
+        service.submitCommand("a", sid,
+                Map.of("commandId", "cmd-vol", "type", "SET_VOLUME",
+                        "payload", Map.of("volume", 35)));
+        Event volCmd = last("b", "command");
+        assertEquals("SET_VOLUME", volCmd.payload().get("type"));
+        assertEquals(35, map(volCmd.payload().get("payload")).get("volume"));
+        assertThrows(BizException.class, () -> service.submitCommand("a", sid,
+                Map.of("commandId", "cmd-vol-bad", "type", "SET_VOLUME",
+                        "payload", Map.of("volume", 101))));
 
         service.commandResult(sid, "cmd-1", "b",
                 Map.of("status", "applied", "stateVersion", 4));

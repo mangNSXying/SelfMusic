@@ -60,6 +60,8 @@ class PlaybackAction {
       PlaybackAction('SEEK', {'positionMs': math.max(0, positionMs)});
   factory PlaybackAction.setPlayMode(String mode) =>
       PlaybackAction('SET_PLAY_MODE', {'playMode': mode});
+  factory PlaybackAction.setVolume(int volume) =>
+      PlaybackAction('SET_VOLUME', {'volume': volume.clamp(0, 100)});
   factory PlaybackAction.playItem(int index, {bool pushHistory = false}) =>
       PlaybackAction('PLAY_ITEM', {
         'index': index,

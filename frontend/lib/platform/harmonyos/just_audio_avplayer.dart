@@ -260,7 +260,13 @@ class AvPlayerHandle extends AudioPlayerPlatform {
     if (_released) return PlayResponse();
     debugPrint('[avplayer] play id=$id pos=${_position.inMilliseconds}ms '
         'state=${_processingState.name}');
-    await _channel.invokeMethod<void>('play', {'playerId': id});
+    try {
+      await _channel.invokeMethod<void>('play', {'playerId': id});
+      debugPrint('[avplayer] play ok id=$id state=${_processingState.name}');
+    } catch (e) {
+      debugPrint('[avplayer] play failed id=$id: $e');
+      rethrow;
+    }
     return PlayResponse();
   }
 
@@ -510,6 +516,12 @@ class AvPlayerHandle extends AudioPlayerPlatform {
         break;
       case 'audioInterrupt':
         _onAudioInterrupt(event);
+        break;
+      case 'diag':
+        final message = event['message'];
+        if (message is String) {
+          debugPrint('[avplayer:native] id=$id $message');
+        }
         break;
       case 'error':
         final code = event['code'];

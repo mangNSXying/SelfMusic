@@ -371,6 +371,7 @@ class PlaybackControlProvider extends ChangeNotifier
   Timer? _tickTimer;
   int _localStateVersion = 0;
   int _tickCount = 0;
+  int _lastRemoteNonZeroVolume = 100;
   int _lastPresenceReportTick = -100;
   int _lastLeaseRenewTick = -100;
   int _lastGroupAckTick = -100;
@@ -1367,6 +1368,51 @@ class PlaybackControlProvider extends ChangeNotifier
   bool get displayBuffering =>
       isControllerView && _session?.playback['buffering'] == true;
 
+  /// 遥控目标端当前应用音量（0~100）；非遥控控制端或尚未回报时为 null。
+  int? get remoteTargetVolume {
+    if (!isRemoteController) return null;
+    final s = _session;
+    if (s == null || s.isGroup) return null;
+    final v = _intOrNull(s.playback['appVolume']);
+    return v?.clamp(0, 100);
+  }
+
+  void _rememberRemoteVolume(Map<String, dynamic> playback) {
+    final v = _intOrNull(playback['appVolume']);
+    if (v != null && v > 0) _lastRemoteNonZeroVolume = v.clamp(0, 100);
+  }
+
+  Future<void> setRemoteVolume(int volume) async {
+    if (!isRemoteController) return;
+    if (!_connected) {
+      AppToast.show('控制连接已断开，正在重连…', isError: true);
+      return;
+    }
+    final v = volume.clamp(0, 100);
+    if (v > 0) _lastRemoteNonZeroVolume = v;
+    try {
+      await _sendRemoteCommand(PlaybackAction.setVolume(v));
+    } catch (e) {
+      _logError('setRemoteVolume failed: ${_messageOf(e)}');
+      AppToast.show(e is ControlFailure ? e.message : '调节音量失败：$e',
+          isError: true);
+    }
+  }
+
+  Future<void> toggleRemoteVolumeMute() async {
+    final cur = remoteTargetVolume;
+    if (cur != null && cur > 0) {
+      _lastRemoteNonZeroVolume = cur;
+      await setRemoteVolume(0);
+    } else if (cur == 0) {
+      await setRemoteVolume(_lastRemoteNonZeroVolume > 0
+          ? _lastRemoteNonZeroVolume
+          : 100);
+    } else {
+      await setRemoteVolume(0);
+    }
+  }
+
   /// 播放模式动作统一入口：本地/被控直接改本机；遥控/齐播走会话命令。
   Future<void> requestPlayMode(String modeName) async {
     final m = mode;
@@ -1509,6 +1555,7 @@ class PlaybackControlProvider extends ChangeNotifier
       'positionMs': player.position.inMilliseconds,
       'durationMs':
           player.duration?.inMilliseconds ?? (s?.duration ?? 0) * 1000,
+      'appVolume': player.appVolume,
       if (s != null) 'song': songToPlanMap(s),
       'updatedAt': DateTime.now().millisecondsSinceEpoch,
     };
@@ -1530,6 +1577,7 @@ class PlaybackControlProvider extends ChangeNotifier
       'positionMs': player.position.inMilliseconds,
       'durationMs':
           player.duration?.inMilliseconds ?? (s?.duration ?? 0) * 1000,
+      'appVolume': player.appVolume,
       if (s != null) 'song': songToPlanMap(s),
       'queueReadable': true,
       if (includeQueue) 'queuePlan': plan.toJson(),
@@ -1716,6 +1764,7 @@ class PlaybackControlProvider extends ChangeNotifier
     final before = mode;
     final wasControlled = _controlledSessionId;
     _session = s;
+    _rememberRemoteVolume(s.playback);
     if (s.controllerDeviceId == _selfId) {
       _controlledSessionId = null;
     } else if (s.outputOf(_selfId ?? '') != null && s.kind == 'remote') {
@@ -1771,6 +1820,7 @@ class PlaybackControlProvider extends ChangeNotifier
       stateVersion: _intOrNull(data['stateVersion']) ?? s.stateVersion,
     );
     _session = next;
+    _rememberRemoteVolume(playback);
     _syncClock(_intOrNull(data['serverTime']));
     // 位置/锚点等连续量交给 remotePosition ticker；只有可见内容变化才全局通知。
     if (_sessionVisibleChanged(before, next)) notifyListeners();
@@ -1834,6 +1884,7 @@ class PlaybackControlProvider extends ChangeNotifier
     if ((a['playing'] == true) != (b['playing'] == true)) return false;
     if ((a['buffering'] == true) != (b['buffering'] == true)) return false;
     if ('${a['durationMs'] ?? ''}' != '${b['durationMs'] ?? ''}' ||
+        '${a['appVolume'] ?? ''}' != '${b['appVolume'] ?? ''}' ||
         '${a['currentIndex'] ?? ''}' != '${b['currentIndex'] ?? ''}' ||
         '${a['itemId'] ?? ''}' != '${b['itemId'] ?? ''}') {
       return false;
@@ -2142,6 +2193,9 @@ class PlaybackControlProvider extends ChangeNotifier
       case 'SET_PLAY_MODE':
         action = PlaybackAction.setPlayMode(
             payload['playMode']?.toString() ?? 'sequence');
+      case 'SET_VOLUME':
+        action =
+            PlaybackAction.setVolume((payload['volume'] as num?)?.toInt() ?? 0);
       case 'PLAY_ITEM':
         action =
             PlaybackAction.playItem((payload['index'] as num?)?.toInt() ?? 0);
@@ -2257,6 +2311,7 @@ class PlaybackControlProvider extends ChangeNotifier
           'PREVIOUS': '上一首',
           'PLAY_ITEM': '点播',
           'SET_PLAY_MODE': '切换播放模式',
+          'SET_VOLUME': '调节音量',
           'START_QUEUE': '在目标设备开播',
         };
         final label = labels[type] ?? type;
@@ -2853,10 +2908,13 @@ class PlaybackControlProvider extends ChangeNotifier
           .toInt();
       final pos = _intOrNull(data['positionMs']) ?? 0;
       // 在独立播放器里真实预载当前曲，不能动目标端当前本机播放。
+      // 鸿蒙 AVPlayer 在 prepared 后连续 seek 两次、且从未进入 playing 时，
+      // 后续 play() 会在约 2s 后 resolve 但原生状态仍停留在 prepared（无声）。
+      // 这里预载只 prepare 不定位，commit 阶段再按目标时间线做唯一一次 seek。
       final preload = await player.preparePlaybackStage(
         key: 'handoff:$tid',
         song: songs[idx],
-        positionMs: pos < 0 ? 0 : pos,
+        positionMs: 0,
       );
       if (_disposed || prepareEpoch != _handoffPrepareEpoch) {
         player.cancelPlaybackStage('handoff:$tid');
@@ -3231,14 +3289,15 @@ class PlaybackControlProvider extends ChangeNotifier
       final idx = (_intOrNull(data['currentIndex']) ?? 0)
           .clamp(0, plan.items.length - 1)
           .toInt();
-      final pos = _intOrNull(data['positionMs']) ?? 0;
       final r =
           _resolver.resolve(plan.items[idx], fallbackSongs: fallbackSongs);
       if (r.ok && r.song != null) {
+        // 同 handoff.prepare：预载只 prepare 不 seek，等 group timeline 应用时
+        // 按时间线目标做唯一一次 seek，规避鸿蒙 AVPlayer 首次起播前的双 seek 卡死。
         final preload = await player.preparePlaybackStage(
           key: stageKey,
           song: r.song!,
-          positionMs: pos < 0 ? 0 : pos,
+          positionMs: 0,
         );
         if (_disposed || _groupPrepareGeneration[sid] != prepareGen) {
           player.cancelPlaybackStage(stageKey);

@@ -28,6 +28,7 @@ import 'package:selfmusic/services/log_buffer.dart';
 import 'package:selfmusic/services/server_settings.dart';
 import 'package:selfmusic/shortcuts/shortcut_settings.dart';
 import 'package:selfmusic/widgets/app_shortcuts.dart';
+import 'package:selfmusic/widgets/app_volume_control.dart';
 import 'package:selfmusic/widgets/draggable_sheet.dart';
 import 'package:selfmusic/widgets/player_sheet_anim.dart';
 import 'package:selfmusic/widgets/playback_device_sheet.dart';
@@ -437,6 +438,7 @@ void main() {
       ..devices = [
         _device('self', '我的电脑'),
         _device('b', '客厅音箱', playing: true),
+        _device('idle', '书房电脑'),
         _device('off', '离线音箱', online: false),
       ];
     final dio = Dio(BaseOptions(baseUrl: 'https://example.test'));
@@ -522,11 +524,21 @@ void main() {
     expect(find.text('齐播'), findsNothing);
     expect(find.byKey(const ValueKey('controlDeviceCard-self')), findsOneWidget);
     expect(find.byKey(const ValueKey('controlDeviceCard-b')), findsOneWidget);
+    expect(find.byKey(const ValueKey('controlDeviceCard-idle')), findsOneWidget);
     expect(find.text('客厅音箱'), findsOneWidget);
     expect(find.text('退出'), findsOneWidget);
     expect(find.text('退出遥控'), findsNothing);
     expect(find.text('停止播放'), findsNothing);
     expect(find.text('在这里继续'), findsOneWidget);
+    // 空闲但在线设备同样可以直接遥控；当前目标卡片带远程音量控制。
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('controlDeviceCard-idle')),
+        matching: find.text('遥控'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byType(RemoteVolumeSlider), findsOneWidget);
     // 离线设备不进入可操作列表，只在「N 台不可控」里折叠说明原因。
     expect(find.text('1 台不可控'), findsOneWidget);
     expect(find.text('离线音箱'), findsNothing);
@@ -551,14 +563,17 @@ void main() {
     expect(find.text('协同播放'), findsOneWidget);
 
     // 齐播功能挂在设备卡片上：点选设备后底部出现准备按钮，可取消选择。
-    await tester.tap(find.text('加入齐播'));
+    await tester.tap(find.descendant(
+      of: find.byKey(const ValueKey('controlDeviceCard-idle')),
+      matching: find.text('加入齐播'),
+    ));
     await tester.pumpAndSettle();
     expect(find.text('已选齐播'), findsOneWidget);
     expect(find.text('准备齐播（2 台）'), findsOneWidget);
     expect(find.text('取消选择'), findsOneWidget);
     await tester.tap(find.text('取消选择'));
     await tester.pumpAndSettle();
-    expect(find.text('加入齐播'), findsOneWidget);
+    expect(find.text('加入齐播'), findsNWidgets(2));
     expect(find.text('准备齐播（2 台）'), findsNothing);
     // 关闭后重开回到普通设备列表。
     await tester.tap(find.byTooltip('关闭'));

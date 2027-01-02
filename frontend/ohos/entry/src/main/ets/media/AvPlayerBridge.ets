@@ -63,6 +63,8 @@ class PlayerEntry {
   released: boolean = false;
   /** prepared 前收到的音量（AVPlayer 仅在 prepared 后允许 setVolume）。 */
   pendingVolume: number = -1;
+  /** 最近一次下发的音量（仅用于诊断日志降噪）。 */
+  lastDiagVolume: number = -1;
   /** prepared 前收到的 play（just_audio 激活平台时会先 play 再 load）。 */
   pendingPlay: boolean = false;
   /**
@@ -256,16 +258,20 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       return;
     }
     entry.playingIntent = true;
+    this.emitDiag(entry.id, `play enter state=${player.state} pausing=${entry.pausing} ` +
+      `pendingPlay=${entry.pendingPlay} intent=${entry.playingIntent} pos=${this.readCurrentTime(player)}`);
     // 焦点 PAUSE 的 pause() 尚未落地：先排队，pause 完成后由 pauseEntry 补发。
     // 否则 handlePlay 看到旧 state='playing' 直接返回，随后 pause 生效会卡死。
     if (entry.pausing) {
       entry.pendingPlay = true;
       Log.w(TAG, `play 排队：pause 在途`);
+      this.emitDiag(entry.id, `play queued pausing=true state=${player.state}`);
       result.success(null);
       return;
     }
     const state = player.state;
     if (state === 'playing') {
+      this.emitDiag(entry.id, `play ignored already playing pos=${this.readCurrentTime(player)}`);
       result.success(null);
       return;
     }
@@ -275,16 +281,33 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
         // 音源，不能丢意图。load 完成（prepared + 初始 seek）后补发一次。
         entry.pendingPlay = true;
         Log.w(TAG, `play 挂起：state=${state}，prepared 后补发`);
+        this.emitDiag(entry.id, `play pending state=${state}`);
       } else {
         entry.pendingPlay = false;
         entry.playingIntent = false;
         Log.w(TAG, `play 忽略：state=${state}`);
+        this.emitDiag(entry.id, `play ignored state=${state}`);
       }
       result.success(null);
       return;
     }
+    const startedAt = Date.now();
+    this.emitDiag(entry.id, `play invoke state=${state} pos=${this.readCurrentTime(player)}`);
     try {
-      await player.play();
+      const playPromise = player.play();
+      setTimeout((): void => {
+        const current = entry.player;
+        if (current === null) {
+          this.emitDiag(entry.id, `play +300ms player=null released=${entry.released}`);
+          return;
+        }
+        this.emitDiag(entry.id, `play +300ms state=${current.state} ` +
+          `pos=${this.readCurrentTime(current)} released=${entry.released}`);
+      }, 300);
+      await playPromise;
+      this.emitDiag(entry.id, `play resolved after=${Date.now() - startedAt}ms ` +
+        `state=${this.safeState(player)} intent=${entry.playingIntent} ` +
+        `pos=${this.readCurrentTime(player)}`);
       // play 期间被焦点/用户暂停打断：补一次 pause，避免抢音。
       if (!entry.playingIntent) {
         await this.pauseEntry(entry);
@@ -293,6 +316,9 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     } catch (e) {
       entry.playingIntent = false;
       Log.w(TAG, `play 忽略异常 ${entry.id}: ${(e as BusinessError).code}`);
+      this.emitDiag(entry.id, `play rejected after=${Date.now() - startedAt}ms ` +
+        `code=${(e as BusinessError).code} message=${(e as BusinessError).message} ` +
+        `state=${this.safeState(player)} pos=${this.readCurrentTime(player)}`);
       result.success(null);
     }
   }
@@ -345,6 +371,8 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     const hadPendingPlay = entry.pendingPlay;
     entry.pendingPlay = false;
     entry.playingIntent = false;
+    this.emitDiag(entry.id, `pause enter state=${player.state} pausing=${entry.pausing} ` +
+      `hadPendingPlay=${hadPendingPlay} pos=${this.readCurrentTime(player)}`);
     if (entry.pausing) {
       result.success(null);
       return;
@@ -357,6 +385,7 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       return;
     }
     await this.pauseEntry(entry);
+    this.emitDiag(entry.id, `pause done state=${player.state} pos=${this.readCurrentTime(player)}`);
     result.success(null);
   }
 
@@ -403,10 +432,13 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     const state = player.state;
     if (state !== 'prepared' && state !== 'playing' && state !== 'paused' && state !== 'completed') {
       Log.w(TAG, `seek 忽略：state=${state}`);
+      this.emitDiag(entry.id, `seek ignored target=${ms} state=${state}`);
       result.success(null);
       return;
     }
     try {
+      this.emitDiag(entry.id, `seek invoke target=${ms} state=${state} ` +
+        `pos=${this.readCurrentTime(player)}`);
       player.seek(ms, media.SeekMode.SEEK_CLOSEST);
       // seek 看门狗：AVPlayer 对远程源（尤其大 FLAC）的 seek 可能永不回调
       // seekDone 且不报错。没有这个看门狗，Dart 侧只能靠位置是否前进猜，
@@ -414,6 +446,8 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       this.armSeekWatchdog(entry, ms);
       result.success(null);
     } catch (e) {
+      this.emitDiag(entry.id, `seek rejected target=${ms} state=${state} ` +
+        `code=${(e as BusinessError).code} message=${(e as BusinessError).message}`);
       result.error(`${(e as BusinessError).code}`, (e as BusinessError).message, null);
     }
   }
@@ -590,18 +624,27 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     }
     const v = volume < 0 ? 0 : (volume > 1 ? 1 : volume);
     const state = player.state;
+    const prevVolume = entry.lastDiagVolume;
     if (state !== 'prepared' && state !== 'playing' && state !== 'paused' && state !== 'completed') {
       // 装载期 just_audio 会先下发音量：暂存，prepared 后补发
       // （AVPlayer 在 idle/initialized 调 setVolume 会报 5400102）。
       entry.pendingVolume = v;
+      entry.lastDiagVolume = v;
+      this.emitDiag(entry.id, `setVolume pending v=${v.toFixed(3)} state=${state}`);
       result.success(null);
       return;
     }
     try {
       player.setVolume(v);
+      if (v === 0 || prevVolume <= 0 || Math.abs(v - prevVolume) >= 0.25) {
+        this.emitDiag(entry.id, `setVolume v=${v.toFixed(3)} prev=${prevVolume.toFixed(3)} state=${state}`);
+      }
+      entry.lastDiagVolume = v;
       result.success(null);
     } catch (e) {
       Log.w(TAG, `setVolume 忽略异常 ${entry.id}: ${(e as BusinessError).code}`);
+      this.emitDiag(entry.id, `setVolume rejected v=${v.toFixed(3)} state=${state} ` +
+        `code=${(e as BusinessError).code} message=${(e as BusinessError).message}`);
       result.success(null);
     }
   }
@@ -696,6 +739,8 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
 
   private onStateChange(entry: PlayerEntry, state: media.AVPlayerState, reason: media.StateChangeReason): void {
     Log.w(TAG, `${entry.id} state=${state} reason=${reason}`);
+    this.emitDiag(entry.id, `state=${state} reason=${reason} ` +
+      `pos=${this.readCurrentTime(entry.player)}`);
     if (state === 'initialized') {
       if (entry.preparing) {
         const player = entry.player;
@@ -718,8 +763,12 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       if (entry.pendingVolume >= 0 && entry.player !== null) {
         try {
           entry.player.setVolume(entry.pendingVolume);
+          entry.lastDiagVolume = entry.pendingVolume;
+          this.emitDiag(entry.id, `prepared apply pendingVolume=${entry.pendingVolume.toFixed(3)}`);
         } catch (e) {
           Log.w(TAG, `${entry.id} 补发音量失败: ${(e as BusinessError).code}`);
+          this.emitDiag(entry.id, `prepared apply pendingVolume failed ` +
+            `v=${entry.pendingVolume.toFixed(3)} code=${(e as BusinessError).code}`);
         }
         entry.pendingVolume = -1;
       }
@@ -821,6 +870,8 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       positionMs = -1;
     }
     Log.w(TAG, `${entry.id} audioInterrupt hint=${event.hintType} force=${event.forceType} wasPlaying=${wasPlaying} pos=${positionMs}`);
+    this.emitDiag(entry.id, `audioInterrupt hint=${event.hintType} forced=${forced} ` +
+      `wasPlaying=${wasPlaying} pos=${positionMs} state=${this.safeState(player)}`);
 
     if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE) {
       this.emitInterrupt(entry.id, 'pause', forced, wasPlaying, positionMs);
@@ -864,6 +915,8 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
 
   private onError(entry: PlayerEntry, err: BusinessError): void {
     Log.e(TAG, `${entry.id} error ${err.code}: ${err.message}`);
+    this.emitDiag(entry.id, `error code=${err.code} message=${err.message} ` +
+      `state=${this.safeState(entry.player)}`);
     // 5400102 = Operate Not Permit（如装载期 setVolume / 非法状态操作）。
     // 不是源/网络错误，不能打断装载或触发重建。
     if (err.code === 5400102) {
@@ -1025,7 +1078,10 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
         entry.pendingPlay = false;
         entry.playingIntent = true;
         Log.w(TAG, `${entry.id} load 完成，补发挂起的 play`);
+        this.emitDiag(entry.id, `load pendingPlay invoke state=${this.safeState(pendingPlayer)} ` +
+          `pos=${this.readCurrentTime(pendingPlayer)}`);
         pendingPlayer.play().then((): void => {
+          this.emitDiag(entry.id, `load pendingPlay resolved state=${this.safeState(entry.player)}`);
           // 补发期间又来了焦点抢占/用户暂停：补一次 pause，避免装载完成后抢音。
           if (!entry.playingIntent) {
             this.pauseEntry(entry).catch((e: BusinessError): void => {
@@ -1035,6 +1091,7 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
         }).catch((e: BusinessError): void => {
           entry.playingIntent = false;
           Log.w(TAG, `${entry.id} 补发 play 失败: ${e.code}`);
+          this.emitDiag(entry.id, `load pendingPlay rejected code=${e.code} message=${e.message}`);
         });
       }
       return duration;
@@ -1073,8 +1130,10 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     this.clearErrorFallback(entry);
     this.clearSeekWatchdog(entry);
     const player = entry.player;
+    const startedAt = Date.now();
     entry.player = null;
     entry.released = true;
+    this.emitDiag(entry.id, `release begin state=${this.safeState(player)}`);
     entry.preparing = false;
     entry.onPrepared = null;
     entry.pendingRate = -1;
@@ -1084,6 +1143,7 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       reject('播放器已释放');
     }
     if (player === null) {
+      this.emitDiag(entry.id, `release done player=null ms=${Date.now() - startedAt}`);
       return;
     }
     try {
@@ -1096,8 +1156,11 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
       player.off('endOfStream');
       player.off('audioInterrupt');
       await player.release();
+      this.emitDiag(entry.id, `release done ms=${Date.now() - startedAt}`);
     } catch (e) {
       Log.w(TAG, `${entry.id} release 失败: ${(e as BusinessError).code}`);
+      this.emitDiag(entry.id, `release failed ms=${Date.now() - startedAt} ` +
+        `code=${(e as BusinessError).code} message=${(e as BusinessError).message}`);
     }
   }
 
@@ -1174,6 +1237,26 @@ export default class AvPlayerBridge implements MethodCallHandler, StreamHandler 
     event.set('code', code);
     event.set('message', message);
     this.sink?.success(event);
+  }
+
+  /** 原生诊断日志：经同一事件通道回传 Dart，进入应用导出日志。 */
+  private emitDiag(playerId: string, message: string): void {
+    const event: Map<string, string | number> = new Map();
+    event.set('type', 'diag');
+    event.set('playerId', playerId);
+    event.set('message', message);
+    this.sink?.success(event);
+  }
+
+  private safeState(player: media.AVPlayer | null): string {
+    if (player === null) {
+      return 'null';
+    }
+    try {
+      return player.state;
+    } catch (e) {
+      return 'unknown';
+    }
   }
 
   // ---------- 参数工具 ----------

@@ -381,6 +381,11 @@ public class PlaybackControlService {
         s.outputs.add(out);
         s.queuePlan = null;
         s.timeline = emptyOutputTimeline();
+        Presence targetPresence = presences.get(targetId);
+        if (targetPresence != null && targetPresence.playback != null) {
+            // 目标端可能处于空闲但仍有应用音量等摘要；先带上已有摘要，目标随后会回报完整状态。
+            s.playback = copyMap(targetPresence.playback);
+        }
         s.controller = new Controller(controllerId, 1, now() + LEASE_TTL_MS);
         sessions.put(s.sessionId, s);
         boolean sent = hub.send(targetId, "session.attach", attachPayloadLocked(s));
@@ -1025,6 +1030,7 @@ public class PlaybackControlService {
             if (body.get("positionMs") != null) sum.put("positionMs", body.get("positionMs"));
             if (body.get("durationMs") != null) sum.put("durationMs", body.get("durationMs"));
             if (body.get("song") != null) sum.put("song", body.get("song"));
+            if (body.get("appVolume") != null) sum.put("appVolume", body.get("appVolume"));
             sum.put("updatedAt", now());
             p.playback = sum;
         }
@@ -2200,6 +2206,12 @@ public class PlaybackControlService {
             case "PLAY_ITEM", "PREPARE_ITEM" -> {
                 if (longVal(payload.get("index"), -1L) < 0) {
                     throw new BizException(40006, "invalid queue index");
+                }
+            }
+            case "SET_VOLUME" -> {
+                long v = longVal(payload.get("volume"), -1L);
+                if (v < 0 || v > 100) {
+                    throw new BizException(40006, "invalid volume");
                 }
             }
             case "SET_PLAY_MODE" -> {

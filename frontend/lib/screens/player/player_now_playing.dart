@@ -386,6 +386,11 @@ class ToolRow extends StatelessWidget {
       (c) => c.isControllerView,
       fallback: false,
     );
+    final remoteController = selectPlaybackControl<bool>(
+      context,
+      (c) => c.isRemoteController,
+      fallback: false,
+    );
     final mappedLocally =
         !controllerView || direct.index.songByRef(s.sourceKey, s.sourceRef) != null;
     final favorite = direct.weight.isFavorite(s);
@@ -450,10 +455,17 @@ class ToolRow extends StatelessWidget {
           _cache(context, s);
         },
       ),
-      // 音量、桌面歌词属于控制端本机项：遥控/齐播时隐藏，避免误以为在调远端。
+      // 音量、桌面歌词属于控制端本机项：齐播时隐藏；遥控时音量改为控制目标端。
       if (!controllerView)
         AppVolumeButton(
           player: player,
+          scale: scale,
+          iconSize: kPlayerSecondaryIconSize,
+          buttonSize: kPlayerSecondaryButtonSize * scale,
+          padding: EdgeInsets.zero,
+        )
+      else if (remoteController)
+        RemoteVolumeButton(
           scale: scale,
           iconSize: kPlayerSecondaryIconSize,
           buttonSize: kPlayerSecondaryButtonSize * scale,
