@@ -4,6 +4,29 @@ import 'package:just_audio/just_audio.dart';
 
 import 'playback_session.dart';
 
+const int _initialActiveSeekLatencyMs = 80;
+const int _maxActiveSeekLatencyMs = 250;
+const int _maxSeekLeadMarginMs = 30;
+
+/// 根据活跃播放中成功 seek 延迟样本预测下一次定位的提前量。
+///
+/// - 没有任何样本时使用保守初值（80ms），避免启动后的首次定位按 0ms 提前量
+///   天然落后一整跳；
+/// - 取中位数并叠加有上限的 p75 余量，覆盖网络不佳时 seek 完成耗时向长尾偏移；
+/// - 总提前量封顶（250ms），避免单个长样本把定位目标推过头。
+int predictActiveSeekLatencyMsFromSamples(List<int> samples) {
+  if (samples.isEmpty) return _initialActiveSeekLatencyMs;
+  final sorted = List<int>.of(samples)..sort();
+  final mid = sorted.length ~/ 2;
+  final median = sorted.length.isOdd
+      ? sorted[mid]
+      : ((sorted[mid - 1] + sorted[mid]) / 2).round();
+  final p75Index = ((sorted.length - 1) * 0.75).round();
+  final p75 = sorted[p75Index];
+  final margin = (p75 - median).clamp(0, _maxSeekLeadMarginMs).toInt();
+  return (median + margin).clamp(0, _maxActiveSeekLatencyMs).toInt();
+}
+
 /// 期望状态的播放位置锚点：在本地单调时钟 [anchorMonoMs] 时刻应处于
 /// [positionMs]，之后按 [timelineRate] 推进。
 class PlaybackPositionTarget {
@@ -488,16 +511,8 @@ class PlaybackRuntime {
     return predictedActiveSeekLatencyMs;
   }
 
-  int get predictedActiveSeekLatencyMs {
-    final samples = _activeSeekLatencySamplesMs;
-    if (samples.isEmpty) return 0;
-    final sorted = List<int>.of(samples)..sort();
-    final mid = sorted.length ~/ 2;
-    final median = sorted.length.isOdd
-        ? sorted[mid]
-        : ((sorted[mid - 1] + sorted[mid]) / 2).round();
-    return median.clamp(0, 800);
-  }
+  int get predictedActiveSeekLatencyMs =>
+      predictActiveSeekLatencyMsFromSamples(_activeSeekLatencySamplesMs);
 
   void clearSeekLatency() => _activeSeekLatencySamplesMs.clear();
 
