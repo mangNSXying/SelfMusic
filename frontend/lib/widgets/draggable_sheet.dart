@@ -516,10 +516,16 @@ class AppSheetLauncher {
   Widget Function(BuildContext context, ScrollController scrollCtrl)? _builder;
   AppSheetConfig _config = const AppSheetConfig();
 
+  /// 当前/最近一次展示窗口的标识（用于区分协同播放等可双向切换的弹层）。
+  Object? _sheetId;
+
   VoidCallback? _onClosed;
 
   /// 窗口悬浮层是否已展示（含展开动画 / 跟手进行中）。
   bool get isShowing => _portal.isShowing;
+
+  /// 指定标识的窗口是否正在展示。
+  bool isShowingId(Object id) => isShowing && _sheetId == id;
 
   /// 开合/跟手进行中的展示进度（0=隐藏 → 1=展开）。
   ///
@@ -535,9 +541,11 @@ class AppSheetLauncher {
     required Widget Function(BuildContext context, ScrollController scrollCtrl)
         builder,
     required AppSheetConfig config,
+    Object? sheetId,
   }) {
     _builder = builder;
     _config = config;
+    _sheetId = sheetId;
     _portal.show();
   }
 
@@ -553,13 +561,14 @@ class AppSheetLauncher {
     required Widget Function(BuildContext context, ScrollController scrollCtrl)
         builder,
     AppSheetConfig config = const AppSheetConfig(),
+    Object? sheetId,
     VoidCallback? onOpen,
     VoidCallback? onClose,
   }) {
     if (isShowing) return Future.value(null);
     _onClosed = onClose;
     _progress.value = 0;
-    _show(builder: builder, config: config);
+    _show(builder: builder, config: config, sheetId: sheetId);
     onOpen?.call();
     _progress.animateTo(1.0, curve: kPageMotionCurve);
     return Future.value(null);
@@ -571,13 +580,14 @@ class AppSheetLauncher {
     required Widget Function(BuildContext context, ScrollController scrollCtrl)
         builder,
     AppSheetConfig config = const AppSheetConfig(),
+    Object? sheetId,
     VoidCallback? onOpen,
     VoidCallback? onClose,
   }) {
     if (isShowing) return false;
     _onClosed = onClose;
     _progress.value = 0;
-    _show(builder: builder, config: config);
+    _show(builder: builder, config: config, sheetId: sheetId);
     onOpen?.call();
     return true;
   }
@@ -612,6 +622,7 @@ class AppSheetLauncher {
     // 宿主已卸载时控制器处于未挂载态，hide() 反而会断言（仅在展示时收起）。
     if (_portal.isShowing) _portal.hide();
     _builder = null;
+    _sheetId = null;
     final cb = _onClosed;
     _onClosed = null;
     cb?.call();
@@ -620,6 +631,7 @@ class AppSheetLauncher {
   void dispose() {
     if (_portal.isShowing) _portal.hide();
     _builder = null;
+    _sheetId = null;
     _progress.dispose();
   }
 }

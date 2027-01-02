@@ -18,6 +18,7 @@ import '../../layout/sidebar.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/direct_source_manager.dart';
 import '../../providers/navigation_provider.dart';
+import '../../widgets/draggable_sheet.dart';
 import '../../widgets/playback_boundary_glow.dart';
 import '../../widgets/playback_device_sheet.dart';
 import '../../services/bluetooth_service.dart';
@@ -363,6 +364,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 第二次再关闭）。
   void _onEscape() {
     if (!mounted) return;
+    // 协同播放/队列等统一悬浮层不是路由，且播放页 ESC 节点会先于根快捷键
+    // 收到按键：先收起悬浮层，不能越过它去关播放页。
+    final launcher = context.read<AppSheetLauncher?>();
+    if (launcher?.isShowing ?? false) {
+      launcher!.close();
+      return;
+    }
     final scaffold = _scaffoldKey.currentState;
     if (scaffold != null && scaffold.isDrawerOpen) {
       scaffold.closeDrawer();

@@ -19,6 +19,9 @@ import 'confirm_dialog.dart';
 import 'draggable_sheet.dart';
 import 'row_action_button.dart';
 
+/// 协同播放面板的悬浮层标识（用于快捷键/返回键识别并关闭当前面板）。
+const String kPlaybackControlSheetId = 'playback_control';
+
 /// 打开当前上下文对应的协同播放面板（统一拖拽弹层）：
 /// - 被控端：「播放控制」单按钮面板
 /// - 齐播中：同一壳的「齐播」管理面板
@@ -37,6 +40,7 @@ Future<void> showPlaybackControlPanel(BuildContext context) async {
     await launcher.openTap<void>(
       builder: builder,
       config: _controlSheetConfig(context),
+      sheetId: kPlaybackControlSheetId,
       onClose: () => unawaited(_cleanupPreparedGroup(control)),
     );
     return;
@@ -47,6 +51,17 @@ Future<void> showPlaybackControlPanel(BuildContext context) async {
     builder: builder,
   );
   await _cleanupPreparedGroup(control);
+}
+
+/// 协同播放快捷键双向切换：面板已打开则关闭，否则打开。
+/// 其他弹层（如队列）打开时不抢占，保持原语义（由 `_shouldHandle` 门控）。
+Future<void> togglePlaybackControlPanel(BuildContext context) async {
+  final launcher = _readSheetLauncher(context);
+  if (launcher?.isShowingId(kPlaybackControlSheetId) ?? false) {
+    launcher!.close();
+    return;
+  }
+  await showPlaybackControlPanel(context);
 }
 
 /// 兼容旧入口：准备/管理齐播统一在协同播放面板内完成，不再单独打开准备页。
@@ -72,6 +87,7 @@ bool beginPlaybackControlSheetSwipe(BuildContext context) {
   return launcher.beginSwipe<void>(
     builder: (c, scrollCtrl) => _PlaybackControlSheet(scrollCtrl: scrollCtrl),
     config: _controlSheetConfig(context),
+    sheetId: kPlaybackControlSheetId,
     onClose: () => unawaited(_cleanupPreparedGroup(control)),
   );
 }

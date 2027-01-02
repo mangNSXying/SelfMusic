@@ -809,13 +809,24 @@ void main() {
     expect(nav.playerProgress.value, closeTo(0, 0.001),
         reason: '取消下滑后播放页回弹归位，不进入另一端动作');
 
-    // 快捷键 C 打开协同播放。
+    // 快捷键 C 双向切换：打开后再按一次关闭，再按打开。
     await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
     await tester.pumpAndSettle();
     expect(find.byType(DraggableScrollableSheet), findsOneWidget);
     expect(find.text('协同播放'), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
     await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsNothing,
+        reason: 'C 再次按下应关闭协同播放面板');
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsOneWidget);
+    // ESC 关闭协同播放面板，不应把播放页一起关掉。
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(DraggableScrollableSheet), findsNothing,
+        reason: 'ESC 应关闭协同播放面板');
+    expect(nav.playerView, isTrue, reason: 'ESC 只关闭弹层，不应离开播放页');
 
     // 向下滑动仍保留原有“返回内容页”行为。
     await tester.fling(find.byType(NowPlaying), const Offset(0, 300), 1200);

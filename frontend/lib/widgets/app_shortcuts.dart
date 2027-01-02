@@ -306,7 +306,9 @@ class _AppShortcutsState extends State<AppShortcuts> {
     final launcher = context.read<AppSheetLauncher?>();
     if (launcher?.isShowing ?? false) {
       return action == ShortcutAction.back ||
-          (action == ShortcutAction.removeFromQueue && nav.queueOpen);
+          (action == ShortcutAction.removeFromQueue && nav.queueOpen) ||
+          (action == ShortcutAction.collaboration &&
+              launcher!.isShowingId(kPlaybackControlSheetId));
     }
     return switch (action) {
       ShortcutAction.back =>
@@ -378,7 +380,7 @@ class _AppShortcutsState extends State<AppShortcuts> {
           nav.openPlayer();
         }
       case ShortcutAction.collaboration:
-        await showPlaybackControlPanel(context);
+        await togglePlaybackControlPanel(context);
       case ShortcutAction.cyclePlayMode:
         if (control != null) {
           final cur = control.isControllerView
